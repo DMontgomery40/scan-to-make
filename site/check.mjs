@@ -58,6 +58,27 @@ for (const page of pages) {
     if (!/\salt="/.test(tag)) fail(`${page}: image without alt: ${src}`);
     if (src && !/width="\d+" height="\d+"/.test(tag)) fail(`${page}: image without width and height: ${src}`);
   }
+  // Link previews (X, iMessage, Slack, Discord): every page but the 404 carries the full Open Graph and X card set, and
+  // its card image is a local 1200x630 PNG matching the declared size.
+  if (page !== '404.html') {
+    const meta = Object.fromEntries([...html.matchAll(/<meta (?:property|name)="((?:og|twitter):[^"]+)" content="([^"]*)">/g)].map(m => [m[1], m[2]]));
+    for (const key of ['og:type', 'og:site_name', 'og:url', 'og:title', 'og:description', 'og:image', 'og:image:width', 'og:image:height', 'og:image:alt', 'twitter:card', 'twitter:title', 'twitter:description', 'twitter:image', 'twitter:image:alt']) {
+      if (!meta[key]) fail(`${page}: no ${key}`);
+    }
+    if (meta['twitter:card'] && meta['twitter:card'] !== 'summary_large_image') fail(`${page}: twitter:card is ${meta['twitter:card']}`);
+    if (meta['og:url'] && !/^https:\/\/counterpart\.dtmont\.com\//.test(meta['og:url'])) fail(`${page}: og:url is off the site: ${meta['og:url']}`);
+    if (meta['twitter:image'] !== meta['og:image']) fail(`${page}: twitter:image and og:image differ`);
+    if (meta['og:image']) {
+      const file = meta['og:image'].match(/^https:\/\/counterpart\.dtmont\.com\/(.+\.png)$/)?.[1];
+      if (!file) fail(`${page}: og:image is not a PNG on the site: ${meta['og:image']}`);
+      else if (!existsSync(join(root, file))) fail(`${page}: og:image missing ${file}`);
+      else {
+        const png = readFileSync(join(root, file));
+        const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+        if (width !== 1200 || height !== 630 || meta['og:image:width'] !== String(width) || meta['og:image:height'] !== String(height)) fail(`${page}: ${file} is ${width}x${height}; the card needs 1200x630 and matching og:image size`);
+      }
+    }
+  }
   for (const [, controls] of html.matchAll(/aria-controls="([^"]+)"/g)) if (!ids[page].has(controls)) fail(`${page}: tab controls missing ${controls}`);
 }
 
