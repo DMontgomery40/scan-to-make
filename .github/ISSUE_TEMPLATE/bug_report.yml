@@ -1,0 +1,55 @@
+name: Report a problem
+description: Something broke, didn't connect, or gave a bad result on Mac, Linux, iPhone, iPad, or Android.
+title: "[Bug]: "
+labels: ["tester-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Counterpart! Fill in whatever applies — rough notes and screenshots help a lot.
+        On iPhone or iPad, you can also use **Send Beta Feedback** in TestFlight (especially if you want to send logs privately).
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Platform(s) involved
+      options:
+        - label: Mac
+        - label: Linux
+        - label: iPhone / iPad (TestFlight)
+        - label: Android
+
+  - type: input
+    id: versions
+    attributes:
+      label: Counterpart & OS versions
+      description: Computer and phone models/OS versions, plus Counterpart version if you know it.
+      placeholder: "e.g. Mac beta 8 on macOS 27.2 (M3) + Pixel 9 on Android 15 (APK beta 8)"
+
+  - type: input
+    id: printer
+    attributes:
+      label: Printer, slicer, and connection (if relevant)
+      description: Printer brand/model, firmware, slicer, and LAN / Cloud / OctoPrint / Klipper.
+      placeholder: "e.g. Bambu Lab A1 Mini (LAN), Bambu Studio 2.9, bambu-printer-mcp"
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened?
+      description: What you tried, what you expected, and what actually happened (include the project name and approximate time if attaching logs).
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Screenshots or diagnostics notes
+      description: |
+        Paste screenshots, error text, or notes from your Diagnostics ZIP:
+        - **Mac:** Settings › Advanced › Export Diagnostics…
+        - **Linux:** Settings › About › Export Diagnostics…
+        - **iPhone / iPad:** Settings › Share Diagnostics…
+        - **Android:** Settings › Help › Share Diagnostics…
+
+        **Heads up — GitHub issues are public.** Exported diagnostics strip access codes, passwords, keys, tokens, and email addresses, but still include printer serial numbers and local network addresses. Review files before uploading a ZIP here (or email it via TestFlight's feedback address on iPhone/iPad).

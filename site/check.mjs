@@ -8,7 +8,7 @@ const failures = [];
 // Outside links and images: fonts, the printer MCP servers' docs sites (Counterpart's printing backend), their npm and
 // GitHub pages, and the two starter projects (their MakerWorld pages and the scan rig's preview image, which the apps load
 // from the same address).
-const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
+const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
 const RELEASE_LINKS = new Set([
   'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-202611170622.zip',
   'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-android.apk',
@@ -29,8 +29,8 @@ const fail = message => failures.push(message);
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
 const ids = Object.fromEntries(pages.map(page => [page, new Set([...readFileSync(join(root, page), 'utf8').matchAll(/\sid="([^"]+)"/g)].map(m => m[1]))]));
 
-// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) must keep working.
-for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'privacy']]) {
+// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) and the reporting guide must keep working.
+for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy']]) {
   if (!ids[page]?.has(id)) fail(`the app links to ${page}#${id}, which is missing`);
 }
 
