@@ -8,7 +8,7 @@ const failures = [];
 // Outside links and images: fonts, the printer MCP servers' docs sites (Counterpart's printing backend), their npm and
 // GitHub pages, and the two starter projects (their MakerWorld pages and the scan rig's preview image, which the apps load
 // from the same address).
-const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
+const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
 const RELEASE_LINKS = new Set([
   'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-202611170622.zip',
   'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-android.apk',
@@ -29,8 +29,8 @@ const fail = message => failures.push(message);
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
 const ids = Object.fromEntries(pages.map(page => [page, new Set([...readFileSync(join(root, page), 'utf8').matchAll(/\sid="([^"]+)"/g)].map(m => m[1]))]));
 
-// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) must keep working.
-for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'privacy']]) {
+// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) and the reporting guide must keep working.
+for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy']]) {
   if (!ids[page]?.has(id)) fail(`the app links to ${page}#${id}, which is missing`);
 }
 
@@ -57,6 +57,27 @@ for (const page of pages) {
     else if (src && !existsSync(join(root, src.replace(/^\//, '')))) fail(`${page}: missing image ${src}`);
     if (!/\salt="/.test(tag)) fail(`${page}: image without alt: ${src}`);
     if (src && !/width="\d+" height="\d+"/.test(tag)) fail(`${page}: image without width and height: ${src}`);
+  }
+  // Link previews (X, iMessage, Slack, Discord): every page but the 404 carries the full Open Graph and X card set, and
+  // its card image is a local 1200x630 PNG matching the declared size.
+  if (page !== '404.html') {
+    const meta = Object.fromEntries([...html.matchAll(/<meta (?:property|name)="((?:og|twitter):[^"]+)" content="([^"]*)">/g)].map(m => [m[1], m[2]]));
+    for (const key of ['og:type', 'og:site_name', 'og:url', 'og:title', 'og:description', 'og:image', 'og:image:width', 'og:image:height', 'og:image:alt', 'twitter:card', 'twitter:title', 'twitter:description', 'twitter:image', 'twitter:image:alt']) {
+      if (!meta[key]) fail(`${page}: no ${key}`);
+    }
+    if (meta['twitter:card'] && meta['twitter:card'] !== 'summary_large_image') fail(`${page}: twitter:card is ${meta['twitter:card']}`);
+    if (meta['og:url'] && !/^https:\/\/counterpart\.dtmont\.com\//.test(meta['og:url'])) fail(`${page}: og:url is off the site: ${meta['og:url']}`);
+    if (meta['twitter:image'] !== meta['og:image']) fail(`${page}: twitter:image and og:image differ`);
+    if (meta['og:image']) {
+      const file = meta['og:image'].match(/^https:\/\/counterpart\.dtmont\.com\/(.+\.png)$/)?.[1];
+      if (!file) fail(`${page}: og:image is not a PNG on the site: ${meta['og:image']}`);
+      else if (!existsSync(join(root, file))) fail(`${page}: og:image missing ${file}`);
+      else {
+        const png = readFileSync(join(root, file));
+        const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+        if (width !== 1200 || height !== 630 || meta['og:image:width'] !== String(width) || meta['og:image:height'] !== String(height)) fail(`${page}: ${file} is ${width}x${height}; the card needs 1200x630 and matching og:image size`);
+      }
+    }
   }
   for (const [, controls] of html.matchAll(/aria-controls="([^"]+)"/g)) if (!ids[page].has(controls)) fail(`${page}: tab controls missing ${controls}`);
 }

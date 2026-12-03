@@ -1,0 +1,23 @@
+name: Feedback or idea
+description: Share first impressions, confusing setup steps, platform requests, or feature ideas.
+title: "[Feedback]: "
+labels: ["tester-feedback"]
+body:
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Platform(s)
+      options:
+        - label: Mac
+        - label: Linux
+        - label: iPhone / iPad
+        - label: Android
+        - label: Windows (requesting support)
+
+  - type: textarea
+    id: details
+    attributes:
+      label: What's on your mind?
+      description: Tell us what worked well, what was confusing, or what you'd like Counterpart to do.
+    validations:
+      required: true

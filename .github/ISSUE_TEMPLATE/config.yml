@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Counterpart Help & Setup Guide
+    url: https://counterpart.dtmont.com/help.html
+    about: Setup steps, pairing, scanning, printing, and troubleshooting.
+  - name: Bambu Lab printer backend (bambu-printer-mcp)
+    url: https://github.com/DMontgomery40/bambu-printer-mcp/issues
+    about: Issues specific to Bambu Lab printers, AMS, Bambu Studio, or Bambu Cloud.
+  - name: Other 3D printers backend (mcp-3D-printer-server)
+    url: https://github.com/DMontgomery40/mcp-3D-printer-server/issues
+    about: Issues specific to OctoPrint, Klipper, Prusa, Creality, or other printers.

@@ -5,6 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Set up Counterpart</title>
 <meta name="description" content="Download the Counterpart beta for Mac, Linux, Android, iPhone and iPad, add your printer, and connect your phone.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Counterpart">
+<meta property="og:url" content="https://counterpart.dtmont.com/beta">
+<meta property="og:title" content="Set up Counterpart">
+<meta property="og:description" content="Download the Counterpart beta for Mac, Linux, Android, iPhone and iPad, add your printer, and connect your phone.">
+<meta property="og:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Set up Counterpart">
+<meta name="twitter:description" content="Download the Counterpart beta for Mac, Linux, Android, iPhone and iPad, add your printer, and connect your phone.">
+<meta name="twitter:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta name="twitter:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
 <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="favicon.png" type="image/png">
@@ -29,7 +44,7 @@
 
 <section id="downloads" aria-labelledby="downloads-title">
 <h2 id="downloads-title">Download</h2>
-<p class="intro">Counterpart is in beta on every platform.</p>
+<p class="intro">Counterpart is in beta on Mac, Linux, iPhone, iPad and Android. Windows is not supported yet.</p>
 <div class="downloads">
 <article class="glass"><h3>Mac</h3><p class="spec">Apple silicon · macOS 27 or newer</p><p>Signed and notarized. It updates itself.</p><p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-202611170622.zip">Download for Mac</a></p></article>
 <article class="glass"><h3>Android</h3><p class="spec">Android 8 or newer</p><p>Allow your browser to install the app when Android asks.</p><p class="get"><a class="button" href="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-android.apk">Download for Android</a></p></article>
@@ -101,10 +116,10 @@
 <ol>
 <li>Check that your printer connects, its status makes sense, and a print estimate and the What will print pictures load.</li>
 <li>When you’re ready, start a small print. Check progress, Pause, Resume, Stop and the finished result. Tell us which steps worked as well as which failed.</li>
-<li>For a failure, send a screenshot and the exact steps through TestFlight. Include the approximate time, project name, phone and computer versions, printer model and firmware, slicer, connection method, and printer software version from Settings › Printers.</li>
-<li>On the Mac, open Settings › Advanced › Export Diagnostics… just after the failure. Email that ZIP to the beta feedback address shown in TestFlight, with the same time and project name so we can match it to your feedback. Exporting only saves the file; it does not send it.</li>
+<li>To report a problem or a working printer on any platform, <a href="https://github.com/DMontgomery40/scan-to-make/issues/new/choose">open a report on GitHub</a>. On iPhone or iPad, you can also send a screenshot and steps through TestFlight. Include the approximate time, project name, phone and computer versions, printer model and firmware, slicer and connection method.</li>
+<li>Just after a failure, export a redacted diagnostics ZIP: <strong>Settings › Advanced › Export Diagnostics…</strong> on Mac, or <strong>Settings › About › Export Diagnostics…</strong> on Linux (and <strong>Settings › Share Diagnostics…</strong> on iPhone/iPad, or <strong>Settings › Help › Share Diagnostics…</strong> on Android). Exporting only saves the file; review it before sharing on a public GitHub issue, or email it to the beta feedback address shown in TestFlight.</li>
 </ol>
-<p><a href="help.html#report">How to report a problem and send logs</a></p>
+<p><a href="https://github.com/DMontgomery40/scan-to-make/issues/new/choose">Send feedback or a printer report on GitHub</a> · <a href="help.html#report">Full reporting and logs guide</a></p>
 <h3>Labs and known limitations</h3>
 <p><strong>Scan in hand is Labs work and is unavailable in this build.</strong> Walk-around scans can have missing or inaccurate surfaces; inspect every side and measure dimensions that need to fit. AR preview is optional and still being fixed. Neither in-hand scanning nor AR is required for printer testing.</p>
 </section>
@@ -113,7 +128,7 @@
 <footer class="foot">
   <div class="wrap">
     <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
-    <p class="foot-links"><a href="./">Home</a> <a href="help.html">Help</a> <a href="help.html#privacy">Privacy</a></p>
+    <p class="foot-links"><a href="./">Home</a> <a href="help.html">Help</a> <a href="help.html#report">Feedback</a> <a href="help.html#privacy">Privacy</a></p>
   </div>
 </footer>
 </body>

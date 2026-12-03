@@ -1,0 +1,46 @@
+name: Printer compatibility report
+description: Tell us how Counterpart worked (or failed) with your 3D printer — successes help too!
+title: "[Printer]: "
+labels: ["tester-feedback", "printer-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We're testing Counterpart across as many printers and slicers as possible. Reports of **working** setups are just as useful as failures!
+
+  - type: input
+    id: printer_model
+    attributes:
+      label: Printer brand and model
+      placeholder: "e.g. Prusa MK4S, Bambu Lab X1C, Voron 2.4 (Klipper), Creality K1C"
+    validations:
+      required: true
+
+  - type: input
+    id: setup
+    attributes:
+      label: Connection, slicer, and computer OS
+      placeholder: "e.g. Klipper/Moonraker over LAN, OrcaSlicer 2.3, Ubuntu 26.04 + Android"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: What worked?
+      description: Check everything you tried that succeeded.
+      options:
+        - label: Printer connected and showed accurate status
+        - label: Slicer estimate and "What will print" pictures loaded
+        - label: Started a print from Counterpart
+        - label: Progress, camera, Pause/Resume, or Stop worked
+        - label: Finished print matched expectations
+        - label: Phone paired and controlled the computer
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes or what didn't work
+      description: Any friction, errors, firmware quirks, or things that worked smoothly. If something failed, you can export redacted logs via Settings › Advanced › Export Diagnostics… (Mac) or Settings › About › Export Diagnostics… (Linux) — remember GitHub issues are public before uploading a ZIP.
+    validations:
+      required: true

@@ -16,6 +16,7 @@ site/
 │   ├── styles.css     light and dark palettes, glass surfaces; the orange is the app icon's
 │   ├── site.js        tabs, zoom, checklist, help search; every page works without it
 │   ├── screens/       real app and printer-camera captures (see below)
+│   ├── og-card.png    the 1200x630 link-preview card (Open Graph and X) every page but the 404 points at
 │   └── icon-256.png, icon-512.png, favicon.png, apple-touch-icon.png   from the iOS app icon
 ├── check.mjs          static checks
 └── wrangler.jsonc
@@ -51,6 +52,11 @@ buttons, meets WCAG AA in both palettes.
   Window captures are taken with `screencapture -x -o -l <windowID>` from the Mac's own session, without bringing
   Counterpart forward. Don't pair a Print sheet with a bed photo unless the sheet's colours match what printed. Replace a
   screen with a newer real one when the app changes.
+- **`og-card.png`**: the link-preview card for X, iMessage, Slack and Discord, composed only from the app icon,
+  `mac-what-will-print.webp` and `bed-screws-done.webp` (cropped only by the card frames, unedited; the same blue-grey
+  pairing as the landing page's hero) with the landing page's headline. Rendered at exactly 1200x630 from a throwaway
+  HTML page with headless Chrome (system font), kept under 400 KB. Remake it when the headline, icon or those screens
+  change; `check.mjs` checks each page's Open Graph and X tags and the card's size.
 - **`made/*.jpg`**: the app's own renders (`current/renders/1_overview*.png`) of David's printed projects marked "It
   works" (Vivi pick `a2bfa85a`, mic mount `7f157a66`). Otherwise no generated or stock pictures: every image is the
   app, the printer's camera, or a real part. The one exception is `made/glovebox-latch.jpg`, an illustration of the
