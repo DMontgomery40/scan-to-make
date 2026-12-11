@@ -62,7 +62,7 @@ import {
   autoUpdatePatch,
   autoUpdateSwitch,
 } from "../src/domain.ts";
-import type { Project, ReconstructionReview } from "../src/types.ts";
+import type { Project, ReconstructionReview, SetupOptions } from "../src/types.ts";
 import type { CodeEngineView } from "../src/domain.ts";
 import {
   buildRegionAnswer,
@@ -1620,4 +1620,18 @@ test("parts that land after the project is ready are drawn again when their even
   const after = withDesignRevision(asProject({ ...first, id }), revisions);
   assert.equal(after.designRevision, 2);
   assert.ok("parts" in gallery(after)[0]!.drawing, "after the event's read: part by part");
+});
+
+test("status-only setup preserves the MCP choice without counting a ready printer with projects present (#892)", () => {
+  const { discover } = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/printer-setup-status.json", import.meta.url), "utf8"));
+  const options: SetupOptions = discover.options;
+  const { backend, printerType, serial, host, name } = discover.found[0];
+  const earlier = typeSerial({ backend, printerType, host }, "01PTEST", options, false);
+  assert.equal(earlier.form.model, "p1s");
+  const { form } = typeSerial(earlier.form, serial, options, earlier.inferred);
+  const choices = options.models?.[backend] ?? [];
+  assert.equal(choices.find(choice => choice.value === form.model)?.label, "H3C (status only)");
+  assert.deepEqual(keepFields(form, options), { backend, printerType, host, serial, model: "h3c" });
+  const monitor = { id: "printer1", name, backend, state: "monitoring" };
+  assert.equal(printerSummary([monitor], [project]).status, "0 printers ready");
 });

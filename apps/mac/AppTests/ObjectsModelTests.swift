@@ -1,6 +1,7 @@
 import XCTest
 import UniformTypeIdentifiers
 import CounterpartKit
+import struct ControlKit.ControlClient
 import RealityKit
 
 /// One companion's objects, as the control socket serves them.
@@ -489,6 +490,51 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertNil(ObtainControl(options: options, form: bambu), "a field the MCP doesn't fetch shows no button")
         XCTAssertNil(ObtainControl(options: options, form: PrinterForm(folder: "/Users/someone/mcp-3D-printer-server")), "a found folder has its own .env")
         XCTAssertEqual(ControlClient.timeout(for: "printers.obtain"), 70)
+    }
+
+    func testStatusOnlySetupSendsTheSelectedModelWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("caliper", "ready")])
+        let projects = ObjectsModel(companion: companion)
+        await projects.refresh()
+        XCTAssertFalse(projects.objects.isEmpty)
+
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let bytes = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/printer-setup-status.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let discover = try XCTUnwrap(fixture["discover"])
+        let discovery = try JSONDecoder().decode(PrinterDiscovery.self, from: JSONSerialization.data(withJSONObject: discover))
+        let candidate = try XCTUnwrap(discovery.found.first)
+        var form = PrinterForm()
+        form.backend = candidate.backend
+        form.printerType = candidate.printerType
+        form.host = try XCTUnwrap(candidate.host)
+        form.secret = "12345678"
+        XCTAssertTrue(form.setSerial("01PTEST", options: discovery.options, inferred: false))
+        XCTAssertEqual(form.model, "p1s")
+        XCTAssertTrue(form.setSerial(try XCTUnwrap(candidate.serial), options: discovery.options, inferred: true))
+        let label = discovery.options.models[form.backend]?.first { $0.value == form.model }?.label
+        XCTAssertEqual(label, "H3C (status only)")
+        XCTAssertEqual(PrintersSettings.readiness("monitoring"), "Monitoring")
+        for action in ["check", "add"] {
+            let socket = try OneRequestSocket(reply: XCTUnwrap(fixture[action] as? [String: Any]))
+            let client = try ControlClient(socketPath: socket.path)
+            if action == "check" {
+                let result = try await client.checkPrinter(form)
+                XCTAssertTrue(result.reached)
+                XCTAssertEqual(result.camera, "not-supported")
+            } else {
+                let added = try await client.addPrinter(form)
+                XCTAssertNotNil(added.destinationId)
+            }
+            let request = try XCTUnwrap(socket.request)
+            XCTAssertEqual(request["method"] as? String, "printers." + action)
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            let sent = try XCTUnwrap(params["printer"] as? [String: Any])
+            XCTAssertEqual(sent["model"] as? String, "h3c")
+            XCTAssertEqual(sent["serial"] as? String, candidate.serial)
+        }
     }
 
     /// Add printer…'s fields, its camera line and its Other Brand… come from the MCPs' own setup fields with projects present

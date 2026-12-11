@@ -73,7 +73,7 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
     await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
     made.push(object);
   }
-  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted, runner, root};
+  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted, runner, root, printers};
 }
 const approve = async (service, id) => {
   const question = await until(async () => (await service.get(id)).printConfirmation);
@@ -889,4 +889,16 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
     const after = await service.settled(object.id);
     assert.deepEqual(after.print.spools, [{colour:'#FFFFFF', material:'PLA', name:'Jade White PLA Basic'}], 'the tray as it was when the print went out');
   }
+});
+
+test('switching to a monitoring connection rejects even a kept slice and leaves the project ready (#892)', async () => {
+  const f = await setup();
+  const estimate = await f.service.estimate(f.object.id);
+  assert.ok(estimate.sliceSha256);
+  f.printers.capabilities = () => ({statusOnly:true});
+  f.runner.estimate = async () => assert.fail('no slicing on a monitor');
+  await assert.rejects(f.service.estimate(f.object.id), /status only/i);
+  await assert.rejects(f.service.print(f.object.id, {sliceSha256:estimate.sliceSha256}), /status only/i);
+  assert.equal((await f.service.get(f.object.id)).state, 'ready');
+  assert.equal(f.runs.length, 0);
 });

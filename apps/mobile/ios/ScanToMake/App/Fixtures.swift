@@ -1052,6 +1052,10 @@ struct FixtureTransport: HTTPTransport {
             // As the companion does (PrinterFormSchema against the MCP's fields): a form carries a value only for a field its
             // kind declares, and every required one, so these fixtures catch a phone sending another kind's values.
             if ["check", "add"].contains(String(path.dropFirst("/v1/printers/setup/".count))), let printer = body["printer"] as? [String: Any], printer["folder"] == nil {
+                if let expected = answers["expectedPrinter"] as? [String: String],
+                   !expected.allSatisfy({ (printer[$0.key] as? String) == $0.value }) {
+                    return json(["error": ["code": "invalid-request", "message": "The selected printer changed."]], 400)
+                }
                 let types = ((answers["discover"] as? [String: Any])?["options"] as? [String: Any])?["types"] as? [[String: Any]] ?? []
                 let fields = (types.first { $0["printerType"] as? String == printer["printerType"] as? String }?["fields"] as? [[String: Any]]) ?? []
                 let declared = Set(fields.compactMap { $0["name"] as? String })

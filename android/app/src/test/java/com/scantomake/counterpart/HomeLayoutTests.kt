@@ -1228,9 +1228,27 @@ class HomeLayoutTests {
             "secret" to "OCTO-KEY-FROM-APPROVAL", "name" to "OctoPi"), added.mapValues { (it.value as JsonPrimitive).content })
     }
 
+    @Test fun addStatusOnlyPrinterWithProjectsPresent() {
+        val transport = addPrinterFixture("printer-setup-status.json")
+        compose.onNodeWithTag("add-printer-found-ssdp:32XTEST").performClick()
+        compose.onNodeWithTag("add-printer-model").assertTextContains("H3C (status only)")
+        compose.onNodeWithTag("add-printer-secret").performScrollTo().performTextInput("12345678")
+        compose.onNodeWithTag("add-printer-check").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-connected")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("add-printer-add").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Added.")).fetchSemanticsNodes().isNotEmpty() }
+        for (step in listOf("check", "add")) {
+            val sent = transport.calls.single { it.request.url.endsWith("/v1/printers/setup/$step") }
+            val values = WireJson.parseToJsonElement(String(sent.request.body!!)).jsonObject["printer"]!!.jsonObject
+            assertEquals("h3c", (values["model"] as JsonPrimitive).content)
+            assertEquals("32XTEST", (values["serial"] as JsonPrimitive).content)
+        }
+        assertEquals("Monitoring", PrinterDestination(id = "monitor", name = "Workshop", state = "monitoring").stateWords)
+    }
+
     /** Home with a project, then Printers → Add a Printer, answered from packages/contracts/fixtures/printer-setup-phone.json. */
-    private fun addPrinterFixture(): FakeTransport {
-        val answers = WireJson.parseToJsonElement(contractFixture("printer-setup-phone.json").readText()).jsonObject
+    private fun addPrinterFixture(file: String = "printer-setup-phone.json"): FakeTransport {
+        val answers = WireJson.parseToJsonElement(contractFixture(file).readText()).jsonObject
         fun answer(key: String) = HttpReply(200, answers[key].toString().toByteArray())
         app.pairingStore.save(v2Record(), false)
         val transport = FakeTransport { request, _ ->

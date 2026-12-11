@@ -56,7 +56,7 @@ struct ReadyDot: View {
     var size: CGFloat = 7
     var body: some View {
         Circle().fill(state == "ready" ? Color.okGreen : state == "busy" ? Color.orange : Color.gray).frame(width: size, height: size)
-            .accessibilityLabel(state == "ready" ? "Ready" : state == "busy" ? "Busy" : state == "offline" ? "Offline" : "State not known")
+            .accessibilityLabel(PrintersSettings.readiness(state))
     }
 }
 

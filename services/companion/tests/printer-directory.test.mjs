@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PrinterSession} from '@scan-to-make/printer-handoff';
+import {PrinterDestinationSchema} from '@scan-to-make/contracts/counterpart';
 import {PrinterDirectory, READINESS_REFRESH_MS} from '../dist/printing/directory.js';
 
 const tool = (name, properties = {}) => ({name, inputSchema: {type: 'object', properties}});
@@ -334,7 +335,19 @@ test('only explicit refusal of both print formats labels a connection status onl
     await until(() => directory.capabilities('current')?.contract);
     const row = directory.list().destinations[0];
     assert.equal(row.name.includes('(status only)'), !print3mf && !gcode);
+    const parsed = PrinterDestinationSchema.safeParse(row);
+    assert.ok(parsed.success, parsed.error?.message);
+    assert.equal(row.state, print3mf || gcode ? 'ready' : 'monitoring');
+    assert.equal(directory.lastState('current'), row.state);
     assert.equal(row.capabilities.materialChoice, print3mf || gcode);
+    if (!print3mf && !gcode) {
+      for (const feature of ['quality','strength','multiColour','copies','layerPauses']) assert.equal(row.capabilities[feature], false);
+      directory.record('current', progress('printing'));
+      assert.equal(directory.lastState('current'), 'busy');
+      directory.record('current', undefined, true);
+      assert.equal(directory.lastState('current'), 'offline');
+      directory.record('current', progress('idle'));
+    }
     assert.equal(row.capabilities.progress, true);
     assert.equal(directory.lastReport('current').state, 'idle');
     await d.session.close();

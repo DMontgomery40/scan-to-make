@@ -7,7 +7,7 @@ import {homedir, tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {basename, dirname, extname, isAbsolute, join, relative} from 'node:path';
-import {type PrintAsk, DispatchedPrintError, PrinterMcpError, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
+import {type PrintAsk, DispatchedPrintError, PrinterMcpError, STATUS_ONLY_MESSAGE, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
   type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput} from '@scan-to-make/printer-handoff';
 import type {PrintEstimate, PrintSettings, ProjectStatus, ProjectSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PrintMonitorRunner, matchJob, milestonesFor, type EventDraft, type MonitorClock, type MonitorEnd, type MonitorTarget} from '../printing/monitor.js';
@@ -2044,10 +2044,18 @@ export class ObjectService {
     });
   }
 
+  // A known monitoring connection cannot produce a meaningful slice. Check before
+  // reading plates or using a cached preview. The runner also checks a cold session.
+  #requirePrintableDestination(destinationId?: string) {
+    if (destinationId && this.#deps.printers?.capabilities(destinationId)?.statusOnly)
+      throw new InvalidStateError(STATUS_ONLY_MESSAGE);
+  }
+
   /** Prints the current model through the user's printer MCP. */
   print(id: string, options: PrintOptions = {}): Promise<StmObject> { return this.#gate(id, () => this.#print(id, options)); }
   async #print(id: string, options: PrintOptions): Promise<StmObject> {
     const object = await this.get(id);
+    this.#requirePrintableDestination(this.#destinationId(object));
     if (options.expectedPlate && !projectPlates(object).some(p => p.selected && p.id === options.expectedPlate))
       throw new InvalidStateError('The selected plate changed. Open Print again for the plate you want.');
     // A 3MF owns its filament assignments; the sheets do not offer a single-spool override.
@@ -2214,7 +2222,7 @@ export class ObjectService {
             if (error.detail === 'remake') this.#remakes.add(id);
             return refused('ready', error.detail === 'remake' ? 'Not printed. Making it again in colour.' : 'Not printed.');
           }
-          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') return refused('ready', error.detail!);
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') return refused('ready', STATUS_ONLY_MESSAGE);
           if (error instanceof PrinterMcpError && error.code === 'print-settings-unsupported') return refused('ready', settingsUnsupported(runner.backend, {...options, supports: !!object.current?.supports}));
           return refused('failed', error instanceof PrinterMcpError && error.detail ? error.detail : error instanceof Error ? error.message : String(error));
         })
@@ -2930,8 +2938,9 @@ export class ObjectService {
     // defaults are the ones Print uses (`printOptions`): an answer arriving later would change Print's recipe.
     const {destinationId: requested, ...choices} = request;
     // A 3MF kept before there was a printer MCP gets its plates first, from the MCP of the printer this estimate is for.
-    await this.#listPlates(id, requested);
     const sliceFor = (o: StmObject) => requested ? this.#deps.printerCatalog?.canonical(requested) ?? requested : this.#destinationId(o);
+    this.#requirePrintableDestination(sliceFor(await this.get(id)));
+    await this.#listPlates(id, requested);
     const before = await this.get(id);
     await this.#askOwnSettings(before, sliceFor(before));
     const object = await this.get(id);
@@ -3005,6 +3014,7 @@ export class ObjectService {
           // Which signal stopped it says why, in a sentence for the person; never the MCP client's own error text.
           if (superseded.signal.aborted) throw new EstimateSupersededError();
           if (timeout.aborted) throw new InvalidStateError('Slicing is taking longer than usual. Try again in a moment.');
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') throw new InvalidStateError(STATUS_ONLY_MESSAGE);
           throw error;
         } finally {
           if (this.#estimateSlices.get(key) === superseded) this.#estimateSlices.delete(key);

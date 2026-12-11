@@ -487,7 +487,7 @@ struct PrintersSettings: View {
     }
 
     static func readiness(_ state: String?) -> String {
-        switch state { case "ready": return "Ready"; case "busy": return "Busy"; case "offline": return "Offline"; default: return "Not checked yet" }
+        switch state { case "monitoring": return "Monitoring"; case "ready": return "Ready"; case "busy": return "Busy"; case "offline": return "Offline"; default: return "Not checked yet" }
     }
 
     /// The companion updates it its own way (PRD §8.10) and the events carry the progress. Only offered by a

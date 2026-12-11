@@ -1349,8 +1349,12 @@ test('Add printer uses a server’s status-only model labels and serials without
         return {structuredContent: {connected:true, status:'IDLE'}, content:[]};
       },
       close: async () => {},
-    }), {fields})});
-  const {options} = await setup.discover();
+    }), {fields, announced: () => [
+      {kind:'bambu', source:'ssdp', host:'192.0.2.8', serial:'ZZZTEST', name:'Workshop', statusOnlyModel:'watch'},
+      {kind:'bambu', source:'ssdp', host:'192.0.2.9', serial:'T99TEST', name:'Workshop', model:'p1s'},
+    ]})});
+  const {options, found} = await setup.discover();
+  assert.deepEqual(found.map(candidate => candidate.model), ['watch', 'watch']);
   const {settingsGap} = await import('../dist/printing/profiles.js');
   const kind = (await readSetupCache(setupCachePath)).get(pkg).kinds[0];
   assert.equal(settingsGap(pkg, {BAMBU_SERIAL:'T99TEST'}, kind, {model:'p1s'}).fill[model.env], 'watch');

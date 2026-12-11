@@ -18,6 +18,8 @@ import {PrinterMcpError, toolResultJson, toolResultText, type McpProgress, type 
 import {PrinterSession} from './session.js';
 import {packageLabel, readPrinterInfo, statusOnlyPrinter} from './counterpart.js';
 
+export const STATUS_ONLY_MESSAGE = 'This connection shows printer status only. Choose another printer to preview or print this model.';
+
 export type PrintStep = 'discover' | 'lay_flat' | 'slice_stl' | 'inspect' | 'print';
 export type PrintPhase = 'connecting' | 'orienting' | 'slicing' | 'inspecting' | 'slice-ready' | 'checking-printer' | 'requesting-print' | 'accepted';
 /** `mcp`: the printer MCP's own progress during that phase (slicing, requesting the print), when it sends any. */
@@ -458,8 +460,8 @@ export class PrinterHandoffRunner {
     const catalog = await session.connect(signal ? {signal} : {});
     step('discover');
     const info = await readPrinterInfo(session, {configuredOnly: true, ...(signal ? {signal} : {})}).catch(() => undefined);
-    if (input.print !== false && statusOnlyPrinter(info)) {
-      throw new PrinterMcpError('printer-status-only', undefined, 'This connection shows printer status only. Choose another printer to print this model.');
+    if (statusOnlyPrinter(info)) {
+      throw new PrinterMcpError('printer-status-only', undefined, STATUS_ONLY_MESSAGE);
     }
     // The file's plates as the MCP lists them (list_3mf_plates): the chosen one must be there, and whether it is
     // already sliced decides what may still change.

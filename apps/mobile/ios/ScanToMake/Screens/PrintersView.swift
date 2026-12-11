@@ -91,6 +91,13 @@ struct PrinterRow: View {
 }
 
 enum PrinterWords {
+    static func readiness(_ printer: PrinterDestination) -> String {
+        if printer.isMonitoring { return "Monitoring" }
+        if printer.isOffline { return "Offline" }
+        guard let ready = printer.isReady else { return "Checking…" }
+        return ready ? "Ready" : "Busy"
+    }
+
     /// "Ready", "Ready · PLA Galaxy Black loaded", "Printing Cable clip", "Offline", or not read yet.
     @MainActor static func state(_ printer: PrinterDestination, store: ProjectsStore) -> String {
         switch printer.state {
@@ -98,6 +105,7 @@ enum PrinterWords {
             let spools = store.spools[printer.id] ?? []
             if spools.count == 1, let loaded = spools.first { return "Ready · \(loaded.spoolName) loaded" }
             return "Ready"
+        case "monitoring": return "Monitoring"
         case "busy": return store.printing(on: printer.id).map { "Printing " + ProjectWords.title($0) } ?? "Busy"
         case "offline": return "Offline"
         default: return printer.state == nil ? "Configured on your Mac" : "Checking…"
@@ -133,8 +141,8 @@ struct PrinterDetailView: View {
                     MCPCopiesView(store: store, printerId: printer.id)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            StatusDot(text: job != nil ? "Printing" : printer.isOffline ? "Offline" : printer.isReady == true ? "Ready" : "Busy",
-                                      tint: printer.isOffline ? .secondary : job != nil || printer.isReady == true ? .okGreen : .orange)
+                            StatusDot(text: job != nil ? "Printing" : PrinterWords.readiness(printer),
+                                      tint: printer.isOffline || printer.isMonitoring ? .secondary : job != nil || printer.isReady == true ? .okGreen : .orange)
                             Spacer()
                             Text([printer.via, printer.capabilities?.server?.version].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
                         }

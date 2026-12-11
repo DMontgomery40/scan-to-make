@@ -5,7 +5,7 @@ import {
 import {isGeneratedName, type PrinterCatalog, type PrinterDestination} from '../objects/printers.js';
 import type {PrinterBackend} from '@scan-to-make/printer-handoff';
 
-export type Readiness = ReturnType<typeof readiness>;
+export type Readiness = ReturnType<typeof readiness> | 'monitoring';
 /**
  * One MCP the printer is set up in. Beyond the backend and its profile: the install it runs, its name as people know
  * it, and its versions, so Settings can give every MCP its own row and Update without naming packages itself (PRD §8.10).
@@ -97,10 +97,16 @@ export class PrinterDirectory {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#reports.get(id)?.report : undefined;
   }
-  /** The readiness last read (ready, busy, offline, unknown), without asking the printer again. */
+  /** Idle monitors can report a job but cannot count towards printers ready for a send. */
+  #readiness(id: string): Readiness | undefined {
+    const state = this.#reports.get(id)?.state;
+    return state === 'ready' && this.#capabilities.get(id)?.statusOnly ? 'monitoring' : state;
+  }
+
+  /** The readiness last read, without asking the printer again. */
   lastState(destinationId: string): string | undefined {
     const id = this.catalog.canonical(destinationId);
-    return id ? this.#reports.get(id)?.state : undefined;
+    return id ? this.#readiness(id) : undefined;
   }
 
   /** Call from the session's onConnect: reads `counterpart_printer_info` when present, then records capabilities. */
@@ -148,7 +154,8 @@ export class PrinterDirectory {
     // Also when its config names a model: what the MCP reports is what's shown, not the config's code ("p1s").
     if (this.#capabilities.get(destination.id)?.statusOnly) {
       const name = reported && unnamed ? reported : destination.name;
-      return {name: name.endsWith(' (status only)') ? name : `${name} (status only)`};
+      const suffix = ' (status only)';
+      return {name: name.endsWith(suffix) ? name : name.slice(0, 120 - suffix.length).trimEnd() + suffix};
     }
     if (!reported || !unnamed) return {name: destination.name};
     // The MCP's own display name, exactly as it says it ("Bambu Lab P1S"; an older install's model, "A1 Mini"): no brand
@@ -210,7 +217,7 @@ export class PrinterDirectory {
       void this.refresh(destination.id);
       const known = this.#reports.get(destination.id), capabilities = this.#capabilities.get(destination.id);
       const mcpId = this.#versions?.mcpId(destination.id);
-      return {...destination, ...this.#named(destination), state: known?.state ?? 'unknown',
+      return {...destination, ...this.#named(destination), state: this.#readiness(destination.id) ?? 'unknown',
         ...(known ? {stateCheckedAt: new Date(known.checkedAt).toISOString()} : {}),
         ...(capabilities ? {capabilities: this.#withLatest(structuredClone(capabilities), destination.backend)} : {}),
         ...(mcpId ? {mcpId} : {}),

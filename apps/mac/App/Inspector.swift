@@ -369,7 +369,7 @@ private struct PrintTab: View {
     }
 
     static func readiness(_ state: String) -> String {
-        switch state { case "ready": return "ready"; case "busy": return "busy"; case "offline": return "offline"; default: return "not checked yet" }
+        switch state { case "monitoring": return "monitoring"; case "ready": return "ready"; case "busy": return "busy"; case "offline": return "offline"; default: return "not checked yet" }
     }
 }
 

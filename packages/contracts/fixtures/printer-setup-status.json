@@ -1,0 +1,175 @@
+{
+ "_about": "Companion setup choices from bambu-printer-mcp 1.1.117 and mcp-3d-printer-server 1.2.90, limited to three models and one kind. Simulated discovery and replies for a status-only connection (#892).",
+ "discover": {
+  "network": "complete",
+  "options": {
+   "types": [
+    {
+     "printerType": "bambu",
+     "label": "Bambu Lab",
+     "backends": [
+      "bambu-printer-mcp",
+      "mcp-3d-printer-server"
+     ],
+     "serial": true,
+     "secret": {
+      "label": "Access code",
+      "hint": "On the printer: Settings → WLAN → Access Code",
+      "required": true
+     },
+     "address": {
+      "hint": "The printer's IP address: on the printer, Settings → WLAN"
+     },
+     "checkCamera": [
+      "bambu-printer-mcp"
+     ],
+     "fields": [
+      {
+       "name": "host",
+       "env": "PRINTER_HOST",
+       "aliases": [
+        "BAMBU_PRINTER_HOST"
+       ],
+       "label": "Address",
+       "hint": "The printer's IP address: on the printer, Settings → WLAN",
+       "required": true
+      },
+      {
+       "name": "serial",
+       "env": "BAMBU_SERIAL",
+       "aliases": [
+        "BAMBU_PRINTER_SERIAL"
+       ],
+       "label": "Serial number",
+       "hint": "On the printer: Settings → Device",
+       "required": true,
+       "transform": "uppercase"
+      },
+      {
+       "name": "model",
+       "env": "BAMBU_MODEL",
+       "aliases": [
+        "BAMBU_PRINTER_MODEL"
+       ],
+       "label": "Model",
+       "required": true,
+       "choices": [
+        {
+         "value": "p1s",
+         "label": "P1S"
+        },
+        {
+         "value": "h3c",
+         "label": "H3C (status only)"
+        },
+        {
+         "value": "p3c",
+         "label": "P3C (status only)"
+        }
+       ],
+       "statusOnly": [
+        {
+         "value": "h3c",
+         "label": "H3C (status only)",
+         "prefixes": [
+          "32X"
+         ]
+        },
+        {
+         "value": "p3c",
+         "label": "P3C (status only)",
+         "prefixes": [
+          "331"
+         ]
+        }
+       ],
+       "fromSerial": {
+        "prefixLength": 3,
+        "models": {
+         "331": "p3c",
+         "01P": "p1s",
+         "32X": "h3c"
+        }
+       }
+      },
+      {
+       "name": "secret",
+       "env": "BAMBU_TOKEN",
+       "aliases": [
+        "BAMBU_PRINTER_ACCESS_TOKEN"
+       ],
+       "label": "Access code",
+       "hint": "On the printer: Settings → WLAN → Access Code",
+       "required": true
+      }
+     ]
+    }
+   ],
+   "serialModels": {
+    "331": "p3c",
+    "01P": "p1s",
+    "32X": "h3c"
+   },
+   "models": {
+    "bambu-printer-mcp": [
+     {
+      "value": "p1s",
+      "label": "P1S"
+     },
+     {
+      "value": "h3c",
+      "label": "H3C (status only)"
+     },
+     {
+      "value": "p3c",
+      "label": "P3C (status only)"
+     }
+    ],
+    "mcp-3d-printer-server": [
+     {
+      "value": "p1s",
+      "label": "P1S"
+     },
+     {
+      "value": "h3c",
+      "label": "H3C (status only)"
+     },
+     {
+      "value": "p3c",
+      "label": "P3C (status only)"
+     }
+    ]
+   },
+   "slicer": {},
+   "updates": []
+  },
+  "found": [
+   {
+    "id": "ssdp:32XTEST",
+    "source": "ssdp",
+    "name": "Workshop",
+    "backend": "bambu-printer-mcp",
+    "printerType": "bambu",
+    "host": "192.0.2.33",
+    "serial": "32XTEST",
+    "model": "h3c",
+    "added": false
+   }
+  ],
+  "labels": {
+   "bambu-printer-mcp": "bambu-printer-mcp",
+   "mcp-3d-printer-server": "mcp-3D-printer-server"
+  }
+ },
+ "expectedPrinter": {"serial": "32XTEST", "model": "h3c"},
+ "check": {
+  "check": {
+   "reached": true,
+   "camera": "not-supported"
+  }
+ },
+ "add": {
+  "id": "p-9f2c4e",
+  "destinationId": "profile-p-9f2c4e"
+ }
+}

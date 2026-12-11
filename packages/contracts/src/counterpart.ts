@@ -239,6 +239,7 @@ export type PrintEstimate = z.infer<typeof PrintEstimateSchema>;
 
 /** What a destination's installed MCP can do, read from its `initialize` reply and tool list (PRD §8.2). */
 export const PrinterCapabilitiesSchema = z.strictObject({
+  statusOnly: z.literal(true).optional(),
   server: z.strictObject({ name: text(128), version: text(64) }),
   /** "counterpart/1" when the MCP has `counterpart_printer_info`. */
   contract: z.literal('counterpart/1').optional(),
@@ -275,11 +276,13 @@ export const PrinterCapabilitiesSchema = z.strictObject({
 });
 export type PrinterCapabilities = z.infer<typeof PrinterCapabilitiesSchema>;
 
-export const PrinterReadinessSchema = z.enum(['ready', 'busy', 'offline', 'unknown']);
+export const PrinterReadinessSchema = z.enum(['ready', 'busy', 'offline', 'monitoring', 'unknown']);
 
 /** One entry of `GET /v1/objects/printers` / `objects.printers`. */
 export const PrinterDestinationSchema = z.strictObject({
   id: text(256),
+  /** Earlier profile ids that resolve to this physical printer. */
+  aliases: z.array(text(256)).optional(),
   name: text(120),
   backend: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server']),
   model: text(64).optional(),

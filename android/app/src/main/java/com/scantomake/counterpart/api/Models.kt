@@ -383,7 +383,7 @@ data class PrinterDestination(
     val canCancel: Boolean get() = capabilities?.cancel ?: false
     val modelName: String get() = model ?: if (isBambu) "Bambu Lab printer" else "3D printer"
     val stateWords: String get() = when (state) {
-        "ready" -> "Ready"; "busy" -> "Busy"; "offline" -> "Offline"; "printing" -> "Printing"; else -> "Not checked yet"
+        "monitoring" -> "Monitoring"; "ready" -> "Ready"; "busy" -> "Busy"; "offline" -> "Offline"; "printing" -> "Printing"; else -> "Not checked yet"
     }
 }
 

@@ -13,7 +13,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var source: String
     /// Which client config it came from: claude-code, claude-desktop, cursor, codemode, codex, printer-handoff (PR 1).
     public var origin: String?
-    /// ready, busy, offline, unknown (PR 1). Absent on older Macs.
+    /// ready, monitoring, busy, offline, unknown. Absent on older Macs.
     public var state: String?
     public var stateCheckedAt: String?
     /// What its installed MCP can do. Absent until the MCP has connected once since the Mac started (PR 1).
@@ -91,6 +91,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     /// Ready to take a print, when the Mac knows; nil when it hasn't read the printer yet.
     public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" } }
     public var isOffline: Bool { state == "offline" }
+    public var isMonitoring: Bool { state == "monitoring" }
     /// Has a camera, when the Mac knows; Bambu printers do by default.
     public var hasCamera: Bool { capabilities.map { $0.camera != "none" } ?? isBambu }
     public var canPause: Bool { capabilities?.pause ?? false }

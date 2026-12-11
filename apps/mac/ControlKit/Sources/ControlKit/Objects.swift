@@ -551,7 +551,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public let model: String?
     public let address: String?
     public let source: String
-    /// `ready`, `busy`, `offline` or `unknown`, once the companion's printer sessions report it.
+    /// `ready`, `monitoring`, `busy`, `offline` or `unknown`, once the companion's printer sessions report it.
     public let state: String?
     /// Which client config it came from: `printer-handoff`, `claude-code`, `claude-desktop`, `cursor`, `codemode`, `codex`.
     public let origin: String?

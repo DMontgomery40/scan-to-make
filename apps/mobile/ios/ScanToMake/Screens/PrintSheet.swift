@@ -171,7 +171,7 @@ struct PrintSheet: View {
                         PrinterChoice(printer: destination, selected: destination.id == destinationId, spools: spools[destination.id] ?? [])
                     }
                     .buttonStyle(.plain)
-                    .disabled(busy != nil || destination.isOffline)
+                    .disabled(busy != nil || destination.isOffline || destination.isMonitoring)
                     .accessibilityAddTraits(destination.id == destinationId ? .isSelected : [])
                     // Two whole cards across a phone (three on a wide screen): none is ever cut off at an edge.
                     .containerRelativeFrame(.horizontal, count: wide ? 3 : 2, spacing: 10)
@@ -617,7 +617,7 @@ struct PrintSheet: View {
 
     private var canPrint: Bool {
         // Nothing goes to a Mac that isn't answering (X100): the sheet says so above, and Print waits.
-        guard busy == nil, !choosingPlate, !store.away, printer != nil, printer?.isOffline != true else { return false }
+        guard busy == nil, !choosingPlate, !store.away, printer != nil, printer?.isOffline != true, printer?.isMonitoring != true else { return false }
         // Only the file shown above prints.
         if shownSlice == nil { return false }
         if uncertain && !checked { return false }
@@ -727,7 +727,7 @@ struct PrintSheet: View {
 
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
     /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(printer?.isMonitoring == true)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
@@ -736,6 +736,10 @@ struct PrintSheet: View {
         guard !destinationId.isEmpty, project?.current != nil else { return }
         let key = estimateKey
         slice.start(key)
+        if printer?.isMonitoring == true {
+            slice.fail(key, "This connection shows printer status only. Choose another printer to preview or print this model.")
+            return
+        }
         // One slice for what the sheet settles on (Nov 6: opening Print on the Mac started four slices of one plate,
         // one per setting as it loaded). The spools and a multi-colour model's mapping change the slice, so wait for
         // them; a quick run of changes (copies, pause layers) then slices once.
@@ -810,14 +814,14 @@ struct PrinterChoice: View {
             HStack {
                 Image(systemName: "printer.fill").font(.title3)
                 Spacer()
-                Circle().fill(printer.isReady == true ? Color.okGreen : printer.isOffline ? Color.gray : Color.orange).frame(width: 8, height: 8)
+                Circle().fill(printer.isReady == true ? Color.okGreen : printer.isOffline || printer.isMonitoring ? Color.gray : Color.orange).frame(width: 8, height: 8)
             }
             Text(printer.name).font(.headline).lineLimit(1)
             Text(printer.modelName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             HStack(spacing: 3) {
                 ForEach(spools.filter { !$0.isExternal }.prefix(4)) { SpoolDot(color: $0.color, size: 12) }
                 if spools.isEmpty {
-                    Text(printer.isOffline ? "Offline" : printer.capabilities?.filaments == "none" ? "Filament not reported" : " ")
+                    Text(printer.isMonitoring ? "Monitoring" : printer.isOffline ? "Offline" : printer.capabilities?.filaments == "none" ? "Filament not reported" : " ")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -828,7 +832,7 @@ struct PrinterChoice: View {
         .overlay { if selected { RoundedRectangle(cornerRadius: 22).strokeBorder(Color.filament, lineWidth: 2) } }
         .opacity(printer.isOffline ? 0.5 : 1)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(printer.name), \(printer.modelName), \(printer.isOffline ? "offline" : printer.isReady == true ? "ready" : "busy")")
+        .accessibilityLabel("\(printer.name), \(printer.modelName), \(PrinterWords.readiness(printer).lowercased())")
     }
 }
 

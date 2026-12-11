@@ -2096,13 +2096,34 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added")).firstMatch.waitForExistence(timeout: 10))
     }
 
-    private func openAddPrinter() throws -> XCUIApplication {
+    func testAddStatusOnlyPrinterWithProjects() throws {
+        let app = try openAddPrinter(fixture: "printer-setup-status.json")
+        let found = app.buttons["add-printer-found-ssdp:32XTEST"]
+        XCTAssertTrue(found.waitForExistence(timeout: 10))
+        found.tap()
+        let serial = app.textFields["add-printer-serial"]
+        XCTAssertTrue(serial.waitForExistence(timeout: 5))
+        XCTAssertEqual(serial.value as? String, "32XTEST")
+        let picker = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value == %@", "H3C (status only)", "H3C (status only)")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        let code = app.secureTextFields["add-printer-secret"]
+        code.tap()
+        code.typeText("12345678\n")
+        let check = app.buttons["add-printer-check"]
+        reveal(check, in: app.collectionViews["add-printer-form"])
+        check.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Connected")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["add-printer-add"].tap()
+        XCTAssertTrue(app.staticTexts["Added."].waitForExistence(timeout: 10))
+    }
+
+    private func openAddPrinter(fixture: String = "printer-setup-phone.json") throws -> XCUIApplication {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/printer-setup-phone.json"),
+        try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/" + fixture),
                                          to: folder.appendingPathComponent("printer-setup-phone.json"))
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "all"]

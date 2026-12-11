@@ -33,14 +33,14 @@ const FieldSchema = z.object({
   // Project the MCP's monitoring choices onto the existing picker on all
   // layouts. Reading an already projected cache must be idempotent.
   const choices = new Map(item.choices.map(choice => [choice.value, choice]));
-  const fromSerial = item.fromSerial;
+  const fromSerial = item.fromSerial && {...item.fromSerial, models: {...item.fromSerial.models}};
   for (const {value, label, prefixes} of item.statusOnly) {
     choices.set(value, {value, label});
     if (fromSerial) for (const prefix of prefixes) {
       if (prefix.length === fromSerial.prefixLength) fromSerial.models[prefix] = value;
     }
   }
-  return {...item, choices: [...choices.values()]};
+  return {...item, choices: [...choices.values()], ...(fromSerial ? {fromSerial} : {})};
 });
 export type SetupField = z.infer<typeof FieldSchema>;
 const KindSchema = z.object({
@@ -95,8 +95,8 @@ export function modelForSerial(kind: SetupKind | undefined, serial: string | und
 /** A status-only serial must never silently reuse the previous printer's selection. */
 export function monitorChoice(kind: SetupKind | undefined, serial?: string, model?: string) {
   const monitors = field(kind, 'model')?.statusOnly;
-  const normalized = serial?.trim().toUpperCase();
-  return monitors?.find(choice => choice.prefixes.some(prefix => normalized?.startsWith(prefix))) ??
+  const inferred = modelForSerial(kind, serial);
+  return monitors?.find(choice => choice.value === inferred) ??
     monitors?.find(choice => choice.value === model);
 }
 

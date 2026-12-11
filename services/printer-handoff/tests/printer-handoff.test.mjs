@@ -1066,6 +1066,8 @@ test('two callers cannot send the same bundle while the first call is waiting fo
 
 test('a status-only connection explains why it cannot print before any file or slicer work (#892)', async t => {
   const f = await setup(t, {mode: 'monitor'});
+  await assert.rejects(f.runner.estimate({stlPath: f.stlPath}), error =>
+    error.code === 'printer-status-only' && /preview or print/i.test(error.detail));
   await assert.rejects(f.runner.run({stlPath: f.stlPath}), error =>
     error.code === 'printer-status-only' && /status only/i.test(error.detail));
   assert.deepEqual((await f.calls()).filter(entry => entry.tool), []);

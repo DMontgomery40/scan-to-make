@@ -360,6 +360,7 @@ function sentence(items: string[]): string {
 export function detectCapabilities(config: PrinterHandoffConfig, catalog: PrinterToolCatalog, info?: CounterpartPrinterInfo, at = new Date()): PrinterCapabilities {
   const has = (tool: string) => catalog.tools.some(item => item.name === tool);
   const contract = has('counterpart_printer_info');
+  const statusOnly = statusOnlyPrinter(info);
   const progress = has('counterpart_print_progress') && info?.capabilities.progress === true;
   const camera = has('camera_snapshot') ? info?.capabilities.camera ?? 'none' : 'none';
   const filaments = has('get_printer_filaments') ? info?.capabilities.filaments ?? 'none' : 'none';
@@ -396,11 +397,13 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   return {
     server: {name: catalog.server.name.slice(0, 128), version: catalog.server.version.slice(0, 64)},
     ...(info ? {contract: 'counterpart/1' as const} : {}),
-    ...(statusOnlyPrinter(info) ? {statusOnly: true as const} : {}),
+    ...(statusOnly ? {statusOnly: true as const} : {}),
     progress, layers: progress && info?.capabilities.layers === true,
-    camera, filaments, pause, resume, cancel, quality, strength, multiColour, copies, layerPauses,
+    camera, filaments, pause, resume, cancel,
+    quality: !statusOnly && quality, strength: !statusOnly && strength, multiColour: !statusOnly && multiColour,
+    copies: !statusOnly && copies, layerPauses: !statusOnly && layerPauses,
     // Choosing a material makes sense only when this connection accepts a print.
-    materialChoice: !statusOnlyPrinter(info),
+    materialChoice: !statusOnly,
     missing,
     ...(missing.length ? {update: {message: `Update ${PACKAGE_NAMES[config.backend]} to ${sentence(phrases)}.`, package: config.backend, ...(command ? {command} : {})}} : {}),
     detectedAt: at.toISOString(),

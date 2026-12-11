@@ -302,6 +302,7 @@ const DiscoverySchema = z.object({
   printers: z.array(z.object({
     kind: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), source: z.enum(['ssdp', 'bonjour']), name: z.string().max(256),
     host: z.string().max(253).regex(HOST), port: z.number().int().min(1).max(65535).optional(),
+    statusOnlyModel: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
     serial: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(), model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(), firmware: z.string().max(64).optional(),
   })).max(128),
 });
@@ -680,7 +681,8 @@ export class PrinterSetup {
       const read = reads[i];
       if (!read?.host || !read.kind) continue;
       // A model its .env lacks: the printer's own announcement first, else the model its MCP says the serial names.
-      const heard = announced.find(item => read.serial && item.printer.serial?.toUpperCase() === read.serial)?.printer.model;
+      const announcement = announced.find(item => read.serial && item.printer.serial?.toUpperCase() === read.serial)?.printer;
+      const heard = monitorChoice(read.kind, read.serial, announcement?.statusOnlyModel)?.value ?? announcement?.model;
       const route = await this.#route(folder.package, read.env, join(folder.dir, 'dist', 'index.js'), folder.dir);
       const gap = settingsGap(folder.package, read.env, read.kind, {...(heard ? {model: heard} : {}), ...(route ? {route} : {})});
       const modelEnv = field(read.kind, 'model')?.env;
@@ -699,7 +701,7 @@ export class PrinterSetup {
       if (listed.has(key) || (preferred && preferred !== pkg)) continue;
       listed.add(key);
       const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
-      const model = monitorChoice(kind, printer.serial)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
+      const model = monitorChoice(kind, printer.serial, printer.statusOnlyModel)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
       const port = printer.port === undefined ? undefined : String(printer.port);
       found.push({id: printer.serial ? `${printer.source}:${printer.serial}` : `${printer.source}:${printer.host}:${port ?? ''}`, source: printer.source,
         name: (printer.name || this.#nameFor(options, printer.kind, model, printer.host, pkg)).slice(0, 120), backend: pkg, printerType: printer.kind,
@@ -784,9 +786,9 @@ export class PrinterSetup {
     try {
       const catalog = await within(client.connect(AbortSignal.timeout(Math.min(25_000, remainingMs()))));
       const status = toolResultJson(await within(client.callTool('get_printer_status', {}, {timeoutMs: Math.min(20_000, remainingMs())})));
-      // Some printer types have no connected flag. An explicit failure always wins.
-      result.reached = status.error === undefined && status.status !== 'error' &&
-        (status.connected === true || (status.connected === undefined && Object.keys(status).length > 0));
+      if (config.backend === 'bambu-printer-mcp') {
+        result.reached = status.connected === true && status.status !== 'error';
+      } else result.reached = status.error === undefined && status.status !== 'error' && status.connected !== false && Object.keys(status).length > 0;
       if (result.reached && !monitor && kind?.cameraSnapshot === true && catalog.tools.some(tool => tool.name === 'camera_snapshot') && remainingMs() >= 2_000) {
         result.camera = 'failed';
         try {

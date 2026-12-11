@@ -889,7 +889,7 @@ function PrinterRow({
     <section className="printer-row">
       <h3>
         {p.name} <span className="status-dot" />
-        {p.state ?? "Checking"}
+        {p.state === "monitoring" ? "Monitoring" : p.state ?? "Checking"}
       </h3>
       <p>
         {p.model?.toUpperCase()} · {p.address} · {p.backend}
