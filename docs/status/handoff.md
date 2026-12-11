@@ -6,6 +6,13 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 11 printer review
+
+- Lead is checking the merged reports against the two installed MCPs. A replay of the same H2D preparation packet showed the active nozzle at 170 °C in one status response and 32 °C in the other. A delayed disconnect could also evict a new MQTT session. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891) for release verification and [#610](https://github.com/DMontgomery40/scan-to-make/issues/610) for the current queue.
+- The companion can ask for installed features without waiting on a printer (#815). It retries configuration-only results on a later readiness refresh and says it is checking a newly installed copy until the setup probe answers (#873). A missing tool after a completed probe still gets the update message.
+- The site check now requires the current release on both download pages. For #818 the hosted Linux job installs the Tauri headers before building the Rust tests. The local worker already has them.
+- No print or live error clear during this review. Keep the A1 mini clump and P2S reconnect reports open until verified on the affected firmware.
+
 ## Update (2026-11-17, 09:30Z): beta 8 is published
 
 - **Released:** [`v2.0-beta.8`](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.8), a pre-release from main `c77318a1`, carrying three trains: #870, #874 and #880 (scope and plan in #863).

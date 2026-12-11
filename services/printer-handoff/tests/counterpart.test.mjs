@@ -183,3 +183,20 @@ test('copies are offered only where the MCP says its slice makes them (capabilit
   assert.equal(detectCapabilities(config, tools, info(undefined)).copies, false, 'an MCP from before the field: Update');
   assert.equal(detectCapabilities(config, {server: tools.server, tools: [{name: 'slice_stl', inputSchema: {type: 'object', properties: {}}}]}, info(true)).copies, false);
 });
+
+test('diagnostics asks for configuration only when the MCP advertises it (#815)', async () => {
+  const {readDiagnostics} = await import('../dist/counterpart.js');
+  for (const supported of [true, false]) {
+    const properties = {host: {}, type: {}, ...(supported ? {configured_only: {type: 'boolean'}} : {})};
+    const {session, calls} = sessionWith([tool('counterpart_printer_info', properties), tool('counterpart_diagnostics')], {
+      counterpart_printer_info: json({contract: 'counterpart/1', server: {name: 'srv', version: '1'},
+        printer: {kind: 'octoprint', host: 'octopi.local'}, live: false, capabilities: {progress: true, layers: false,
+          camera: 'none', filaments: 'single', pause: false, resume: false, cancel: true, print3mf: false, gcode: true, diagnostics: false}}),
+    });
+    const result = await readDiagnostics(session, 1024);
+    assert.equal(result.unsupported, true);
+    assert.deepEqual(calls[0].args, {host: 'octopi.local', type: 'octoprint', ...(supported ? {configured_only: true} : {})});
+    assert.equal((await readPrinterInfo(session)).live, false);
+    assert.equal(Object.hasOwn(calls[1].args, 'configured_only'), false);
+  }
+});

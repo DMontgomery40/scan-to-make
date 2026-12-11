@@ -1132,3 +1132,42 @@ test('#826: discovery with no printer software installed says so, not "another a
   assert.deepEqual(discovery.found, []);
   assert.deepEqual(started, [], 'nothing was started');
 });
+
+test('Settings checks a replaced MCP once while its setup answer is pending and asks to update only a confirmed old copy (#873)', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {utimes} = await import('node:fs/promises');
+  const home = await tempDir('printer-after-swap-');
+  const env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp';
+  const dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const entry = join(dir, 'dist/index.js');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'package.json'), JSON.stringify({name: pkg, version: '1.0.0'}));
+  await writeFile(entry, '');
+  const wait = Promise.withResolvers();
+  t.after(async () => { wait.resolve(); await rm(home, {recursive: true, force: true}); });
+  let old = true, probes = 0;
+  const setup = new PrinterSetup({env, configs: () => [], list: () => [], folders: async () => [], client: config => {
+    const client = withSetupMcp(undefined, old ? {tools: []} : {})(config);
+    if (old) return client;
+    const connect = client.connect;
+    return {...client, async connect() { probes++; await wait.promise; return connect(); }};
+  }});
+  await setup.discover();
+  const row = async () => (await setup.mcps()).options.updates.find(item => item.package === pkg)?.message;
+  assert.match(await row(), /^Update /);
+  old = false;
+  await utimes(entry, new Date(), new Date(Date.now() + 5_000));
+  assert.match(await row(), /^Checking /);
+  assert.match(await row(), /^Checking /);
+  wait.resolve();
+  let text;
+  for (let tries = 0; tries < 100; tries++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    text = await row();
+    if (!text) break;
+  }
+  assert.equal(text, undefined);
+  assert.equal(probes, 1, 'reopening Settings shares one probe for this installed copy');
+});

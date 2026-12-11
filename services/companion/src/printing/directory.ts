@@ -66,6 +66,7 @@ export class PrinterDirectory {
   readonly #capabilities = new Map<string, PrinterCapabilities>();
   /** The name each printer's MCP gave in `counterpart_printer_info`: its `displayName`, else its model (#766). */
   readonly #models = new Map<string, string>();
+  readonly #configurationOnly = new Set<string>();
   /** The tool list each destination's session connected with, for reading its printer info again. */
   readonly #catalogs = new Map<string, PrinterToolCatalog>();
   readonly #reports = new Map<string, {report?: PrintReport; state: Readiness; checkedAt: number}>();
@@ -106,6 +107,7 @@ export class PrinterDirectory {
     const session = this.#session(destinationId);
     if (!session) return;
     this.#catalogs.set(destinationId, catalog);
+    this.#configurationOnly.delete(destinationId);
     this.#capabilities.set(destinationId, detectCapabilities(session.config, catalog));
     void this.#readInfo(destinationId, session, catalog);
   }
@@ -117,6 +119,8 @@ export class PrinterDirectory {
   async #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
     const info = await readPrinterInfo(session, {failFast: true}).catch(() => undefined);
     if (info && this.#catalogs.get(destinationId) === catalog) {
+      if (info.live === false) this.#configurationOnly.add(destinationId);
+      else this.#configurationOnly.delete(destinationId);
       this.#capabilities.set(destinationId, detectCapabilities(session.config, catalog, info));
       // The MCP's display name (the model with its maker, #766), else its model, as before.
       const reported = info.printer.displayName ?? info.printer.model;
@@ -168,7 +172,8 @@ export class PrinterDirectory {
     const running = this.#refreshing.get(id);
     if (running) return running;
     const catalog = this.#catalogs.get(id);
-    const retryInfo = catalog && !this.#capabilities.get(id)?.contract && catalog.tools.some(tool => tool.name === 'counterpart_printer_info');
+    const retryInfo = catalog && (this.#configurationOnly.has(id) || !this.#capabilities.get(id)?.contract)
+      && catalog.tools.some(tool => tool.name === 'counterpart_printer_info');
     const work = Promise.all([
       readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
         .then(report => this.record(id, report), () => this.record(id, undefined, true)),

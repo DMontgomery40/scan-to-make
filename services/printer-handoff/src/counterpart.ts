@@ -15,6 +15,8 @@ import type {PrinterSession, SessionCallOptions} from './session.js';
 const printerKinds = ['bambu', 'octoprint', 'klipper', 'prusa', 'duet', 'repetier', 'creality'] as const;
 export const counterpartPrinterInfoSchema = z.object({
   contract: z.literal('counterpart/1'),
+  /** Configuration alone is usable now, but the next refresh should ask again for live capabilities. */
+  live: z.boolean().optional().catch(undefined),
   server: z.object({name: z.string().max(128), version: z.string().max(64)}),
   printer: z.object({
     kind: z.enum(printerKinds), model: z.string().max(64).optional(), serial: z.string().max(64).optional(),
@@ -200,10 +202,17 @@ export async function submitPrintAssessment(session: PrinterSession, assessment:
   return physical.success ? physical.data : undefined;
 }
 
+/** Diagnostics, slicing and design need installed capabilities even when a printer is unreachable (#815). */
+function printerInfoArgs(tool: Tool, config: PrinterHandoffConfig, configuredOnly = false): Record<string, unknown> {
+  const offline = configuredOnly && Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only');
+  return argsFor(tool, {...routeArgs(config), ...(offline ? {configured_only: true} : {})});
+}
+
 /** `counterpart_printer_info`, when the install has it; undefined otherwise or when its result is invalid. */
-export async function readPrinterInfo(session: PrinterSession, options: SessionCallOptions = {}): Promise<CounterpartPrinterInfo | undefined> {
+export async function readPrinterInfo(session: PrinterSession, {configuredOnly, ...options}: SessionCallOptions & {configuredOnly?: boolean} = {}): Promise<CounterpartPrinterInfo | undefined> {
   if (!session.hasTool('counterpart_printer_info')) return undefined;
-  const result = await session.call('counterpart_printer_info', argsFor(session.getTool('counterpart_printer_info'), routeArgs(session.config)), {timeoutMs: 15000, ...options});
+  const tool = session.getTool('counterpart_printer_info');
+  const result = await session.call('counterpart_printer_info', printerInfoArgs(tool, session.config, configuredOnly), {timeoutMs: 15000, ...options});
   const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result));
   return parsed.success ? parsed.data : undefined;
 }
@@ -216,7 +225,7 @@ export async function advertisesPartMeshes(client: {hasTool(name: string): boole
   callTool(name: string, args?: Record<string, unknown>, options?: {signal?: AbortSignal; timeoutMs?: number}): Promise<unknown>}, config: PrinterHandoffConfig, signal?: AbortSignal): Promise<boolean> {
   if (!client.hasTool('counterpart_printer_info')) return false;
   try {
-    const result = await client.callTool('counterpart_printer_info', argsFor(client.getTool('counterpart_printer_info'), routeArgs(config)), {timeoutMs: 15000, ...(signal ? {signal} : {})});
+    const result = await client.callTool('counterpart_printer_info', printerInfoArgs(client.getTool('counterpart_printer_info'), config, true), {timeoutMs: 15000, ...(signal ? {signal} : {})});
     const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result as Parameters<typeof toolResultJson>[0]));
     return parsed.success && parsed.data.capabilities.partMeshes === true;
   } catch (error) {
@@ -249,7 +258,7 @@ export async function readDiagnostics(session: PrinterSession, maxBytes: number,
   if (!session.hasTool('counterpart_diagnostics')) return {server, unsupported: true};
   // Printer info may ask the printer itself (an OctoPrint that's away times out): a printer that can't be reached is
   // when diagnostics matter most, so an unreadable answer doesn't stop the ask; the listed tool says it's there.
-  const info = await readPrinterInfo(session, {...options, timeoutMs: 8000}).catch(() => undefined);
+  const info = await readPrinterInfo(session, {...options, configuredOnly: true, timeoutMs: 8000}).catch(() => undefined);
   if (info && info.capabilities.diagnostics !== true) return {server, unsupported: true};
   const result = await session.call('counterpart_diagnostics', {max_bytes: maxBytes}, {timeoutMs: 20000, largeResult: true, ...options});
   const parsed = counterpartDiagnosticsSchema.safeParse(toolResultJson(result));

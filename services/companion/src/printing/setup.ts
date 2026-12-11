@@ -308,6 +308,7 @@ const DiscoverySchema = z.object({
 type DiscoveredPrinter = z.infer<typeof DiscoverySchema>['printers'][number];
 
 /** How a setup read may answer: only from what was read (`cachedOnly`), within a time (`budgetMs`), or asked again (`fresh`). */
+type Setup = {package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean; unanswered?: boolean; checking?: boolean};
 type SetupRead = {cachedOnly?: boolean; budgetMs?: number; fresh?: boolean};
 
 export class PrinterSetupError extends Error {
@@ -348,12 +349,15 @@ export class PrinterSetup {
   }
 
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
+  /** Reopening Settings while a probe is pending must not start more copies of the same MCP. */
+  #warmingSetups?: Promise<void>;
   mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
   async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
     // Settings answers within its deadline from the fields already read; reading them again never holds it up. That
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
     const options = setupOptions(await this.#setups({cachedOnly: true}));
-    void this.#tracked(() => this.#setups()).catch(() => undefined);
+    this.#warmingSetups ??= this.#tracked(() => this.#setups()).then(() => undefined, () => undefined)
+      .finally(() => { this.#warmingSetups = undefined; });
     return {packages: await this.#packages(), options};
   }
 
@@ -497,15 +501,17 @@ export class PrinterSetup {
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
    * minutes per copy. An MCP that isn't on this Mac, or doesn't have the tool, has none.
    */
-  async #setups(options: SetupRead = {}): Promise<{package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean}[]> {
+  async #setups(options: SetupRead = {}): Promise<Setup[]> {
     // Both MCPs at once: a slow one never delays the other's fields.
-    type Setup = {package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean; unanswered?: boolean};
     const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<Setup> => {
       const entry = await this.#entry(item.package).catch(() => undefined);
       if (!entry) return {package: item.package, label: item.label, installed: false};
       const setup = await this.#setupFor(item.package, entry, options);
-      const unanswered = !setup && !!this.#setupCache.get(this.#setupKey(entry))?.failed;
-      return {package: item.package, label: item.label, entry, ...(setup ? {setup} : {}), installed: true, ...(unanswered ? {unanswered} : {})};
+      // No record for this exact copy means its probe hasn't answered yet.
+      // Only a completed probe can tell us that a tool is missing (#873).
+      const record = this.#setupCache.get(this.#setupKey(entry));
+      const state = !record ? {checking: true} : record.failed ? {unanswered: true} : {};
+      return {package: item.package, label: item.label, entry, ...(setup ? {setup} : state), installed: true};
     }));
     if (!options.cachedOnly) await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
     return out;

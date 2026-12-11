@@ -9,21 +9,13 @@ const failures = [];
 // GitHub pages, and the two starter projects (their MakerWorld pages and the scan rig's preview image, which the apps load
 // from the same address).
 const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
+// Every public download page must offer the same complete, current release.
+const releases = 'https://github.com/DMontgomery40/scan-to-make/releases/';
+const currentTag = 'v2.0-beta.8';
 const RELEASE_LINKS = new Set([
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-202611170622.zip',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-android.apk',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-linux-amd64.deb',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-linux-x86_64.AppImage',
-  'https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.8',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.7/Counterpart-202611151935.zip',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.7/Counterpart-android.apk',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.7/Counterpart-linux-amd64.deb',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.7/Counterpart-linux-x86_64.AppImage',
-  'https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.7',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.6/Counterpart-android.apk',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.6/Counterpart-linux-amd64.deb',
-  'https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.6/Counterpart-linux-x86_64.AppImage',
-  'https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.6',
+  releases + 'tag/' + currentTag,
+  ...['Counterpart-202611170622.zip', 'Counterpart-android.apk', 'Counterpart-linux-amd64.deb', 'Counterpart-linux-x86_64.AppImage']
+    .map(name => releases + 'download/' + currentTag + '/' + name),
 ]);
 const fail = message => failures.push(message);
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
@@ -41,9 +33,13 @@ for (const page of pages) {
   if (!/<meta name="description" content="[^"]+">/.test(html)) fail(`${page}: no description`);
   if (page !== '404.html' && (html.match(/<h1[\s>]/g) ?? []).length !== 1) fail(`${page}: needs exactly one h1`);
   if (/Scan to Make/.test(html)) fail(`${page}: still says Scan to Make`);
-  for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
+  const links = new Set([...html.matchAll(/\shref=["']([^"']+)["']/gi)].map(match => match[1]));
+  if (page === 'index.html' || page === 'beta.html') {
+    for (const url of RELEASE_LINKS) if (!links.has(url)) fail(page + ': missing release link ' + url);
+  }
+  for (const href of links) {
     if (/^(https?:|mailto:)/.test(href)) {
-      if (!/^https:\/\/(testflight\.apple\.com\/join\/S4tExVzp$|github\.com\/DMontgomery40\/scan-to-make\/(blob\/30e3afdd\/deploy\/companion\/README\.md|releases\/download\/v2\.0-beta\.6\/Counterpart-202611061933\.zip)|fonts\.(googleapis|gstatic)\.com|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|makerworld\.com\/en\/models\/1531561)/.test(href) && !PUBLIC.test(href) && !RELEASE_LINKS.has(href)) fail(`${page}: outside link not on the public list: ${href}`);
+      if (!/^https:\/\/(testflight\.apple\.com\/join\/S4tExVzp$|github\.com\/DMontgomery40\/scan-to-make\/blob\/30e3afdd\/deploy\/companion\/README\.md(#independent-workers-for-the-signed-counterpart-mac-app)?$|fonts\.(googleapis|gstatic)\.com|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|makerworld\.com\/en\/models\/1531561)/.test(href) && !PUBLIC.test(href) && !RELEASE_LINKS.has(href)) fail(`${page}: outside link not on the public list: ${href}`);
       continue;
     }
     const [file, hash] = href.replace(/^\//, '').split('#');

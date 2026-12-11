@@ -277,3 +277,24 @@ test('PRD §8.10: each MCP a printer is set up in names its install, label and v
   assert.deepEqual(directory.list().destinations[0].mcps, [{backend: 'bambu-printer-mcp', destinationId: 'current', label: 'bambu-printer-mcp'},
     {backend: 'mcp-3d-printer-server', destinationId: 'counterpart-a07c6f7d', label: 'mcp-3D-printer-server'}]);
 });
+
+test("configuration-only capabilities are usable immediately and refreshed after a printer comes back (#815)", async () => {
+  let now = 1_000_000;
+  const info = {...INFO, live: false, capabilities: {...INFO.capabilities, camera: 'none', pause: false}};
+  const d = destination({tools: [...CONTRACT, tool('camera_snapshot'), tool('pause_print')], status: () => progress('idle'), info});
+  const directory = new PrinterDirectory(catalog, () => d.session, {now: () => now});
+  d.set(directory);
+  await directory.refresh('current');
+  await until(() => directory.capabilities('current')?.contract === 'counterpart/1');
+  assert.equal(directory.capabilities('current').pause, false);
+  Object.assign(info, INFO, {live: true});
+  now += READINESS_REFRESH_MS;
+  await directory.refresh('current');
+  assert.equal(directory.capabilities('current').pause, true);
+  assert.equal(directory.capabilities('current').camera, 'bambu-tcp');
+  // A subsequent progress read must not probe again once live capabilities are in hand.
+  info.capabilities = {...INFO.capabilities, pause: false};
+  now += READINESS_REFRESH_MS;
+  await directory.refresh('current');
+  assert.equal(directory.capabilities('current').pause, true);
+});

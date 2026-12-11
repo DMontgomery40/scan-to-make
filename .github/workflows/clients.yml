@@ -102,6 +102,16 @@ jobs:
         with:
           path: ${{ runner.temp }}/cargo-target
           key: cargo-linux-v1
+      # The local worker already has the dev headers. Hosted Ubuntu runners do not.
+      - name: Install Tauri Linux build dependencies on GitHub
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_ACTIONS:-}" = true ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends pkg-config build-essential \
+              libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+          fi
+          pkg-config --exists --print-errors 'gobject-2.0 >= 2.70' gtk+-3.0 webkit2gtk-4.1
       - name: Tauri shell frontend (compiled into the crate)
         run: |
           set -euo pipefail

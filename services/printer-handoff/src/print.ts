@@ -475,7 +475,7 @@ export class PrinterHandoffRunner {
     }
     // What this MCP's slice can apply (supports, copies, orient): the MCP says, the app never knows slicers (PRD §8.0).
     // An MCP without it (older than bambu-printer-mcp 1.1.58 / mcp-3d-printer-server 1.2.32) gets none of them.
-    const info = await readPrinterInfo(session, {...(signal ? {signal} : {})}).catch(() => undefined);
+    const info = await readPrinterInfo(session, {configuredOnly: true, ...(signal ? {signal} : {})}).catch(() => undefined);
     const slicing = info?.capabilities.slicing;
     // A chosen quality or strength the MCP can't apply is refused, never silently printed at preset values.
     {
