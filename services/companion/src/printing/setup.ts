@@ -8,7 +8,7 @@ import {PrinterMcpClient, toolResultJson, type PrinterBackend, type PrinterHando
 import {appInstall, appMcpId, autoUpdateReason, installedVersion, mcpIdFor, resolveMcpInstall, type InstallEnvironment, type ResolvedMcpInstall} from './mcp-install.js';
 import type {McpUpdate} from './mcp-updates.js';
 import {UNNAMED_PRINTER, type PrinterCatalog} from '../objects/printers.js';
-import {envOf, field, kindFor, modelForSerial, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
+import {envOf, field, kindFor, modelForSerial, monitorChoice, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
 import type {PrintGate} from './print-gate.js';
 import {newerVersion} from './directory.js';
 import {changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
@@ -684,7 +684,7 @@ export class PrinterSetup {
       const route = await this.#route(folder.package, read.env, join(folder.dir, 'dist', 'index.js'), folder.dir);
       const gap = settingsGap(folder.package, read.env, read.kind, {...(heard ? {model: heard} : {}), ...(route ? {route} : {})});
       const modelEnv = field(read.kind, 'model')?.env;
-      const model = read.model ?? (modelEnv ? gap.fill[modelEnv] : undefined);
+      const model = monitorChoice(read.kind, read.serial)?.value ?? read.model ?? (modelEnv ? gap.fill[modelEnv] : undefined);
       found.push({id: `folder:${folder.dir}`, source: 'folder', name: this.#nameFor(options, read.printerType, model, read.host, folder.package),
         backend: folder.package, printerType: read.printerType, host: read.host, ...(read.serial ? {serial: read.serial} : {}),
         ...(model ? {model} : {}), folder: folder.dir, added: false,
@@ -699,7 +699,7 @@ export class PrinterSetup {
       if (listed.has(key) || (preferred && preferred !== pkg)) continue;
       listed.add(key);
       const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
-      const model = printer.model ?? modelForSerial(kind, printer.serial);
+      const model = monitorChoice(kind, printer.serial)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
       const port = printer.port === undefined ? undefined : String(printer.port);
       found.push({id: printer.serial ? `${printer.source}:${printer.serial}` : `${printer.source}:${printer.host}:${port ?? ''}`, source: printer.source,
         name: (printer.name || this.#nameFor(options, printer.kind, model, printer.host, pkg)).slice(0, 120), backend: pkg, printerType: printer.kind,
@@ -722,16 +722,16 @@ export class PrinterSetup {
   }
 
   /** How Check runs the MCP, and the kind its own fields say this printer is (undefined for a folder it can't tell). */
-  async #config(input: PrinterForm, options: {budgetMs?: number} = {}): Promise<{config: PrinterHandoffConfig; kind?: SetupKind}> {
+  async #config(input: PrinterForm, options: {budgetMs?: number} = {}): Promise<{config: PrinterHandoffConfig; kind?: SetupKind; monitor?: boolean}> {
     if ('folder' in input) {
-      const {found, kind} = await this.#folder(input.folder, options);
-      return {config: {backend: found.package, process: {command: this.#node, args: [join(found.dir, 'dist', 'index.js')], cwd: found.dir}}, kind};
+      const {found, kind, serial, model} = await this.#folder(input.folder, options);
+      return {config: {backend: found.package, process: {command: this.#node, args: [join(found.dir, 'dist', 'index.js')], cwd: found.dir}}, kind, monitor: !!monitorChoice(kind, serial, model)};
     }
     // Check runs the MCP with these settings and no .env (its working directory has none); nothing is written.
     const cwd = join(this.deps.env.appPrinters, 'profiles');
     await mkdir(cwd, {recursive: true, mode: 0o700});
     const {entry, kind, setup} = await this.#kindForForm(input, options);
-    return {config: {backend: input.backend, process: {command: this.#node, args: [entry], cwd, env: envFor(input, kind, setup.slicer)}}, kind};
+    return {config: {backend: input.backend, process: {command: this.#node, args: [entry], cwd, env: envFor(input, kind, setup.slicer)}}, kind, monitor: !!monitorChoice(kind, input.serial, input.model)};
   }
 
   /**
@@ -752,6 +752,9 @@ export class PrinterSetup {
     for (const item of kind.fields) if (item.required && item.name !== 'secret' && item.name in values && !values[item.name])
       throw new PrinterSetupError('invalid', `Enter the printer’s ${item.label.toLowerCase()}.`);
     const model = field(kind, 'model');
+    const monitor = monitorChoice(kind, input.serial);
+    if (monitor && input.model !== monitor.value)
+      throw new PrinterSetupError('invalid', `This serial number identifies ${monitor.label}. Choose that model to continue.`);
     if (input.model !== undefined && (!model || (model.choices && !model.choices.some(choice => choice.value === input.model))))
       throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t know that model.`);
     const slicer = field(setup.slicer ? {...kind, fields: setup.slicer.fields} : undefined, 'slicer');
@@ -770,7 +773,7 @@ export class PrinterSetup {
     // One budget for the whole check, inside local-control's 60 s: reading the MCP's fields comes out of it too.
     const total = this.deps.checkBudgetMs ?? 55_000;
     const until = Date.now() + total, remainingMs = () => Math.max(0, Math.floor(until - Date.now()));
-    const {config, kind} = await this.#config(input, {budgetMs: Math.floor(total * 10 / 55)});
+    const {config, kind, monitor} = await this.#config(input, {budgetMs: Math.floor(total * 10 / 55)});
     const result: CheckResult = {reached: false, camera: 'not-supported'};
     const client = this.deps.client?.(config) ?? new PrinterMcpClient(config);
     // The budget holds even for an MCP that ignores its timeouts: whatever is still pending when it runs out is dropped.
@@ -781,10 +784,10 @@ export class PrinterSetup {
     try {
       const catalog = await within(client.connect(AbortSignal.timeout(Math.min(25_000, remainingMs()))));
       const status = toolResultJson(await within(client.callTool('get_printer_status', {}, {timeoutMs: Math.min(20_000, remainingMs())})));
-      if (config.backend === 'bambu-printer-mcp') {
-        result.reached = status.connected === true && status.status !== 'error';
-      } else result.reached = status.error === undefined && status.status !== 'error' && status.connected !== false && Object.keys(status).length > 0;
-      if (result.reached && kind?.cameraSnapshot === true && catalog.tools.some(tool => tool.name === 'camera_snapshot') && remainingMs() >= 2_000) {
+      // Some printer types have no connected flag. An explicit failure always wins.
+      result.reached = status.error === undefined && status.status !== 'error' &&
+        (status.connected === true || (status.connected === undefined && Object.keys(status).length > 0));
+      if (result.reached && !monitor && kind?.cameraSnapshot === true && catalog.tools.some(tool => tool.name === 'camera_snapshot') && remainingMs() >= 2_000) {
         result.camera = 'failed';
         try {
           const frame = toolResultJson(await within(client.callTool('camera_snapshot', {timeout_ms: Math.min(8000, remainingMs() - 1000)}, {timeoutMs: Math.min(12_000, remainingMs())})));
@@ -1001,6 +1004,12 @@ export class PrinterSetup {
     }
     const modelField = field(kind, 'model');
     const existing = modelField ? names(modelField).map(key => env[key]?.trim()).find(value => !!value)?.toLowerCase() : undefined;
+    const serialField = field(kind, 'serial');
+    const serial = serialField && names(serialField).map(key => env[key]?.trim()).find(value => !!value);
+    const monitor = monitorChoice(kind, serial);
+    if (monitor && existing && monitor.value !== existing) {
+      throw new PrinterSetupError('invalid', `This folder’s serial number identifies ${monitor.label}. Correct the model in the folder or add the printer separately.`);
+    }
     if (modelField && gap.missing.includes(modelField.env) && !gap.fill[modelField.env]) {
       if (model !== undefined) throw new PrinterSetupError('invalid', `${this.#label(backend)} doesn’t know that model.`);
       throw new PrinterSetupError('invalid', 'Choose the printer’s model: its MCP needs it, and Counterpart couldn’t tell it from the printer.');

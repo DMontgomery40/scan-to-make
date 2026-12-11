@@ -17,12 +17,30 @@ const FieldSchema = z.object({
   input: z.string().max(16).optional(),
   transform: z.string().max(16).optional(),
   choices: z.array(z.object({value: z.string().min(1).max(64), label: z.string().min(1).max(120)})).max(64).optional(),
+  // A monitor may be configured without becoming a supported print model.
+  statusOnly: z.array(z.object({
+    value: z.string().regex(/^[a-z0-9]{1,16}$/), label: z.string().min(1).max(120),
+    prefixes: z.array(z.string().regex(/^[A-Z0-9]{1,16}$/)).max(32),
+  })).max(32).optional(),
   fromSerial: z.object({prefixLength: z.number().int().min(1).max(16), models: z.record(z.string().max(16), z.string().max(64))}).optional(),
   /**
    * A value the MCP can fetch instead of the person typing it (mcp-3d-printer-server 1.2.51+: OctoPrint's key, approved in
    * OctoPrint): the tool to call with the form's host and port, and the button's words. `printers.obtain` runs it.
    */
   obtain: z.object({tool: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), label: z.string().min(1).max(60), hint: z.string().max(200).optional()}).optional(),
+}).transform(item => {
+  if (item.name !== 'model' || !item.statusOnly?.length || !item.choices) return item;
+  // Project the MCP's monitoring choices onto the existing picker on all
+  // layouts. Reading an already projected cache must be idempotent.
+  const choices = new Map(item.choices.map(choice => [choice.value, choice]));
+  const fromSerial = item.fromSerial;
+  for (const {value, label, prefixes} of item.statusOnly) {
+    choices.set(value, {value, label});
+    if (fromSerial) for (const prefix of prefixes) {
+      if (prefix.length === fromSerial.prefixLength) fromSerial.models[prefix] = value;
+    }
+  }
+  return {...item, choices: [...choices.values()]};
 });
 export type SetupField = z.infer<typeof FieldSchema>;
 const KindSchema = z.object({
@@ -72,6 +90,14 @@ export function requiredOf(kind: SetupKind): {env: string; names: [string, ...st
 export function modelForSerial(kind: SetupKind | undefined, serial: string | undefined): string | undefined {
   const model = field(kind, 'model')?.fromSerial;
   return serial && model ? model.models[serial.trim().slice(0, model.prefixLength).toUpperCase()] : undefined;
+}
+
+/** A status-only serial must never silently reuse the previous printer's selection. */
+export function monitorChoice(kind: SetupKind | undefined, serial?: string, model?: string) {
+  const monitors = field(kind, 'model')?.statusOnly;
+  const normalized = serial?.trim().toUpperCase();
+  return monitors?.find(choice => choice.prefixes.some(prefix => normalized?.startsWith(prefix))) ??
+    monitors?.find(choice => choice.value === model);
 }
 
 /** A form's values as the MCP's own variables: the kind's fixed values, then each field the form fills. */

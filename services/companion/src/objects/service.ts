@@ -2214,6 +2214,7 @@ export class ObjectService {
             if (error.detail === 'remake') this.#remakes.add(id);
             return refused('ready', error.detail === 'remake' ? 'Not printed. Making it again in colour.' : 'Not printed.');
           }
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') return refused('ready', error.detail!);
           if (error instanceof PrinterMcpError && error.code === 'print-settings-unsupported') return refused('ready', settingsUnsupported(runner.backend, {...options, supports: !!object.current?.supports}));
           return refused('failed', error instanceof PrinterMcpError && error.detail ? error.detail : error instanceof Error ? error.message : String(error));
         })

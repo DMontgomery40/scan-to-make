@@ -323,3 +323,20 @@ test('a connection and immediate refresh share the same live capabilities probe 
   assert.equal(calls, 1);
   assert.equal(directory.capabilities('current').pause, true);
 });
+
+test('only explicit refusal of both print formats labels a connection status only (#892)', async () => {
+  for (const [print3mf, gcode] of [[false, false], [true, false], [false, true]]) {
+    const info = {...INFO, printer: {...INFO.printer, displayName: 'Example'}, capabilities: {...INFO.capabilities, print3mf, gcode}};
+    const d = destination({tools: CONTRACT, status: () => progress('idle'), info});
+    const directory = new PrinterDirectory(catalog, () => d.session);
+    d.set(directory);
+    await directory.refresh('current');
+    await until(() => directory.capabilities('current')?.contract);
+    const row = directory.list().destinations[0];
+    assert.equal(row.name.includes('(status only)'), !print3mf && !gcode);
+    assert.equal(row.capabilities.materialChoice, print3mf || gcode);
+    assert.equal(row.capabilities.progress, true);
+    assert.equal(directory.lastReport('current').state, 'idle');
+    await d.session.close();
+  }
+});

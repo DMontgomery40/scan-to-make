@@ -302,7 +302,14 @@ export async function setPrintRoute(session: PrinterSession, route: PrintRoute['
 }
 
 export type CapabilityFeature = 'progress' | 'camera' | 'filaments' | 'pause' | 'resume' | 'quality' | 'strength' | 'multi-colour';
+/** An explicit refusal of both file formats is a monitoring connection.
+ * A missing reply, or a printer that accepts only one format, is different. */
+export function statusOnlyPrinter(info: CounterpartPrinterInfo | undefined): boolean {
+  return info?.capabilities.print3mf === false && info.capabilities.gcode === false;
+}
+
 export interface PrinterCapabilities {
+  statusOnly?: true;
   server: {name: string; version: string};
   contract?: 'counterpart/1';
   progress: boolean; layers: boolean;
@@ -389,11 +396,11 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   return {
     server: {name: catalog.server.name.slice(0, 128), version: catalog.server.version.slice(0, 64)},
     ...(info ? {contract: 'counterpart/1' as const} : {}),
+    ...(statusOnlyPrinter(info) ? {statusOnly: true as const} : {}),
     progress, layers: progress && info?.capabilities.layers === true,
     camera, filaments, pause, resume, cancel, quality, strength, multiColour, copies, layerPauses,
-    // Every printer can be told what's loaded: the companion slices it with the profile of a spool the printer
-    // reports for it (mcp-3D-printer-server: the profile its filament report gives), or refuses with what to do.
-    materialChoice: true,
+    // Choosing a material makes sense only when this connection accepts a print.
+    materialChoice: !statusOnlyPrinter(info),
     missing,
     ...(missing.length ? {update: {message: `Update ${PACKAGE_NAMES[config.backend]} to ${sentence(phrases)}.`, package: config.backend, ...(command ? {command} : {})}} : {}),
     detectedAt: at.toISOString(),

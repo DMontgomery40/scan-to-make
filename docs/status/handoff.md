@@ -8,7 +8,8 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 ## December 11 printer review
 
-- Lead is checking the merged reports against the two installed MCPs. A replay of the same H2D preparation packet showed the active nozzle at 170 °C in one status response and 32 °C in the other. A delayed disconnect could also evict a new MQTT session. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891) for release verification and [#610](https://github.com/DMontgomery40/scan-to-make/issues/610) for the current queue.
+- Bambu 1.1.116 and multi-printer 1.2.89 are on npm. Both fresh installs report the active H2D nozzle at 170 °C in the same simulated preparation packet and reconnect after a lost MQTT socket. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891).
+- The P1S is in transition. Leave its profile in place. The incoming H3C needs a separate status-only connection. The two MCPs own the model labels, serial lookup and available operations. See [#892](https://github.com/DMontgomery40/scan-to-make/issues/892) for software checks and the pending first real LAN report.
 - The companion can ask for installed features without waiting on a printer (#815). It retries configuration-only results on a later readiness refresh and says it is checking a newly installed copy until the setup probe answers (#873). A missing tool after a completed probe still gets the update message.
 - The handoff keeps a job accepted even if a progress observer throws. One companion admits one run per bundle, including while a printer question is open (#786). The companion and handoff tests use a local MCP fixture for a lost reply, a timeout, an upload refusal and a retry after checking the printer.
 - The site check now requires the current release on both download pages. For #818 the hosted Linux job installs the Tauri headers before building the Rust tests. The local worker already has them.

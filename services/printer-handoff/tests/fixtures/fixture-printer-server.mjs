@@ -236,7 +236,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     printer: {kind: mode === 'bambu' ? 'bambu' : 'octoprint', host: '127.0.0.1'},
     capabilities: {progress: true, layers: true, camera: 'none', filaments: mode === 'bambu' ? 'ams' : 'single', pause: true, resume: true, cancel: true,
       // A route whose slice is a 3MF (Bambu, or mcp-3D's Bambu route) prints it with print_3mf.
-      print3mf: mode !== 'generic-gcode', gcode: true, ...(slicing ? {slicing} : {})}});
+      print3mf: mode !== 'generic-gcode' && mode !== 'monitor', gcode: mode !== 'monitor', ...(slicing ? {slicing} : {})}});
   if (name === 'get_printer_status') return text({raw:{hms:[{attr:0x05000500,code:0x00010007}]}});
   if (name === 'clear_hms_errors') {await confirmPrint();return text({status:'success'});}
   if (name === 'camera_snapshot') return text({format: 'jpeg', base64: 'ZmFrZQ==', savedTo: join(directory, 'snapshot.jpg')});

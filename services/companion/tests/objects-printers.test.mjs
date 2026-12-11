@@ -1326,3 +1326,43 @@ test('Add only uses the copy whose setup fields it checked, and explains a swap'
   const {readdir} = await import('node:fs/promises');
   assert.deepEqual(await readdir(join(env.appPrinters, 'profiles')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e)), []);
 });
+
+test('Add printer uses a server’s status-only model labels and serials without attempting a camera or a print (#892)', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const home = await tempDir('printer-status-only-'), env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp', dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const setupCachePath = join(env.appPrinters, 'mcp-setup.json');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'dist/index.js'), '');
+  t.after(() => rm(home, {recursive:true, force:true}));
+  const fields = structuredClone(SETUP_FIELDS);
+  const model = fields[pkg].kinds[0].fields.find(f => f.name === 'model');
+  model.statusOnly = [{value: 'watch', label: 'Example (status only)', prefixes: ['T99']}];
+  const calls = [];
+  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [], folders: async () => [],
+    client: withSetupMcp(config => ({
+      connect: async () => ({server:{name:pkg, version:'1'}, tools:[{name:'get_printer_status'},{name:'camera_snapshot'}]}),
+      callTool: async name => {
+        calls.push([name, config.process.env[model.env]]);
+        return {structuredContent: {connected:true, status:'IDLE'}, content:[]};
+      },
+      close: async () => {},
+    }), {fields})});
+  const {options} = await setup.discover();
+  const {settingsGap} = await import('../dist/printing/profiles.js');
+  const kind = (await readSetupCache(setupCachePath)).get(pkg).kinds[0];
+  assert.equal(settingsGap(pkg, {BAMBU_SERIAL:'T99TEST'}, kind, {model:'p1s'}).fill[model.env], 'watch');
+  assert.equal(options.serialModels.T99, 'watch');
+  assert.deepEqual(options.models[pkg].find(m => m.value === 'watch'), {value:'watch', label:'Example (status only)'});
+  assert.equal((await readSetupCache(setupCachePath)).get(pkg).kinds[0].fields.find(f => f.name === 'model').choices.filter(c => c.value === 'watch').length, 1);
+  const form = {backend:pkg, printerType:'bambu', host:'192.0.2.4', serial:'t99test', model:'watch', secret:'fixture'};
+  await assert.rejects(setup.check({...form, model:'p1s'}), /status only/i);
+  assert.deepEqual(await setup.check(form), {reached:true, camera:'not-supported'});
+  assert.deepEqual(calls, [['get_printer_status', 'watch']]);
+  const added = await setup.add(form);
+  assert.ok(added.id);
+  const saved = await readFile(join(env.appPrinters, 'profiles', added.id, '.env'), 'utf8');
+  assert.match(saved, /BAMBU_MODEL='watch'/);
+});

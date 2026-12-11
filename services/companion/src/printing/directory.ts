@@ -146,6 +146,10 @@ export class PrinterDirectory {
     const reported = this.#models.get(destination.id);
     const unnamed = isGeneratedName(destination.name);
     // Also when its config names a model: what the MCP reports is what's shown, not the config's code ("p1s").
+    if (this.#capabilities.get(destination.id)?.statusOnly) {
+      const name = reported && unnamed ? reported : destination.name;
+      return {name: name.endsWith(' (status only)') ? name : `${name} (status only)`};
+    }
     if (!reported || !unnamed) return {name: destination.name};
     // The MCP's own display name, exactly as it says it ("Bambu Lab P1S"; an older install's model, "A1 Mini"): no brand
     // added, nothing reformatted, no branching on which MCP it is (AGENTS.md, "The app staples onto the MCPs").

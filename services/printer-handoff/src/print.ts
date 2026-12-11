@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
 import type {HandoffBundleStore} from './bundle.js';
 import {PrinterMcpError, toolResultJson, toolResultText, type McpProgress, type PrinterToolCatalog} from './mcp-client.js';
 import {PrinterSession} from './session.js';
-import {packageLabel, readPrinterInfo} from './counterpart.js';
+import {packageLabel, readPrinterInfo, statusOnlyPrinter} from './counterpart.js';
 
 export type PrintStep = 'discover' | 'lay_flat' | 'slice_stl' | 'inspect' | 'print';
 export type PrintPhase = 'connecting' | 'orienting' | 'slicing' | 'inspecting' | 'slice-ready' | 'checking-printer' | 'requesting-print' | 'accepted';
@@ -457,6 +457,10 @@ export class PrinterHandoffRunner {
     await progress('connecting');
     const catalog = await session.connect(signal ? {signal} : {});
     step('discover');
+    const info = await readPrinterInfo(session, {configuredOnly: true, ...(signal ? {signal} : {})}).catch(() => undefined);
+    if (input.print !== false && statusOnlyPrinter(info)) {
+      throw new PrinterMcpError('printer-status-only', undefined, 'This connection shows printer status only. Choose another printer to print this model.');
+    }
     // The file's plates as the MCP lists them (list_3mf_plates): the chosen one must be there, and whether it is
     // already sliced decides what may still change.
     const plate = threeMf ? (await listPlates(session, input.stlPath, this.#config.backend, local)).plates.find(item => item.index === (selection.plateIndex ?? 0)) : undefined;
@@ -479,7 +483,6 @@ export class PrinterHandoffRunner {
     }
     // What this MCP's slice can apply (supports, copies, orient): the MCP says, the app never knows slicers (PRD §8.0).
     // An MCP without it (older than bambu-printer-mcp 1.1.58 / mcp-3d-printer-server 1.2.32) gets none of them.
-    const info = await readPrinterInfo(session, {configuredOnly: true, ...(signal ? {signal} : {})}).catch(() => undefined);
     const slicing = info?.capabilities.slicing;
     // A chosen quality or strength the MCP can't apply is refused, never silently printed at preset values.
     {
