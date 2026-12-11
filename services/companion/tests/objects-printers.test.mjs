@@ -1170,4 +1170,27 @@ test('Settings checks a replaced MCP once while its setup answer is pending and 
   }
   assert.equal(text, undefined);
   assert.equal(probes, 1, 'reopening Settings shares one probe for this installed copy');
+
+  const slow = Promise.withResolvers();
+  const entering = Promise.withResolvers();
+  t.after(() => slow.resolve());
+  let generation = 0;
+  const swapped = new PrinterSetup({env, configs: () => [], list: () => [], folders: async () => [], client: config => {
+    const first = generation++ === 0;
+    const client = withSetupMcp(undefined, first ? {tools: []} : {})(config);
+    const connect = client.connect;
+    return {...client, async connect() {
+      if (first) { entering.resolve(); await slow.promise; }
+      return connect();
+    }};
+  }});
+  await swapped.mcps();
+  await entering.promise;
+  await utimes(entry, new Date(), new Date(Date.now() + 20_000));
+  await swapped.mcps();
+  for (let tries = 0; tries < 50 && generation < 2; tries++) await new Promise(resolve => setTimeout(resolve, 10));
+  slow.resolve();
+  assert.equal(generation, 2, 'the new binary starts its own probe while the old one is pending');
+  for (let tries = 0; tries < 100 && swapped.working(); tries++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal((await swapped.mcps()).options.updates.find(item => item.package === pkg), undefined);
 });

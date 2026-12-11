@@ -102,17 +102,22 @@ export interface SetupOptions {
   updates: {package: PrinterBackend; message: string}[];
 }
 
+export type SetupSource = {
+  package: PrinterBackend; label: string; entry?: string; installed: boolean;
+  setup?: McpSetup; probe?: 'checking' | 'unanswered';
+};
+
 /**
  * Every MCP's kinds as one brand list. A kind both MCPs drive lists both, in the given order (the routing rule's
  * preference, PRD §8.2); models and serial tables are per MCP, the first MCP's serial table first.
  */
-export function setupOptions(byPackage: {package: PrinterBackend; label: string; setup?: McpSetup; installed: boolean; unanswered?: boolean; checking?: boolean}[]): SetupOptions {
+export function setupOptions(byPackage: SetupSource[]): SetupOptions {
   const options: SetupOptions = {types: [], serialModels: {}, models: {}, slicer: {}, updates: []};
-  for (const {package: pkg, label, setup, installed, unanswered, checking} of byPackage) {
+  for (const {package: pkg, label, setup, installed, probe} of byPackage) {
     if (!setup) {
       // An MCP that didn't start or answer in time isn't out of date: it is asked again on the next Find Printers.
-      if (installed && checking) options.updates.push({package: pkg, message: `Checking ${label}…`});
-      else if (installed) options.updates.push({package: pkg, message: unanswered
+      if (installed && probe === 'checking') options.updates.push({package: pkg, message: `Checking ${label}…`});
+      else if (installed) options.updates.push({package: pkg, message: probe === 'unanswered'
         ? `${label} didn’t answer in time. Find Printers again in a moment.`
         : `Update ${label} in Settings → Printers so Counterpart can set up printers with it.`});
       continue;

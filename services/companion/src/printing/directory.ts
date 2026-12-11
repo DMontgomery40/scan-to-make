@@ -67,6 +67,7 @@ export class PrinterDirectory {
   /** The name each printer's MCP gave in `counterpart_printer_info`: its `displayName`, else its model (#766). */
   readonly #models = new Map<string, string>();
   readonly #configurationOnly = new Set<string>();
+  readonly #infoReads = new Map<string, {catalog: PrinterToolCatalog; read: Promise<void>}>();
   /** The tool list each destination's session connected with, for reading its printer info again. */
   readonly #catalogs = new Map<string, PrinterToolCatalog>();
   readonly #reports = new Map<string, {report?: PrintReport; state: Readiness; checkedAt: number}>();
@@ -116,7 +117,16 @@ export class PrinterDirectory {
    * Capabilities come only from `counterpart_printer_info` (PRD §8.0 item 4), so a read that failed (a timeout, the
    * printer briefly away) is tried again at the next refresh instead of leaving the printer without them.
    */
-  async #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
+  #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
+    const pending = this.#infoReads.get(destinationId);
+    if (pending?.catalog === catalog) return pending.read;
+    const read = this.#loadInfo(destinationId, session, catalog).finally(() => {
+      if (this.#infoReads.get(destinationId)?.read === read) this.#infoReads.delete(destinationId);
+    });
+    this.#infoReads.set(destinationId, {catalog, read});
+    return read;
+  }
+  async #loadInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
     const info = await readPrinterInfo(session, {failFast: true}).catch(() => undefined);
     if (info && this.#catalogs.get(destinationId) === catalog) {
       if (info.live === false) this.#configurationOnly.add(destinationId);

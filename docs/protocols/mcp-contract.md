@@ -34,6 +34,7 @@ Every MCP name that app code (`services/companion/src`, `services/printer-handof
 
 | Names | Where |
 |---|---|
+| `configured_only` | Request installed capabilities without a live printer check when this argument is advertised (#815). The directory still refreshes capabilities from the printer. |
 | `slice_plate` `plate_index` `three_mf_path` `file_path` `gcode_path` `stl_path` `template_name` `ensure_on_bed` `extension_inches` | slicing and dispatch paths |
 | `orient` `arrange` `repetitions` `print` `filename` `material` `timelapse` | slicing and dispatch options |
 | `host` `port` `type` | the printer target (`type` is the printer type; model-API messages use the same key) |
@@ -77,7 +78,7 @@ Keys of the `z.object` schemas in `services/printer-handoff/src/counterpart.ts`.
 
 | Names |
 |---|
-| `contract` `server` `name` `version` `printer` `kind` `model` `displayName` `serial` `host` `id` `capabilities` `progress` `layers` `camera` `cameraStream` `filaments` `pause` `resume` `cancel` `print3mf` `gcode` `slicing` `supports` `copies` `orient` `controls` `route` `mode` `choices` `options` `label` `available` `reason` `type` `url` `savedTo` |
+| `contract` `live` `server` `name` `version` `printer` `kind` `model` `displayName` `serial` `host` `id` `capabilities` `progress` `layers` `camera` `cameraStream` `filaments` `pause` `resume` `cancel` `print3mf` `gcode` `slicing` `supports` `copies` `orient` `controls` `route` `mode` `choices` `options` `label` `available` `reason` `type` `url` `savedTo` |
 | `observedAt` `state` `job` `elapsedSec` `remainingSec` `layer` `totalLayers` `stage` `temps` `nozzle` `bed` `chamber` `actual` `target` `activeFilament` `slot` `material` `color` `problems` `code` `severity` `message` |
 | `physical` `status` `evidence` `assessment` `required` `frameId` `referenceFrameIds` `expectedHeightMm` `expectedFootprintMm` `record` `dispatch` `sha256` `frames` `role` `imageContentIndex` |
 | `diagnostics` `partMeshes` `package` `files` `content` `truncated` `notes` |

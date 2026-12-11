@@ -8,7 +8,7 @@ import {PrinterMcpClient, toolResultJson, type PrinterBackend, type PrinterHando
 import {appInstall, appMcpId, autoUpdateReason, installedVersion, mcpIdFor, resolveMcpInstall, type InstallEnvironment, type ResolvedMcpInstall} from './mcp-install.js';
 import type {McpUpdate} from './mcp-updates.js';
 import {UNNAMED_PRINTER, type PrinterCatalog} from '../objects/printers.js';
-import {envOf, field, kindFor, modelForSerial, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions} from './mcp-setup.js';
+import {envOf, field, kindFor, modelForSerial, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
 import type {PrintGate} from './print-gate.js';
 import {newerVersion} from './directory.js';
 import {changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
@@ -308,7 +308,6 @@ const DiscoverySchema = z.object({
 type DiscoveredPrinter = z.infer<typeof DiscoverySchema>['printers'][number];
 
 /** How a setup read may answer: only from what was read (`cachedOnly`), within a time (`budgetMs`), or asked again (`fresh`). */
-type Setup = {package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean; unanswered?: boolean; checking?: boolean};
 type SetupRead = {cachedOnly?: boolean; budgetMs?: number; fresh?: boolean};
 
 export class PrinterSetupError extends Error {
@@ -348,16 +347,21 @@ export class PrinterSetup {
     try { return readdirSync(path); } catch { return []; }
   }
 
+  /** Coalesce Settings reads for the same binaries. A late probe for a replaced copy must never win. */
+  #warmingSetups?: {key: string};
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
-  /** Reopening Settings while a probe is pending must not start more copies of the same MCP. */
-  #warmingSetups?: Promise<void>;
   mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
   async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
     // Settings answers within its deadline from the fields already read; reading them again never holds it up. That
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
-    const options = setupOptions(await this.#setups({cachedOnly: true}));
-    this.#warmingSetups ??= this.#tracked(() => this.#setups()).then(() => undefined, () => undefined)
-      .finally(() => { this.#warmingSetups = undefined; });
+    const sources = await this.#setups({cachedOnly: true});
+    const options = setupOptions(sources);
+    const key = JSON.stringify(sources.map(item => item.entry && this.#setupKey(item.entry)));
+    if (this.#warmingSetups?.key !== key) {
+      const probe = this.#warmingSetups = {key};
+      void this.#tracked(() => this.#setups({}, probe)).catch(() => undefined)
+        .finally(() => { if (this.#warmingSetups === probe) this.#warmingSetups = undefined; });
+    }
     return {packages: await this.#packages(), options};
   }
 
@@ -501,19 +505,21 @@ export class PrinterSetup {
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
    * minutes per copy. An MCP that isn't on this Mac, or doesn't have the tool, has none.
    */
-  async #setups(options: SetupRead = {}): Promise<Setup[]> {
+  async #setups(options: SetupRead = {}, warming?: {key: string}): Promise<SetupSource[]> {
     // Both MCPs at once: a slow one never delays the other's fields.
-    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<Setup> => {
+    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<SetupSource> => {
       const entry = await this.#entry(item.package).catch(() => undefined);
       if (!entry) return {package: item.package, label: item.label, installed: false};
       const setup = await this.#setupFor(item.package, entry, options);
       // No record for this exact copy means its probe hasn't answered yet.
       // Only a completed probe can tell us that a tool is missing (#873).
       const record = this.#setupCache.get(this.#setupKey(entry));
-      const state = !record ? {checking: true} : record.failed ? {unanswered: true} : {};
-      return {package: item.package, label: item.label, entry, ...(setup ? {setup} : state), installed: true};
+      const probe = !record ? 'checking' : record.failed ? 'unanswered' : undefined;
+      return {package: item.package, label: item.label, entry, installed: true, ...(setup ? {setup} : probe ? {probe} : {})};
     }));
-    if (!options.cachedOnly) await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
+    if (!options.cachedOnly && (!warming || this.#warmingSetups === warming)) {
+      await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
+    }
     return out;
   }
   /** The printer list judges each .env by these fields: when they change, it reads them again now, not at a restart. */

@@ -298,3 +298,28 @@ test("configuration-only capabilities are usable immediately and refreshed after
   await directory.refresh('current');
   assert.equal(directory.capabilities('current').pause, true);
 });
+
+test('a connection and immediate refresh share the same live capabilities probe (#815)', async () => {
+  const reply = Promise.withResolvers();
+  const tools = [...CONTRACT, tool('pause_print')];
+  const published = {server: INFO.server, tools};
+  let calls = 0;
+  const session = {
+    config: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
+    catalog: published, getTool: name => tools.find(item => item.name === name), hasTool: () => true,
+    call: async name => {
+      if (name !== 'counterpart_printer_info') return {structuredContent: progress('idle')};
+      calls++;
+      await reply.promise;
+      return {structuredContent: {...INFO, live: true}};
+    },
+  };
+  const directory = new PrinterDirectory(catalog, () => session);
+  directory.connected('current', published);
+  const refreshing = directory.refresh('current');
+  await new Promise(resolve => setImmediate(resolve));
+  reply.resolve();
+  await refreshing;
+  assert.equal(calls, 1);
+  assert.equal(directory.capabilities('current').pause, true);
+});

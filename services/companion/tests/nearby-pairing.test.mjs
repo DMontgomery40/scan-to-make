@@ -21,7 +21,8 @@ const fixture=t=>lanFixture(t,{prefix:'nearby-',keyArgs:['-newkey','ec','-pkeyop
 /** One HTTPS request as the phone makes it: no name check, and S taken from this handshake's certificate. */
 function call(f, path, body, {method = 'POST', signal} = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({host: '127.0.0.1', port: f.port, path, method, signal, ca: f.cert, servername: '', checkServerIdentity: () => undefined,
+    // Each simulated phone needs its own handshake. A resumed TLS session may omit the peer certificate.
+    const req = request({agent: false, host: '127.0.0.1', port: f.port, path, method, signal, ca: f.cert, servername: '', checkServerIdentity: () => undefined,
       headers: {host: `127.0.0.1:${f.port}`, ...(body === undefined ? {} : {'content-type': 'application/json'})}}, res => {
       const leaf = new X509Certificate(res.socket.getPeerCertificate(true).raw);
       const S = sha(leaf.publicKey.export({type: 'spki', format: 'der'}));
