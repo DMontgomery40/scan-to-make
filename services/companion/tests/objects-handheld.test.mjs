@@ -436,9 +436,11 @@ test('a scan taken off before its touch-up starts is forgotten with its frames, 
 });
 
 test("a forget takes off only the walk-around it names: never another phone's, an undeclared capture, or one with a model (review of #819)", async () => {
-  const {service, object} = await setup();
-  // F4: the iPhone removes its run after an iPad on the same project declared its own. The iPad's scan stays.
+  let now = 1_000_000;
+  const {service, object} = await setup({deps: {now: () => now}});
+  // F4: the iPhone removes its expired run after an iPad declared its own. The iPad's scan stays.
   await service.declareCapture(object.id, {...objectCaptureManifest(APPLE), run: RUN_A});
+  now += 10 * 60_000;
   await service.declareCapture(object.id, {...objectCaptureManifest(APPLE), run: RUN_B});
   await service.addCapturePhoto(object.id, APPLE[0], Buffer.from('ipad'));
   await assert.rejects(service.forgetCapture(object.id, {run: RUN_A, images: APPLE}), {name: 'InvalidStateError', message: /A different scan is waiting/});
@@ -1057,4 +1059,47 @@ test('diagnostic storage failure cannot redirect a write or leak helper text int
   await assert.rejects(macReconstructRunner(f.binary)(f.input), {message: RECONSTRUCTION_FAILED});
   assert.deepEqual(await readdir(outside), ['last-failure.log']);
   assert.equal(await readFile(join(outside, 'last-failure.log'), 'utf8'), 'must stay unchanged');
+});
+
+test('a second phone cannot declare over an arriving scan or reuse same-named frames after expiry (#837)', async () => {
+  let now = 1_000_000;
+  const {service, object, builds} = await setup({deps: {now: () => now}});
+  const id = object.id, frame = join(service.dir(id), 'capture', APPLE[0]);
+  const a = {...objectCaptureManifest([...APPLE, '0003.heic']), run: RUN_A};
+  const b = {...objectCaptureManifest(APPLE), run: RUN_B};
+  await service.declareCapture(id, a);
+  await assert.rejects(service.declareCapture(id, b), /different scan/);
+  now += 8 * 60_000;
+  await service.addCapturePhoto(id, APPLE[0], Buffer.from('from phone A'));
+  now += 9 * 60_000;
+  await assert.rejects(service.declareCapture(id, b), /different scan/);
+  await assert.rejects(service.declareCapture(id, {...a, run: RUN_B}), /different scan/);
+  assert.equal(await readFile(frame, 'utf8'), 'from phone A');
+  now += 60_000;
+  const replacement = await service.declareCapture(id, b);
+  assert.equal(replacement.captureDeclared.run, RUN_B);
+  assert.deepEqual(replacement.capture ?? [], []);
+  await assert.rejects(stat(frame), {code: 'ENOENT'});
+  await service.addCapturePhoto(id, APPLE[1], Buffer.from('from phone B'));
+  await assert.rejects(service.start(id, b), InvalidStateError);
+  assert.equal(builds.length, 0);
+  await service.declareCapture(id, b);
+  await service.addCapturePhoto(id, APPLE[0], Buffer.from('from phone B'));
+  await service.start(id, b);
+  await service.settled(id);
+  assert.equal(builds.length, 1);
+  assert.equal(await readFile(frame, 'utf8'), 'from phone B');
+});
+
+test('a declaration from before the lease gets one renewal when a second phone arrives (#837)', async () => {
+  let now = 1_000_000;
+  const {service, object, store} = await setup({deps: {now: () => now}});
+  await service.declareCapture(object.id, objectCaptureManifest(APPLE));
+  await service.addCapturePhoto(object.id, APPLE[0], Buffer.from('old'));
+  await store.update(object.id, o => ({...o, captureDeclared: {source: 'object-capture', images: APPLE}}));
+  const next = {...objectCaptureManifest(APPLE), run: RUN_B};
+  await assert.rejects(service.declareCapture(object.id, next), /different scan/);
+  assert.equal((await service.get(object.id)).captureDeclared.atMs, now);
+  now += 10 * 60_000;
+  assert.deepEqual((await service.declareCapture(object.id, next)).capture ?? [], []);
 });

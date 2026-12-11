@@ -1569,6 +1569,13 @@ export class ObjectService {
       // A project asking for photos with no model yet takes one too (#825): it started from its words while the scan was on the phone.
       if (!takesScan(object)) throw new InvalidStateError('The scan can only be added before the touch-up starts.');
       const run = captureRun(value);
+      const current = object.captureDeclared;
+      // A resuming phone can skip frames already here. Two runs use the
+      // same file names, so a different run must start with an empty set.
+      if (current && (run !== current.run || JSON.stringify(manifest.images) !== JSON.stringify(current.images))) {
+        if (object.scan || await this.#captureArriving(object)) throw new InvalidStateError(NOT_THIS_SCAN);
+        await this.#dropCapture(id);
+      }
       return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), atMs: this.#now()}})));
     });
   }
@@ -1609,6 +1616,18 @@ export class ObjectService {
   }
 
   #now(): number { return this.#deps.now?.() ?? Date.now(); }
+
+  /** Called inside the project gate. Give legacy partial scans one full lease, once. */
+  async #captureArriving(object: StmObject): Promise<boolean> {
+    const current = object.captureDeclared;
+    if (!current) return false;
+    const now = this.#now();
+    if (current.atMs !== undefined) return now - current.atMs < CAPTURE_LEASE_MS;
+    if (!object.capture?.length) return false;
+    await this.#deps.store.update(object.id, o => o.captureDeclared
+      ? {...o, captureDeclared: {...o.captureDeclared, atMs: o.captureDeclared.atMs ?? now}} : o);
+    return true;
+  }
 
   /** One photo of a handheld scan (the object turned in front of a still phone). */
   addCapturePhoto(id: string, name: string, bytes: Buffer): Promise<StmObject> {
@@ -1936,15 +1955,7 @@ export class ObjectService {
     // (once the answer itself is known to be good) and the answer goes ahead, so no project waits for a scan nobody
     // will send. A declaration from before the lease has no time: with frames its ten minutes start now; without, it
     // goes at once, as before.
-    if (object.captureDeclared) {
-      const frames = (object.capture ?? []).length > 0;
-      if (object.captureDeclared.atMs === undefined && frames) {
-        const now = this.#now();
-        await this.#deps.store.update(id, o => o.captureDeclared ? {...o, captureDeclared: {...o.captureDeclared, atMs: o.captureDeclared.atMs ?? now}} : o);
-        throw new InvalidStateError(CAPTURE_PENDING);
-      }
-      if (object.captureDeclared.atMs !== undefined && this.#now() - object.captureDeclared.atMs < CAPTURE_LEASE_MS) throw new InvalidStateError(CAPTURE_PENDING);
-    }
+    if (await this.#captureArriving(object)) throw new InvalidStateError(CAPTURE_PENDING);
     // Carry on with what the asking pass was doing: a correction keeps its note and its model.
     // Only this answer's explicit attachments belong to it. Other pending photos may already
     // be reserved by a correction queued on either client; Best Guess and text claim none.
