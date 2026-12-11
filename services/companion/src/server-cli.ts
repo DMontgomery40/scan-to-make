@@ -28,7 +28,7 @@ import { LiveActivityTokenStore } from './devices/live-activity-tokens.js';
 import { DevicePresence } from './devices/presence.js';
 import { pruneLegacyDevices } from './devices/legacy.js';
 import { McpOverrides, McpUpdater, inFlight } from './printing/mcp-updates.js';
-import { McpAutoUpdater, companionBusy, contractCheck, settingUp } from './printing/mcp-auto-update.js';
+import { McpAutoUpdater, companionBusy, contractCheck, localWork, settingUp } from './printing/mcp-auto-update.js';
 import { PrintGate } from './printing/print-gate.js';
 import { appInstall, hostEnvironment } from './printing/mcp-install.js';
 import { IcloudEnrolment } from './icloud-enrolment.js';
@@ -326,6 +326,8 @@ const {fusionSetup,fusionStatus}=remoteAuth?{fusionSetup:(install:boolean)=>runn
 if(mcpUpdates){if(!objects)await mcpUpdates.applyOverrides();mcpUpdates.start();}
 // Q9, "Keep printer software up to date" (general.autoUpdateMcps, on unless turned off): a newer MCP is installed by
 // itself only while Counterpart is idle, by each of the companion's own answers to "is anything working?".
+const localWorkSources={gate:printGate,updates:mcpUpdates ?? {busy:()=>false},...(printerSetup?{setup:printerSetup}:{}),
+  ...(cadSettings?{cad:cadSettings}:{}),...(runtimeSettings?{fusion:runtimeSettings}:{})};
 const mcpAutoUpdates=mcpUpdates?new McpAutoUpdater({
   enabled:async()=>autoUpdatesMcps(await companionSettings.load().catch(()=>companionSettings.current())),
   targets:()=>mcpUpdates!.autoTargets(),
@@ -337,8 +339,7 @@ const mcpAutoUpdates=mcpUpdates?new McpAutoUpdater({
   // Each of the companion's own answers to "is anything working?": PrintGate (sends, slices, design and cleanup passes,
   // Moves, the Blender add-on's repair), Update/Download, Add printer…, the code engine's and Fusion's Set Up, and
   // printing (a project printing there, or the printer's own report).
-  busy:()=>companionBusy({gate:printGate,updates:mcpUpdates,...(printerSetup?{setup:printerSetup}:{}),...(cadSettings?{cad:cadSettings}:{}),
-    ...(runtimeSettings?{fusion:runtimeSettings}:{}),printers:()=>printerCatalog?.destinations??[],
+  busy:()=>companionBusy({...localWorkSources,printers:()=>printerCatalog?.destinations??[],
     printing:async id=>printerBusy?await printerBusy(id):false}),
 }):undefined;
 mcpAutoUpdates?.start();
@@ -404,7 +405,8 @@ try {
   if (remoteAuth) control = await startLocalControl({
     // The auth directory is private even when its state/volume parent is not.
     path:process.env.SCAN_TO_MAKE_CONTROL_SOCKET ?? join(remoteAuth.directory,'control.sock'),
-    dispatch:createControlDispatcher({auth:remoteAuth,modelAccess,runtimeSettings,printerCheck,printerListed,companionVersion:await companionVersion(),...launchedBy,...(displayName?{name:displayName}:{}),capture,
+    dispatch:createControlDispatcher({appUpdate:{busy:()=>!!localWork(localWorkSources),prepare:()=>printGate.prepareRestart()},
+      auth:remoteAuth,modelAccess,runtimeSettings,printerCheck,printerListed,companionVersion:await companionVersion(),...launchedBy,...(displayName?{name:displayName}:{}),capture,
       captureDirectory:captureDirectory ? join(captureDirectory,'captures') : undefined,printHandoff,
       ...(objects ? {objects} : {}),
       ...(eventLog ? {events: eventLog} : {}),

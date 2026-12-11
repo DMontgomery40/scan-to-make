@@ -323,6 +323,26 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertNil(metadata.passes[0].activity)
     }
 
+    func testUpdateUnderstandsAnOlderCompanionAndProtectsWorkWithoutAProject() async throws {
+        for busy in [nil, false, true] as [Bool?] {
+            let server = try UnixFixture { request in
+                XCTAssertEqual(request["method"] as? String, "objects.list")
+                var result: [String: Any] = ["objects": []]
+                if let busy { result["updateBusy"] = busy }
+                return [try reply(request, result: result)]
+            }
+            let state = try await ControlClient(socketPath: server.path).workBeforeUpdate()
+            XCTAssertEqual(state.busy, busy)
+            XCTAssertTrue(state.projects.isEmpty)
+        }
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "app.prepareUpdate")
+            return [try reply(request, result: ["ready": false])]
+        }
+        let ready = try await ControlClient(socketPath: server.path).prepareUpdate()
+        XCTAssertFalse(ready)
+    }
+
     func testListSendsNoParamsAndReadsEveryObject() async throws {
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.list")

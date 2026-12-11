@@ -296,7 +296,7 @@ async function installAppMcp(root,pkg,version,fields){
 test('server CLI with no printer set up answers projects, settings and the design tool rows', async t => {
   const {f,call,address,stop}=await freshCompanion(t);
   const {request}=await import('node:http');
-  assert.deepEqual((await call('objects.list')).result,{objects:[]});
+  assert.deepEqual((await call('objects.list')).result,{objects:[],updateBusy:false});
   assert.ok((await call('settings.get')).result?.settings,'settings answer');
   assert.deepEqual((await call('objects.printers')).result?.destinations,[]);
   const status=(await call('status.get')).result.capabilities;
@@ -558,4 +558,34 @@ test('/healthz answers at once while the reconstruction check runs, and says it 
   assert.equal(health.status,200);
   assert.equal(health.body.capabilities.reconstructionReviewV1,false);
   assert.deepEqual(health.body.checking,['reconstructionReviewV1']);
+});
+
+test('app relaunch waits for projectless work and closes the last-poll race with a short admission hold', async t => {
+  const {PrintGate, PrinterUpdatingError} = await import('../dist/printing/print-gate.js');
+  const {localWork} = await import('../dist/printing/mcp-auto-update.js');
+  let updating = false, settingUp = false, now = 100;
+  const gate = new PrintGate(() => now);
+  const sources = {gate, updates: {busy: () => updating}, cad: {current: () => ({state: settingUp ? 'setting-up' : 'ready'})}};
+  const {call} = await fixture(t, {objects: {list: async () => []},
+    appUpdate: {busy: () => !!localWork(sources), prepare: () => gate.prepareRestart()}});
+  assert.deepEqual((await call('objects.list')).result, {objects: [], updateBusy: false});
+  const release = gate.hold('phone');
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  assert.equal((await call('objects.list')).result.updateBusy, true);
+  release();
+  updating = true;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  updating = false;
+  settingUp = true;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  settingUp = false;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: true});
+  assert.throws(() => gate.hold('other'), PrinterUpdatingError);
+  assert.equal(gate.beginUpdate(['printer']), false);
+  // An abandoned or refused relaunch cannot lock out the next print.
+  now += 30_000;
+  gate.hold('phone')();
+  assert.equal(gate.beginUpdate(['printer']), true);
+  assert.equal(gate.prepareRestart(), false);
+  gate.endUpdate(['printer']);
 });

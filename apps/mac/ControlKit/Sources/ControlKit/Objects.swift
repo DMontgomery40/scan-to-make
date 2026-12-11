@@ -241,10 +241,13 @@ public extension ControlClient {
     /// Read one by one, so an object this app can't read never hides the rest of the list.
     private struct ObjectList: Decodable {
         private struct Lossy: Decodable { let project: Project?; init(from decoder: Decoder) throws { project = try? Project(from: decoder) } }
-        private enum CodingKeys: String, CodingKey { case objects }
+        private enum CodingKeys: String, CodingKey { case objects, updateBusy }
         let objects: [Project]
+        let updateBusy: Bool?
         init(from decoder: Decoder) throws {
-            objects = try decoder.container(keyedBy: CodingKeys.self).decode([Lossy].self, forKey: .objects).compactMap(\.project)
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            objects = try values.decode([Lossy].self, forKey: .objects).compactMap(\.project)
+            updateBusy = try values.decodeIfPresent(Bool.self, forKey: .updateBusy)
         }
     }
     private struct ObjectReply: Decodable { let object: Project }
@@ -267,6 +270,17 @@ public extension ControlClient {
     /// Every object on this Mac, newest first. Refused with `unavailable` when objects aren't set up here.
     func objects() async throws -> [Project] {
         let result: ObjectList = try await call("objects.list"); return result.objects
+    }
+    /// Older companions only report projects. A busy answer also covers work without a project.
+    func workBeforeUpdate() async throws -> (projects: [Project], busy: Bool?) {
+        let result: ObjectList = try await call("objects.list")
+        return (result.objects, result.updateBusy)
+    }
+    private struct RestartReply: Decodable { let ready: Bool }
+    /// Called only after an idle list. Check again and briefly reserve printer admission for the relaunch.
+    func prepareUpdate() async throws -> Bool {
+        let result: RestartReply = try await call("app.prepareUpdate")
+        return result.ready
     }
     func object(_ id: String) async throws -> Project {
         let result: ObjectReply = try await call("objects.get", ["id": .string(id)]); return result.object

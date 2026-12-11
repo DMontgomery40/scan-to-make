@@ -10,12 +10,23 @@ export class PrinterUpdatingError extends Error {
  * sharing its install before checking for prints, so neither kind of work can slip in under it.
  */
 export class PrintGate {
+  #restartUntil = 0;
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  /** Reserve the gap between the Mac's last idle check and stopping the agent.
+   * A failed or cancelled restart releases itself without a second request. */
+  prepareRestart(): boolean {
+    if (this.busy()) return false;
+    this.#restartUntil = this.now() + 20_000;
+    return true;
+  }
+
   readonly #holds = new Map<string, number>();
   readonly #updating = new Set<string>();
 
   /** MCP work is starting for this destination. Throws when its install is updating. */
   hold(destinationId: string): () => void {
-    if (this.#updating.has(destinationId)) throw new PrinterUpdatingError();
+    if (this.now() < this.#restartUntil || this.#updating.has(destinationId)) throw new PrinterUpdatingError();
     this.#holds.set(destinationId, (this.#holds.get(destinationId) ?? 0) + 1);
     let released = false;
     return () => {
@@ -34,7 +45,7 @@ export class PrintGate {
 
   /** Marks these printers as updating, unless admitted MCP work holds one now. */
   beginUpdate(destinationIds: string[]): boolean {
-    if (destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
+    if (this.now() < this.#restartUntil || destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
     for (const id of destinationIds) this.#updating.add(id);
     return true;
   }

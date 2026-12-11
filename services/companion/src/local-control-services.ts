@@ -32,6 +32,8 @@ interface JobItem {
 export interface ControlServices {
   /** The objects list the Mac app shows (spec §5.6), the same one the phone sees. */
   objects?: ObjectService;
+  /** Local Mac relaunch only. A read of the project list never reserves the agent. */
+  appUpdate?: {busy(): boolean; prepare(): boolean};
   printerCheck?: ReturnType<typeof createPrinterCheck>;
   /** Whether a printer is listed, from the printer catalog (review R4: also without objects). */
   printerListed?: () => boolean;
@@ -174,6 +176,9 @@ export function createControlDispatcher(services: ControlServices) {
     if (!parameters[method].safeParse(raw).success) throw new ControlFailure('invalid-request');
     try {
       switch (method) {
+        case 'app.prepareUpdate':
+          if (!services.appUpdate) throw new ControlFailure('unavailable');
+          return {ready: !services.appUpdate.busy() && services.appUpdate.prepare()};
         case 'printer.check': {
           // #827: with no printer listed there is only the placeholder MCP to ask; say what's missing instead.
           // Review R4: from the printer catalog, so a companion without objects says it too.
@@ -353,6 +358,8 @@ export function createControlDispatcher(services: ControlServices) {
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
+          if (!objects && method === 'objects.list' && services.appUpdate)
+            return {objects: [], updateBusy: services.appUpdate.busy()};
           if (!objects) throw new ControlFailure('unavailable');
           try {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.
@@ -364,7 +371,8 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
             if (method === 'objects.makeFromScan') { const {id, ...made} = parameters[method].parse(raw); return {object: local(await objects.makeFromScan(id, made))}; }
             if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
-            if (method === 'objects.list') return {objects: (await objects.list()).map(local)};
+            if (method === 'objects.list') return {objects: (await objects.list()).map(local),
+              ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
             if (method === 'objects.printers') return objects.printers();
             if (method === 'objects.filaments') return {filaments: await objects.filaments(parameters[method].parse(raw).id)};
             if (method === 'objects.colourMapping') return objects.colourMapping(parameters[method].parse(raw).id);

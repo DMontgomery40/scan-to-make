@@ -45,6 +45,7 @@ export const parameters = {
   'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelAccessChoiceSchema}),
   'modelAccess.check': z.strictObject({revision:z.uuid()}),
   'status.get': empty,
+  'app.prepareUpdate': empty,
   'jobs.list': z.strictObject({projectId: projectId.optional(), cursor: z.string().max(1024).optional(), limit: z.number().int().min(1).max(100).default(50)}),
   'devices.list': empty,
   'devices.remove': z.strictObject({deviceId: z.uuid()}),

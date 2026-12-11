@@ -85,7 +85,8 @@ Destination `capabilities.materialChoice` (PR 5) says the same per printer; what
 
 | Method | Parameters | Result | Status |
 |---|---|---|---|
-| `objects.list` | `{}` | `{objects: [object]}` | |
+| `objects.list` | `{}` | `{objects: [object], updateBusy?: boolean}` | The Mac checks `updateBusy` before relaunch. It includes work without a project, such as a printer send, an MCP update or CAD setup. |
+| `app.prepareUpdate` | `{}` | `{ready: boolean}` | Only after idle projects and `updateBusy: false`. Rechecks work and reserves printer admission for up to 20 seconds while the agent stops. An older companion omits `updateBusy` and gets no request. |
 | `objects.get` | `{id}` | `{object}` | |
 | `objects.settings.get` | `{id}` | `{settings: {status, archived}}` | PR 8a, 8b |
 | `objects.settings.set` | `{id, status?: "not-printed"\|"printed"\|"works"\|"needs-changes", archived?: boolean}`, at least one | `{settings, object}`; as `PATCH /v1/objects/<id>/settings` (objects-api.md). A refusal is `conflict` with its sentence. | PR 8a, 8b |

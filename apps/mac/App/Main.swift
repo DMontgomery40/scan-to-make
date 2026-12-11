@@ -366,7 +366,15 @@ struct CounterpartCommands: Commands {
     nonisolated static func projects(timeout: TimeInterval = 10) async -> Result<[Project], Error> {
         do {
             let path = ModelAccessModel.socketPath(for:Installation(bundle:.main))
-            return .success(try await ControlClient(socketPath:path, timeout:timeout).objects())
+            let client = try ControlClient(socketPath:path, timeout:timeout)
+            let work = try await client.workBeforeUpdate()
+            if let busy = work.busy {
+                if busy { return .failure(CompanionWorkInProgress()) }
+                if !work.projects.contains(where: UpdateGate.interrupts) {
+                    guard try await client.prepareUpdate() else { return .failure(CompanionWorkInProgress()) }
+                }
+            }
+            return .success(work.projects)
         } catch { return .failure(error) }
     }
 
