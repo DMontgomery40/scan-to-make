@@ -2395,3 +2395,11 @@ test('#826: a checkout run by another node builds with the app\'s npm under that
   await broken.done();
   assert.deepEqual(broken.commands.slice(-2), [`/opt/homebrew/bin/node ${cli} ci (in ${dir})`, `/opt/homebrew/bin/node ${cli} run build (in ${dir})`]);
 });
+
+test('an idle Mac relaunch holds a first download too, even with no printer ids (#838)', async t => {
+  const gate = new PrintGate();
+  const f = await updater(t, {profiles: [], gate});
+  assert.equal(gate.prepareRestart(), true);
+  await assert.rejects(f.updates.download('bambu-printer-mcp'), /restarting/);
+  assert.equal(f.updates.busy(), false);
+});

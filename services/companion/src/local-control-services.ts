@@ -33,7 +33,7 @@ export interface ControlServices {
   /** The objects list the Mac app shows (spec §5.6), the same one the phone sees. */
   objects?: ObjectService;
   /** Local Mac relaunch only. A read of the project list never reserves the agent. */
-  appUpdate?: {busy(): boolean; prepare(): boolean};
+  appUpdate?: {busy(): boolean; prepare(): boolean; restarting(): boolean};
   printerCheck?: ReturnType<typeof createPrinterCheck>;
   /** Whether a printer is listed, from the printer catalog (review R4: also without objects). */
   printerListed?: () => boolean;
@@ -172,6 +172,9 @@ export function createControlDispatcher(services: ControlServices) {
     if (!row || params.door !== 'finder') throw new ControlFailure('unavailable');
     return {action:'reveal',fileURL:await contained(services.captureDirectory!,row.folder,true),projectRevision:row.project.revision};
   }
+  const admitSetup = () => {
+    if (services.appUpdate?.restarting()) throw new ControlFailure('conflict', 'Counterpart is restarting. Try again in a moment.');
+  };
   return async (method: ControlMethod, raw: unknown): Promise<unknown> => {
     if (!parameters[method].safeParse(raw).success) throw new ControlFailure('invalid-request');
     try {
@@ -221,6 +224,7 @@ export function createControlDispatcher(services: ControlServices) {
           const {McpUpdateError} = await import('./printing/mcp-updates.js');
           try {
             if (method === 'printers.mcps') return await setup.mcps();
+            admitSetup();
             if (method === 'printers.discover') return await setup.discover();
             if (method === 'printers.check') return {check: await setup.check(parameters[method].parse(raw).printer)};
             if (method === 'printers.obtain') return await setup.obtain(parameters[method].parse(raw));
@@ -281,6 +285,7 @@ export function createControlDispatcher(services: ControlServices) {
           return await auth.createPairing(login,undefined,services.pairingLink?.());
         }
         case 'fusion.setup': {
+          admitSetup();
           if (!services.fusionSetup) throw new ControlFailure('unavailable');
           return await services.fusionSetup(parameters[method].parse(raw).install);
         }
@@ -295,6 +300,7 @@ export function createControlDispatcher(services: ControlServices) {
           return await services.diagnostics();
         }
         case 'cad.status': case 'cad.setup': {
+          if (method === 'cad.setup') admitSetup();
           if (!services.cadSettings) throw new ControlFailure('unavailable');
           parameters[method].parse(raw);
           if (method === 'cad.status') return {cad: await services.cadSettings.view()};
@@ -359,7 +365,7 @@ export function createControlDispatcher(services: ControlServices) {
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate)
-            return {objects: [], updateBusy: services.appUpdate.busy()};
+            return {objects: [], objectsAvailable: false, updateBusy: services.appUpdate.busy()};
           if (!objects) throw new ControlFailure('unavailable');
           try {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.

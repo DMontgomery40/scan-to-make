@@ -405,7 +405,8 @@ try {
   if (remoteAuth) control = await startLocalControl({
     // The auth directory is private even when its state/volume parent is not.
     path:process.env.SCAN_TO_MAKE_CONTROL_SOCKET ?? join(remoteAuth.directory,'control.sock'),
-    dispatch:createControlDispatcher({appUpdate:{busy:()=>!!localWork(localWorkSources),prepare:()=>printGate.prepareRestart()},
+    dispatch:createControlDispatcher({appUpdate:{busy:()=>!!objects?.receivingAny()||!!localWork(localWorkSources),
+      prepare:()=>printGate.prepareRestart(),restarting:()=>printGate.restarting()},
       auth:remoteAuth,modelAccess,runtimeSettings,printerCheck,printerListed,companionVersion:await companionVersion(),...launchedBy,...(displayName?{name:displayName}:{}),capture,
       captureDirectory:captureDirectory ? join(captureDirectory,'captures') : undefined,printHandoff,
       ...(objects ? {objects} : {}),

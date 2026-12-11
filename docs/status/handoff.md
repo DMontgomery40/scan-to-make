@@ -13,9 +13,9 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 - The handoff keeps a job accepted even if a progress observer throws. One companion admits one run per bundle, including while a printer question is open (#786). The companion and handoff tests use a local MCP fixture for a lost reply, a timeout, an upload refusal and a retry after checking the printer.
 - The site check now requires the current release on both download pages. For #818 the hosted Linux job installs the Tauri headers before building the Rust tests. The local worker already has them.
 - On a Mac, run `scripts/test-companion-mac.sh` after the npm installs for the pinned Python capture dependencies in a disposable environment (#733).
-- An active scan declaration now keeps the next phone from replacing partial frames (#837). Check the retry after a disconnect on two phones.
-- Mac relaunch checks for an active send outside a project, a package swap or CAD setup. An idle reply holds new printer work for up to 20 seconds while the agent stops (#838).
-- Mac Local Network discovery starts after the move-to-Applications check and uses Counterpart’s Bonjour service. The main window and Phones and iPads explain explicit policy denials (#883). The clean-Mac check in docs/distribution.md still needs a signed download.
+- An active scan declaration now binds uploads to the sending phone and prevents a late frame from replacing the next scan’s photos (#837). Check the retry after a disconnect on two phones.
+- Mac relaunch checks for an active send outside a project, a package swap or CAD setup. An idle reply holds new printer work, setup and scan uploads for up to 20 seconds while the agent stops (#838).
+- Mac Local Network discovery starts after the move-to-Applications check and uses Counterpart’s Bonjour service. First pairing, the main window and Phones and iPads explain explicit policy denials (#883). The clean-Mac check in docs/distribution.md still needs a signed download.
 - No print or live error clear during this review. Keep the A1 mini clump and P2S reconnect reports open until verified on the affected firmware.
 
 ## Update (2026-11-17, 09:30Z): beta 8 is published

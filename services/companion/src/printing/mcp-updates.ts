@@ -1131,6 +1131,8 @@ export class McpUpdater {
    * The caller checks the package isn't installed anywhere first; this never touches another install.
    */
   download(pkg: PrinterHandoffConfig['backend'], options: {update?: boolean} = {}): Promise<McpUpdate> {
+    // A new install has no printer ids to claim in beginUpdate().
+    if (this.#deps.gate?.restarting()) return Promise.reject(new McpUpdateError('unavailable', 'Counterpart is restarting. Try again in a moment.'));
     const install = this.#freshInstall({backend: pkg, process: {command: this.#deps.node}} as PrinterHandoffConfig);
     const mcpId = mcpIdFor(install, {backend: pkg, process: {command: this.#deps.node}} as PrinterHandoffConfig);
     const running = this.#active.get(mcpId);

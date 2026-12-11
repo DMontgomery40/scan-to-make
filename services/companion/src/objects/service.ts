@@ -226,6 +226,12 @@ const RUN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A different scan is waiting for this project: another phone's, or a newer one from this phone. */
 const NOT_THIS_SCAN = 'A different scan is waiting for this project, so this one was left as it is.';
 
+// A late upload can have the same name as a frame in the replacement run.
+// The route passes the device checked by authorize. Legacy declarations have no sender.
+function requireCaptureSender(object: StmObject, sender?: string): void {
+  if (object.captureDeclared?.deviceId && object.captureDeclared.deviceId !== sender) throw new InvalidStateError(NOT_THIS_SCAN);
+}
+
 /** The phone's run a walk-around manifest names (`run`, optional: phones before #819 send none). */
 function captureRun(value: unknown): string | undefined {
   const run = (value as Record<string, unknown>).run;
@@ -1523,16 +1529,20 @@ export class ObjectService {
   /** Phone uploads arriving right now, per project. A `new` project with none and no files yet is a draft. */
   readonly #receiving = new Map<string, number>();
   /** Whether a phone upload for this project is arriving right now (its body is being read or stored). */
+  receivingAny(): boolean { return this.#receiving.size > 0; }
   receiving(id: string): boolean { return (this.#receiving.get(id) ?? 0) > 0; }
   /**
    * Counts one phone upload while its body arrives and is stored. The companion keeps no other trace of an upload in
    * progress (bodies are read whole before a file is written), so this is how the Mac tells a send from a draft.
    */
   async receive<T>(id: string, work: () => Promise<T>): Promise<T> {
+    if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Send the scan again in a moment.');
     const before = this.#receiving.get(id) ?? 0;
     this.#receiving.set(id, before + 1);
-    if (before === 0) await this.#draftChanged(id);
-    try { return await work(); }
+    try {
+      if (before === 0) await this.#draftChanged(id);
+      return await work();
+    }
     finally {
       const left = (this.#receiving.get(id) ?? 1) - 1;
       if (left > 0) this.#receiving.set(id, left);
@@ -1546,8 +1556,12 @@ export class ObjectService {
   }
 
   /** `preview`: the phone's own on-device model, kept as a preview of a capture, never mistaken for a full scan. */
-  async addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}): Promise<StmObject> {
+  addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}, sender?: string): Promise<StmObject> {
+    return this.#gate(id, () => this.#addScan(id, name, bytes, options, sender));
+  }
+  async #addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}, sender?: string): Promise<StmObject> {
     const object = await this.get(id);
+    requireCaptureSender(object, sender);
     if (object.state !== 'new') throw new InvalidStateError('The scan can only be added before the touch-up starts.');
     await this.#deps.store.addFile(id, 'scan', name, bytes);
     return this.#changed(await this.#deps.store.update(id, o => ({...o, scan: name, ...(options.preview ? {scanSource: 'phone-preview' as const} : {})})));
@@ -1557,7 +1571,7 @@ export class ObjectService {
    * A walk-around's every image, named before the phone sends any of them (`source: 'object-capture'`). Until a start
    * with the same manifest completes it, no start or pass runs on part of it, and frames outside the list are refused.
    */
-  declareCapture(id: string, value: unknown): Promise<StmObject> {
+  declareCapture(id: string, value: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const manifest = parseCaptureManifest(value);
       if (manifest.source !== 'object-capture') throw new InvalidCaptureManifestError();
@@ -1572,11 +1586,12 @@ export class ObjectService {
       const current = object.captureDeclared;
       // A resuming phone can skip frames already here. Two runs use the
       // same file names, so a different run must start with an empty set.
-      if (current && (run !== current.run || JSON.stringify(manifest.images) !== JSON.stringify(current.images))) {
+      if (current && ((current.deviceId && current.deviceId !== sender) || run !== current.run
+          || JSON.stringify(manifest.images) !== JSON.stringify(current.images))) {
         if (object.scan || await this.#captureArriving(object)) throw new InvalidStateError(NOT_THIS_SCAN);
         await this.#dropCapture(id);
       }
-      return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), atMs: this.#now()}})));
+      return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), ...(sender ? {deviceId: sender} : {}), atMs: this.#now()}})));
     });
   }
 
@@ -1588,11 +1603,12 @@ export class ObjectService {
    * list. Another device's newer one is refused, and capture data nobody declared (an in-hand or Android scan still
    * arriving) is never touched.
    */
-  forgetCapture(id: string, identity: unknown): Promise<StmObject> {
+  forgetCapture(id: string, identity: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       if (!this.objectCaptureImages) throw new InvalidStateError(SCANS_NEED_A_MAC);
       const named = forgetIdentity(identity);
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('The scan can only be changed before the touch-up starts.');
       const declared = object.captureDeclared;
       if (!declared) return object;
@@ -1630,9 +1646,10 @@ export class ObjectService {
   }
 
   /** One photo of a handheld scan (the object turned in front of a still phone). */
-  addCapturePhoto(id: string, name: string, bytes: Buffer): Promise<StmObject> {
+  addCapturePhoto(id: string, name: string, bytes: Buffer, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('The scan can only be added before the touch-up starts.');
       if (object.captureDeclared && !object.captureDeclared.images.includes(name)) throw new InvalidStateError("That photo isn't part of this scan. Resume sending it from the phone that recorded it.");
       // Replacing capture photos invalidates camera metadata bound to the old bytes.
@@ -1655,9 +1672,10 @@ export class ObjectService {
    * intrinsics). Only before start; every frame is bound to the exact saved
    * bytes, and the frame set must be exactly the captured set.
    */
-  addCaptureCamera(id: string, value: unknown): Promise<StmObject> {
+  addCaptureCamera(id: string, value: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('Camera information can only be added before the touch-up starts.');
       const camera = await validateCaptureCamera(value, join(this.dir(id), 'capture'), object.capture ?? []);
       // Store exactly what was validated; the digest binds those bytes to the completion.
@@ -1672,11 +1690,12 @@ export class ObjectService {
   }
 
   /** A lossless depth payload paired with a numbered RGB frame; retries retain the same identity. */
-  addCaptureDepth(id: string, name: string, bytes: Buffer): Promise<StmObject> {
+  addCaptureDepth(id: string, name: string, bytes: Buffer, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       if (!/^[0-9]{4}\.depth\.plist$/.test(name) || bytes.length < 8 || bytes.subarray(0, 8).toString('ascii') !== 'bplist00')
         throw new Error('Invalid file name');
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('Depth can only be added before reconstruction starts.');
       if (object.captureCompletion) await this.#deps.store.update(id, o => ({...o, captureCompletion: undefined}));
       await this.#deps.store.addFile(id, 'capture', name, bytes);
@@ -1731,14 +1750,14 @@ export class ObjectService {
     } finally { await handle.close(); }
     if (bytes.length > rule.limit || !looksLike(extension, bytes.subarray(0, 84))) throw new InvalidFileError(`That isn't ${rule.words}.`);
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
-    if (kind === 'scan') return {object: await this.addScan(id, `scan${extension}`, bytes)};
+    if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
     const name = photoName(path, (await this.get(id)).photos);
     return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
   /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */
-  start(id: string, captureManifest?: unknown): Promise<StmObject> { return this.#gate(id, () => this.#start(id, captureManifest)); }
-  async #start(id: string, captureManifest?: unknown): Promise<StmObject> {
+  start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> { return this.#gate(id, () => this.#start(id, captureManifest, sender)); }
+  async #start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> {
     let object = await this.get(id);
     // Made from another project's scan whose files never all came (a failure, or a restart halfway): Try Again brings them.
     if (object.scanFrom && !object.scan && (object.state === 'failed' || object.state === 'new') && captureManifest === undefined) {
@@ -1754,6 +1773,7 @@ export class ObjectService {
       throw new InvalidStateError((object.capture ?? []).length === 0 ? scanStillOnPhone(object.captureDeclared.images.length) : CAPTURE_PENDING);
     }
     if (captureManifest !== undefined) {
+      requireCaptureSender(object, sender);
       const manifest = parseCaptureManifest(captureManifest);
       if (manifest.source === 'object-capture' && !this.objectCaptureImages) throw new InvalidStateError(SCANS_NEED_A_MAC);
       if (object.captureDeclared && (manifest.source !== object.captureDeclared.source

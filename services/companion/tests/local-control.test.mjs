@@ -567,7 +567,7 @@ test('app relaunch waits for projectless work and closes the last-poll race with
   const gate = new PrintGate(() => now);
   const sources = {gate, updates: {busy: () => updating}, cad: {current: () => ({state: settingUp ? 'setting-up' : 'ready'})}};
   const {call} = await fixture(t, {objects: {list: async () => []},
-    appUpdate: {busy: () => !!localWork(sources), prepare: () => gate.prepareRestart()}});
+    appUpdate: {busy: () => !!localWork(sources), prepare: () => gate.prepareRestart(), restarting: () => gate.restarting()}});
   assert.deepEqual((await call('objects.list')).result, {objects: [], updateBusy: false});
   const release = gate.hold('phone');
   assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
@@ -581,6 +581,7 @@ test('app relaunch waits for projectless work and closes the last-poll race with
   settingUp = false;
   assert.deepEqual((await call('app.prepareUpdate')).result, {ready: true});
   assert.throws(() => gate.hold('other'), PrinterUpdatingError);
+  assert.equal((await call('cad.setup')).error.code, 'conflict');
   assert.equal(gate.beginUpdate(['printer']), false);
   // An abandoned or refused relaunch cannot lock out the next print.
   now += 30_000;
@@ -588,4 +589,9 @@ test('app relaunch waits for projectless work and closes the last-poll race with
   assert.equal(gate.beginUpdate(['printer']), true);
   assert.equal(gate.prepareRestart(), false);
   gate.endUpdate(['printer']);
+});
+
+test('a Mac without a project store still reports work to the updater and keeps its setup notice', async t => {
+  const {call} = await fixture(t, {appUpdate: {busy: () => true, prepare: () => false, restarting: () => false}});
+  assert.deepEqual((await call('objects.list')).result, {objects: [], objectsAvailable: false, updateBusy: true});
 });

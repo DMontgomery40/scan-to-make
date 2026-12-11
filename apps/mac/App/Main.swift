@@ -368,11 +368,17 @@ struct CounterpartCommands: Commands {
         do {
             let path = ModelAccessModel.socketPath(for:Installation(bundle:.main))
             let client = try ControlClient(socketPath:path, timeout:timeout)
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
             let work = try await client.workBeforeUpdate()
             if let busy = work.busy {
                 if busy { return .failure(CompanionWorkInProgress()) }
                 if !work.projects.contains(where: UpdateGate.interrupts) {
-                    guard try await client.prepareUpdate() else { return .failure(CompanionWorkInProgress()) }
+                    // Both requests share one deadline. A cancelled or expired read must not reserve an install.
+                    try Task.checkCancellation()
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return .failure(ControlClientError.timedOut) }
+                    let reservation = try ControlClient(socketPath:path, timeout:remaining)
+                    guard try await reservation.prepareUpdate() else { return .failure(CompanionWorkInProgress()) }
                 }
             }
             return .success(work.projects)

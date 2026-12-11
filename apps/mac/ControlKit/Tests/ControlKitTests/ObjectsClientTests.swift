@@ -343,6 +343,22 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertFalse(ready)
     }
 
+    func testUpdateCanSeeWorkWithoutTurningAMissingProjectStoreIntoAnEmptyList() async throws {
+        func offline() throws -> UnixFixture {
+            try UnixFixture { request in
+                [try reply(request, result: ["objects": [], "objectsAvailable": false, "updateBusy": true])]
+            }
+        }
+        let state = try offline()
+        let work = try await ControlClient(socketPath: state.path).workBeforeUpdate()
+        XCTAssertEqual(work.busy, true)
+        let list = try offline()
+        do {
+            _ = try await ControlClient(socketPath: list.path).objects()
+            XCTFail("The project list should still need setup")
+        } catch let error as ControlRemoteError { XCTAssertEqual(error.code, "unavailable") }
+    }
+
     func testListSendsNoParamsAndReadsEveryObject() async throws {
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.list")

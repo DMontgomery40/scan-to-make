@@ -145,6 +145,10 @@ export function publicObject(stored: StmObject): PublicObject {
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
   const {failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
+  if (shown.captureDeclared) {
+    const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
+    shown.captureDeclared = declared;
+  }
   return {...shown, ...(keptFile(object) ? {plates: projectPlates(object)} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
@@ -540,17 +544,18 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (action === 'capture-manifest' && method === 'DELETE') {
           // A walk-around taken off before its touch-up starts: its list and its frames go (forgetCapture).
           await authorize(WRITE);
-          return send(response, 200, {object: shown(await service.forgetCapture(id, await json<unknown>(request, 256 * 1024)))});
+          return send(response, 200, {object: shown(await service.forgetCapture(id, await json<unknown>(request, 256 * 1024), header('x-scan-device')))});
         }
         if (method !== (action === 'scan' ? 'PUT' : 'POST')) throw new HttpFailure(405, 'method-not-allowed');
         await authorize(['print', 'printer', 'print-confirmation'].includes(action) ? PRINT : WRITE);
+        const sender = header('x-scan-device');
         let object: StmObject;
         switch (action) {
           case 'scan': {
             const name = url.searchParams.get('name') ?? 'scan.usdz';
             if (!/^scan\.(usdz|stl|3mf)$/.test(name)) throw new HttpFailure(400, 'invalid-name');
             const preview = url.searchParams.get('preview') === 'true';
-            object = await service.receive(id, async () => service.addScan(id, name, await body(request, MAX_SCAN), {preview}));
+            object = await service.receive(id, async () => service.addScan(id, name, await body(request, MAX_SCAN), {preview}, sender));
             break;
           }
           case 'ask': {
@@ -570,13 +575,13 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           }
           case 'capture-manifest': {
             // A walk-around names its every image before sending any (source: object-capture).
-            object = await service.declareCapture(id, await json<unknown>(request, 256 * 1024));
+            object = await service.declareCapture(id, await json<unknown>(request, 256 * 1024), sender);
             break;
           }
           case 'capture-camera': {
             // capture-camera v1 JSON, bound by the service to the exact saved photos.
             const input = await json<unknown>(request, 4 * 1024 * 1024);
-            object = await service.addCaptureCamera(id, input);
+            object = await service.addCaptureCamera(id, input, sender);
             break;
           }
           case 'reconstruction': {
@@ -589,7 +594,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'capture-depth': {
             const name = url.searchParams.get('name') ?? '';
             if (!/^[0-9]{4}\.depth\.plist$/.test(name)) throw new HttpFailure(400, 'invalid-name');
-            object = await service.receive(id, async () => service.addCaptureDepth(id, name, await body(request, MAX_DEPTH)));
+            object = await service.receive(id, async () => service.addCaptureDepth(id, name, await body(request, MAX_DEPTH), sender));
             break;
           }
           case 'photos':
@@ -600,14 +605,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(name) || name.includes('..')) throw new HttpFailure(400, 'invalid-name');
             object = await service.receive(id, async () => {
               const bytes = await body(request, MAX_PHOTO);
-              return action === 'capture' ? service.addCapturePhoto(id, name, bytes) : service.addPhoto(id, name, bytes, messageIntent === 'true');
+              return action === 'capture' ? service.addCapturePhoto(id, name, bytes, sender) : service.addPhoto(id, name, bytes, messageIntent === 'true');
             });
             break;
           }
           case 'start': {
             const input = await json<unknown>(request, 128 * 1024);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
-            object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest);
+            object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest, sender);
             break;
           }
           case 'printer': {

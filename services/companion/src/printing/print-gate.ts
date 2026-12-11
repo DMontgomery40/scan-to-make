@@ -21,12 +21,14 @@ export class PrintGate {
     return true;
   }
 
+  restarting(): boolean { return this.now() < this.#restartUntil; }
+
   readonly #holds = new Map<string, number>();
   readonly #updating = new Set<string>();
 
   /** MCP work is starting for this destination. Throws when its install is updating. */
   hold(destinationId: string): () => void {
-    if (this.now() < this.#restartUntil || this.#updating.has(destinationId)) throw new PrinterUpdatingError();
+    if (this.restarting() || this.#updating.has(destinationId)) throw new PrinterUpdatingError();
     this.#holds.set(destinationId, (this.#holds.get(destinationId) ?? 0) + 1);
     let released = false;
     return () => {
@@ -45,7 +47,7 @@ export class PrintGate {
 
   /** Marks these printers as updating, unless admitted MCP work holds one now. */
   beginUpdate(destinationIds: string[]): boolean {
-    if (this.now() < this.#restartUntil || destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
+    if (this.restarting() || destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
     for (const id of destinationIds) this.#updating.add(id);
     return true;
   }
