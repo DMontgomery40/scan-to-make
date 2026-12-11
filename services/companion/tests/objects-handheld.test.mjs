@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -1125,4 +1125,64 @@ test('an incoming scan holds relaunch and an admitted relaunch asks the phone to
   now += 20_000;
   await service.receive(object.id, async () => ++received);
   assert.equal(received, 1);
+});
+
+test("the Mac helper's checkpoints disappear on success, error, retry and cancellation (#881)", async t => {
+  const {root, binary, input} = await diagnosticFixture(t, `
+    const fs = require("node:fs");
+    const folder = process.env.COUNTERPART_REBUILD_PREFIX + "-" + process.pid;
+    if (!process.env.COUNTERPART_REBUILD_PREFIX) process.exit(9);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(folder + "/one", "checkpoint");
+    const source = process.argv.includes("--feature") ? "retry" : process.argv[2];
+    fs.appendFileSync(__dirname + "/calls", folder + "\\n");
+    if (source === "cancel") {
+      console.log(JSON.stringify({progress:0.2}));
+      setInterval(() => {}, 1000);
+    } else if (source === "fail" || process.argv.includes("terminal")) {
+      process.exitCode = 1;
+    } else {
+      console.log(JSON.stringify({done:"model.usdz"}));
+    }
+  `);
+  const rebuild = macReconstructRunner(binary, root);
+  const checkpoints = async () => (await readdir(root)).filter(name => name.startsWith("counterpart-rebuild-"));
+  assert.equal((await rebuild(input)).status, "done");
+  assert.deepEqual(await checkpoints(), []);
+  const failed = {...input, objectCapture:true, photosDir:"fail"};
+  assert.equal((await rebuild(failed)).status, "done");
+  assert.deepEqual(await checkpoints(), []);
+  await assert.rejects(rebuild({...input, photosDir:"terminal"}), /couldn't build a model/);
+  assert.deepEqual(await checkpoints(), []);
+  await assert.rejects(rebuild({...failed, signal:AbortSignal.abort()}), {name:"AbortError"});
+  const controller = new AbortController();
+  const cancel = setTimeout(() => controller.abort(), 10_000);
+  t.after(() => clearTimeout(cancel));
+  await assert.rejects(rebuild({...input, objectCapture:true, photosDir:"cancel", signal:controller.signal,
+    onProgress:() => controller.abort()}), {name:"AbortError"});
+  assert.deepEqual(await checkpoints(), []);
+  const calls = (await readFile(join(root,"calls"),"utf8")).trim().split("\n");
+  assert.equal(calls.length, 5);
+  assert.equal(new Set(calls).size, calls.length);
+});
+
+test("rebuild startup removes only old checkpoints with a dead owner (#881)", async t => {
+  const {root, binary, input} = await diagnosticFixture(t, 'console.log(JSON.stringify({done:"model.usdz"}))');
+  const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const base = 'counterpart-rebuild-70e2a179-f991-4c70-8f8a-84fb3bf76b30-';
+  const dead = base + '2147483647', live = base + process.pid, unrelated = 'com.apple.coreoc.Photogrammetry';
+  for (const name of [dead, live, unrelated, 'counterpart-rebuild-unrecognized']) {
+    const dir = join(root, name);
+    await mkdir(dir);
+    await utimes(dir, old, old);
+  }
+  const recent = base + '2147483646';
+  await mkdir(join(root, recent));
+  const link = join(root, base + '2147483645');
+  await symlink(join(root, unrelated), link);
+  await macReconstructRunner(binary, root)(input);
+  const entries = await readdir(root);
+  assert.ok(!entries.includes(dead));
+  for (const kept of [live, recent, unrelated, 'counterpart-rebuild-unrecognized']) assert.ok(entries.includes(kept), kept);
+  assert.ok((await stat(link)).isDirectory());
 });

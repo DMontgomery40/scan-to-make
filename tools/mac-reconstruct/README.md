@@ -78,6 +78,12 @@ macOS command-line tools for rebuilding and checking scans on the Mac.
   iPhone's field of view, a still real photo 0.8 m behind, a real hand cut out of a photo holding it in half the
   frames, exact depth), scores masks against its ground truth, and draws masks over photos.
 
+## Rebuild checkpoints
+
+Each reconstruction sets `PhotogrammetrySession.Configuration.checkpointDirectory` to a new, private folder. Setting `TMPDIR` alone leaves session data in the system photogrammetry cache. The helper removes its folder when the attempt finishes. The companion waits for the child process to close before removing any remainder after a cancellation or crash.
+
+A later run can reclaim a leftover folder after 24 hours if its name matches Counterpart’s UUID and process ID format, it belongs to the current user, it is a directory rather than a symlink, and the process no longer exists. The cleanup never sweeps Apple’s shared cache or other applications’ checkpoints.
+
 ## Object masks
 
 `HandheldKit/ObjectMasker.swift`. Measured on real photos: Vision's foreground-instance mask merges a hand with

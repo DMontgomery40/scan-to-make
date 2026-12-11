@@ -200,6 +200,21 @@ if samplesMode {
     configuration.ignoreBoundingBox = !honorBox
 }
 
+/// Core Object Capture ignores TMPDIR for its default session cache. Name this
+/// session's checkpoint explicitly. If the helper is killed the companion can
+/// remove exactly this directory after the process closes.
+func sessionConfiguration(_ base: PhotogrammetrySession.Configuration) throws -> PhotogrammetrySession.Configuration {
+    let process = ProcessInfo.processInfo
+    let prefix = process.environment["COUNTERPART_REBUILD_PREFIX"]
+        ?? FileManager.default.temporaryDirectory.appendingPathComponent("counterpart-rebuild-\(UUID().uuidString.lowercased())").path
+    let folder = URL(fileURLWithPath: "\(prefix)-\(process.processIdentifier)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    temporaryFolders.append(folder)
+    var result = base
+    result.checkpointDirectory = folder
+    return result
+}
+
 let started = Date()
 
 /// Object masks for handheld photos, written as PNGs next to nothing else, so a run can be checked afterwards.
@@ -271,7 +286,7 @@ do {
                 return nil
             }
         }
-        session = try PhotogrammetrySession(input: samples, configuration: configuration)
+        session = try PhotogrammetrySession(input: samples, configuration: sessionConfiguration(configuration))
     } else {
         // Apple: "If your source images contain depth data, RealityKit uses it to calculate the real-world size of
         // the scanned object." Say how many do, so the size's source is on record.
@@ -315,7 +330,7 @@ do {
               "featureSensitivity": featureOption ?? "high",
               "ignoreBoundingBox": configuration.ignoreBoundingBox])
         if keyedPhotos.isEmpty && backdropOption != "samples" {
-            session = try PhotogrammetrySession(input: input, configuration: configuration)
+            session = try PhotogrammetrySession(input: input, configuration: sessionConfiguration(configuration))
         } else {
             let samples = AnySequence<PhotogrammetrySample> {
                 var iterator = files.makeIterator()
@@ -335,7 +350,7 @@ do {
                     return nil
                 }
             }
-            session = try PhotogrammetrySession(input: samples, configuration: configuration)
+            session = try PhotogrammetrySession(input: samples, configuration: sessionConfiguration(configuration))
         }
     }
     try session.process(requests: [.modelFile(url: output, detail: detail)])

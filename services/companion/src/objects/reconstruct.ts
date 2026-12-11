@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {existsSync, readFileSync, statSync} from 'node:fs';
-import {lstat, mkdir, rename, rm, writeFile} from 'node:fs/promises';
+import {lstat, mkdir, readdir, rename, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
 import {randomUUID} from 'node:crypto';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -134,6 +135,25 @@ export function macReconstructArgs(input: Pick<ReconstructInput, 'photosDir' | '
     : ['samples', input.photosDir, input.output, 'full', '--save-masks', input.masksDir];
 }
 
+/** A stopped or crashed companion can miss the helper's exit. Only reclaim
+ * our own named directories. Apple's shared cache can belong to another app. */
+async function sweepRebuildScratch(root: string) {
+  const before = Date.now() - 24 * 60 * 60 * 1000;
+  for (const entry of await readdir(root, {withFileTypes:true})) {
+    if (!entry.isDirectory()) continue;
+    const match = /^counterpart-rebuild-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-([1-9]\d{0,9})$/.exec(entry.name);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const path = join(root, entry.name);
+    const info = await lstat(path).catch(() => undefined);
+    if (!info?.isDirectory() || info.mtimeMs >= before || info.uid !== process.getuid?.()) continue;
+    try { process.kill(pid, 0); } // Probe only. Never delete when a PID is live or inaccessible.
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') await rm(path, {recursive:true, force:true}).catch(() => undefined);
+    }
+  }
+}
+
 /**
  * Runs `mac-reconstruct … full` and resolves when the model is written. Errors are plain sentences.
  *
@@ -142,9 +162,12 @@ export function macReconstructArgs(input: Pick<ReconstructInput, 'photosDir' | '
  * processError in 6 of 6 runs, while `.normal` with the capture box ignored built that set's best model (27–28 of 33
  * placed). The first attempt keeps the default, `.high` (Apple's setting "for challenging images").
  */
-export function macReconstructRunner(binary: string | null = findMacReconstruct() ?? null): Reconstruct {
-  const attempt = macReconstructAttempt(binary);
+export function macReconstructRunner(binary: string | null = findMacReconstruct() ?? null, scratchRoot = tmpdir()): Reconstruct {
+  const swept = sweepRebuildScratch(scratchRoot).catch(() => undefined);
+  const attempt = macReconstructAttempt(binary, scratchRoot);
   return async input => {
+    await swept;
+    input.signal?.throwIfAborted();
     try {
       return await attempt(input);
     } catch (failure) {
@@ -154,12 +177,17 @@ export function macReconstructRunner(binary: string | null = findMacReconstruct(
   };
 }
 
-function macReconstructAttempt(binary: string | null) {
+function macReconstructAttempt(binary: string | null, scratchRoot: string) {
   return (input: ReconstructInput, feature?: 'normal') => new Promise<ReconstructOutcome>((resolve, reject) => {
     if (!binary) { reject(new Error(NOT_INSTALLED)); return; }
-    const child = spawn(binary, macReconstructArgs(input, feature),
-      {stdio: ['ignore', 'pipe', 'pipe'], ...(input.signal ? {signal: input.signal} : {})});
-    let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailed = false;
+    // The helper appends its own PID and creates an empty directory before
+    // starting Object Capture. Each retry gets a separate session.
+    const prefix = join(scratchRoot, `counterpart-rebuild-${randomUUID()}`);
+    const child = spawn(binary, macReconstructArgs(input, feature), {
+      stdio: ['ignore', 'pipe', 'pipe'], signal: input.signal,
+      env: {...process.env, COUNTERPART_REBUILD_PREFIX: prefix},
+    });
+    let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailure: Error | undefined;
     let inputs: ReconstructInputs | undefined;
     const skipped = new Set<string>();
     let stderr = Buffer.alloc(0), stderrTruncated = false;
@@ -188,11 +216,14 @@ function macReconstructAttempt(binary: string | null) {
       }
     });
     child.on('error', failure => {
-      spawnFailed = true;
-      reject(failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED));
+      spawnFailure ??= failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
+      if (failure.name === 'AbortError' && child.pid && child.exitCode === null) child.kill('SIGKILL');
     });
-    child.on('close', (code, signal) => {
-      if (spawnFailed) return; // Cancellation and launch failures already have their own actionable result.
+    child.once('close', async (code, signal) => {
+      // Wait for the writer to exit, including when spawn's abort signal killed
+      // it before its own cleanup. An orphan can be retried at next startup.
+      if (child.pid) await rm(`${prefix}-${child.pid}`, {recursive:true, force:true}).catch(() => undefined);
+      if (spawnFailure) { reject(spawnFailure); return; }
       if (code === 0 && done) { resolve({status: 'done', ...(inputs ? {inputs} : {})}); return; }
       const failure = code === 3 || error === 'needs-macos-27' ? NEEDS_MACOS_27 : FAILED;
       // A diagnostic write failure must not replace the actionable public reconstruction error.
