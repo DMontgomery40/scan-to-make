@@ -1272,3 +1272,57 @@ test('an unanswered MCP keeps the fields saved before the companion restarted', 
   assert.match(result.options.updates.find(item => item.package === pkg)?.message ?? '', /didn’t answer/);
   assert.ok((await readSetupCache(setupCachePath)).has(pkg));
 });
+
+test('a failed discovery cannot displace a valid Settings answer for the same binary (#873)', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const home = await tempDir('printer-shared-probe-'), env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp', dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const setupCachePath = join(env.appPrinters, 'mcp-setup.json');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'dist/index.js'), '');
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  t.after(() => finish.resolve());
+  let calls = 0;
+  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [], folders: async () => [],
+    client: config => {
+      const client = withSetupMcp()(config);
+      return {...client, async connect() {
+        if (++calls > 1) throw Error('discovery timed out');
+        started.resolve();
+        await finish.promise;
+        return client.connect();
+      }};
+    }});
+  await setup.mcps();
+  await started.promise;
+  const found = await setup.discover();
+  assert.match(found.options.updates.find(item => item.package === pkg)?.message ?? '', /didn’t answer/);
+  finish.resolve();
+  for (let i = 0; i < 200 && setup.working(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok((await readSetupCache(setupCachePath)).has(pkg), 'the confirmed probe must win');
+  assert.equal((await setup.mcps()).options.updates.find(item => item.package === pkg), undefined);
+});
+
+test('Add only uses the copy whose setup fields it checked, and explains a swap', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {utimes} = await import('node:fs/promises');
+  const home = await tempDir('printer-add-swap-'), env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp', dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const entry = join(dir, 'dist/index.js');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(entry, '');
+  const setup = new PrinterSetup({env, configs: () => [], list: () => [], folders: async () => [],
+    client: config => {
+      const client = withSetupMcp()(config);
+      return {...client, async connect() {
+        await utimes(entry, new Date(), new Date(Date.now() + 10_000));
+        return client.connect();
+      }};
+    }});
+  await assert.rejects(setup.add({backend: pkg, printerType: 'bambu', host: '192.0.2.44', serial: '01PTEST', secret: 'fixture'}), /Checking /);
+  const {readdir} = await import('node:fs/promises');
+  assert.deepEqual(await readdir(join(env.appPrinters, 'profiles')).catch(e => e.code === 'ENOENT' ? [] : Promise.reject(e)), []);
+});

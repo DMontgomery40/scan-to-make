@@ -350,7 +350,7 @@ export class PrinterSetup {
 
   /** Coalesce Settings reads for the same binaries. A late probe for a replaced copy must never win. */
   #warmingSetups?: {key: string};
-  readonly #probing = new Map<string, symbol>();
+  #nextSetupProbe = 0;
   #setupWrites: Promise<void> = Promise.resolve();
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
   mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
@@ -483,7 +483,7 @@ export class PrinterSetup {
     finally { await client.close().catch(() => undefined); }
   }
 
-  readonly #setupCache = new Map<string, {at: number; setup?: McpSetup; failed?: boolean}>();
+  readonly #setupCache = new Map<string, {at: number; confirmed?: number; setup?: McpSetup; failed?: boolean}>();
   #setupKey(entry: string): string { return `${entry}|${statSync(entry, {throwIfNoEntry: false})?.mtimeMs ?? 0}`; }
   /**
    * One copy's own setup fields (`counterpart_setup_fields`), kept ten minutes per copy and version: an Update
@@ -495,18 +495,20 @@ export class PrinterSetup {
     const cached = this.#setupCache.get(key);
     // A confirmed answer (its fields, or no such tool) keeps ten minutes; an MCP that didn't start or answer in time, 20 s.
     if (options.cachedOnly || (!options.fresh && cached && Date.now() - cached.at < (cached.failed ? this.deps.retryAfterMs ?? 20_000 : 10 * 60_000))) return cached?.setup;
-    const probe = Symbol();
-    this.#probing.set(key, probe);
+    const probe = ++this.#nextSetupProbe;
     const answer = await this.#probe(pkg, entry, async (client, tools, remainingMs) => tools.has('counterpart_setup_fields')
       ? readMcpSetup(toolResultJson(await client.callTool('counterpart_setup_fields', {}, {timeoutMs: Math.min(10_000, remainingMs())}))) : undefined,
       options.budgetMs);
-    // A newer discovery may already have read the slicer's current installation.
-    if (this.#probing.get(key) !== probe) return this.#setupCache.get(key)?.setup;
-    this.#probing.delete(key);
-    // A transient failure never hides fields an earlier answer gave.
-    const setup = answer ? answer.value : cached?.setup;
-    this.#setupCache.set(key, {at: Date.now(), ...(setup ? {setup} : {}), ...(answer ? {} : {failed: true})});
-    return setup;
+    // Rank confirmed answers, not starts. Discovery has a shorter deadline
+    // than Settings. Its timeout must not discard a valid concurrent reply.
+    const current = this.#setupCache.get(key);
+    if ((current?.confirmed ?? 0) > probe) return current?.setup;
+    if (!answer) {
+      this.#setupCache.set(key, {...current, at: Date.now(), failed: true});
+      return current?.setup;
+    }
+    this.#setupCache.set(key, {at: Date.now(), confirmed: probe, ...(answer.value ? {setup: answer.value} : {})});
+    return answer.value;
   }
   /**
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
@@ -728,8 +730,7 @@ export class PrinterSetup {
     // Check runs the MCP with these settings and no .env (its working directory has none); nothing is written.
     const cwd = join(this.deps.env.appPrinters, 'profiles');
     await mkdir(cwd, {recursive: true, mode: 0o700});
-    const entry = await this.#entry(input.backend);
-    const {kind, setup} = await this.#kindForForm(input, options);
+    const {entry, kind, setup} = await this.#kindForForm(input, options);
     return {config: {backend: input.backend, process: {command: this.#node, args: [entry], cwd, env: envFor(input, kind, setup.slicer)}}, kind};
   }
 
@@ -737,9 +738,11 @@ export class PrinterSetup {
    * The form checked against the MCP's own fields: a kind it drives, every required printer field filled, a model
    * from its choices. Nothing about any printer is known here beyond what that MCP declares.
    */
-  async #kindForForm(input: FormFields, options: {budgetMs?: number} = {}): Promise<{kind: SetupKind; setup: McpSetup}> {
-    const setup = await this.#setupOf(input.backend, options);
-    if (!setup) throw new PrinterSetupError('unavailable', `Update ${this.#label(input.backend)} in Settings → Printers so Counterpart can set up printers with it.`);
+  async #kindForForm(input: FormFields, options: {budgetMs?: number} = {}): Promise<{entry: string; kind: SetupKind; setup: McpSetup}> {
+    const [selected] = await this.#setups(options, input.backend);
+    if (!selected?.entry) throw new PrinterSetupError('unavailable', `Download ${this.#label(input.backend)} first, then add the printer.`);
+    const {entry, setup} = selected;
+    if (!setup) throw new PrinterSetupError('unavailable', setupOptions([selected]).updates[0]!.message);
     const kind = setup.kinds.find(item => item.kind === input.printerType);
     if (!kind) throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t drive that kind of printer.`);
     // A web address only where the MCP's own host field says it takes one (mcp-3d-printer-server 1.2.55+: OctoPrint).
@@ -754,7 +757,7 @@ export class PrinterSetup {
     const slicer = field(setup.slicer ? {...kind, fields: setup.slicer.fields} : undefined, 'slicer');
     if (input.slicer !== undefined && (!slicer?.choices || !slicer.choices.some(choice => choice.value === input.slicer)))
       throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t use that slicer.`);
-    return {kind, setup};
+    return {entry, kind, setup};
   }
 
   /**
@@ -811,14 +814,13 @@ export class PrinterSetup {
       return this.#obtainAnswer(input.session, open, () => open.client.callTool(open.tool, {host: input.host, ...(input.port ? {port: input.port} : {}), request_id: open.requestId, wait_ms: OBTAIN_WAIT_MS},
         {timeoutMs: OBTAIN_WAIT_MS + 10_000}));
     }
-    const {kind} = await this.#kindForForm({backend: input.backend, printerType: input.printerType, host: input.host, ...(input.port ? {port: input.port} : {})});
+    const {entry, kind} = await this.#kindForForm({backend: input.backend, printerType: input.printerType, host: input.host, ...(input.port ? {port: input.port} : {})});
     const item = field(kind, input.field);
     if (!item?.obtain) throw new PrinterSetupError('invalid', `${this.#label(input.backend)} can’t fetch that for you. Enter it in the form.`);
     // A sheet that closed or moved to another printer stops asking without saying so: a new start for the same printer
     // replaces its approval, and one nobody has asked about for a while is let go before the limit applies.
     for (const [id, open] of [...this.#obtaining]) if (open.key === key || (!open.asking && Date.now() - open.seen > OBTAIN_IDLE_MS)) this.#closeObtain(id);
     if (this.#obtaining.size >= MAX_OBTAIN_SESSIONS) throw new PrinterSetupError('conflict', 'Finish or close the other approvals first.');
-    const entry = await this.#entry(input.backend);
     const cwd = join(this.deps.env.appPrinters, 'profiles');
     await mkdir(cwd, {recursive: true, mode: 0o700});
     // No printer settings: the MCP asks the printer named in the call, never one of its own.
@@ -903,11 +905,10 @@ export class PrinterSetup {
         process: {command: this.#node, args: [join(read.found.dir, 'dist', 'index.js')], cwd: read.found.dir}, owned: false,
         ...((model ?? read.model) && /^[a-z0-9]{1,16}$/.test(model ?? read.model!) ? {model: model ?? read.model!} : {})};
     } else {
-      const entry = await this.#entry(input.backend);
+      const {entry, kind, setup} = await this.#kindForForm(input, {budgetMs: ADD_SETUP_BUDGET_MS});
+      const env = envFor(input, kind, setup.slicer);
       created = join(this.deps.env.appPrinters, 'profiles', id);
       await mkdir(created, {recursive: true, mode: 0o700});
-      const {kind, setup} = await this.#kindForForm(input, {budgetMs: ADD_SETUP_BUDGET_MS});
-      const env = envFor(input, kind, setup.slicer);
       await writeFile(join(created, '.env'), envFile(env), {mode: 0o600, flag: 'wx'});
       profile = {id, name: input.name ?? UNNAMED_PRINTER, backend: input.backend,
         process: {command: this.#node, args: [entry], cwd: created}, owned: true, ...(input.model ? {model: input.model} : {})};
