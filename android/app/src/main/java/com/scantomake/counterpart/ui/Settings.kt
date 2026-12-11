@@ -87,7 +87,7 @@ fun PrintersScreen(back: () -> Unit) {
                         Text(d.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         if (d.id == catalog?.defaultDestinationId) Text("Default", color = Palette.filament, fontSize = 12.sp)
                     }
-                    Text("${d.modelName} · ${d.stateWords} · via ${d.via}", color = Palette.secondary, fontSize = 13.sp)
+                    Text("${d.stateWords} · via ${d.via}", color = Palette.secondary, fontSize = 13.sp)
                     state.printing(d.id)?.let { Text("Printing ${state.words(it).title}", fontSize = 13.sp) }
                     d.capabilities?.let { c ->
                         Text(listOfNotNull(if (c.progress) "Progress" else null, if (c.camera != "none") "Camera" else null, if (c.pause) "Pause" else null,

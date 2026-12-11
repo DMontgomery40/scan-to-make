@@ -236,17 +236,19 @@ Bambu Studio's own verdict on the slice (KAN-223, when the MCP returns `slicer_r
 
 | Field | True when |
 |---|---|
-| `progress` | `counterpart_print_progress` exists, or the MCP is bambu-printer-mcp (its `get_printer_status` has progress). mcp-3D-printer-server's `get_printer_status` has no job progress. |
-| `layers` | as `progress`, and the printer reports layers (`counterpart_printer_info`) |
-| `camera` | `counterpart_printer_info`'s value; otherwise `bambu-tcp` (or `rtsp` for X1, P2S, H2 and X2D models) when bambu-printer-mcp has `camera_snapshot`, else `none` |
-| `filaments` | `counterpart_printer_info`'s value; otherwise `ams` when bambu-printer-mcp has `get_printer_filaments`, `single` when mcp-3D-printer-server has it, else `none` |
-| `pause`, `resume`, `cancel` | the tool exists (and `counterpart_printer_info` doesn't say the firmware can't) |
-| `quality` | `slice_stl` takes `layer_height` |
-| `strength` | `slice_stl` takes `wall_loops` and `sparse_infill_density` |
-| `multiColour` | `counterpart_make_3mf` exists |
-| `copies` | `slice_stl` takes `repetitions` and the slice really makes them (PR 8b): always on bambu-printer-mcp; on mcp-3D-printer-server only on its Bambu-compatible route (PrusaSlicer, Cura and plain OrcaSlicer would slice one). Print and Estimate take `copies`; elsewhere it is refused with the update. |
-| `layerPauses` | `slice_stl` takes `pause_at_layers`: Print takes `pauseBeforeLayers` |
-| `materialChoice` | always (PR 5): `colour: {material}` is accepted for this destination ("What's loaded?"); the material is sliced with a profile the printer reports for it, or refused with what to do (above) |
+| `statusOnly` | The MCP explicitly reports both `print3mf: false` and `gcode: false`. The flag stays true while this printer is busy or offline. Missing information alone never sets it. |
+| `progress` | The MCP offers `counterpart_print_progress` and reports progress support. |
+| `layers` | Progress is available and the MCP reports layer support. |
+| `camera` | The MCP's camera type when it provides `camera_snapshot`, otherwise `none`. |
+| `filaments` | The MCP's feed type when it provides `get_printer_filaments`, otherwise `none`. |
+| `pause`, `resume`, `cancel` | The MCP offers the corresponding tool and reports support for the operation. |
+| `quality`, `strength` | `slice_stl` accepts the corresponding argument. |
+| `multiColour` | The MCP offers `counterpart_make_3mf`. |
+| `copies` | `slice_stl` accepts `repetitions` and the MCP reports `slicing.copies`. |
+| `layerPauses` | `slice_stl` accepts `pause_at_layers`. Print calls this `pauseBeforeLayers`. |
+| `materialChoice` | The connection allows choosing a material for a print. |
+
+On a status-only connection all six print options from `quality` through `materialChoice` are false. Clients keep the printer visible, exclude it from ready counts and skip estimates, spool lookups and print preparation. The companion also refuses estimates and sends before preparing files.
 
 `missing` lists what this install's version lacks (not what the hardware lacks), and `update.message` says which update unlocks it, for example "Update mcp-3D-printer-server to see progress and camera." `update.command` is the package-manager command for how that MCP is installed (`["npm","install","-g","bambu-printer-mcp@latest"]` for a global npm install); it is absent for an `npx` profile and for a source checkout. It is kept for Copy Command; from PR 6 the Update button posts the update instead (below). `update.latestVersion` (PR 6) is the newest published version (`npm view <package> version`); from PR 6 `update` is also present, with "Update bambu-printer-mcp to 1.1.50.", when only a newer version exists.
 
@@ -267,7 +269,7 @@ Add printer… on the iPhone, iPad and Android calls the same companion methods 
 
 | Method and path | Scope | Body | Reply |
 |---|---|---|---|
-| `GET /v1/printers/mcps` | READ | none | `{packages}`: effective per-profile copies, canonical `printerId`, and separate `appCopy`; read-only, advertised by `mcpCopies` |
+| `GET /v1/printers/mcps` | READ | optional `?retry=1` | `{packages}`: effective per-profile copies, canonical `printerId`, and separate `appCopy`; read-only, advertised by `mcpCopies` |
 | `POST /v1/printers/mcp/<mcpId>/update` | SETTINGS | `{fresh?: boolean}` (`{}` or no body is fine) | `{update: McpUpdate}`; 404 `not-found` for an unknown `mcpId`; 503 `unavailable` with a sentence when npm can't be reached |
 
 `McpUpdate` is `{mcpId, state, fromVersion?, toVersion?, found?}` (`McpUpdateSchema`):
@@ -452,7 +454,7 @@ not guessed from file order or a project's modification time.
 
 ### Printer software copies
 
-`GET /v1/printers/mcps` requires `projects:read` and returns `{packages}` from the local-control `printers.mcps` catalog, without setup options. Each `uses` entry includes `printerId` (the selected/canonical printer), `destinationId` (the particular profile), its effective copy’s path/version, stable `mcpId`, and `canMove`. `mcpCopies` in `/healthz` advertises this read. Clients keep `appCopy.version` separate from each use’s version. The #775 row fields (`usedBy`, `available`, `upToDate`, and each Move's `printers`, `words` and `reason`) are as in local-control's `printers.mcps`. An explicit move uses the existing `POST /v1/printers/mcp/<mcpId>/update` with `{fresh:true}` and requires `projects:write`; it names all profiles sharing that installation, preserves the checkout and settings, and reports waiting/progress via the existing reply/events. Reads never change a profile.
+`GET /v1/printers/mcps` requires `projects:read` and returns `{packages}` from the local-control `printers.mcps` catalog, without setup options. If `canCheck` is true, Check Again can append `?retry=1` to request a new lookup of missing registry versions. The same read permission applies. No software is installed (#778). Each `uses` entry includes `printerId` (the selected/canonical printer), `destinationId` (the particular profile), its effective copy’s path/version, stable `mcpId`, and `canMove`. `mcpCopies` in `/healthz` advertises this read. Clients keep `appCopy.version` separate from each use’s version. The #775 row fields (`usedBy`, `available`, `upToDate`, and each Move's `printers`, `words` and `reason`) are as in local-control's `printers.mcps`. An explicit move uses the existing `POST /v1/printers/mcp/<mcpId>/update` with `{fresh:true}` and requires `projects:write`; it names all profiles sharing that installation, preserves the checkout and settings, and reports waiting/progress via the existing reply/events. Reads never change a profile.
 
 Read-only and print-only credentials receive 403 for update or move; a write-only credential receives 403 for the copy catalog. Update and move share the desktop updater and print guard: active prints defer replacement and process restarts until the guard is released.
 

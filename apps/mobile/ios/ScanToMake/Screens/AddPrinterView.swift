@@ -380,7 +380,7 @@ private struct AddPrinterDone: View {
         form.port = candidate.port
         form.serial = candidate.serial ?? ""
         form.model = candidate.model
-        form.name = candidate.name
+        form.name = candidate.suggestedName
         return form
     }
 

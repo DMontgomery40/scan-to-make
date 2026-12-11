@@ -28,7 +28,7 @@ import {
   AFTER_PRINTING,
   didItFitQuestion,
   projectGroups,
-  printerSummary,
+  isMonitoring, printerSummary,
   ReadOrder,
   estimateRequest,
   freezePlate,
@@ -1374,6 +1374,20 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 });
 
 // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
+test("#778: check again when no published version has arrived, then offer the update", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { printerSoftwareRow } = await import("../src/domain.ts");
+  const rows = async (name: string) => JSON.parse(await readFile(new URL(
+    `../../../packages/contracts/fixtures/mcp-printer-software-${name}.json`, import.meta.url), "utf8")).packages.map((pkg: any) => printerSoftwareRow(pkg));
+  const [offline, known] = await rows("offline");
+  assert.equal(offline.check, "Check for updates");
+  assert.equal(offline.update, undefined);
+  assert.equal(known.check, undefined);
+  const [answered] = await rows("update");
+  assert.equal(answered.check, undefined);
+  assert.ok(answered.update);
+});
+
 test("#775: two profiles of one printer are one 'Used by'; nothing newer is up to date with no Update", async () => {
   const { readFile } = await import("node:fs/promises");
   const { printerSoftwareRow } = await import("../src/domain.ts");
@@ -1633,5 +1647,12 @@ test("status-only setup preserves the MCP choice without counting a ready printe
   assert.equal(choices.find(choice => choice.value === form.model)?.label, "H3C (status only)");
   assert.deepEqual(keepFields(form, options), { backend, printerType, host, serial, model: "h3c" });
   const monitor = { id: "printer1", name, backend, state: "monitoring" };
+  assert.equal(isMonitoring(monitor), true);
+  for (const state of ["busy", "offline", "unknown", "ready"]) {
+    const reported = {...monitor, state, capabilities: {statusOnly: true}};
+    assert.equal(isMonitoring(reported), true);
+    assert.equal(printerSummary([reported], [project]).status, "0 printers ready");
+  }
+  assert.equal(isMonitoring({...monitor, state: "ready"}), false);
   assert.equal(printerSummary([monitor], [project]).status, "0 printers ready");
 });

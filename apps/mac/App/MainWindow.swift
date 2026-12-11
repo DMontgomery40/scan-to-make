@@ -603,8 +603,7 @@ private struct SidebarPrinter: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let printer {
-                HStack { ReadyDot(state: printer.state); Text(PrintersSettings.readiness(printer.state)) }
-                if let name = printer.model { LabeledContent("Model", value: name) }
+                HStack { ReadyDot(state: printer.state); Text(PrinterReadiness.label(printer.state)) }
                 if let address = printer.address { LabeledContent("Address", value: address) }
                 let projects = model.projects(forPrinter: printer.id)
                 if projects.isEmpty {

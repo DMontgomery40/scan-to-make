@@ -46,6 +46,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
         public var contract: String?
         public var progress: Bool
         public var layers: Bool
+        public var statusOnly: Bool?
         /// bambu-tcp, rtsp, http-snapshot, none
         public var camera: String
         /// ams, single, none
@@ -80,7 +81,6 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
         self.origin = origin; self.state = state; self.capabilities = capabilities
     }
 
-    public var isBambu: Bool { backend == "bambu-printer-mcp" }
     /// The MCP that reaches it, as the user knows it.
     public var via: String { Self.mcpName(backend) }
     public static func mcpName(_ backend: String) -> String { backend == "bambu-printer-mcp" ? "bambu-printer-mcp" : "mcp-3D-printer-server" }
@@ -89,19 +89,17 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     /// Its MCP's slicer takes `pause_at_layers`: the print sheet offers "Before layer N" pauses.
     public var offersLayerPauses: Bool { capabilities?.layerPauses ?? false }
     /// Ready to take a print, when the Mac knows; nil when it hasn't read the printer yet.
-    public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" } }
+    public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" && !isMonitoring } }
     public var isOffline: Bool { state == "offline" }
-    public var isMonitoring: Bool { state == "monitoring" }
-    /// Has a camera, when the Mac knows; Bambu printers do by default.
-    public var hasCamera: Bool { capabilities.map { $0.camera != "none" } ?? isBambu }
+    public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// A connection must actually report a camera before the view asks for frames.
+    public var hasCamera: Bool { capabilities.map { $0.camera != "none" } ?? false }
     public var canPause: Bool { capabilities?.pause ?? false }
     public var canResume: Bool { capabilities?.resume ?? false }
     public var canCancel: Bool { capabilities?.cancel ?? false }
     public var offersQuality: Bool { capabilities?.quality ?? false }
     public var offersCopies: Bool { capabilities?.copies ?? false }
     public var offersStrength: Bool { capabilities?.strength ?? false }
-    /// The model as people say it: "Bambu Lab P1S", "Prusa MK4S".
-    public var modelName: String { model ?? (isBambu ? "Bambu Lab printer" : "3D printer") }
 }
 
 /// How a printer's MCP reaches the printer (`GET …/printers/<id>/route`): the MCP's own setting
@@ -378,3 +376,16 @@ extension PrinterDestination {
     }
 }
 
+
+/// Readiness is independent of job progress. A monitor can be idle without accepting prints.
+public enum PrinterReadiness {
+    public static func label(_ state: String?) -> String {
+        switch state {
+        case "monitoring": return "Monitoring"
+        case "ready": return "Ready"
+        case "busy": return "Busy"
+        case "offline": return "Offline"
+        default: return "Not checked yet"
+        }
+    }
+}

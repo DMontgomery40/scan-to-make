@@ -404,12 +404,12 @@ struct PrintersSettings: View {
                         HStack(spacing:12) {
                             Image(systemName:printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer").font(.title3).frame(width:26)
                             VStack(alignment:.leading, spacing:2) {
-                                Text([printer.name, printer.model].compactMap { $0 }.joined(separator:" · ")).font(.body.weight(.medium))
+                                Text(printer.name).font(.body.weight(.medium))
                                 Text([printer.mcpName, printer.address].compactMap { $0 }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             ReadyDot(state:printer.state)
-                            Text(Self.readiness(printer.state)).font(.caption).foregroundStyle(.secondary)
+                            Text(PrinterReadiness.label(printer.state)).font(.caption).foregroundStyle(.secondary)
                         }
                         // Any MCP with counterpart_print_route; the picker shows nothing for one without it.
                         PrintRoutePicker(destinationId:printer.id).padding(.leading, 38)
@@ -447,7 +447,7 @@ struct PrintersSettings: View {
                                   update:objects.capabilities?.mcpUpdates == true ? { updateAppCopy(package) } : nil,
                                   move: objects.capabilities?.mcpUpdates == true ? { id in
                                       Task { await updates.update(id, fresh:true, socket:ModelAccessModel.socketPath(for:Installation(bundle:.main))); await setup.refresh() }
-                                  } : nil)
+                                  } : nil, checkForUpdates:{ await setup.refresh(retry:true) })
                 }
                 if let problem = setup.problem {
                     HStack {
@@ -484,10 +484,6 @@ struct PrintersSettings: View {
     private var unusedPackages: [PrinterMcpPackage] {
         let used = Set(PrinterMCP.list(printers).compactMap { $0.package.map(PrinterMCP.packageKey) })
         return setup.packages.filter { !used.contains($0.package) }
-    }
-
-    static func readiness(_ state: String?) -> String {
-        switch state { case "monitoring": return "Monitoring"; case "ready": return "Ready"; case "busy": return "Busy"; case "offline": return "Offline"; default: return "Not checked yet" }
     }
 
     /// The companion updates it its own way (PRD §8.10) and the events carry the progress. Only offered by a

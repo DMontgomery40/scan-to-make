@@ -26,7 +26,7 @@ import ControlKit
         try ControlClient(socketPath:socket, timeout:ControlClient.timeout(for:method))
     }
 
-    func refresh() async {
+    func refresh(retry: Bool = false) async {
         #if DEBUG
         if let fixture = DesignFixtures.printerMcps() { available = true; packages = fixture; return }
         #endif
@@ -37,7 +37,7 @@ import ControlKit
         var answer: (packages: [PrinterMcpPackage], options: PrinterSetupOptions?)?
         for attempt in 0..<2 where answer == nil {
             if attempt > 0 { try? await Task.sleep(for:.seconds(1)) }
-            answer = try? await Self.client(for:"printers.mcps").printerSetupState()
+            answer = try? await Self.client(for:"printers.mcps").printerSetupState(retry:retry)
         }
         guard let state = answer else {
             problem = "Counterpart couldn’t list the printer MCPs just now. Try Again in a moment."
@@ -81,6 +81,8 @@ struct McpPackageRow: View {
     let download: () -> Void
     var update: (() -> Void)? = nil
     var move: ((String) -> Void)? = nil
+    var checkForUpdates: (() async -> Void)? = nil
+    @State private var checking = false
     @ObservedObject private var updates = PrinterUpdates.shared
 
     private var row: PrinterSoftwareRow { package.softwareRow }
@@ -113,6 +115,20 @@ struct McpPackageRow: View {
                         }
                     }
                     if failed, let status { statusLine(status) }
+                }
+                if package.canCheck == true, row.status == nil, !busy, let checkForUpdates {
+                    let retry: () -> Void = {
+                        guard !checking else { return }
+                        checking = true
+                        Task {
+                            defer { checking = false }
+                            await checkForUpdates()
+                        }
+                    }
+                    Button(checking ? "Checking…" : "Check for updates", action:retry)
+                        .controlSize(.small)
+                        .namedButton(checking ? "Checking \(row.name)…" : "Check for updates to \(row.name)", action:retry)
+                        .disabled(checking)
                 }
                 if package.installed { Text(row.usedBy).font(.caption).foregroundStyle(.secondary) }
                 ForEach(row.others, id:\.mcpId) { other in
@@ -312,7 +328,7 @@ struct AddPrinterSheet: View {
         form.port = candidate.port
         form.serial = candidate.serial ?? ""
         form.model = candidate.model
-        form.name = candidate.source == "ssdp" ? candidate.name : nil
+        form.name = candidate.source == "ssdp" ? candidate.suggestedName : nil
         return form
     }
 

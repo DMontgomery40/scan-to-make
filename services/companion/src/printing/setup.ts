@@ -11,7 +11,7 @@ import {UNNAMED_PRINTER, type PrinterCatalog} from '../objects/printers.js';
 import {envOf, field, kindFor, modelForSerial, monitorChoice, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
 import type {PrintGate} from './print-gate.js';
 import {newerVersion} from './directory.js';
-import {changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
+import {CHOSEN_NAME_MARKER, changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
 
 /**
  * Settings → Printers: both printer MCPs, whether this Mac has each, and Download for one it hasn't. The MCPs are
@@ -113,6 +113,8 @@ export interface McpPackageView {
   available?: string;
   /** #775: npm answered and nothing newer is published. Neither this nor `available` when npm didn't answer. */
   upToDate?: true;
+  /** An installed version and no registry answer. Retry reads versions only. */
+  canCheck?: true;
 }
 /**
  * A printer profile on a package. `managed`: it runs Counterpart's own copy (`<appPrinters>/bambu` or `/generic`).
@@ -256,7 +258,7 @@ export interface PrinterSetupDeps {
   autoReason?(destinationId: string): string | undefined;
   download?(pkg: PrinterBackend): Promise<McpUpdate>;
   /** The published version; Settings may wait briefly for a check it starts (McpUpdater.latestVersionSettled). */
-  latestVersion?(pkg: PrinterBackend, options?: {view?: boolean}): string | undefined | Promise<string | undefined>;
+  latestVersion?(pkg: PrinterBackend, options?: {view?: boolean; retry?: boolean}): string | undefined | Promise<string | undefined>;
   /** Copies in folders of their own (findMcpFolders). */
   folders?(): Promise<FoundFolder[]>;
   /** Directory listing, for the app's earlier copies (`<appPrinters>/bambu-1.1.46`). */
@@ -354,8 +356,8 @@ export class PrinterSetup {
   #nextSetupProbe = 0;
   #setupWrites: Promise<void> = Promise.resolve();
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
-  mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
-  async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
+  mcps({retry = false}: {retry?: boolean} = {}): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps(retry)); }
+  async #mcps(retry: boolean): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
     // Settings answers within its deadline from the fields already read; reading them again never holds it up. That
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
     const sources = await this.#setups({cachedOnly: true});
@@ -366,10 +368,10 @@ export class PrinterSetup {
       void this.#tracked(() => this.#setups()).catch(() => undefined)
         .finally(() => { if (this.#warmingSetups === probe) this.#warmingSetups = undefined; });
     }
-    return {packages: await this.#packages(), options};
+    return {packages: await this.#packages(retry), options};
   }
 
-  async #packages(): Promise<McpPackageView[]> {
+  async #packages(retry = false): Promise<McpPackageView[]> {
     const {env} = this.deps;
     const installs = new Map<PrinterBackend, Map<string, PackageInstall>>(MCP_PACKAGES.map(item => [item.package, new Map()]));
     const add = (pkg: PrinterBackend, key: string, install: PackageInstall) => { if (!installs.get(pkg)!.has(key)) installs.get(pkg)!.set(key, install); };
@@ -397,7 +399,7 @@ export class PrinterSetup {
       add(folder.package, `checkout:${folder.dir}`, {kind: 'folder', path: folder.dir, ...(folder.version ? {version: folder.version} : {})});
     }
     const latest = new Map(await Promise.all(MCP_PACKAGES.map(async item =>
-      [item.package, await Promise.resolve(this.deps.latestVersion?.(item.package, {view: true})).catch(() => undefined)] as const)));
+      [item.package, await Promise.resolve(this.deps.latestVersion?.(item.package, {view: true, ...(retry ? {retry: true} : {})})).catch(() => undefined)] as const)));
     const home = (path: string) => under(path, env.home) ? `~${path.slice(env.home.length)}` : path;
     return MCP_PACKAGES.map(item => {
       const found = [...installs.get(item.package)!.values()];
@@ -456,6 +458,7 @@ export class PrinterSetup {
       const newer = !!(latestVersion && current && newerVersion(latestVersion, current));
       return {...item, installed: !!selected, ...(version ? {version} : {}), ...(latestVersion ? {latestVersion} : {}),
         appMcpId: appMcpId(item.package, env), uses, moves, usedBy: printerNames(uses.filter(use => use.managed)),
+        ...(selected && current && !latestVersion && this.deps.latestVersion ? {canCheck: true as const} : {}),
         ...(newer ? {available: latestVersion} : {}), ...(latestVersion && current && !newer ? {upToDate: true as const} : {}),
         ...(appCopy ? {appCopy} : {}), installs: selected ? [selected, ...found.filter(install => install !== selected)] : found};
     });
@@ -485,7 +488,12 @@ export class PrinterSetup {
   }
 
   readonly #setupCache = new Map<string, {at: number; confirmed?: number; setup?: McpSetup; failed?: boolean}>();
-  #setupKey(entry: string): string { return `${entry}|${statSync(entry, {throwIfNoEntry: false})?.mtimeMs ?? 0}`; }
+  #setupKey(entry: string): string {
+    // An atomic replacement can keep the previous timestamp. Include file identity
+    // for swaps and change time for a copy rewritten in place.
+    const file = statSync(entry, {throwIfNoEntry: false});
+    return JSON.stringify([entry, file?.dev, file?.ino, file?.mtimeMs, file?.ctimeMs]);
+  }
   /**
    * One copy's own setup fields (`counterpart_setup_fields`), kept ten minutes per copy and version: an Update
    * replaces the files in place, so the entry's modification time is part of the key. None from a copy without the tool.
@@ -631,7 +639,7 @@ export class PrinterSetup {
    */
   #nameFor(options: SetupOptions, printerType: string, model?: string, host?: string, backend?: PrinterBackend): string {
     const type = options.types.find(item => item.printerType === printerType);
-    const modelLabel = model ? (backend ? options.models[backend] : undefined)?.find(choice => choice.value === model)?.label ?? model : undefined;
+    const modelLabel = model ? (backend ? options.models[backend] : undefined)?.find(choice => choice.value === model)?.label : undefined;
     const base = modelLabel ?? UNNAMED_PRINTER;
     const via = backend && type && type.backends.length > 1 && type.backends[0] !== backend ? ` via ${this.#label(backend)}` : '';
     return (base + via).slice(0, 120);
@@ -914,7 +922,13 @@ export class PrinterSetup {
       const env = envFor(input, kind, setup.slicer);
       created = join(this.deps.env.appPrinters, 'profiles', id);
       await mkdir(created, {recursive: true, mode: 0o700});
-      await writeFile(join(created, '.env'), envFile(env), {mode: 0o600, flag: 'wx'});
+      try {
+        await writeFile(join(created, '.env'), envFile(env), {mode: 0o600, flag: 'wx'});
+        if (input.name) await writeFile(join(created, CHOSEN_NAME_MARKER), '', {mode: 0o600, flag: 'wx'});
+      } catch (error) {
+        await rm(created, {recursive: true, force: true});
+        throw error;
+      }
       profile = {id, name: input.name ?? UNNAMED_PRINTER, backend: input.backend,
         process: {command: this.#node, args: [entry], cwd: created}, owned: true, ...(input.model ? {model: input.model} : {})};
     }

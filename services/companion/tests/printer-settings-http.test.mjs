@@ -170,6 +170,10 @@ test('an MCP preference mutation excludes print admissions through both aliases 
 test('paired clients can read every MCP copy, including hidden profiles, without update permission', async t => {
   const f = await fixture(t);
   const response = await f.call('/v1/printers/mcps', 'GET', undefined, f.readOnly);
+  const retry = '/v1/printers/mcps?retry=1';
+  assert.equal((await f.call(retry, 'GET', undefined, f.readOnly)).status, 200);
+  assert.equal((await f.call(retry, 'GET', undefined, f.printOnly)).status, 403);
+  assert.equal((await f.call(retry, 'POST', {}, f.readOnly)).status, 405);
   assert.equal(response.status, 200);
   const generic = response.body.packages.find(item => item.package === 'mcp-3d-printer-server');
   assert.equal(generic.uses.length, 1);

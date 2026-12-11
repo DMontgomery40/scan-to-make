@@ -218,7 +218,7 @@ struct MacSettingsSections: View {
                 .padding(.vertical, 2)
             }
         } header: { Text("Printers") } footer: {
-            Text("They come from bambu-printer-mcp and mcp-3D-printer-server on \(model.macName). Updates run there.")
+            Text("Printer software and updates run on \(model.macName).")
         }
     }
 
@@ -341,11 +341,12 @@ struct MCPCopiesView: View {
     var printerId: String? = nil
     @State private var working: String?
     @State private var problem: String?
+    @State private var checking = false
     private var packages: [MCPPackageCopies] {
         (store.mcpCopies ?? []).filter { package in printerId == nil || package.uses.contains { $0.printerId == printerId } }
     }
     private var canChange: Bool { store.macCapabilities.contains("mcpUpdates") }
-    private func busy(_ id: String) -> Bool { working != nil || store.mcpCopiesProblem != nil || store.mcpUpdates[id]?.isRunning == true }
+    private func busy(_ id: String) -> Bool { checking || working != nil || store.mcpCopiesProblem != nil || store.mcpUpdates[id]?.isRunning == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -407,6 +408,19 @@ struct MCPCopiesView: View {
                 }
             }
             Spacer(minLength: 8)
+            if package.canCheck == true, row.status == nil, progress?.isRunning != true {
+                Button(checking ? "Checking…" : "Check for updates") {
+                    checking = true
+                    Task {
+                        defer { checking = false }
+                        await store.loadMCPCopies(retry: true)
+                    }
+                }
+                .buttonStyle(.glass).controlSize(.small)
+                .disabled(checking || working != nil)
+                .accessibilityLabel(checking ? "Checking \(row.name)…" : "Check for updates to \(row.name)")
+                .accessibilityIdentifier("mcp-check-" + package.package)
+            }
             if let id = row.update, canChange, progress?.isRunning != true {
                 Button("Update") { Task { await update(id, fresh: false) } }
                     .buttonStyle(.glassProminent).controlSize(.small)

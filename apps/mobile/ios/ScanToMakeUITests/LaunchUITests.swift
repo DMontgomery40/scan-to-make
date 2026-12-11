@@ -2096,6 +2096,20 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added")).firstMatch.waitForExistence(timeout: 10))
     }
 
+    func testBusyMonitorSkipsPrintOptionsAndLetsMeChooseAnotherPrinter() {
+        let app = launch(set: "monitoring-printer", screen: "print-one")
+        let notice = app.descendants(matching: .any)["print-status-only"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        XCTAssertFalse(app.staticTexts["Color"].exists)
+        XCTAssertFalse(app.buttons["Quality and strength"].exists)
+        let other = app.buttons["print-destination-mcp-garage"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 15))
+        XCTAssertFalse(notice.exists)
+    }
+
     func testAddStatusOnlyPrinterWithProjects() throws {
         let app = try openAddPrinter(fixture: "printer-setup-status.json")
         let found = app.buttons["add-printer-found-ssdp:32XTEST"]
@@ -2381,6 +2395,16 @@ final class LayoutParityUITests: XCTestCase {
         try shoot(app, "current")
     }
 
+    func testPrinterSoftwareCanCheckAgainWithProjects() throws {
+        let app = try printerSoftware("offline")
+        let check = app.buttons["mcp-check-bambu-printer-mcp"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["mcp-update-bambu-printer-mcp"].exists)
+        check.tap()
+        XCTAssertTrue(app.buttons["mcp-update-bambu-printer-mcp"].waitForExistence(timeout: 8))
+        XCTAssertFalse(check.exists)
+    }
+
     func testPrinterSoftwareOffersOneUpdateWhenANewerVersionIsOutWithProjects() throws {
         let app = try printerSoftware("update")
         XCTAssertTrue(app.staticTexts["1.1.95 available"].exists)
@@ -2410,6 +2434,10 @@ final class LayoutParityUITests: XCTestCase {
         for _ in 0..<5 { root.deleteLastPathComponent() }
         try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-\(name).json"),
                                          to: folder.appendingPathComponent("mcp-printer-software.json"))
+        if name == "offline" {
+            try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-update.json"),
+                                             to: folder.appendingPathComponent("mcp-printer-software-retry.json"))
+        }
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "all", "-CounterpartScreen", "settings"]
         app.launch()

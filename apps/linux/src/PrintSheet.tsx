@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
 import {
   canSelectPlate,
+  isMonitoring,
+  resolvedPrinter,
   chosenSpools,
   mixesFeeds,
   partNote,
@@ -95,7 +97,9 @@ export function PrintSheet({
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
   const sequence = useRef(0);
-  const printer = printers.find((p) => p.id === destination);
+  const printer = resolvedPrinter(printers, destination);
+  const monitoring = isMonitoring(printer);
+  const canPrepare = !!printer && !monitoring;
   const caps = printer?.capabilities;
   const plate = project.plates?.find((p) => p.id === frozen);
   const stale =
@@ -108,7 +112,7 @@ export function PrintSheet({
     setMappingSlots({});
     setMappingLoaded(false);
     setMappingProblem("");
-    if (destination)
+    if (destination && canPrepare)
       void call<ColourMapping>("objects.colourMapping", { id: project.id }).then(
         (r) => {
           if (live && r.filaments.length) {
@@ -126,13 +130,13 @@ export function PrintSheet({
       live = false;
     };
     // The plate too: each plate of a 3MF has its own colours.
-  }, [project.id, destination, mappingAttempt, frozen]);
+  }, [project.id, destination, canPrepare, mappingAttempt, frozen]);
   useEffect(() => {
     let live = true;
     setFilaments([]);
     setSlot("");
     setEstimate(undefined);
-    if (destination)
+    if (destination && canPrepare)
       void call<{ filaments: Filament[] }>("objects.filaments", {
         id: project.id,
       }).then(
@@ -153,7 +157,7 @@ export function PrintSheet({
     return () => {
       live = false;
     };
-  }, [project.id, destination]);
+  }, [project.id, destination, canPrepare]);
   const changePrinter = async (id: string) => {
     setChanging(true);
     setError("");
@@ -240,6 +244,7 @@ export function PrintSheet({
     }
   };
   const ready =
+    canPrepare &&
     !!destination &&
     !changing &&
     !choosingPlate &&
@@ -282,7 +287,9 @@ export function PrintSheet({
               design render or a thumbnail the file carried along. */}
           <section className="what-will-print" aria-label="What will print">
             <h3>What will print</h3>
-            {shown && estimate?.preview ? (
+            {monitoring ? (
+              <p>This connection shows printer status only. Choose another printer to preview or print this model.</p>
+            ) : shown && estimate?.preview ? (
               <>
                 {estimate.preview.views.map((view) => (
                   <figure key={view.name}>
@@ -352,7 +359,7 @@ export function PrintSheet({
           <label className="field">
             Printer
             <select
-              value={destination}
+              value={printer?.id ?? destination}
               disabled={changing}
               onChange={(e) => void changePrinter(e.target.value)}
             >
@@ -361,12 +368,13 @@ export function PrintSheet({
                 <option value="">Add a printer in Settings</option>
               )}
               {printers.map((p) => (
-                <option value={p.id} key={p.id}>
+                <option value={p.id} key={p.id} disabled={isMonitoring(p)}>
                   {p.name} · {p.state ?? "Checking"}
                 </option>
               ))}
             </select>
           </label>
+          {!monitoring && <>
           <div className="two-columns">
             <label className="field">
               Quality
@@ -506,6 +514,7 @@ export function PrintSheet({
           >
             Slice again
           </Action>
+          </>}
         </div>
       </div>
       {stale && (

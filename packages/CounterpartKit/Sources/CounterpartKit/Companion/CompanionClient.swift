@@ -634,9 +634,9 @@ public final class CompanionClient: @unchecked Sendable {
         _ = try await send("DELETE", "/v1/devices/\(id)").checked(path: "/v1/devices/\(id)")
     }
 
-    public func mcpCopies() async throws -> [MCPPackageCopies] {
+    public func mcpCopies(retry: Bool = false) async throws -> [MCPPackageCopies] {
         struct Reply: Decodable { let packages: [MCPPackageCopies] }
-        return try await request("GET", "/v1/printers/mcps", as: Reply.self).packages
+        return try await request("GET", retry ? "/v1/printers/mcps?retry=1" : "/v1/printers/mcps", as: Reply.self).packages
     }
 
     private struct UpdateReply: Decodable { var update: MCPUpdate }

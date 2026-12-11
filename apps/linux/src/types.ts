@@ -465,6 +465,7 @@ export interface McpPackage {
   usedBy?: string[];
   available?: string;
   upToDate?: boolean;
+  canCheck?: boolean;
   package: string;
   label: string;
   description: string;

@@ -212,6 +212,13 @@ test('a printer nobody named is listed by the display name its MCP reports, exac
   assert.equal((await listedName(named('Your printer', 'mcp-3d-printer-server'), prusa)).after, 'Original Prusa MK4S');
 });
 
+test('a chosen name that looks generated stays after the live printer replies (#781)', async () => {
+  for (const name of ['Your printer', 'Printer 2', 'Bambu printer', 'Configured printer', 'Printer at the back']) {
+    const catalog = {...named(name), namedByUser: id => id === 'current'};
+    assert.deepEqual(await listedName(catalog), {before: name, after: name});
+  }
+});
+
 test('names older builds generated count as unnamed; a name someone gave stays (review F6)', async () => {
   for (const legacy of ['Bambu printer', 'Configured printer', 'Printer at 192.0.2.1', 'Printer 2']) assert.equal((await listedName(named(legacy))).after, 'A1 Mini', legacy);
   assert.equal((await listedName(named('Garage printer'))).after, 'Garage printer');

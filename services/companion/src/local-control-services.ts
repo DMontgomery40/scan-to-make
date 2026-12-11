@@ -223,7 +223,7 @@ export function createControlDispatcher(services: ControlServices) {
           const {PrinterSetupError} = await import('./printing/setup.js');
           const {McpUpdateError} = await import('./printing/mcp-updates.js');
           try {
-            if (method === 'printers.mcps') return await setup.mcps();
+            if (method === 'printers.mcps') return await setup.mcps(parameters[method].parse(raw));
             admitSetup();
             if (method === 'printers.discover') return await setup.discover();
             if (method === 'printers.check') return {check: await setup.check(parameters[method].parse(raw).printer)};

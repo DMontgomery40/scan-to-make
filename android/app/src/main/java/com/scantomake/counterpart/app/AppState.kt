@@ -206,9 +206,9 @@ class AppState(private val app: Counterpart) {
     fun remove(id: String) { projects.update { list -> list.filterNot { it.id == id } }; remember { k, _ -> k.forget(id) } }
 
     suspend fun loadPrinters() { try { catalog.value = app.companion.printers() } catch (_: Exception) {}; loadMcpCopies() }
-    suspend fun loadMcpCopies() {
+    suspend fun loadMcpCopies(retry: Boolean = false) {
         if (!capabilities.value.contains("mcpCopies")) { mcpCopies.value = null; return }
-        try { mcpCopies.value = app.companion.mcpCopies(); mcpCopiesProblem.value = null }
+        try { mcpCopies.value = app.companion.mcpCopies(retry); mcpCopiesProblem.value = null }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { mcpCopiesProblem.value = "Couldn’t refresh the printer software copies." }
     }

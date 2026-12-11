@@ -380,11 +380,11 @@ import CounterpartKit
         }
     }
 
-    func loadMCPCopies() async {
+    func loadMCPCopies(retry: Bool = false) async {
         guard macCapabilities.contains("mcpCopies") else { mcpCopies = nil; return }
         let ticket = startRequest()
         do {
-            let copies = try await mac.client.mcpCopies()
+            let copies = try await mac.client.mcpCopies(retry: retry)
             guard requestIsCurrent(ticket) else { return }
             mcpCopies = copies; mcpCopiesProblem = nil
         } catch {

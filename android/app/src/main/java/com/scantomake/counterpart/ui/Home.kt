@@ -97,7 +97,7 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
     val printing = catalog?.destinations.orEmpty().filter { printer ->
         projects.any { p -> phase(p) == ProjectPhase.Printing && (p.print?.destinationId ?: p.print?.destination?.id ?: p.printerDestinationId) == printer.id }
     }
-    val ready = catalog?.destinations.orEmpty().count { it.state == "ready" }
+    val ready = catalog?.destinations.orEmpty().count { it.state == "ready" && !it.isMonitoring }
     val subtitle = connection + when {
         // The listed name (the person's, else what the MCP calls it), as the Mac says it: `model` is a config code (#766).
         printing.size == 1 -> " · ${printing[0].name} printing"

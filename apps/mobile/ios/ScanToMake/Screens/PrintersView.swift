@@ -92,10 +92,7 @@ struct PrinterRow: View {
 
 enum PrinterWords {
     static func readiness(_ printer: PrinterDestination) -> String {
-        if printer.isMonitoring { return "Monitoring" }
-        if printer.isOffline { return "Offline" }
-        guard let ready = printer.isReady else { return "Checking…" }
-        return ready ? "Ready" : "Busy"
+        printer.isReady == nil ? "Checking…" : PrinterReadiness.label(printer.state)
     }
 
     /// "Ready", "Ready · PLA Galaxy Black loaded", "Printing Cable clip", "Offline", or not read yet.
@@ -147,7 +144,6 @@ struct PrinterDetailView: View {
                             Text([printer.via, printer.capabilities?.server?.version].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
                         }
                         Text(printer.name).font(.largeTitle.bold())
-                        Text(printer.modelName).foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 20)
 

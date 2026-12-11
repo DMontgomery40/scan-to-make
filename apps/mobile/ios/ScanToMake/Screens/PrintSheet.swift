@@ -82,21 +82,13 @@ struct PrintSheet: View {
                                 .font(.headline)
                         }
                         printers
-                        preview
-                        if case .failed(let message) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
-                            Label(message, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
+                        if printer?.isMonitoring == true {
+                            Label("This connection shows printer status only. Choose another printer to preview or print this model.", systemImage: "info.circle")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("print-status-only")
+                        } else {
+                            printOptions
                         }
-                        Group { if published { multiColours } else { colourSection } }
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 24))
-                        if slicedOriginal { Text("Uses the quality, strength and copies already saved in this sliced file. Share an editable 3MF to change them.").font(.footnote).foregroundStyle(.secondary) } else { settingsSection.id("settings") }
-                        if offersPauses { pauseSection.id("pauses") }
-                        if !offersCopies, project?.settings?.printDefaults?.copies != nil {
-                            Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary)
-                        }
-                        if uncertain { uncertainCard }
                         if let problem {
                             Label(problem, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.red)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -118,9 +110,11 @@ struct PrintSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.disabled(busy == "print") }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { withAnimation { scroll.scrollTo("settings", anchor: .top) } } label: { Image(systemName: "slider.horizontal.3") }
-                            .accessibilityLabel("Quality and strength")
+                    if printer?.isMonitoring != true {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button { withAnimation { scroll.scrollTo("settings", anchor: .top) } } label: { Image(systemName: "slider.horizontal.3") }
+                                .accessibilityLabel("Quality and strength")
+                        }
                     }
                 }
             }
@@ -163,6 +157,24 @@ struct PrintSheet: View {
 
     // MARK: Sections
 
+    @ViewBuilder private var printOptions: some View {
+        preview
+        if case .failed(let message) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
+            Label(message, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Group { if published { multiColours } else { colourSection } }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        if slicedOriginal { Text("Uses the quality, strength and copies already saved in this sliced file. Share an editable 3MF to change them.").font(.footnote).foregroundStyle(.secondary) } else { settingsSection.id("settings") }
+        if offersPauses { pauseSection.id("pauses") }
+        if !offersCopies, project?.settings?.printDefaults?.copies != nil {
+            Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary)
+        }
+        if uncertain { uncertainCard }
+    }
+
     private var printers: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
@@ -172,6 +184,7 @@ struct PrintSheet: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(busy != nil || destination.isOffline || destination.isMonitoring)
+                    .accessibilityIdentifier("print-destination-\(destination.id)")
                     .accessibilityAddTraits(destination.id == destinationId ? .isSelected : [])
                     // Two whole cards across a phone (three on a wide screen): none is ever cut off at an edge.
                     .containerRelativeFrame(.horizontal, count: wide ? 3 : 2, spacing: 10)
@@ -602,7 +615,7 @@ struct PrintSheet: View {
     }
 
     private var doneAround: String? {
-        guard case .ready(let seconds?, _, _) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) else { return nil }
+        guard printer?.isMonitoring != true, case .ready(let seconds?, _, _) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) else { return nil }
         return Date().addingTimeInterval(seconds).formatted(date: .omitted, time: .shortened)
     }
 
@@ -669,13 +682,14 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
+        guard printer?.isMonitoring != true else { filaments = []; spool = nil; return }
         guard !destinationId.isEmpty else { problem = store.printerProblem ?? "No printer is set up on your Mac."; return }
         let id = destinationId
         busy = "load"; filaments = []; spool = nil
         defer { busy = nil }
         do {
             let reported = try await store.mac.filaments(projectId)
-            guard id == destinationId else { return }
+            guard id == destinationId, printer?.isMonitoring != true else { return }
             filaments = reported
             spools[id] = reported
             // The last print's spool on the same printer: the Mac's record (a tray, or the external spool), else the
@@ -700,11 +714,12 @@ struct PrintSheet: View {
     }
 
     /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes.
-    private var mappingLoadKey: String { "\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
+    private var mappingLoadKey: String { "\(printer?.isMonitoring == true)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
     private func loadMapping() async {
+        guard printer?.isMonitoring != true else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
         let key = mappingLoadKey
         mappingState = .loading; mapping = nil; mappingSlots = [:]
@@ -817,11 +832,10 @@ struct PrinterChoice: View {
                 Circle().fill(printer.isReady == true ? Color.okGreen : printer.isOffline || printer.isMonitoring ? Color.gray : Color.orange).frame(width: 8, height: 8)
             }
             Text(printer.name).font(.headline).lineLimit(1)
-            Text(printer.modelName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             HStack(spacing: 3) {
                 ForEach(spools.filter { !$0.isExternal }.prefix(4)) { SpoolDot(color: $0.color, size: 12) }
                 if spools.isEmpty {
-                    Text(printer.isMonitoring ? "Monitoring" : printer.isOffline ? "Offline" : printer.capabilities?.filaments == "none" ? "Filament not reported" : " ")
+                    Text(printer.isOffline ? "Offline" : printer.isMonitoring ? "Monitoring" : printer.capabilities?.filaments == "none" ? "Filament not reported" : " ")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -832,7 +846,7 @@ struct PrinterChoice: View {
         .overlay { if selected { RoundedRectangle(cornerRadius: 22).strokeBorder(Color.filament, lineWidth: 2) } }
         .opacity(printer.isOffline ? 0.5 : 1)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(printer.name), \(printer.modelName), \(PrinterWords.readiness(printer).lowercased())")
+        .accessibilityLabel("\(printer.name), \(PrinterWords.readiness(printer).lowercased())")
     }
 }
 

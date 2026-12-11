@@ -1290,6 +1290,8 @@ test('#775: a newer published version is "available"; a package npm has never an
   assert.equal(bambu.upToDate, undefined);
   assert.equal(generic.available, undefined, 'npm didn\'t answer for it: no Update');
   assert.equal(generic.upToDate, undefined, 'and no claim that it is up to date');
+  assert.equal(generic.canCheck, true);
+  assert.equal(bambu.canCheck, undefined);
 });
 
 test('#775: a printer with one profile on Counterpart\'s copy and one on its own: "Used by P1S" and "P1S also runs your own copy", a reason, and the Move', async () => {
@@ -1322,6 +1324,7 @@ test('#775: the shared printer-software fixtures are what the companion lists', 
   const {readFile, writeFile} = await import('node:fs/promises');
   const cases = {
     'mcp-printer-software-current.json': () => printerSoftware(),
+    'mcp-printer-software-offline.json': () => printerSoftware({latest: {'mcp-3d-printer-server': '1.2.76'}}),
     'mcp-printer-software-update.json': () => printerSoftware({latest: {'bambu-printer-mcp': '1.1.95', 'mcp-3d-printer-server': '1.2.76'}}),
     'mcp-printer-software-own-copy.json': () => printerSoftware({own: true}),
   };
@@ -1330,6 +1333,30 @@ test('#775: the shared printer-software fixtures are what the companion lists', 
     if (process.env.WRITE_FIXTURES === '1') await writeFile(path, JSON.stringify({packages: await make()}, null, 2) + '\n');
     assert.deepEqual(await make(), JSON.parse(await readFile(path, 'utf8')).packages, name);
   }
+});
+
+test('checking again after npm was offline retries the lookup without installing anything (#778)', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const requests = [];
+  let online = false;
+  const updates = new McpUpdater({destinations: () => [], env: mac({'/opt/homebrew/bin/npm': ''}),
+    overrides: new McpOverrides(join(tempDirSync('mcp-overrides-file-'), 'o.json')),
+    session: () => undefined, busy: async () => false, runningVersion: () => undefined, node: '/n', path: '/nowhere',
+    run: async (_command, args) => {
+      requests.push(args);
+      return online ? {code: 0, output: '1.1.70\n'} : {code: 1, output: 'offline'};
+    }});
+  const setup = new PrinterSetup({env: mac(), configs: () => [], list: () => [],
+    latestVersion: (pkg, options) => updates.latestVersionSettled(pkg, options)});
+  const first = (await setup.mcps()).packages;
+  assert.ok(first.every(p => !p.latestVersion && !p.upToDate && !p.available));
+  online = true;
+  await setup.mcps();
+  assert.equal(requests.length, first.length, 'passive refreshes keep the cooldown');
+  const second = (await setup.mcps({retry:true})).packages;
+  assert.ok(second.every(p => p.latestVersion === '1.1.70'));
+  await setup.mcps({retry:true});
+  assert.deepEqual(requests, first.concat(first).map(p => ['view', p.package, 'version']));
 });
 
 test('Settings → Printers follow-up: opening Settings waits briefly for the npm check it starts, so a new version shows on this visit', async t => {

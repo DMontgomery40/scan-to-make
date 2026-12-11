@@ -581,7 +581,7 @@ export class McpUpdater {
     return all.filter(entry => (entry.mcpId === mcpId || entry.runs === mcpId) || runs.has(entry.runs)).sort((a, b) => Number(b.mcpId === mcpId || b.runs === mcpId) - Number(a.mcpId === mcpId || a.runs === mcpId));
   }
 
-  /** The latest published version, as last checked; a view checks again after an hour, otherwise once a day. */
+  /** The latest published version, as last checked; a view checks again after five minutes, otherwise once a day. */
   latestVersion(pkg: string, options: {view?: boolean} = {}): string | undefined {
     const known = this.#latest.get(pkg);
     if (!known || this.#now() - known.atMs >= (options.view ? LATEST_ON_VIEW_MS : LATEST_EVERY_MS)) void this.checkLatest(pkg).catch(() => undefined);
@@ -591,9 +591,11 @@ export class McpUpdater {
    * As latestVersion, but Settings opening waits up to `waitMs` for the check it starts (or one already running), so a
    * version published since the last check shows on this visit, not the next one. A slow npm leaves the last answer.
    */
-  async latestVersionSettled(pkg: string, options: {view?: boolean; waitMs?: number} = {}): Promise<string | undefined> {
+  async latestVersionSettled(pkg: string, options: {view?: boolean; waitMs?: number; retry?: boolean} = {}): Promise<string | undefined> {
     const known = this.latestVersion(pkg, options);
-    const pending = this.#latest.get(pkg)?.pending;
+    // A user can retry a failed first lookup. Polls and the background updater
+    // keep their normal intervals. Parallel checks share the same npm process.
+    const pending = this.#latest.get(pkg)?.pending ?? (options.retry && !known ? this.checkLatest(pkg) : undefined);
     if (!pending) return known;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const answer = await Promise.race([pending.catch(() => undefined), new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), options.waitMs ?? SETTINGS_WAIT_MS); })])

@@ -22,6 +22,10 @@ export const SavedProfileSchema = z.strictObject({
   model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
 });
 export type SavedProfile = z.infer<typeof SavedProfileSchema>;
+
+/** A marker beside .env, so a rollback can still parse the strict profiles.json
+ * it already knows. Only a profile folder created by this app can have one. */
+export const CHOSEN_NAME_MARKER = '.counterpart-named';
 export const SavedProfilesSchema = z.strictObject({
   version: z.literal(1),
   profiles: z.array(SavedProfileSchema).max(64),

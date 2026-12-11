@@ -94,6 +94,10 @@ export function projectGroups(projects: Project[]) {
     .filter((g) => g.projects.length > 0);
 }
 
+export function isMonitoring(printer: Printer | undefined) {
+  return printer?.state === "monitoring" || printer?.capabilities?.statusOnly === true;
+}
+
 export function printerSummary(printers: Printer[], projects: Project[]) {
   const problems = printers.filter(
     (p) => p.state === "offline" || p.capabilities?.update != null,
@@ -106,7 +110,7 @@ export function printerSummary(printers: Printer[], projects: Project[]) {
         (p.print?.destinationId ?? p.print?.destination?.id) === printer.id,
     ),
   );
-  const ready = printers.filter((p) => p.state === "ready").length;
+  const ready = printers.filter((p) => p.state === "ready" && !isMonitoring(p)).length;
   return {
     problems,
     label: problems
@@ -621,6 +625,7 @@ export function printerSoftwareRow(pkg: import("./types").McpPackage, printerId?
     version: pkg.appCopy?.version ?? pkg.version,
     status,
     update: pkg.available ? pkg.appMcpId : undefined,
+    check: pkg.canCheck && !status ? "Check for updates" : undefined,
     usedBy: used.length ? `Used by ${listedNames(used)}` : "No printer uses it yet",
     others,
   };

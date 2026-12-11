@@ -58,6 +58,7 @@ struct PrintSheet: View {
     private var published: Bool { object.preservesPublishedFilaments }
     private var slicedOriginal: Bool { object.publishedSelection?.sliced == true }
     private var printer: PrinterDestination? { model.printer(for: object) }
+    private var monitoring: Bool { printer?.isMonitoring == true }
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
     private var settled: Bool { filamentState != .loading && !(published && mappingState == .loading) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
@@ -83,40 +84,11 @@ struct PrintSheet: View {
                 .font(.headline).fixedSize()
             }
             printers
-            HStack(alignment: .top, spacing: 16) {
-                // What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
-                // design render or a thumbnail the file carried along.
-                whatWillPrint.frame(width: 300)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Colors").font(.headline)
-                    if published { multiColours } else { colours }
-                    if slicedOriginal { Text("Uses the quality, strength and copies saved in this sliced file. Share an editable 3MF to change them.").font(.callout) } else {
-                    Text("Quality").font(.headline)
-                    Picker("Quality", selection: Binding(get: { quality }, set: { quality = $0; qualityPicked = true })) {
-                        Text("Draft").tag(PrintSettings.Quality.draft)
-                        Text("Standard").tag(PrintSettings.Quality.standard)
-                        Text("Fine").tag(PrintSettings.Quality.fine)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().disabled(!offersQuality)
-                    Text("Strength").font(.headline)
-                    Picker("Strength", selection: Binding(get: { strength }, set: { strength = $0; strengthPicked = true })) {
-                        Text("Standard").tag(PrintSettings.Strength.standard)
-                        Text("Strong").tag(PrintSettings.Strength.strong)
-                        Text("Max").tag(PrintSettings.Strength.max)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().disabled(!offersStrength)
-                    if let words = object.designerSettingsWords(quality: quality.rawValue, strength: strength.rawValue) {
-                        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if estimateState == .done, let update = estimate?.ownSettingsUpdate {
-                        Text(update).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if offersCopies { copiesRow }
-                    if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if offersPauses { pauseRows }
-                    estimateLine
-                }
+            if monitoring {
+                Label("This connection shows printer status only. Choose another printer to preview or print this model.", systemImage: "info.circle")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                printOptions
             }
             if uncertain {
                 // Why Print waits (Nov 2–3 review: the toggle blocked Print and nothing said why).
@@ -126,7 +98,7 @@ struct PrintSheet: View {
             }
             // Bambu Studio's own warning on this slice, word for word (KAN-224). Print stays on: the run asks
             // "Print anyway" with the same words before the printer is asked anything.
-            if estimateState == .done, let warning = estimate?.slicerWarning, !warning.isEmpty {
+            if !monitoring, estimateState == .done, let warning = estimate?.slicerWarning, !warning.isEmpty {
                 Label { Text(warning).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
             }
@@ -147,7 +119,7 @@ struct PrintSheet: View {
         .frame(width: 720)
         .tint(.filament)
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-        .task(id: "\(printer?.id ?? "")|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)") { await loadFilaments() }
+        .task(id: "\(monitoring)|\(printer?.id ?? "")|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)") { await loadFilaments() }
         // "I checked the printer" was about the plate it was ticked for.
         .onChange(of: object.selectedPlate?.id) { checked = false }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
@@ -157,7 +129,45 @@ struct PrintSheet: View {
         }
         // The model's version too: a correction rewrites the same current/model.stl, and a refusal of the old one
         // must not hold Print for the new one. The chosen spools too: they change what the estimate slices.
-        .task(id: "\(settled)|\(printer?.id ?? "")|\(quality)|\(strength)|\(copiesPicked ? copies : 0)|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)|\(mappingSignature)|\(String(describing: colour))|\(offersPauses ? Array(Set(pauses)).sorted() : [])") { await loadEstimate() }
+        .task(id: "\(monitoring)|\(settled)|\(printer?.id ?? "")|\(quality)|\(strength)|\(copiesPicked ? copies : 0)|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)|\(mappingSignature)|\(String(describing: colour))|\(offersPauses ? Array(Set(pauses)).sorted() : [])") { await loadEstimate() }
+    }
+
+    private var printOptions: some View {
+        HStack(alignment: .top, spacing: 16) {
+            // What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
+            // design render or a thumbnail the file carried along.
+            whatWillPrint.frame(width: 300)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Colors").font(.headline)
+                if published { multiColours } else { colours }
+                if slicedOriginal { Text("Uses the quality, strength and copies saved in this sliced file. Share an editable 3MF to change them.").font(.callout) } else {
+                Text("Quality").font(.headline)
+                Picker("Quality", selection: Binding(get: { quality }, set: { quality = $0; qualityPicked = true })) {
+                    Text("Draft").tag(PrintSettings.Quality.draft)
+                    Text("Standard").tag(PrintSettings.Quality.standard)
+                    Text("Fine").tag(PrintSettings.Quality.fine)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(!offersQuality)
+                Text("Strength").font(.headline)
+                Picker("Strength", selection: Binding(get: { strength }, set: { strength = $0; strengthPicked = true })) {
+                    Text("Standard").tag(PrintSettings.Strength.standard)
+                    Text("Strong").tag(PrintSettings.Strength.strong)
+                    Text("Max").tag(PrintSettings.Strength.max)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(!offersStrength)
+                if let words = object.designerSettingsWords(quality: quality.rawValue, strength: strength.rawValue) {
+                    Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if estimateState == .done, let update = estimate?.ownSettingsUpdate {
+                    Text(update).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if offersCopies { copiesRow }
+                if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
+                }
+                if offersPauses { pauseRows }
+                estimateLine
+            }
+        }
     }
 
     // MARK: Printers
@@ -174,7 +184,7 @@ struct PrintSheet: View {
                                     spools: destination.id == printer?.id ? filaments : [])
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.working.contains(object.id))
+                    .disabled(model.working.contains(object.id) || destination.isMonitoring)
                     .accessibilityAddTraits(destination.id == printer?.id ? .isSelected : [])
                 }
             }
@@ -456,7 +466,7 @@ struct PrintSheet: View {
     }
 
     private var canPrint: Bool {
-        printer != nil && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
+        !monitoring && printer != nil && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
             && (words.actions.contains(.print) || words.actions.contains(.printChecked))
             && (settingsServed || chosen != nil || (filamentState == .done && filaments.isEmpty))
             && !(offersPauses && (layerCount.map { count in pauses.contains { $0 > count } } ?? false))
@@ -472,6 +482,7 @@ struct PrintSheet: View {
     }
 
     private func send() {
+        guard canPrint else { return }
         let settings = PrintSettings(quality: offersQuality ? quality : .standard, strength: offersStrength ? strength : .standard, colour: colour,
                                      copies: slicedOriginal ? 1 : offersCopies && copiesPicked ? copies : (object.settings?.printDefaults?.copies != nil ? 1 : nil),
                                      pauseBeforeLayers: offersPauses ? Array(Set(pauses)).sorted() : [], sliceSha256: shownSlice)
@@ -484,6 +495,7 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
+        guard !monitoring else { filaments = []; mapping = nil; mappingSlots = [:]; slot = nil; return }
         filamentState = .loading; slot = nil
         if published { mappingState = .loading; mapping = nil; mappingSlots = [:] }
         do {
@@ -523,6 +535,7 @@ struct PrintSheet: View {
     }
 
     private func loadEstimate() async {
+        guard !monitoring else { estimate = nil; estimateState = .idle; return }
         guard settingsServed, object.modelURL != nil else { estimateState = .idle; return }
         estimateState = .loading
         // One slice for what the sheet settles on (Nov 6: opening Print started four slices of one plate, one per
@@ -565,7 +578,7 @@ struct PrinterCard: View {
                 Spacer()
                 ReadyDot(state: printer.state)
             }
-            Text(printer.state == "offline" ? "Offline" : printer.mcpName).font(.caption2).foregroundStyle(.secondary)
+            Text(printer.state == "offline" ? "Offline" : printer.isMonitoring ? "Monitoring" : printer.mcpName).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: 3) { ForEach(spools.prefix(4)) { SpoolDot(hex: $0.colour, size: 11) } }.frame(height: 11)
         }
         .padding(12).frame(width: 200, alignment: .leading)

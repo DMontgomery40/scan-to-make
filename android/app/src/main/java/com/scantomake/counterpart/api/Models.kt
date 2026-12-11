@@ -369,20 +369,20 @@ data class PrinterDestination(
         val progress: Boolean = false, val layers: Boolean = false, val camera: String = "none", val filaments: String = "none",
         val pause: Boolean = false, val resume: Boolean = false, val cancel: Boolean = false, val quality: Boolean = false,
         val strength: Boolean = false, val copies: Boolean? = null, val materialChoice: Boolean? = null, val update: Update? = null,
-        val layerPauses: Boolean? = null, val server: Server? = null,
+        val layerPauses: Boolean? = null, val server: Server? = null, val statusOnly: Boolean = false,
     ) {
         @Serializable data class Update(val message: String = "", val latestVersion: String? = null)
         @Serializable data class Server(val name: String, val version: String)
     }
 
+    val isMonitoring: Boolean get() = state == "monitoring" || capabilities?.statusOnly == true
     val isBambu: Boolean get() = backend == "bambu-printer-mcp"
     val via: String get() = if (isBambu) "bambu-printer-mcp" else "mcp-3D-printer-server"
-    val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: isBambu
+    val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: false
     val canPause: Boolean get() = capabilities?.pause ?: false
     val canResume: Boolean get() = capabilities?.resume ?: false
     val canCancel: Boolean get() = capabilities?.cancel ?: false
-    val modelName: String get() = model ?: if (isBambu) "Bambu Lab printer" else "3D printer"
-    val stateWords: String get() = when (state) {
+    val stateWords: String get() = if (isMonitoring && state == "ready") "Monitoring" else when (state) {
         "monitoring" -> "Monitoring"; "ready" -> "Ready"; "busy" -> "Busy"; "offline" -> "Offline"; "printing" -> "Printing"; else -> "Not checked yet"
     }
 }

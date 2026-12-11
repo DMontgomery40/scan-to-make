@@ -8,10 +8,13 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 ## December 11 printer review
 
-- Bambu 1.1.116 and multi-printer 1.2.89 are on npm. Both fresh installs report the active H2D nozzle at 170 °C in the same simulated preparation packet and reconnect after a lost MQTT socket. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891).
+- Bambu 1.1.117 and multi-printer 1.2.90 added status-only recognition on npm. Both fresh installs report the active H2D nozzle at 170 °C in the same simulated preparation packet and reconnect after a lost MQTT socket. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891).
+- A Linux CAD job now needs only its own output folder for scratch files (#756). Real bubblewrap and build123d tests covered a runtime under /tmp, restart, STEP, STL and rendering. See #610 for published versions and the installed Mac pair.
 - The P1S is in transition. Leave its profile in place. The incoming H3C needs a separate status-only connection. The two MCPs own the model labels, serial lookup and available operations. See [#892](https://github.com/DMontgomery40/scan-to-make/issues/892) for software checks and the pending first real LAN report.
 - The companion can ask for installed features without waiting on a printer (#815). It retries configuration-only results on a later readiness refresh and says it is checking a newly installed copy until the setup probe answers (#873). A missing tool after a completed probe still gets the update message.
 - The handoff keeps a job accepted even if a progress observer throws. One companion admits one run per bundle, including while a printer question is open (#786). The companion and handoff tests use a local MCP fixture for a lost reply, a timeout, an upload refusal and a retry after checking the printer.
+- Settings can retry a failed version lookup without downloading software (#778). Add Printer distinguishes names the person chose from model suggestions so adding a second printer or changing its MCP keeps the name (#780, #781).
+- Mac photo rebuilds use a private checkpoint folder per attempt (#881). Both cancellation and a completed local rebuild left no checkpoints. Old system-wide photogrammetry folders are outside this cleanup.
 - The site check now requires the current release on both download pages. For #818 the hosted Linux job installs the Tauri headers before building the Rust tests. The local worker already has them.
 - On a Mac, run `scripts/test-companion-mac.sh` after the npm installs for the pinned Python capture dependencies in a disposable environment (#733).
 - An active scan declaration now binds uploads to the sending phone and prevents a late frame from replacing the next scan’s photos (#837). Check the retry after a disconnect on two phones.

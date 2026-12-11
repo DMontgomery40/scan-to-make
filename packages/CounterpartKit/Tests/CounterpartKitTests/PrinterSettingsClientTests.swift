@@ -2,6 +2,22 @@ import XCTest
 @testable import CounterpartKit
 
 final class PrinterSettingsClientTests: XCTestCase {
+    func testMonitoringIsACapabilityEvenWhenThePrinterIsBusyOrOffline() throws {
+        let printer = PrinterDestination(id: "office", name: "Office", backend: "bambu-printer-mcp", model: "p1s")
+        XCTAssertFalse(printer.hasCamera)
+        XCTAssertFalse(printer.isMonitoring)
+        var monitor = printer
+        for state in ["offline", "busy", "unknown", "ready"] {
+            monitor.state = state
+            monitor.capabilities = .init(camera: "none")
+            monitor.capabilities?.statusOnly = true
+            let decoded = try JSONDecoder().decode(PrinterDestination.self, from: JSONEncoder().encode(monitor))
+            XCTAssertTrue(decoded.isMonitoring)
+            XCTAssertNotEqual(decoded.isReady, true)
+            XCTAssertFalse(decoded.hasCamera)
+        }
+    }
+
     func testPrinterSettingsUseExistingPrintAndSettingsPermissions() {
         XCTAssertEqual(CompanionClient.scope("GET", "/v1/objects/printers/current/route"), "printer-handoff:use")
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/printers/current/route"), "printer-handoff:use")

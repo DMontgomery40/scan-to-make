@@ -35,6 +35,7 @@ public struct MCPPackageCopies: Decodable, Sendable, Identifiable {
     public let appMcpId: String
     public let appCopy: Copy?
     public let uses: [Usage]
+    public let canCheck: Bool?
     let listedMoves: [Move]?
     /// The copy Check and Add run (Counterpart's when it has one).
     public let version: String?
@@ -44,7 +45,7 @@ public struct MCPPackageCopies: Decodable, Sendable, Identifiable {
     let available: String?
     let upToDate: Bool?
     public var id: String { package }
-    enum CodingKeys: String, CodingKey { case package, label, appMcpId, appCopy, uses, version, usedBy, available, upToDate, listedMoves = "moves" }
+    enum CodingKeys: String, CodingKey { case package, label, appMcpId, appCopy, uses, version, usedBy, available, upToDate, canCheck, listedMoves = "moves" }
 
     /// The Moves in the order their printers are listed (never by id), each with a title that tells it from the others.
     public var moves: [Move] {

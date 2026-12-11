@@ -556,6 +556,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     /// Which client config it came from: `printer-handoff`, `claude-code`, `claude-desktop`, `cursor`, `codemode`, `codex`.
     public let origin: String?
     public let capabilities: PrinterCapabilities?
+    public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
     /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`, PRD §8.10).
     public let mcpId: String?
     /// The MCP its prints go through, as people know it, from the companion (absent before Nov 8).
@@ -660,6 +661,7 @@ public struct PrinterCapabilities: Decodable, Sendable, Equatable {
     public let copies: Bool?
     /// slice_stl takes pause_at_layers: the print sheet offers Pause before a layer.
     public var layerPauses: Bool? = nil
+    public var statusOnly: Bool? = nil
     public let materialChoice: Bool?
     public let missing: [String]?
     public let update: Update?
@@ -786,6 +788,7 @@ public struct PrinterMcpPackage: Decodable, Sendable, Equatable, Identifiable {
     public let usedBy: [String]?
     public let available: String?
     public let upToDate: Bool?
+    public let canCheck: Bool?
     let listedMoves: [Move]?
     /// The Moves in the order their printers are listed (never by id), each titled so it reads apart from the others.
     public var moves: [Move] {
@@ -812,13 +815,13 @@ public struct PrinterMcpPackage: Decodable, Sendable, Equatable, Identifiable {
     public let appMcpId: String
     public let installs: [Install]
     public var id: String { package }
-    enum CodingKeys: String, CodingKey { case uses, appCopy, package, label, description, installed, version, latestVersion, appMcpId, installs, usedBy, available, upToDate, listedMoves = "moves" }
+    enum CodingKeys: String, CodingKey { case uses, appCopy, package, label, description, installed, version, latestVersion, appMcpId, installs, usedBy, available, upToDate, canCheck, listedMoves = "moves" }
     public init(package: String, label: String, description: String, installed: Bool, version: String? = nil, latestVersion: String? = nil,
                 appMcpId: String, installs: [Install] = [], uses: [Usage]? = nil, appCopy: Install? = nil, moves: [Move]? = nil,
-                usedBy: [String]? = nil, available: String? = nil, upToDate: Bool? = nil) {
+                usedBy: [String]? = nil, available: String? = nil, upToDate: Bool? = nil, canCheck: Bool? = nil) {
         self.package = package; self.label = label; self.description = description; self.installed = installed; self.version = version
         self.latestVersion = latestVersion; self.appMcpId = appMcpId; self.installs = installs; self.uses = uses; self.appCopy = appCopy
-        self.listedMoves = moves; self.usedBy = usedBy; self.available = available; self.upToDate = upToDate
+        self.listedMoves = moves; self.usedBy = usedBy; self.available = available; self.upToDate = upToDate; self.canCheck = canCheck
     }
 }
 
@@ -851,9 +854,9 @@ public extension ControlClient {
     /// Settings → Printers, Printer MCPs: both packages, always.
     func printerMcps() async throws -> [PrinterMcpPackage] { try await printerSetupState().packages }
     /// `printers.mcps` in full: the packages, and the choices Add printer… and Complete Settings offer.
-    func printerSetupState() async throws -> (packages: [PrinterMcpPackage], options: PrinterSetupOptions?) {
+    func printerSetupState(retry: Bool = false) async throws -> (packages: [PrinterMcpPackage], options: PrinterSetupOptions?) {
         struct Reply: Decodable { let packages: [PrinterMcpPackage]; let options: PrinterSetupOptions? }
-        let reply: Reply = try await call("printers.mcps")
+        let reply: Reply = try await call("printers.mcps", retry ? ["retry": .bool(true)] : [:])
         return (reply.packages, reply.options)
     }
 

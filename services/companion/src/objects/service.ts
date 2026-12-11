@@ -1172,6 +1172,7 @@ export class ObjectService {
     // Read from what is already known, as the printer list shows it: a project read never asks a printer.
     const id = destinationId === undefined ? undefined : this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId;
     const listed = id === undefined ? undefined : this.#deps.printers?.nameOf(id) ?? this.#deps.printerCatalog?.destinations.find(item => item.id === id)?.name;
+    if (listed && id && this.#deps.printerCatalog?.namedByUser?.(id)) return listed;
     return listed && !listed.startsWith('Printer at ') ? listed : UNNAMED_PRINTER;
   }
 

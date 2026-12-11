@@ -1038,6 +1038,10 @@ struct FixtureTransport: HTTPTransport {
         if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
         let completingMove = FileManager.default.fileExists(atPath: folder.appending(path: "mcp-profile-copies-moved.json").path)
         if path == "/v1/printers/mcps" {
+            if request.url?.query == "retry=1", method == "GET",
+               let data = try? Data(contentsOf: folder.appending(path: "mcp-printer-software-retry.json")) {
+                return HTTPReply(status: 200, body: data)
+            }
             // #775: a whole `printers.mcps` answer (both packages), as the companion writes `mcp-printer-software-*.json`.
             if let data = try? Data(contentsOf: folder.appending(path: "mcp-printer-software.json")) { return HTTPReply(status: 200, body: data) }
             let moved = await Fixtures.mcpCopyState.moved
@@ -1089,6 +1093,20 @@ struct FixtureTransport: HTTPTransport {
             // Review F3: `printers-slow` keeps the printer list waiting; `printers-refused` is a Mac that won't give it.
             if Fixtures.set == "printers-slow" { try await Task.sleep(for: .seconds(60)) }
             if Fixtures.set == "printers-refused" { return json(["error": ["code": "unavailable", "message": "refused"]], 503) }
+            if Fixtures.set == "monitoring-printer" {
+                var catalog = Fixtures.catalog
+                var rows = catalog["destinations"] as! [[String: Any]]
+                rows[0]["name"] = "Workshop (status only)"
+                rows[0]["state"] = "busy"
+                rows[0]["capabilities"] = [
+                    "statusOnly": true, "progress": true, "layers": true, "camera": "none", "filaments": "none",
+                    "pause": false, "resume": false, "cancel": false, "quality": false, "strength": false,
+                    "multiColour": false, "copies": false, "layerPauses": false, "materialChoice": false, "missing": [],
+                    "server": ["name": Fixtures.p1sBackend, "version": "1.1.117"]
+                ] as [String: Any]
+                catalog["destinations"] = rows
+                return json(catalog)
+            }
             return json(Fixtures.catalog)
         }
         if path.hasPrefix("/v1/objects/printers/"), path.hasSuffix("/route") {

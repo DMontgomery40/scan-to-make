@@ -1244,9 +1244,13 @@ class HomeLayoutTests {
             assertEquals("32XTEST", (values["serial"] as JsonPrimitive).content)
         }
         assertEquals("Monitoring", PrinterDestination(id = "monitor", name = "Workshop", state = "monitoring").stateWords)
+        val monitor = PrinterDestination(id = "monitor", name = "Workshop", capabilities = PrinterDestination.Capabilities(statusOnly = true))
+        for (state in listOf("ready", "busy", "offline", "unknown"))
+            org.junit.Assert.assertTrue(monitor.copy(state = state).isMonitoring)
+        org.junit.Assert.assertFalse(PrinterDestination(id = "printer", name = "Office", backend = "bambu-printer-mcp").hasCamera)
     }
 
-    /** Home with a project, then Printers → Add a Printer, answered from packages/contracts/fixtures/printer-setup-phone.json. */
+    /** Home with a project, then Printers → Add a Printer using the companion discovery fixture. */
     private fun addPrinterFixture(file: String = "printer-setup-phone.json"): FakeTransport {
         val answers = WireJson.parseToJsonElement(contractFixture(file).readText()).jsonObject
         fun answer(key: String) = HttpReply(200, answers[key].toString().toByteArray())
@@ -1278,7 +1282,9 @@ class HomeLayoutTests {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Existing project"))
         compose.onNodeWithContentDescription("Printers").performClick()
         compose.onNodeWithTag("add-printer").performScrollTo().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-found-ssdp:01P00A451601106")).fetchSemanticsNodes().isNotEmpty() }
+        val first = answers.getValue("discover").jsonObject.getValue("found").jsonArray.first().jsonObject
+        val id = (first.getValue("id") as JsonPrimitive).content
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-found-$id")).fetchSemanticsNodes().isNotEmpty() }
         return transport
     }
 
@@ -1315,6 +1321,35 @@ class HomeLayoutTests {
             compose.runOnIdle { state.mcpUpdateEvents.value = mapOf(id to event) }
             compose.onNode(hasText("$type on the Mac") and hasAnyAncestor(hasTestTag("mcp-package-mcp-3d-printer-server"))).assertExists()
         }
+        org.junit.Assert.assertTrue(state.mcpUpdateAttempts.value.isEmpty())
+    }
+
+    @Test fun printerSoftwareCanCheckAgainWithoutInstallingWithProjects() {
+        val offline = contractFixture("mcp-printer-software-offline.json").readBytes()
+        val answered = contractFixture("mcp-printer-software-update.json").readBytes()
+        app.pairingStore.save(v2Record(), false)
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("mcpCopies" to true, "mcpUpdates" to true)))
+                request.url.endsWith("/mcps") -> HttpReply(200, offline)
+                request.method == "GET" && request.url.endsWith("/mcps?retry=1") -> HttpReply(200, answered)
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.capabilities.value = setOf("mcpCopies", "mcpUpdates")
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(id = "p1s", name = "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        val check = hasContentDescription("Check for updates to bambu-printer-mcp")
+        val update = hasContentDescription("Update bambu-printer-mcp")
+        compose.waitUntil(5_000) { compose.onAllNodes(check).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(update).assertDoesNotExist()
+        compose.onNode(check).performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(update).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(check).assertDoesNotExist()
         org.junit.Assert.assertTrue(state.mcpUpdateAttempts.value.isEmpty())
     }
 

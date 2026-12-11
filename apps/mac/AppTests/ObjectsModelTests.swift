@@ -1,7 +1,6 @@
 import XCTest
 import UniformTypeIdentifiers
 import CounterpartKit
-import struct ControlKit.ControlClient
 import RealityKit
 
 /// One companion's objects, as the control socket serves them.
@@ -492,6 +491,30 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(ControlClient.timeout(for: "printers.obtain"), 70)
     }
 
+    func testCheckPrinterSoftwareAgainWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("caliper", "ready")])
+        let projects = ObjectsModel(companion: companion)
+        await projects.refresh()
+        XCTAssertFalse(projects.objects.isEmpty)
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        for retry in [false, true] {
+            let name = retry ? "update" : "offline"
+            let bytes = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-\(name).json"))
+            let socket = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any]))
+            let client = try ControlClient(socketPath: socket.path)
+            let state = try await client.printerSetupState(retry: retry)
+            let first = try XCTUnwrap(state.packages.first)
+            XCTAssertEqual(first.canCheck == true, !retry)
+            XCTAssertEqual(first.available != nil, retry)
+            let request = try XCTUnwrap(socket.request)
+            XCTAssertEqual(request["method"] as? String, "printers.mcps")
+            let params = request["params"] as? [String: Any]
+            XCTAssertEqual(params?["retry"] as? Bool, retry ? true : nil)
+        }
+    }
+
     func testStatusOnlySetupSendsTheSelectedModelWithProjectsPresent() async throws {
         let companion = FakeObjects()
         await companion.set([item("caliper", "ready")])
@@ -516,7 +539,13 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertTrue(form.setSerial(try XCTUnwrap(candidate.serial), options: discovery.options, inferred: true))
         let label = discovery.options.models[form.backend]?.first { $0.value == form.model }?.label
         XCTAssertEqual(label, "H3C (status only)")
-        XCTAssertEqual(PrintersSettings.readiness("monitoring"), "Monitoring")
+        XCTAssertEqual(PrinterReadiness.label("monitoring"), "Monitoring")
+        var capabilities = PrinterCapabilities()
+        capabilities.statusOnly = true
+        for state in ["offline", "busy", "unknown", "ready"] {
+            let destination = PrinterDestination(id: "monitor", name: "Studio", backend: candidate.backend, state: state, capabilities: capabilities)
+            XCTAssertTrue(destination.isMonitoring)
+        }
         for action in ["check", "add"] {
             let socket = try OneRequestSocket(reply: XCTUnwrap(fixture[action] as? [String: Any]))
             let client = try ControlClient(socketPath: socket.path)

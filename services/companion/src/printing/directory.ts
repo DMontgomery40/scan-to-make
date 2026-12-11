@@ -150,7 +150,7 @@ export class PrinterDirectory {
    */
   #named(destination: PrinterDestination): Pick<PrinterDestination, 'name'> {
     const reported = this.#models.get(destination.id);
-    const unnamed = isGeneratedName(destination.name);
+    const unnamed = !this.catalog.namedByUser?.(destination.id) && isGeneratedName(destination.name);
     // Also when its config names a model: what the MCP reports is what's shown, not the config's code ("p1s").
     if (this.#capabilities.get(destination.id)?.statusOnly) {
       const name = reported && unnamed ? reported : destination.name;

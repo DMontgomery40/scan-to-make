@@ -401,10 +401,10 @@ export async function startCompanionServer(
         await options.liveActivityTokens.store(credential().deviceId!,parsed.data);
         response.end(JSON.stringify({stored:true}));return;
       }
-      if(options.printerSetup && request.url === '/v1/printers/mcps'){
+      if(options.printerSetup && (request.url === '/v1/printers/mcps' || request.url === '/v1/printers/mcps?retry=1')){
         if(request.method !== 'GET')throw new ServerFailure('method-not-allowed');
         await authorize('projects:read');
-        const {packages}=await options.printerSetup.mcps();
+        const {packages}=await options.printerSetup.mcps({retry:request.url.endsWith('?retry=1')});
         response.end(JSON.stringify({packages}));return;
       }
       const setupCall=/^\/v1\/printers\/setup\/(discover|check|obtain|add)$/.exec(request.url??'')?.[1] as PhoneSetupMethod|undefined;

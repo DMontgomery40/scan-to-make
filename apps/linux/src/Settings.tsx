@@ -703,9 +703,9 @@ function Printers({
   useEffect(() => {
     void call<{ settings: CompanionSettings }>("settings.get").then((r) => setSettings(r.settings), () => {});
   }, []);
-  const refresh = async () => {
+  const refresh = async (retry = false) => {
     const r = await call<{ packages: McpPackage[]; options: SetupOptions }>(
-      "printers.mcps",
+      "printers.mcps", retry ? { retry: true } : {},
     );
     setPackages(r.packages);
     setOptions(r.options);
@@ -765,9 +765,14 @@ function Printers({
             <strong id={`mcp-${pkg.package}`}>{row.name}</strong>
             {row.version && <span className="muted">{row.version}</span>}
           </div>
-          {(row.status || row.update) && (
+          {(row.status || row.update || row.check) && (
             <div className="row">
               {row.status && <span>{row.status}</span>}
+              {row.check && (
+                <Action label={`Check for updates to ${row.name}`} run={() => refresh(true)}>
+                  {row.check}
+                </Action>
+              )}
               {row.update && (
                 <Action
                   label={`Update ${row.name}`}
@@ -892,7 +897,7 @@ function PrinterRow({
         {p.state === "monitoring" ? "Monitoring" : p.state ?? "Checking"}
       </h3>
       <p>
-        {p.model?.toUpperCase()} · {p.address} · {p.backend}
+        {[p.address, p.backend].filter(Boolean).join(" · ")}
       </p>
       {p.mcps && p.mcps.length > 1 && (
         <label className="field">
