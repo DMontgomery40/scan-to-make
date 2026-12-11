@@ -49,7 +49,9 @@ jobs:
   app:
     name: iPhone app build and tests
     runs-on: xcode-27
-    timeout-minutes: 60
+    # One Mac runs both layouts in sequence, then checks the unsigned release.
+    # The full suite can exceed an hour. Keep each UI test's own limits below.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
