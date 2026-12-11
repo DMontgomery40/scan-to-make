@@ -54,6 +54,7 @@ import ControlKit
         return ObjectsModel(companion:SocketObjects(path:ModelAccessModel.socketPath(for:Installation(bundle:.main))))
     }()
     static let modelAccess = ModelAccessModel(installation:Installation(bundle:.main))
+    static let localNetwork = LocalNetworkAccess()
 }
 
 /// Asks for a window from places that can't reach SwiftUI's `openWindow` (the app delegate, Dock reopen).
@@ -180,7 +181,7 @@ struct CounterpartCommands: Commands {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updates = Updates.shared
-    private let localNetwork = LocalNetworkAccess()
+    private let localNetwork = AppModels.localNetwork
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         DockIcon.apply()
@@ -287,7 +288,7 @@ struct CounterpartCommands: Commands {
         localNetwork.requestIfNeeded(isForeground:permissionProbeForeground(), hasLAN:!NetworkAddresses.current().lan.isEmpty)
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty)
+        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty, returning:true)
     }
 }
 

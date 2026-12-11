@@ -15,6 +15,7 @@ struct MainWindow: View {
     /// The AI choice, for what the start page says is still missing (#827).
     @ObservedObject var ai: ModelAccessModel = AppModels.modelAccess
     @ObservedObject private var opened = OpenedFiles.shared
+    @ObservedObject private var localNetwork = AppModels.localNetwork
     @State private var inspector = true
     @State private var deleting: Project?
     @State private var stopping: Project?
@@ -31,6 +32,13 @@ struct MainWindow: View {
             Sidebar(model: model, deleting: $deleting, stopping: $stopping)
         } detail: {
             detail
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if localNetwork.denied {
+                        LocalNetworkNotice()
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.bar)
+                    }
+                }
                 .toolbar { toolbar }
                 .inspector(isPresented: Binding(get: { inspector && newProject == nil }, set: { inspector = $0 })) {
                     Group {

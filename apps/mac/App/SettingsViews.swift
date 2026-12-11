@@ -228,8 +228,32 @@ struct GeneralSettings: View {
 
 // MARK: Phones and iPads
 
+/// Shared by the main window and Phones and iPads. Keep the path visible
+/// even on macOS versions that only open the parent privacy pane.
+struct LocalNetworkNotice: View {
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "network.slash").foregroundStyle(.secondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Local Network access is off").fontWeight(.medium)
+                Text("To reach phones and printers, turn on Counterpart in Privacy & Security → Local Network.")
+                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("Open Settings…") {
+                let pane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+                if !NSWorkspace.shared.open(URL(string: pane + "?privacy-localnetwork")!) {
+                    NSWorkspace.shared.open(URL(string: pane)!)
+                }
+            }
+            .accessibilityLabel("Open Local Network in System Settings")
+        }
+    }
+}
+
 struct DevicesSettings: View {
     @ObservedObject var mac: MacStatusModel
+    @ObservedObject private var localNetwork = AppModels.localNetwork
     @Environment(\.openWindow) private var openWindow
     @State private var removing: DeviceGroup?
     @State private var removingOlder: DeviceGroup?
@@ -238,6 +262,7 @@ struct DevicesSettings: View {
 
     var body: some View {
         Form {
+            if localNetwork.denied { Section { LocalNetworkNotice() } }
             Section {
                 if mac.groups.isEmpty {
                     Text(mac.connection == .notRunning ? "Your phones show here while Counterpart is running." : "No phone is connected yet.")

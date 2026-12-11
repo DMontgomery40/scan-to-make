@@ -130,6 +130,14 @@ to the app target, not AgentKit. Verify a downloaded copy on a clean Mac, includ
 the Local Network permission prompt, companion startup, cleanup workers, printer
 MCP discovery, update path and same-account phone pairing before sharing the link.
 
+On a clean Mac, open the quarantined download first. The move-to-Applications notice must
+appear without a Local Network request. Move the app to Applications and open it on a LAN.
+Choose **Don’t Allow**. Check that the main window and Settings → Phones and iPads both
+explain the denial. Use **Open Settings…**, enable Counterpart in Privacy & Security →
+Local Network, and switch back. The notice should disappear without relaunching. Check
+discovery again. On a second clean profile, allow access at the first prompt and check that
+an offline printer alone never triggers the permission notice.
+
 ## Keep the shipped archives
 
 Every build that ships keeps its Xcode archive, so its crash reports can be symbolicated later. That means each Mac release on the appcast and each TestFlight build uploaded. Copy its `.xcarchive` (with its dSYMs) to
