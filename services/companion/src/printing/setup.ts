@@ -309,6 +309,7 @@ type DiscoveredPrinter = z.infer<typeof DiscoverySchema>['printers'][number];
 
 /** How a setup read may answer: only from what was read (`cachedOnly`), within a time (`budgetMs`), or asked again (`fresh`). */
 type SetupRead = {cachedOnly?: boolean; budgetMs?: number; fresh?: boolean};
+type SetupSnapshot = SetupSource & {copyKey?: string};
 
 export class PrinterSetupError extends Error {
   constructor(readonly code: 'not-found' | 'unavailable' | 'invalid' | 'conflict', message: string) { super(message); this.name = 'PrinterSetupError'; }
@@ -349,6 +350,7 @@ export class PrinterSetup {
 
   /** Coalesce Settings reads for the same binaries. A late probe for a replaced copy must never win. */
   #warmingSetups?: {key: string};
+  #setupGeneration = 0;
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
   mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
   async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
@@ -356,10 +358,10 @@ export class PrinterSetup {
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
     const sources = await this.#setups({cachedOnly: true});
     const options = setupOptions(sources);
-    const key = JSON.stringify(sources.map(item => item.entry && this.#setupKey(item.entry)));
+    const key = JSON.stringify(sources.map(item => item.copyKey));
     if (this.#warmingSetups?.key !== key) {
       const probe = this.#warmingSetups = {key};
-      void this.#tracked(() => this.#setups({}, probe)).catch(() => undefined)
+      void this.#tracked(() => this.#setups()).catch(() => undefined)
         .finally(() => { if (this.#warmingSetups === probe) this.#warmingSetups = undefined; });
     }
     return {packages: await this.#packages(), options};
@@ -488,8 +490,7 @@ export class PrinterSetup {
    * `fresh` asks the MCP again whatever the age (Add printer… opening, #851): the fields say whether the slicer is
    * installed, and a slicer installed meanwhile was still "not found" for up to ten minutes.
    */
-  async #setupFor(pkg: PrinterBackend, entry: string, options: SetupRead = {}): Promise<McpSetup | undefined> {
-    const key = this.#setupKey(entry);
+  async #setupFor(pkg: PrinterBackend, entry: string, options: SetupRead = {}, key = this.#setupKey(entry)): Promise<McpSetup | undefined> {
     const cached = this.#setupCache.get(key);
     // A confirmed answer (its fields, or no such tool) keeps ten minutes; an MCP that didn't start or answer in time, 20 s.
     if (options.cachedOnly || (!options.fresh && cached && Date.now() - cached.at < (cached.failed ? this.deps.retryAfterMs ?? 20_000 : 10 * 60_000))) return cached?.setup;
@@ -505,19 +506,29 @@ export class PrinterSetup {
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
    * minutes per copy. An MCP that isn't on this Mac, or doesn't have the tool, has none.
    */
-  async #setups(options: SetupRead = {}, warming?: {key: string}): Promise<SetupSource[]> {
-    // Both MCPs at once: a slow one never delays the other's fields.
-    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<SetupSource> => {
+  async #setups(options: SetupRead = {}): Promise<SetupSnapshot[]> {
+    // Discovery and Settings can overlap. Only the latest read may replace
+    // the saved fields, and only if the binaries it asked are still installed.
+    const generation = options.cachedOnly ? undefined : ++this.#setupGeneration;
+    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<SetupSnapshot> => {
       const entry = await this.#entry(item.package).catch(() => undefined);
       if (!entry) return {package: item.package, label: item.label, installed: false};
-      const setup = await this.#setupFor(item.package, entry, options);
+      const copyKey = this.#setupKey(entry);
+      const setup = await this.#setupFor(item.package, entry, options, copyKey);
       // No record for this exact copy means its probe hasn't answered yet.
       // Only a completed probe can tell us that a tool is missing (#873).
-      const record = this.#setupCache.get(this.#setupKey(entry));
+      const record = this.#setupCache.get(copyKey);
       const probe = !record ? 'checking' : record.failed ? 'unanswered' : undefined;
-      return {package: item.package, label: item.label, entry, installed: true, ...(setup ? {setup} : probe ? {probe} : {})};
+      return {package: item.package, label: item.label, entry, copyKey, installed: true, ...(setup ? {setup} : probe ? {probe} : {})};
     }));
-    if (!options.cachedOnly && (!warming || this.#warmingSetups === warming)) {
+    for (const item of out) {
+      if (!item.entry || item.copyKey === this.#setupKey(item.entry)) continue;
+      // Discard both positive and negative answers about the replaced copy.
+      delete item.setup;
+      item.probe = 'checking';
+      delete item.copyKey;
+    }
+    if (generation === this.#setupGeneration && out.every(item => !item.entry || item.copyKey)) {
       await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
     }
     return out;
@@ -535,7 +546,9 @@ export class PrinterSetup {
   async #setupOf(pkg: PrinterBackend, options: {cachedOnly?: boolean; budgetMs?: number} = {}): Promise<McpSetup | undefined> {
     const entry = await this.#entry(pkg).catch(() => undefined);
     if (!entry) return undefined;
-    const setup = await this.#setupFor(pkg, entry, options);
+    const key = this.#setupKey(entry);
+    const setup = await this.#setupFor(pkg, entry, options, key);
+    if (key !== this.#setupKey(entry)) return undefined;
     if (setup && !options.cachedOnly) await this.#saveSetups(new Map([[pkg, setup]]), true);
     return setup;
   }

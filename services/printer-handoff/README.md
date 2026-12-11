@@ -12,7 +12,10 @@ This package does not reimplement slicing or printer control.
   `clean.stl`, `designed.stl` once an agent has designed from it, recorded
   artifacts, and `handoff.json` with the prompt, chosen backend, optional
   selection, artifact digests and status. A desktop agent session claims a
-  bundle locally; the companion prints from it afterwards (KAN-132).
+  bundle locally. The companion allows one run per bundle at a time across
+  its printer sessions. It records an uncertain delivery before sending the
+  job, then records acceptance even if the progress callback fails. A lost
+  reply or an unreadable record requires a printer check before another try.
 - `PrinterMcpClient` — one stdio MCP session against the operator-configured
   server process. It discovers tools with pagination and bounds, validates
   call arguments against the discovered schemas (the two servers disagree on

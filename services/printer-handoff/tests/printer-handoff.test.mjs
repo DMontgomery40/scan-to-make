@@ -1028,3 +1028,38 @@ test('large plate pictures still list, and the print path checks the plate witho
   const lists = (await f.calls()).filter(call => call.tool === 'list_3mf_plates');
   assert.deepEqual(lists.map(call => call.arguments.include_thumbnails), [true, false]);
 });
+
+for (const [mode, backend, tool, choice] of [
+  ['bambu', 'bambu-printer-mcp', 'print_3mf', selection],
+  ['generic-gcode', 'mcp-3d-printer-server', 'upload_gcode', {printerType: 'klipper', material: 'PLA'}],
+]) test('a failing observer after ' + tool + ' cannot mark the job failed or allow a second send', async t => {
+  const f = await setup(t, {mode, backend});
+  const store = new HandoffBundleStore(join(f.root, 'accepted'));
+  const bundle = await store.create({stl, prompt: '', backend, selection: choice});
+  const runner = new PrinterHandoffRunner(f.config, {relay: f.relay, onStep(step) {
+    if (step === 'print') throw new Error('observer stopped');
+  }});
+  await assert.rejects(runner.runBundle(store, bundle.id), DispatchedPrintError);
+  assert.equal((await store.read(bundle.id)).status, 'printed');
+  await assert.rejects(f.runner.runBundle(store, bundle.id), {code: 'already-printed'});
+  assert.equal((await f.calls()).filter(call => call.tool === tool).length, 1);
+});
+
+test('two callers cannot send the same bundle while the first call is waiting for approval', async t => {
+  const f = await setup(t);
+  const directory = join(f.root, 'simultaneous');
+  const store = new HandoffBundleStore(directory);
+  const bundle = await store.create({stl, prompt: '', backend: 'bambu-printer-mcp', selection});
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const first = f.runner.runBundle(store, bundle.id, {beforePrint: async () => { paused.resolve(); await resume.promise; }});
+  await Promise.race([first, paused.promise]);
+  const another = new PrinterHandoffRunner(f.config, {relay: f.relay});
+  try {
+    await assert.rejects(another.runBundle(new HandoffBundleStore(directory), bundle.id), {code: 'dispatch-uncertain'});
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  assert.equal((await f.calls()).filter(call => call.tool === 'print_3mf').length, 1);
+  assert.equal((await store.read(bundle.id)).status, 'printed');
+});

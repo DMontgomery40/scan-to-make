@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {DispatchedPrintError, HandoffBundleStore, InMemoryElicitationRelay, PrinterMcpError} from '@scan-to-make/printer-handoff';
+import {fileURLToPath} from 'node:url';
+import {DispatchedPrintError, HandoffBundleStore, InMemoryElicitationRelay, PrinterHandoffRunner, PrinterMcpError} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService, InvalidStateError, sendingWords} from '../dist/objects/service.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
@@ -72,7 +73,7 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
     await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
     made.push(object);
   }
-  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted};
+  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted, runner, root};
 }
 const approve = async (service, id) => {
   const question = await until(async () => (await service.get(id)).printConfirmation);
@@ -98,20 +99,78 @@ function assertUncertainPlate(object) {
   assert.equal(plateNeedsPrinterCheck(object), true);
 }
 
+async function checkedRetry(f) {
+  await assert.rejects(f.service.print(f.object.id), InvalidStateError);
+  const before = f.runs.length;
+  await f.service.print(f.object.id, {checked: true});
+  await approve(f.service, f.object.id);
+  await f.service.settled(f.object.id);
+  assert.equal(f.runs.length, before + 1);
+}
+
 for (const reread of ['unreadable', 'failed', 'printed'])
 test(`a print stays uncertain when its record is ${reread === 'unreadable' ? 'unreadable' : `read as ${reread}`} after a lost reply or a dispatch-uncertain error`, async t => {
   const f = await setup({afterDispatch: reread === 'unreadable' ? new Error('fixture reply lost') : new PrinterMcpError('dispatch-uncertain')});
   t.after(() => f.service.close());
   await retainedPlate(f);
   await f.service.print(f.object.id);
-  if (reread === 'unreadable') f.bundles.read = async () => { throw new Error('fixture bundle read failed'); };
-  else await f.bundles.setStatus((await f.service.get(f.object.id)).print.bundleId, reread);
+  const id = (await f.service.get(f.object.id)).print.bundleId;
+  if (reread === 'unreadable') await writeFile(join(f.bundles.directory(id), 'handoff.json'), '{');
+  else await f.bundles.setStatus(id, reread);
   await approve(f.service, f.object.id);
   const failed = await f.service.settled(f.object.id);
   assertUncertainPlate(failed);
   assert.equal(f.emitted.some(e => e.type === 'print.not-started'), false);
-  await assert.rejects(f.service.print(f.object.id), InvalidStateError);
+  await checkedRetry(f);
 });
+
+test("an ordinary lost reply with a readable failed handoff tells the phone the print didn't start", async t => {
+  const f = await setup({afterDispatch: new Error('fixture reply lost')});
+  t.after(() => f.service.close());
+  await f.service.print(f.object.id);
+  await f.bundles.setStatus((await f.service.get(f.object.id)).print.bundleId, 'failed');
+  await approve(f.service, f.object.id);
+  const failed = await f.service.settled(f.object.id);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.print?.uncertain, undefined);
+  assert.equal(f.emitted.some(event => event.type === 'print.not-started'), true);
+});
+
+for (const dispatch of ['timeout', 'accepted', 'upload-error']) {
+  test('the companion uses the handoff runner’s real status writes on ' + dispatch, async t => {
+    const f = await setup();
+    t.after(() => f.service.close());
+    const server = fileURLToPath(new URL('../../printer-handoff/tests/fixtures/fixture-printer-server.mjs', import.meta.url));
+    const log = join(f.root, 'calls.jsonl');
+    const handoff = new PrinterHandoffRunner({
+      backend: f.runner.backend, selection: {model: 'p1s', nozzleDiameterMm: 0.4, material: 'PLA'},
+      process: {command: process.execPath, args: [server, 'bambu', log], cwd: f.root, env: {HANDOFF_FIXTURE_DISPATCH: dispatch}},
+      timeouts: {connectMs: 5000, toolMs: 1200, elicitationMs: 5000},
+    }, {relay: f.relay, onStep(step) {
+      if (step === 'print' && dispatch === 'accepted') throw new Error('progress observer stopped');
+    }});
+    const simulate = f.runner.runBundle;
+    f.runner.runBundle = handoff.runBundle.bind(handoff);
+    await f.service.print(f.object.id);
+    if (dispatch !== 'upload-error') await approve(f.service, f.object.id);
+    const object = await f.service.settled(f.object.id);
+    const bundle = await f.bundles.read(object.print.bundleId);
+    assert.equal(f.emitted.some(e => e.type === 'print.not-started'), dispatch === 'upload-error');
+    if (dispatch === 'timeout') {
+      assert.equal(bundle.status, 'uncertain');
+      assert.equal(object.print.uncertain, true);
+      f.runner.runBundle = simulate;
+      await checkedRetry(f);
+    } else if (dispatch === 'accepted') {
+      assert.equal(bundle.status, 'printed');
+      assert.equal(object.state, 'sent');
+    } else {
+      assert.equal(bundle.status, 'failed');
+      assert.equal(object.state, 'failed');
+    }
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse).filter(c => c.tool === 'print_3mf').length, 1);
+  });
+}
 
 for (const unavailable of ['an unreadable record', 'its destination gone'])
 test(`after a restart, a print being sent stays uncertain with ${unavailable}`, async t => {
@@ -137,13 +196,20 @@ test('after a restart, a print already marked uncertain stays uncertain even whe
   assertUncertainPlate(await f.store.get(f.object.id));
 });
 
-test('after a restart, a print whose readable record shows it never left reads as interrupted, without a printer check', async t => {
+for (const status of ['ready', 'failed', 'sliced', 'printed', 'uncertain'])
+test('restart recovers the print from a readable ' + status + ' record', async t => {
   const f = await setup(); t.after(() => f.service.close());
   const plate = await retainedPlate(f);
   const bundle = await f.bundles.create({stl: STL, prompt: '', backend: 'bambu-printer-mcp'});
   await f.store.update(f.object.id, o => ({...o, state: 'printing', print: {bundleId: bundle.id, printId: 'interrupted', plate, destinationId: 'default'}}));
+  if (status !== 'ready') await f.bundles.setStatus(bundle.id, status);
   await f.service.resume();
   const object = await f.store.get(f.object.id);
+  if (status === 'printed' || status === 'uncertain') {
+    assertUncertainPlate(object);
+    await checkedRetry(f);
+    return;
+  }
   assert.equal(object.failure, 'interrupted when your Mac restarted the app');
   assert.equal(object.print.uncertain, undefined);
   assert.equal(plateNeedsPrinterCheck(object), false);

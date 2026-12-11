@@ -5,9 +5,12 @@ The companion runs on the user's own computer. It receives LiDAR captures and cl
 ```sh
 npm ci --prefix packages/contracts --ignore-scripts
 npm ci --prefix services/project --ignore-scripts
+npm ci --prefix services/printer-handoff --ignore-scripts
 npm ci --prefix services/companion --ignore-scripts
 npm test --prefix services/companion
 ```
+
+On a Mac with Python 3.12 and Blender installed, run `scripts/test-companion-mac.sh` after the npm installs. It runs the full suite with the pinned USD and image packages in a temporary virtual environment and removes it on exit. Set `CI_LOCAL_PYTHON_3_12` or `BLENDER` to use a specific executable.
 
 ## Run the listener
 

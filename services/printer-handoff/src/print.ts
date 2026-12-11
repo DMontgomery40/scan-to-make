@@ -195,7 +195,11 @@ function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlic
   return slicer;
 }
 
+type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
+    presliced?: PrintRunInput['presliced']; expectedSha256?: string};
+
 export class PrinterHandoffRunner {
+  static readonly #runningBundles = new Set<string>();
   readonly #config: PrinterHandoffConfig;
   readonly #relay?: ElicitationRelay;
   readonly #onStep?: (step: PrintStep) => void;
@@ -431,7 +435,7 @@ export class PrinterHandoffRunner {
     return this.#use((session, shared) => this.#run(session, shared, input));
   }
 
-  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput): Promise<PrintRunResult> {
+  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void): Promise<PrintRunResult> {
     const selection: PrinterSelection = {...this.#config.selection, ...input.selection};
     const threeMf = extname(input.stlPath).toLowerCase() === '.3mf';
     const slicer = runSlicer(this.#config.slicer, input.slicer, threeMf);
@@ -618,6 +622,7 @@ export class PrinterHandoffRunner {
         layer_inspect: printOptions.layerInspect,
         timelapse: printOptions.timelapse,
       }, {signal, beforeDispatch: input.beforePrint, elicitationContext: printContext, onProgress: mcpProgress('requesting-print')});
+      accepted?.();
       printed = resultValue(result);
     } else {
       if (!info.capabilities.gcode) fail('expected-sliced-3mf');
@@ -630,6 +635,7 @@ export class PrinterHandoffRunner {
         host: selection.host,
         port: selection.port,
       }, {signal, beforeDispatch: input.beforePrint, elicitationContext: printContext, onProgress: mcpProgress('requesting-print')});
+      accepted?.();
       printed = resultValue(result);
     }
     step('print');
@@ -641,8 +647,17 @@ export class PrinterHandoffRunner {
    * Runs a stored handoff bundle and records the sliced output back into it.
    * The bundle backend must match this runner's configured backend.
    */
-  async runBundle(store: HandoffBundleStore, id: string, options: {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
-    presliced?: PrintRunInput['presliced']; expectedSha256?: string} = {}) {
+  async runBundle(store: HandoffBundleStore, id: string, options: BundleRunOptions = {}) {
+    // Two phone/desktop requests can reach different runners in this companion
+    // before either writes "uncertain". Check and claim before the first await.
+    const key = store.directory(id);
+    if (PrinterHandoffRunner.#runningBundles.has(key)) fail('dispatch-uncertain');
+    PrinterHandoffRunner.#runningBundles.add(key);
+    try { return await this.#runBundle(store, id, options); }
+    finally { PrinterHandoffRunner.#runningBundles.delete(key); }
+  }
+
+  async #runBundle(store: HandoffBundleStore, id: string, options: BundleRunOptions) {
     const manifest = await store.read(id);
     if (manifest.backend !== this.#config.backend) fail('backend-mismatch');
     if (manifest.status === 'uncertain') fail('dispatch-uncertain');
@@ -655,7 +670,9 @@ export class PrinterHandoffRunner {
     try {
       const inputStl = join(workDirectory, basename(store.stlPath(manifest)));
       await copyFile(store.stlPath(manifest), inputStl);
-      const result = await this.run({stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
+      // Keep the on-disk "uncertain" marker until the write below succeeds.
+      // Once the tool has replied, parsing or reporting progress can still throw.
+      const result = await this.#use((session, shared) => this.#run(session, shared, {stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
         ...(options.ask ? {ask: options.ask} : {}),
         ...(options.presliced ? {presliced: options.presliced} : {}), ...(options.expectedSha256 !== undefined ? {expectedSha256: options.expectedSha256} : {}),
         persistOutput: async output => {
@@ -670,12 +687,8 @@ export class PrinterHandoffRunner {
         },
         // The caller's last check runs first: if it refuses, nothing was dispatched and the bundle is not uncertain.
         beforePrint: async () => { await options.beforePrint?.(); await store.setStatus(id, 'uncertain', 'dispatch-uncertain'); },
-      });
-      dispatched = options.print !== false;
-      // A later artifact write must not erase a successful print dispatch
-      // and make the phone offer the same bundle for printing again.
-      if (dispatched) await store.setStatus(id, 'printed');
-      const updated = await store.setStatus(id, options.print === false ? 'sliced' : 'printed');
+      }, () => { dispatched = true; }));
+      const updated = await store.setStatus(id, dispatched ? 'printed' : 'sliced');
       // Report persisted bundle paths, not the throwaway run directory.
       const persisted: PrintRunResult = {
         ...result,

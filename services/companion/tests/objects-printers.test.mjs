@@ -1194,3 +1194,38 @@ test('Settings checks a replaced MCP once while its setup answer is pending and 
   for (let tries = 0; tries < 100 && swapped.working(); tries++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal((await swapped.mcps()).options.updates.find(item => item.package === pkg), undefined);
 });
+
+test('a discovery from before a package replacement cannot erase the new setup fields on disk', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const {utimes} = await import('node:fs/promises');
+  const home = await tempDir('printer-discovery-swap-');
+  const env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp';
+  const dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const entry = join(dir, 'dist/index.js'), setupCachePath = join(env.appPrinters, 'mcp-setup.json');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'package.json'), JSON.stringify({name: pkg, version: '1.0.0'}));
+  await writeFile(entry, '');
+  const slow = Promise.withResolvers(), entered = Promise.withResolvers();
+  t.after(() => slow.resolve());
+  let old = true;
+  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [], folders: async () => [], client: config => {
+    const client = withSetupMcp(undefined, old ? {tools: []} : {})(config);
+    if (!old) return client;
+    const connect = client.connect;
+    return {...client, async connect() { entered.resolve(); await slow.promise; return connect(); }};
+  }});
+  const discovery = setup.discover();
+  await entered.promise;
+  old = false;
+  await utimes(entry, new Date(), new Date(Date.now() + 10_000));
+  await setup.mcps();
+  for (let i = 0; i < 200 && !(await readSetupCache(setupCachePath)).has(pkg); ++i)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok((await readSetupCache(setupCachePath)).has(pkg), 'new fields were saved');
+  slow.resolve();
+  await discovery;
+  assert.ok((await readSetupCache(setupCachePath)).has(pkg), 'the previous discovery did not erase them');
+});
