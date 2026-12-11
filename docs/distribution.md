@@ -132,8 +132,8 @@ MCP discovery, update path and same-account phone pairing before sharing the lin
 
 On a clean Mac, open the quarantined download first. The move-to-Applications notice must
 appear without a Local Network request. Move the app to Applications and open it on a LAN.
-Choose **Don’t Allow**. Check that the main window and Settings → Phones and iPads both
-explain the denial. Use **Open Settings…**, enable Counterpart in Privacy & Security →
+Choose **Don’t Allow**. Check for an explanation below the first pairing code, in the main
+window and in Settings → Phones and iPads. Use **Open Settings…**, enable Counterpart in Privacy & Security →
 Local Network, and switch back. The notice should disappear without relaunching. Check
 discovery again. On a second clean profile, allow access at the first prompt and check that
 an offline printer alone never triggers the permission notice.

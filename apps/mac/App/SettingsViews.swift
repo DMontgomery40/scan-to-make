@@ -228,9 +228,10 @@ struct GeneralSettings: View {
 
 // MARK: Phones and iPads
 
-/// Shared by the main window and Phones and iPads. Keep the path visible
+/// Shared by pairing, the main window and Phones and iPads. Keep the path visible
 /// even on macOS versions that only open the parent privacy pane.
 struct LocalNetworkNotice: View {
+    var compact = false
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: "network.slash").foregroundStyle(.secondary).accessibilityHidden(true)
@@ -238,16 +239,23 @@ struct LocalNetworkNotice: View {
                 Text("Local Network access is off").fontWeight(.medium)
                 Text("To reach phones and printers, turn on Counterpart in Privacy & Security → Local Network.")
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                if compact { settingsButton.padding(.top,5) }
             }
-            Spacer(minLength: 0)
-            Button("Open Settings…") {
-                let pane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
-                if !NSWorkspace.shared.open(URL(string: pane + "?privacy-localnetwork")!) {
-                    NSWorkspace.shared.open(URL(string: pane)!)
-                }
+            if !compact {
+                Spacer(minLength: 0)
+                settingsButton
             }
-            .accessibilityLabel("Open Local Network in System Settings")
         }
+    }
+
+    private var settingsButton: some View {
+        Button("Open Settings…") {
+            let pane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+            if !NSWorkspace.shared.open(URL(string: pane + "?privacy-localnetwork")!) {
+                NSWorkspace.shared.open(URL(string: pane)!)
+            }
+        }
+        .accessibilityLabel("Open Local Network in System Settings")
     }
 }
 

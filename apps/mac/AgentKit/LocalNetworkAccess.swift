@@ -42,7 +42,7 @@ public struct LocalNetworkProbeGate {
     public func requestIfNeeded(isForeground: Bool, hasLAN: Bool, returning: Bool = false) {
         guard enabled, isForeground, hasLAN else { return }
         // Recheck on return from System Settings, even if the previous browse is still waiting.
-        if returning, denied || browser == nil { gate = LocalNetworkProbeGate() }
+        if returning, denied { gate = LocalNetworkProbeGate() }
         guard gate.begin(isForeground:isForeground, hasLAN:hasLAN) else { return }
         browser?.cancel()
         let probe = NWBrowser(for: .bonjour(type: "_scantomake._tcp", domain: "local."), using: .tcp)

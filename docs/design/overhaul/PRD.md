@@ -486,7 +486,7 @@ Screenshots: `screens/phone-welcome.jpg`, `screens/phone-pair.jpg` and `screens/
 - The nearby 6-digit flow is the second fallback.
 - Neither appears in the default first run.
 
-- **Permissions.** Local Network is asked when first used, with a reason. The camera is only needed for the QR fallback. The Mac skips discovery while translocated. It browses its declared Bonjour service on a foreground LAN launch. An explicit policy denial shows where to restore access in the main window and Settings → Phones and iPads. It checks again on return (#883).
+- **Permissions.** Local Network is asked when first used, with a reason. The camera is only needed for the QR fallback. The Mac skips discovery while translocated. It browses its declared Bonjour service on a foreground LAN launch. An explicit policy denial shows where to restore access during first pairing, in the main window and in Settings → Phones and iPads. It checks again on return (#883).
 
 ### 5.11 Starter projects
 
