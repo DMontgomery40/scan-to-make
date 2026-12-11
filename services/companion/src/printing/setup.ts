@@ -350,7 +350,8 @@ export class PrinterSetup {
 
   /** Coalesce Settings reads for the same binaries. A late probe for a replaced copy must never win. */
   #warmingSetups?: {key: string};
-  #setupGeneration = 0;
+  readonly #probing = new Map<string, symbol>();
+  #setupWrites: Promise<void> = Promise.resolve();
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
   mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
   async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
@@ -494,9 +495,14 @@ export class PrinterSetup {
     const cached = this.#setupCache.get(key);
     // A confirmed answer (its fields, or no such tool) keeps ten minutes; an MCP that didn't start or answer in time, 20 s.
     if (options.cachedOnly || (!options.fresh && cached && Date.now() - cached.at < (cached.failed ? this.deps.retryAfterMs ?? 20_000 : 10 * 60_000))) return cached?.setup;
+    const probe = Symbol();
+    this.#probing.set(key, probe);
     const answer = await this.#probe(pkg, entry, async (client, tools, remainingMs) => tools.has('counterpart_setup_fields')
       ? readMcpSetup(toolResultJson(await client.callTool('counterpart_setup_fields', {}, {timeoutMs: Math.min(10_000, remainingMs())}))) : undefined,
       options.budgetMs);
+    // A newer discovery may already have read the slicer's current installation.
+    if (this.#probing.get(key) !== probe) return this.#setupCache.get(key)?.setup;
+    this.#probing.delete(key);
     // A transient failure never hides fields an earlier answer gave.
     const setup = answer ? answer.value : cached?.setup;
     this.#setupCache.set(key, {at: Date.now(), ...(setup ? {setup} : {}), ...(answer ? {} : {failed: true})});
@@ -506,11 +512,9 @@ export class PrinterSetup {
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
    * minutes per copy. An MCP that isn't on this Mac, or doesn't have the tool, has none.
    */
-  async #setups(options: SetupRead = {}): Promise<SetupSnapshot[]> {
-    // Discovery and Settings can overlap. Only the latest read may replace
-    // the saved fields, and only if the binaries it asked are still installed.
-    const generation = options.cachedOnly ? undefined : ++this.#setupGeneration;
-    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<SetupSnapshot> => {
+  async #setups(options: SetupRead = {}, only?: PrinterBackend): Promise<SetupSnapshot[]> {
+    const packages = only ? MCP_PACKAGES.filter(item => item.package === only) : MCP_PACKAGES;
+    const out = await Promise.all(packages.map(async (item): Promise<SetupSnapshot> => {
       const entry = await this.#entry(item.package).catch(() => undefined);
       if (!entry) return {package: item.package, label: item.label, installed: false};
       const copyKey = this.#setupKey(entry);
@@ -521,36 +525,48 @@ export class PrinterSetup {
       const probe = !record ? 'checking' : record.failed ? 'unanswered' : undefined;
       return {package: item.package, label: item.label, entry, copyKey, installed: true, ...(setup ? {setup} : probe ? {probe} : {})};
     }));
-    for (const item of out) {
-      if (!item.entry || item.copyKey === this.#setupKey(item.entry)) continue;
-      // Discard both positive and negative answers about the replaced copy.
-      delete item.setup;
-      item.probe = 'checking';
-      delete item.copyKey;
-    }
-    if (generation === this.#setupGeneration && out.every(item => !item.entry || item.copyKey)) {
-      await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
-    }
+    if (options.cachedOnly) return out;
+    // Add, discovery and Settings all update the same file. Serialize only the
+    // read/merge/write, never an MCP start or an unanswered probe.
+    const save = this.#setupWrites.then(() => this.#saveSetups(out));
+    this.#setupWrites = save.catch(() => undefined);
+    await save;
     return out;
   }
-  /** The printer list judges each .env by these fields: when they change, it reads them again now, not at a restart. */
-  async #saveSetups(known: Map<PrinterBackend, McpSetup>, merge = false): Promise<void> {
-    if (!this.deps.setupCachePath) return;
-    const saved = await readSetupCache(this.deps.setupCachePath);
-    const next = merge ? new Map([...saved, ...known]) : known;
-    if (JSON.stringify(Object.fromEntries(next)) === JSON.stringify(Object.fromEntries(saved))) return;
-    await writeSetupCache(this.deps.setupCachePath, next).catch(() => undefined);
+  /** Re-resolve the preferred copy: installing a managed copy leaves a previous checkout untouched. */
+  async #saveSetups(items: SetupSnapshot[]): Promise<void> {
+    const path = this.deps.setupCachePath;
+    const saved = path ? await readSetupCache(path) : new Map<PrinterBackend, McpSetup>();
+    const next = new Map(saved);
+    await Promise.all(items.map(async item => {
+      if (!item.entry) return;
+      const entry = await this.#entry(item.package).catch(() => undefined);
+      if (!entry || !item.copyKey || item.copyKey !== this.#setupKey(entry)) {
+        delete item.setup;
+        item.probe = 'checking';
+        delete item.copyKey;
+        return;
+      }
+      // Save only confirmed answers from the selected copy. A timeout cannot
+      // erase fields from a previous session. A confirmed missing tool can.
+      const record = this.#setupCache.get(item.copyKey);
+      if (!record || record.failed) return;
+      delete item.probe;
+      if (record.setup) {
+        item.setup = record.setup;
+        next.set(item.package, record.setup);
+      } else {
+        delete item.setup;
+        next.delete(item.package);
+      }
+    }));
+    if (!path || JSON.stringify(Object.fromEntries(next)) === JSON.stringify(Object.fromEntries(saved))) return;
+    await writeSetupCache(path, next).catch(() => undefined);
     await this.deps.reload?.();
   }
-  /** One MCP's fields, from the copy an added printer would run: never waits on the other MCP. */
-  async #setupOf(pkg: PrinterBackend, options: {cachedOnly?: boolean; budgetMs?: number} = {}): Promise<McpSetup | undefined> {
-    const entry = await this.#entry(pkg).catch(() => undefined);
-    if (!entry) return undefined;
-    const key = this.#setupKey(entry);
-    const setup = await this.#setupFor(pkg, entry, options, key);
-    if (key !== this.#setupKey(entry)) return undefined;
-    if (setup && !options.cachedOnly) await this.#saveSetups(new Map([[pkg, setup]]), true);
-    return setup;
+  /** One MCP's fields, from the copy an added printer would run: never probes the other MCP. */
+  async #setupOf(pkg: PrinterBackend, options: SetupRead = {}): Promise<McpSetup | undefined> {
+    return (await this.#setups(options, pkg))[0]?.setup;
   }
   /** The fields already read (the chosen MCP's among them): naming a printer never starts another MCP. */
   async #cachedOptions(): Promise<SetupOptions> { return setupOptions(await this.#setups({cachedOnly: true})); }

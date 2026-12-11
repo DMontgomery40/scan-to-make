@@ -1229,3 +1229,46 @@ test('a discovery from before a package replacement cannot erase the new setup f
   await discovery;
   assert.ok((await readSetupCache(setupCachePath)).has(pkg), 'the previous discovery did not erase them');
 });
+
+test('installing a managed MCP while a checkout answers invalidates the old probe even if the checkout is unchanged', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const home = await tempDir('printer-new-path-'), env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp', dir = join(home, 'checkout');
+  const setupCachePath = join(env.appPrinters, 'mcp-setup.json');
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'dist/index.js'), '');
+  const slow = Promise.withResolvers(), entered = Promise.withResolvers();
+  t.after(() => slow.resolve());
+  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [],
+    folders: async () => [{dir, package: pkg, version: '1.0.0', hasEnv: false}], client: config => {
+      const client = withSetupMcp()(config);
+      return {...client, async connect() { entered.resolve(); await slow.promise; return client.connect(); }};
+    }});
+  const discovery = setup.discover();
+  await entered.promise;
+  const own = join(env.appPrinters, 'bambu/lib/node_modules', pkg, 'dist');
+  await mkdir(own, {recursive: true});
+  await writeFile(join(own, 'index.js'), '');
+  slow.resolve();
+  const result = await discovery;
+  assert.equal((await readSetupCache(setupCachePath)).has(pkg), false);
+  assert.match(result.options.updates.find(item => item.package === pkg)?.message ?? '', /Checking/);
+});
+
+test('an unanswered MCP keeps the fields saved before the companion restarted', async () => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const home = await tempDir('printer-probe-timeout-'), env = {...hostEnvironment(join(home, 'data')), home};
+  const pkg = 'bambu-printer-mcp', dir = join(env.appPrinters, 'bambu/lib/node_modules', pkg);
+  const setupCachePath = await writeSetupFieldsCache(join(env.appPrinters, 'mcp-setup.json'), [pkg]);
+  await mkdir(join(dir, 'dist'), {recursive: true});
+  await writeFile(join(dir, 'dist/index.js'), '');
+  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [], folders: async () => [],
+    client: config => ({...withSetupMcp()(config), connect: async () => { throw new Error('unreachable'); }})});
+  const result = await setup.discover();
+  assert.match(result.options.updates.find(item => item.package === pkg)?.message ?? '', /didn’t answer/);
+  assert.ok((await readSetupCache(setupCachePath)).has(pkg));
+});
