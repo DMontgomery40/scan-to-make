@@ -474,7 +474,7 @@ struct ProjectView: View {
         .toolbar {
             if writing {
                 if barEdge != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarPinnedTrailing) {
                         Button("Done", systemImage: "keyboard.chevron.compact.down") { writing = false }
                     }
                     .visibilityPriority(.high)
@@ -1981,7 +1981,7 @@ private struct AskSizeNumber: View {
             }
             .toolbar {
                 if barEdge != nil && focused {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .topBarPinnedTrailing) {
                         Button("Done", systemImage: "keyboard.chevron.compact.down") { focused = false }
                     }
                     .visibilityPriority(.high)

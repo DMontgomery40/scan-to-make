@@ -92,8 +92,11 @@ struct ProjectsRoot: View {
 
     @ToolbarContentBuilder private var railButtons: some ToolbarContent {
         if barEdge != nil {
-            PrintersAndSettingsButtons(store: store, placement: .bottomBar,
+            // A separate bottom bar can disappear when a split collapses, even when explicitly
+            // visible. Keep both groups on the detail's navigation bar so overflow includes both.
+            PrintersAndSettingsButtons(store: store,
                                        openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) })
+            ToolbarSpacer(.flexible, placement: .topBarTrailing)
         }
     }
 
@@ -116,14 +119,7 @@ struct ProjectsRoot: View {
                     }
                 }
                 .toolbar { railButtons }
-                // The split can shed its bottom group when it collapses, even with room on the
-                // new edge. Ask for the same native bar on both sides of that transition.
-                .toolbarVisibility(barEdge == nil ? .automatic : .visible, for: .bottomBar)
-                .navigationDestination(for: String.self) { id in
-                    page(id, close: { nav.close() })
-                        .toolbar { railButtons }
-                        .toolbarVisibility(barEdge == nil ? .automatic : .visible, for: .bottomBar)
-                }
+                .navigationDestination(for: String.self) { id in page(id, close: { nav.close() }).toolbar { railButtons } }
             }
             // A new project gets a new stack, built with the path set beside the selection (a Live Activity or print
             // notification opens Printing on top of its project). With only the root keyed, the iPad dropped that push.
@@ -200,10 +196,9 @@ extension EnvironmentValues {
     }
 }
 
-/// On a vertical bar, project actions sit by Back and these app actions stay by the thumb.
+/// App actions form a separate group from Share and More on a vertical bar.
 struct PrintersAndSettingsButtons: ToolbarContent {
     let store: ProjectsStore
-    var placement: ToolbarItemPlacement = .topBarTrailing
     var separate = false
     let openPrinters: () -> Void
     let openSettings: () -> Void
@@ -211,7 +206,7 @@ struct PrintersAndSettingsButtons: ToolbarContent {
     @Environment(\.projectBarEdge) private var barEdge
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: placement) {
+        ToolbarItem(placement: .topBarTrailing) {
             // At the largest text size a numeric badge can cover the entire printer symbol.
             // Keep the alert on the icon, and the exact count in the spoken button name.
             if barEdge != nil && typeSize.isAccessibilitySize && store.printerProblems > 0 {
@@ -224,13 +219,14 @@ struct PrintersAndSettingsButtons: ToolbarContent {
                 }
                 .accessibilityLabel(store.printersLabel)
             } else {
-                Button("Printers", systemImage: "printer.fill", action: openPrinters)
+                // The overflow menu uses the title, even if the icon has an accessibility label.
+                Button(barEdge == nil ? "Printers" : store.printersLabel, systemImage: "printer.fill", action: openPrinters)
                     .badge(store.printerProblems).accessibilityLabel(store.printersLabel)
             }
         }
         .visibilityPriority(store.printerProblems > 0 ? .high : .automatic)
-        if separate { ToolbarSpacer(.fixed, placement: placement) }
-        ToolbarItem(placement: placement) {
+        if separate { ToolbarSpacer(.fixed, placement: .topBarTrailing) }
+        ToolbarItem(placement: .topBarTrailing) {
             Button("Settings", systemImage: "person.crop.circle", action: openSettings)
         }
         .visibilityPriority(barEdge != nil ? .low : .automatic)
