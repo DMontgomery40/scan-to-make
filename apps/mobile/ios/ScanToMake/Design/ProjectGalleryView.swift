@@ -25,6 +25,7 @@ struct ProjectGalleryView: View {
     /// Entries whose stage picture didn't come either: then the stage's own line says both and its Try Again tries both.
     @State private var pictureFailed: Set<String> = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.projectBarEdge) private var barEdge
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var measured: [String: [Double]] = [:]
     @State private var showingPhotos = false
@@ -82,16 +83,24 @@ struct ProjectGalleryView: View {
         // #769: a pushed page's instance can draw without running its `.task`s (`BodyKick`): the downloads start from here too.
         let _ = traceURL()
         let _ = wants.on(wantKey) { [self] in want() }
-        VStack(spacing: 10) {
+        let corners = cornerTools
+        VStack(spacing: barEdge == nil ? 10 : 4) {
             stage
                 .frame(height: height)
                 .clipped()
-                .overlay(alignment: .bottom) { controls }
-            if typeSize.isAccessibilitySize, let entry {
-                pictureControls(entry)
-            }
+                .modifier(DuoStage(project: project, entries: gallery.entries, selected: $selected,
+                                   measured: measured, instance: instance, poster: referencePoster))
+                .overlay(alignment: .bottom) {
+                    if barEdge == nil || corners { controls.padding(.bottom, corners ? 10 : 0) }
+                }
+            // On a short stage even one row across the bottom can obscure the part being edited.
+            if barEdge != nil && !corners { controls }
+            if typeSize.isAccessibilitySize, let entry { pictureControls(entry) }
             if let entry { unavailable(entry) }
             if !typeSize.isAccessibilitySize && gallery.entries.count > 1 { labels }
+        }
+        .sheet(isPresented: $showingPhotos) {
+            if let entry { ScanPhotos(project: project, photos: entry.photos) }
         }
         .onChange(of: "\(effectiveModelURL?.path ?? "")#\(project.spoolColour ?? "")") { cancelAR(); arFailed = false }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelAR() } }
@@ -161,7 +170,7 @@ struct ProjectGalleryView: View {
                             unavailableLine: entry.kind == .plate ? "No picture of this plate came with the file." : "Your Mac couldn’t draw a picture of this.",
                             modelMissing: missing, modelFailed: problem != nil,
                             failedChanged: { failed in if failed { pictureFailed.insert(entry.id) } else { pictureFailed.remove(entry.id) } },
-                            controlsInset: Self.controlsHeight)
+                            controlsInset: barEdge == nil ? Self.controlsHeight : 0)
     }
 
     /// Why an entry's 3D model isn't drawn, from how its fetch actually ended (board X100: a refused part was called "too
@@ -214,32 +223,62 @@ struct ProjectGalleryView: View {
 
     // MARK: Stage
 
+    /// The main stage may show the last local file while waiting for a replacement. A comparison
+    /// must never suggest it is the new one. Require every file in this version before looking up
+    /// a cached pose, including both sides of an assembly. No fallback to a prior download.
+    private func referencePoster(_ entry: ProjectGallery.Entry) -> ModelStage.PosterKey? {
+        let paths: [String]
+        switch entry.drawing {
+        case .model where entry.kind == .scan:
+            guard case .file(let path) = scanModel else { return nil }
+            paths = [path]
+        case .model: paths = [ownMesh ?? "model.stl"]
+        case .assembly:
+            guard case .file(let scan) = togetherModel else { return nil }
+            paths = [ownMesh ?? "model.stl", scan]
+        case .parts(let parts): paths = parts.map(\.mesh)
+        case .picture: return nil
+        }
+        guard ProjectReference.isCurrent(paths, project: project, files: store.models) else { return nil }
+        return model(for: entry)?.posterKey
+    }
+
+    /// Both the stage and a reference to its cached still use the same pose, materials and files.
+    /// Only the visible entry installs drawing callbacks or starts any work.
+    private func model(for entry: ProjectGallery.Entry) -> ModelStage? {
+        switch entry.drawing {
+        case .model(let path):
+            let part = entry.kind == .part || entry.kind == .together || path == "model.stl"
+            return ModelStage(url: part ? effectiveModelURL : scanURL, tint: tint(entry.colour))
+        case .assembly(_, _, let seats):
+            // Both models or neither: a part with no scan at its seats would not be Together.
+            return ModelStage(url: togetherScanURL == nil ? nil : effectiveModelURL, tint: tint(entry.colour),
+                              object: togetherScanURL, seats: seats.map(\.matrix))
+        case .parts(let meshes):
+            let parts = stageParts(meshes)
+            return ModelStage(url: parts?.first?.url, parts: parts ?? [])
+        case .picture:
+            return nil
+        }
+    }
+
+    private func showing(_ model: ModelStage, entry: ProjectGallery.Entry) -> ModelStage {
+        var stage = model
+        stage.measured = { drawn(entry, $0) }
+        stage.placeholder = AnyView(still(entry))
+        stage.undrawable = { undrawable.insert(entry.id) }
+        stage.drawn = { undrawable.remove(entry.id) }
+        stage.traceOwner = instance
+        return stage
+    }
+
     @ViewBuilder private var stage: some View {
         if let entry {
-            switch entry.drawing {
-            case .model(let path):
-                ModelStage(url: entry.kind == .part || entry.kind == .together || path == "model.stl" ? effectiveModelURL : scanURL, tint: tint(entry.colour),
-                           measured: { drawn(entry, $0) },
-                           placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
-            case .assembly(_, _, let seats):
-                // Both models or neither: a part with no scan at its seats would not be Together.
-                ModelStage(url: togetherScanURL == nil ? nil : effectiveModelURL, tint: tint(entry.colour),
-                           object: togetherScanURL, seats: seats.map(\.matrix), measured: { drawn(entry, $0) }, placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
-            case .picture:
-                // Its own identity: a plate or picture switch starts a new stage, never one still holding the last entry's
-                // picture (review of #741, P1).
+            if let model = model(for: entry) {
+                showing(model, entry: entry).id(entry.id)
+            } else {
+                // A different picture gets a new stage, never one holding the last entry's picture (#741).
                 still(entry).id(entry.id)
-            case .parts(let meshes):
-                // #691: each part in its own colour; the Mac's picture until every part's mesh is here.
-                let parts = stageParts(meshes)
-                ModelStage(url: parts?.first?.url, parts: parts ?? [], measured: { drawn(entry, $0) },
-                           placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
             }
         } else if let photo = project.photoPicture {
             // Photos sent, no scan model or result yet: the subject the Mac cut out, as the project's card shows it.
@@ -286,6 +325,18 @@ struct ProjectGalleryView: View {
     /// out above it (`StagePicture.controlsInset`).
     static let controlsHeight: CGFloat = 14 + 44
 
+    /// On the taller, idle accessibility stage, use the clear lower corners for symbols. Keeping
+    /// an entire row for just AR pushed Print off a short page. Explanations and errors get their
+    /// own room below, as do controls when the keyboard makes the stage shallow.
+    private var cornerTools: Bool {
+        guard barEdge != nil, typeSize.isAccessibilitySize, height >= 200, let entry,
+              !undrawable.contains(entry.id), let chip = arChip(entry) else { return false }
+        switch chip {
+        case .show, .prepare: return true
+        default: return false
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         if let entry {
             GlassEffectContainer(spacing: 10) {
@@ -297,35 +348,40 @@ struct ProjectGalleryView: View {
                 }
                 // #848: at accessibility sizes each chip was two lines tall over the model: there they are their symbols,
                 // named as before for VoiceOver. A chip that says something went wrong keeps its words.
-                .labelStyle(typeSize.isAccessibilitySize ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon)).font(.caption.weight(.semibold))
+                .labelStyle(typeSize.isAccessibilitySize || barEdge != nil ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+                .font(barEdge != nil && !typeSize.isAccessibilitySize ? .body : .caption.weight(.semibold))
+                .controlSize(barEdge != nil && !typeSize.isAccessibilitySize ? .large : .regular)
             }
-            .padding(14)
-            .sheet(isPresented: $showingPhotos) { ScanPhotos(project: project, photos: entry.photos) }
+            .padding(.horizontal, 14).padding(.vertical, barEdge != nil ? 0 : 14)
         }
     }
 
     /// The stage's controls in a row, or (`stacked`) one per line, leading, for accessibility text sizes (#844).
     @ViewBuilder private func controlRow(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
-        (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))) {
-            if let ar = arChip(entry), !(typeSize.isAccessibilitySize && ar.hasMessage) { arButton(ar) }
+        (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: barEdge != nil ? 6 : 10))) {
+            if let ar = arChip(entry), !(typeSize.isAccessibilitySize && ar.hasMessage) {
+                arButton(ar).buttonBorderShape(barEdge != nil && ar.isSymbol ? .circle : .automatic)
+            }
+            if barEdge != nil && typeSize.isAccessibilitySize && !stacked { Spacer(minLength: 0) }
             if entry.kind == .scan, !entry.photos.isEmpty {
                 Button { showingPhotos = true } label: { Label(entry.photos.count == 1 ? "1 photo" : "\(entry.photos.count) photos", systemImage: "photo.on.rectangle") }
-                    .stageButton().accessibilityIdentifier("gallery-photos")
+                    .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).accessibilityIdentifier("gallery-photos")
             }
             if entry.kind == .part, let locate, project.canLocate {
                 Button(action: locate) { Label("See it together", systemImage: "cube.transparent") }
-                    .stageButton().disabled(working).accessibilityIdentifier("gallery-locate")
+                    .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).disabled(working).accessibilityIdentifier("gallery-locate")
                     .accessibilityHint("Your Mac works out where the scanned object sits in this part, without changing it")
             }
-            if !stacked { Spacer(minLength: 0) }
+            if !stacked && !(barEdge != nil && typeSize.isAccessibilitySize) { Spacer(minLength: 0) }
             if !typeSize.isAccessibilitySize { sizeChip(entry, stacked: stacked) }
         }
     }
 
     @ViewBuilder private func sizeChip(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
         if let size = entry.sizeText(measured[entry.id]) {
-            Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? 2 : 1).minimumScaleFactor(0.8)
-                .fixedSize(horizontal: false, vertical: stacked)
+            Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? nil : 1)
+                .minimumScaleFactor(barEdge == nil ? 0.8 : 1)
+                .fixedSize(horizontal: barEdge != nil && !stacked, vertical: stacked)
                 .padding(.horizontal, 12).padding(.vertical, 8).stageChip()
                 .accessibilityLabel(size).accessibilityIdentifier("gallery-size")
         }
@@ -440,6 +496,13 @@ struct ProjectGalleryView: View {
             switch self {
             case .failed, .failedScan, .needsMac: true
             case .show, .prepare, .preparing, .coming, .didntCome: false
+            }
+        }
+
+        var isSymbol: Bool {
+            switch self {
+            case .show, .prepare, .didntCome: true
+            default: false
             }
         }
     }
@@ -566,23 +629,25 @@ struct ProjectGalleryView: View {
     private var labels: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
-                HStack(spacing: 8) {
+                HStack(spacing: barEdge != nil ? 6 : 8) {
                     ForEach(gallery.entries) { item in
                         let chosen = item.id == entry?.id
                         Button { withAnimation(.snappy) { selected = item.id } } label: {
                             Text(item.label).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                .padding(.horizontal, 14).padding(.vertical, 8)
+                                .padding(.horizontal, barEdge != nil ? 9 : 14).padding(.vertical, 8)
                                 .foregroundStyle(chosen ? Color.black : Color.primary)
                                 .background(chosen ? Color.white : Color.white.opacity(0.10), in: .capsule)
+                                .frame(minHeight: barEdge != nil ? 44 : nil).contentShape(.rect)
                         }
                         .buttonStyle(.plain).id(item.id)
                         .accessibilityAddTraits(chosen ? .isSelected : [])
                         .accessibilityIdentifier("gallery-\(item.id)")
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, barEdge != nil ? 14 : 20)
             }
             .scrollIndicators(.hidden)
+            .clipped()
             .onChange(of: selected) { _, id in withAnimation { reader.scrollTo(id, anchor: .center) } }
         }
         .accessibilityElement(children: .contain)

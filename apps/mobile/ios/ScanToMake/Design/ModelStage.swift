@@ -44,6 +44,7 @@ struct ModelStage: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.projectBarEdge) private var barEdge
     @State private var poster: CGImage?
     private var live: Bool { liveSession != nil }
     @Environment(\.powerBudget) private var budget
@@ -98,7 +99,10 @@ struct ModelStage: View {
             if interactive && url != nil && !live && !failed {
                 // #848: at accessibility sizes its symbol alone, named "Explore in 3D" for VoiceOver, not two lines over the model.
                 VStack { HStack { Spacer(); Button("Explore in 3D", systemImage: "rotate.3d") { touch() }
-                    .labelStyle(typeSize.isAccessibilitySize ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon)).stageButton() }; Spacer() }.padding(16)
+                    .labelStyle(typeSize.isAccessibilitySize || barEdge != nil ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+                    .stageButton().controlSize(barEdge != nil && !typeSize.isAccessibilitySize ? .large : .regular)
+                    .buttonBorderShape(barEdge != nil ? .circle : .automatic)
+                }; Spacer() }.padding(barEdge != nil ? 10 : 16)
             }
         }
         .contentShape(Rectangle())
@@ -228,10 +232,20 @@ struct ModelStage: View {
 
     /// The still this process already drew for this model (ModelPoster's cache), whatever this instance's own load did:
     /// a page pushed again can be drawn by a stage whose task never ran (#720, the iPhone's revisit).
-    private var cachedPoster: CGImage? {
-        guard url != nil else { return nil }
-        return ModelPoster.cached(key: identity, yaw: yaw, pitch: pitch, fit: fit)
+    struct PosterKey: Equatable {
+        let identity: String
+        let yaw, pitch, fit: Float
+        @MainActor var image: CGImage? { ModelPoster.cached(key: identity, yaw: yaw, pitch: pitch, fit: fit) }
     }
+
+    /// A still lookup for another pane. No scene, model, image or callback escapes the stage, and
+    /// a cache miss never schedules rendering. Recompute from the same configuration as the main view.
+    var posterKey: PosterKey? {
+        guard url != nil else { return nil }
+        return PosterKey(identity: identity, yaw: yaw, pitch: pitch, fit: fit)
+    }
+
+    private var cachedPoster: CGImage? { posterKey?.image }
 
     /// Seconds after the last touch before the stage goes back to its still.
     private static var idle: Double {
