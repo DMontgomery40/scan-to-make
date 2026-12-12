@@ -2086,6 +2086,33 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value IN %@", ["still", "live"]), object: stage)], timeout: 60), .completed,
                        "Together is the part drawn, not a scan that never comes")
         let both = XCTAttachment(screenshot: app.screenshot()); both.name = "691 together \(regular ? "iPad" : "iPhone")"; both.lifetime = .keepAlways; add(both)
+
+        // Exercise the real sheet without sending, including a long part name on a narrow phone.
+        let send = app.buttons["print"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        let preview = app.buttons["print-now"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        let base = app.buttons["Spool for Base"]
+        let letters = app.buttons["Spool for Letters and inscription"]
+        guard base.waitForExistence(timeout: 20) else { return XCTFail("The sign’s colour mapping was unavailable") }
+        XCTAssertTrue(letters.exists)
+        XCTAssertEqual(base.value as? String, "A3 · PLA Basic")
+        XCTAssertEqual(letters.value as? String, "A1 · Matte Charcoal Black PLA Basic")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: preview)], timeout: 20), .completed)
+        for _ in 0..<3 where !letters.isHittable { app.swipeUp() }
+        XCTAssertTrue(letters.isHittable)
+        let choices = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        choices.name = "858 color choices \(regular ? "iPad" : "iPhone")"
+        choices.lifetime = .keepAlways
+        add(choices)
+        letters.tap()
+        let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "A3 · PLA Basic")).firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "A3 · PLA Basic"), object: letters)
+        XCTAssertEqual(XCTWaiter().wait(for: [switched], timeout: 5), .completed)
+        XCTAssertEqual(base.value as? String, "A3 · PLA Basic")
     }
 
     static func boxSTL() -> Data {

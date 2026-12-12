@@ -365,9 +365,68 @@ struct PrintSheet: View {
     /// The chosen spools in filament order, when every colour has one: what Print sends.
     private var chosenSpoolPerColour: [PrinterFilament]? { mapping?.spools(slots: mappingSlots) }
 
+    private func colourChoice(_ filament: ModelColourFilament, mapping: ColourMapping) -> some View {
+        let part = HStack(spacing: 10) {
+            SpoolDot(color: hexColor(filament.colour) ?? Color(white: 0.5), size: 26)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(filament.name ?? "Part \(filament.index)").font(.body.weight(.medium))
+                let wanted = [filament.colour, filament.material].compactMap { $0 }.joined(separator: " · ")
+                if !wanted.isEmpty { Text(wanted).font(.caption).foregroundStyle(.secondary) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        let spool = Menu {
+            ForEach(mapping.trays) { tray in
+                Button { mappingSlots[filament.index] = tray.slot } label: {
+                    Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.spoolName(tray))" : Self.spoolName(tray))
+                }
+                // Mixed AMS/external choices stay selectable (else no row could be the
+                // first to switch source); the note below and Print say what's wrong.
+                .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if let tray = chosenTray(filament) { SpoolDot(color: tray.color, size: 26) }
+                Text(chosenTray(filament).map(Self.spoolName) ?? "Choose a spool")
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").font(.caption.weight(.semibold))
+            }
+            .frame(minHeight: 44)
+        }
+        .disabled(mapping.trays.isEmpty || busy != nil)
+        .accessibilityLabel("Spool for \(filament.name ?? "Part \(filament.index)")")
+        .accessibilityValue(chosenTray(filament).map(Self.spoolName) ?? "None chosen")
+
+        // A long part name and a long spool name each need to be legible at the same time.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                part
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                spool
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                part
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.turn.down.right").frame(width: 26).foregroundStyle(.secondary)
+                    spool
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var multiColours: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack { Text("Colors").font(.headline); Spacer(); if let mapping, !mapping.trays.isEmpty { Text("AMS · \(mapping.trays.filter { !$0.isExternal }.count) slots").font(.caption).foregroundStyle(.secondary) } }
+            ViewThatFits(in: .horizontal) {
+                let count = mapping?.trays.filter { !$0.isExternal }.count ?? 0
+                HStack {
+                    Text("Colors").font(.headline)
+                    Spacer()
+                    if count > 0 { Text("AMS · \(count) slots").font(.caption).foregroundStyle(.secondary) }
+                }
+                Text("Colors").font(.headline)
+            }
             switch mappingState {
             case .loading:
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading the printer’s filament…").foregroundStyle(.secondary) }
@@ -379,32 +438,7 @@ struct PrintSheet: View {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(mapping.filaments) { filament in
                             VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 10) {
-                                    SpoolDot(color: hexColor(filament.colour) ?? Color(white: 0.5), size: 26)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(filament.name ?? "Part \(filament.index)").font(.body.weight(.medium)).lineLimit(1)
-                                        let wanted = [filament.colour, filament.material].compactMap { $0 }.joined(separator: " · ")
-                                        if !wanted.isEmpty { Text(wanted).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                                    }
-                                    Spacer(minLength: 4)
-                                    Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                    if let tray = chosenTray(filament) { SpoolDot(color: tray.color, size: 26) }
-                                    Menu {
-                                        ForEach(mapping.trays) { tray in
-                                            Button { mappingSlots[filament.index] = tray.slot } label: {
-                                                Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.spoolName(tray))" : Self.spoolName(tray))
-                                            }
-                                            // Mixed AMS/external choices stay selectable (else no row could be the
-                                            // first to switch source); the note below and Print say what's wrong.
-                                            .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
-                                        }
-                                    } label: {
-                                        Text(chosenTray(filament).map(Self.spoolName) ?? "Choose a spool").lineLimit(1)
-                                    }
-                                    .disabled(mapping.trays.isEmpty || busy != nil)
-                                    .accessibilityLabel("Spool for \(filament.name ?? "Part \(filament.index)")")
-                                    .accessibilityValue(chosenTray(filament).map(Self.spoolName) ?? "None chosen")
-                                }
+                                colourChoice(filament, mapping: mapping)
                                 if let note = mappingNote(filament) {
                                     Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 36)
                                 }

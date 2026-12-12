@@ -22,6 +22,7 @@ struct PrintSheet: View {
     @State private var mapping: ColourMapping?
     @State private var mappingSlots: [Int: Int] = [:]
     @State private var mappingState = Loading.idle
+    @State private var coloursHeight: CGFloat = 80
     @State private var quality = PrintSettings.Quality.standard
     @State private var strength = PrintSettings.Strength.standard
     /// The person chose Quality / Strength in this sheet; until then each starts at a designer's file's own settings.
@@ -313,6 +314,47 @@ struct PrintSheet: View {
     /// The chosen spools in filament order, when every colour has one: what Print sends.
     private var chosenSpoolPerColour: [PrinterFilament]? { mapping?.spools(slots: mappingSlots) }
 
+    private func colourChoice(_ filament: ModelColourFilament, mapping: ColourMapping) -> some View {
+        let part = HStack(spacing: 10) {
+            SpoolDot(hex: filament.colour ?? "#808080", size: 18)
+            Text(filament.name ?? "Part \(filament.index)").fixedSize(horizontal: false, vertical: true)
+        }
+        let menu = Menu {
+            ForEach(mapping.trays) { tray in
+                Button { mappingSlots[filament.index] = tray.slot } label: {
+                    Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.name(tray))" : Self.name(tray))
+                }
+                // Mixed AMS/external choices stay selectable (else no row could be the
+                // first to switch source); the note below and Print say what's wrong.
+                .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
+            }
+        } label: {
+            Text(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Spool for \(filament.name ?? "part \(filament.index)")")
+        .accessibilityValue(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+        .disabled(mapping.trays.isEmpty)
+        let spool = HStack(spacing: 6) {
+            if let tray = chosenTray(filament) { SpoolDot(hex: tray.colour, size: 18) }
+            menu
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                part
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                spool
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                part
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.turn.down.right").frame(width: 18).foregroundStyle(.secondary)
+                    spool
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var multiColours: some View {
         switch mappingState {
         case .loading:
@@ -325,44 +367,28 @@ struct PrintSheet: View {
         default:
             if let mapping, !mapping.filaments.isEmpty {
                 ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(mapping.filaments) { filament in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 10) {
-                                SpoolDot(hex: filament.colour ?? "#808080", size: 18)
-                                Text(filament.name ?? "Part \(filament.index)").frame(minWidth: 60, alignment: .leading).lineLimit(1)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                if let tray = chosenTray(filament) { SpoolDot(hex: tray.colour, size: 18) }
-                                Menu {
-                                    ForEach(mapping.trays) { tray in
-                                        Button { mappingSlots[filament.index] = tray.slot } label: {
-                                            Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.name(tray))" : Self.name(tray))
-                                        }
-                                        // Mixed AMS/external choices stay selectable (else no row could be the
-                                        // first to switch source); the note below and Print say what's wrong.
-                                        .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
-                                    }
-                                } label: {
-                                    Text(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(mapping.filaments) { filament in
+                            VStack(alignment: .leading, spacing: 2) {
+                                colourChoice(filament, mapping: mapping)
+                                if let note = mappingNote(filament) {
+                                    Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
                                 }
-                                .menuStyle(.borderlessButton).fixedSize()
-                                .disabled(mapping.trays.isEmpty)
-                            }
-                            if let note = mappingNote(filament) {
-                                Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
                             }
                         }
+                        if mapping.trays.isEmpty {
+                            Text("No filament is loaded. Load a spool, then reopen this sheet.").foregroundStyle(.secondary)
+                        }
+                        if mixedFeedSources {
+                            Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    if mapping.trays.isEmpty {
-                        Text("No filament is loaded. Load a spool, then reopen this sheet.").foregroundStyle(.secondary)
-                    }
-                    if mixedFeedSources {
-                        Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { coloursHeight = $0 }
                 }
-                }
-                .frame(maxHeight: 176)
+                // A max height alone can collapse to a single row as the preview arrives.
+                // Show the choices at their natural height and scroll only longer lists.
+                .frame(height: min(176, coloursHeight))
             } else {
                 Text("Keeps the model’s filament assignments. The printer service confirms the loaded spools.").font(.callout)
             }

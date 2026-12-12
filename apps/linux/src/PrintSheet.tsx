@@ -439,7 +439,7 @@ export function PrintSheet({
             />
           </label>
           {mapping && (
-            <fieldset className="field">
+            <fieldset className="field part-colours">
               <legend>Colours</legend>
               {mapping.filaments.map((part) => (
                 <label className="field" key={part.index}>

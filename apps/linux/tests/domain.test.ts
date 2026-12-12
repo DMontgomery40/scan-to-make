@@ -1823,6 +1823,50 @@ test("#631: the print sheet explains the proposed spool and re-slices with the c
   });
 });
 
+test("#858: show both part names and send the same ordered choices as the preview", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = { ...project, printerDestinationId: "studio", current: {model:"current/model.3mf", renders:[]} };
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
+  const modelVersion = "fixture-sign-v1";
+  const digest = "a".repeat(64);
+  const trays = [
+    {destinationId:"studio", filamentId:"GFA00", slot:0, colour:"#1A1A1A", label:"A1", name:"Matte Charcoal Black PLA Basic", material:"PLA", feed:"ams"},
+    {destinationId:"studio", filamentId:"GFA00", slot:2, colour:"#C9A26B", label:"A3", name:"PLA Basic", material:"PLA", feed:"ams"},
+  ];
+  const requests: Array<[string, Record<string, unknown>]> = [];
+  await withDesktop((method, params) => {
+    if (method === "objects.colourMapping") return {modelVersion, trays, filaments:[
+      {index:1, name:"Base", colour:"#C9A26B", slot:2, verdict:"same-colour"},
+      {index:2, name:"Letters and inscription", colour:"#1A1A1A", slot:0, verdict:"same-colour"},
+    ]};
+    if (method === "objects.estimate" || method === "objects.print") requests.push([method, params]);
+    if (method === "objects.estimate") return {
+      destinationId:"studio", sliceSha256:digest,
+      preview:{sha256:digest, views:[{name:"top", label:"Top", png:"", width:1, height:1}]}
+    };
+    return {object:saved};
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, {project:saved, printers, apply(){}, onClose(){}}));
+    const base = page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Base"]');
+    const letters = page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters and inscription"]');
+    assert.ok(base && letters);
+    assert.match(letters.closest("label")!.textContent!, /Letters and inscription/);
+    assert.match(letters.textContent!, /A1 · Matte Charcoal Black PLA Basic/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 680)); });
+    const send = [...page.querySelectorAll("button")].find(el => el.textContent === "Print on Studio");
+    assert.ok(send && !send.disabled);
+    await act(async () => { send.click(); });
+    assert.deepEqual(requests.map(([method]) => method), ["objects.estimate", "objects.print"]);
+    for (const [, params] of requests) {
+      assert.deepEqual(params.filaments, [trays[1], trays[0]]);
+      assert.equal(params.filamentsModelVersion, modelVersion);
+      assert.equal(params.filament, undefined);
+    }
+    assert.equal(requests[1][1].sliceSha256, digest);
+  });
+});
+
 test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's preset reminder", async () => {
   const { act } = await import("react");
   const { PrintSheet } = await import("../src/PrintSheet.tsx");

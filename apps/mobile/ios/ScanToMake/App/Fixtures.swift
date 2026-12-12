@@ -574,9 +574,10 @@ enum Fixtures {
                      "instructions": "A replica of this DAD desk thing", "scan": "scan.usdz", "photos": [], "capture": ["0001.heic"], "messages": [],
                      "passes": [["startedAtMs": ms - 500_000, "endedAtMs": ms - 60_000, "status": "done", "trigger": "new"]],
                      "current": ["model": "current/model.3mf", "mergedMesh": "current/model.stl", "renders": [],
-                                 "filaments": [["name": "bar", "colour": "#B0855D"], ["name": "letters and inscription", "colour": "#111111"]],
-                                 "parts": [["id": "1/1", "name": "bar", "colour": "#B0855D", "mesh": "current/parts/part-1.stl"],
-                                           ["id": "1/2", "name": "letters and inscription", "colour": "#111111", "mesh": "current/parts/part-2.stl"]],
+                                 "filaments": [["name": "Base", "colour": "#C9A26B"], ["name": "Letters and inscription", "colour": "#1A1A1A"]],
+                                 "parts": [["id": "1/1", "name": "Base", "colour": "#C9A26B", "mesh": "current/parts/part-1.stl"],
+                                           ["id": "1/2", "name": "Letters and inscription", "colour": "#1A1A1A", "mesh": "current/parts/part-2.stl"]],
+                                 "sizeMm": [193.8, 20.4, 102],
                                  "seats": [["rotationDeg": [0, 0, 0], "translationMm": [0, 0, 0]]]],
                      "picture": "pictures/part-dad.png", "pictures": ["part": "pictures/part-dad.png", "together": "pictures/together-dad.png"]]]
         }
@@ -1244,6 +1245,15 @@ struct FixtureTransport: HTTPTransport {
                 return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")])
             }
             if parts[3] == "colour-mapping" {
+                if Fixtures.set == "parts-sign" {
+                    return json(["filaments": [
+                        ["index": 1, "name": "Base", "colour": "#C9A26B", "slot": 2, "distance": 0, "verdict": "same-colour"],
+                        ["index": 2, "name": "Letters and inscription", "colour": "#1A1A1A", "slot": 0, "distance": 0, "verdict": "same-colour"]
+                    ], "trays": [
+                        ["slot": 0, "colour": "#1A1A1A", "material": "PLA", "name": "Matte Charcoal Black PLA Basic", "filamentId": "GFA00", "label": "A1", "destinationId": "current", "feed": "ams"],
+                        ["slot": 2, "colour": "#C9A26B", "material": "PLA", "name": "PLA Basic", "filamentId": "GFA00", "label": "A3", "destinationId": "current", "feed": "ams"]
+                    ], "modelVersion": "fixture-sign-v1"])
+                }
                 // A two-colour pick, as the printer MCP proposes it: body on the black spool, letters on the closest yellow.
                 return json(["filaments": [["index": 1, "name": "body", "colour": "#111111", "material": "PLA", "slot": 0, "distance": 0.04, "verdict": "same-colour"],
                                            ["index": 2, "name": "letters", "colour": "#FFD200", "material": "PLA", "slot": 1, "distance": 0.12, "verdict": "closest",
