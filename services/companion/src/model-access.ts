@@ -1,3 +1,4 @@
+import {WorkerLifetime} from './worker-group.js';
 import {constants} from 'node:fs';
 import {lstat,open,rename,rm,link} from 'node:fs/promises';
 import {mkdtemp,writeFile} from 'node:fs/promises';
@@ -31,7 +32,12 @@ export class ModelAccessService {
   private changed() {for(const listener of this.listeners)listener();}
   private controller?:AbortController;
   private writes:Promise<unknown> = Promise.resolve();
-  private constructor(private path:string,private record:ModelAccessRecord,private worker:ModelWorker) {}
+  readonly #workers = new WorkerLifetime();
+  private readonly worker:ModelWorker;
+  private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker) {
+    this.worker = (choice, args, options) =>
+      this.#workers.run(signal => launch(choice, args, {...options, signal}), options.signal);
+  }
   static async open(directory:string,worker:ModelWorker = createModelWorker(process.env.SCAN_TO_MAKE_MODEL_WORKER), options:{legacyClaude?:boolean} = {}):Promise<ModelAccessService> {
     const parent = await lstat(directory);
     if (!parent.isDirectory() || (parent.mode & 0o077) !== 0 || parent.uid !== process.getuid?.()) throw new Error('Model access requires private storage');
@@ -128,5 +134,5 @@ export class ModelAccessService {
   run(args:string[],options:ModelWorkerOptions = {}) {
     return this.worker(structuredClone(this.record.choice),['run',...args],options);
   }
-  close() { this.controller?.abort(); this.listeners.clear(); }
+  close() { this.controller?.abort(); this.listeners.clear(); return this.#workers.close(); }
 }

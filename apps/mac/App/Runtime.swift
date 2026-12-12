@@ -104,13 +104,17 @@ func companionLog(_ state: URL, _ name: String) -> FileHandle {
     let file = folder.appendingPathComponent(name)
     let fm = FileManager.default
     try? fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-    if size > 5 * 1024 * 1024 || !fm.fileExists(atPath: file.path) {
-        guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { return FileHandle.nullDevice }
+    // Two supervisors can briefly overlap during a restart. Append on every
+    // write, even if the other one truncated the old log since launch.
+    let fd = Darwin.open(file.path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
+    guard fd >= 0 else { return FileHandle.nullDevice }
+    var info = stat()
+    guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
+        Darwin.close(fd)
+        return FileHandle.nullDevice
     }
-    guard let handle = try? FileHandle(forWritingTo: file) else { return FileHandle.nullDevice }
-    _ = try? handle.seekToEnd()
-    return handle
+    if info.st_size > 5 * 1024 * 1024 { _ = ftruncate(fd, 0) }
+    return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
 }
 
 /// Headless signed entry point; it does not initialize SwiftUI or open windows.

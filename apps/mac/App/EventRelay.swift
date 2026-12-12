@@ -82,15 +82,22 @@ import ControlKit
         }
     }
 
+    private func readProjects(_ client: ControlClient) async -> (projects: [Project], extras: [String: PublishedExtras])? {
+        // A button or a newer window refresh may win while waiting for the
+        // socket. Retry that race once without delaying notifications by 5 s.
+        for _ in 0..<2 {
+            let read = AppModels.objects.startRead()
+            guard !Task.isCancelled, let result = try? await client.objectsAndExtras() else { return nil }
+            if AppModels.objects.apply(read: read, result.projects, result.extras) { return result }
+        }
+        return nil
+    }
+
     /// Reads the projects (at most every 30 s unless forced). Returns whether this snapshot is current.
     @discardableResult private func refreshProjects(_ client: ControlClient, force: Bool) async -> Bool {
         if !force, let at = projectsReadAt, Date().timeIntervalSince(at) < 30 { return true }
         // The window shows this read too, in order with its own: a `pass.*` event changes the badge at once.
-        let read = AppModels.objects.startRead()
-        guard let (list, extras) = try? await client.objectsAndExtras() else { return false }
-        // A newer read or action won. Retry the page instead of publishing
-        // old projects, following a superseded Ask or advancing its cursor.
-        guard AppModels.objects.apply(read: read, list, extras) else { return false }
+        guard let (list, extras) = await readProjects(client) else { return false }
         projects = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
         // The ~/Downloads watch follows the projects' Asks while no window is open, too (PRD §8.11).
         DownloadsWatcher.shared.follow(extras, projects:list)

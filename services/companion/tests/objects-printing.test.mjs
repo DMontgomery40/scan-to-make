@@ -652,7 +652,8 @@ test("a designer's 3MF prints with its own settings: the last print's quality an
   const listed = await until(async () => (await f.service.get(f.object.id)).current.ownSettings === true ? f.service.get(f.object.id) : undefined);
   assert.equal(listed.current.ownSettings, true);
   assert.deepEqual(asked, [join(f.store.dir(f.object.id), 'current', 'model.3mf')], 'the project file itself, asked once');
-  assert.ok(f.events.some(e => e.type === 'project.updated' && e.projectId === f.object.id && e.data.keys.includes('current')), 'the sheets hear it');
+  // Rename makes the record visible before the writer finishes publishing its event.
+  await until(() => f.events.some(e => e.type === 'project.updated' && e.projectId === f.object.id && e.data.keys.includes('current')));
   await f.service.list();
   assert.equal(asked.length, 1, 'once per file');
   // A sheet that names nothing slices the file's own settings: no layer height, wall or infill override.
@@ -1646,4 +1647,22 @@ test('make, print, monitor done, Works, then change preserves the printed design
   assert.equal(object.prints[0].versionId, first.id);
   assert.equal(object.prints[0].monitor.endState, 'done');
   assert.deepEqual(await readFile(join(f.store.dir(f.object.id), first.result.model)), bytes);
+});
+
+test('Mac shutdown cancels in-flight 3MF settings and never publishes the late result', async t => {
+  const f = await setup(t, {sliceArgs:true});
+  let asking = false, cleaned = false;
+  f.deps.print.services.runner.ownProcess = async ({signal}) => {
+    asking = true;
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    await new Promise(resolve => setImmediate(resolve));
+    cleaned = true;
+    return true;
+  };
+  await multipart(f, {bytes:twoPart3mf({layer_height:'0.16'}),kind:'copy'});
+  await f.service.list();
+  await until(() => asking);
+  await f.service.close();
+  assert.equal(cleaned,true);
+  assert.equal((await f.store.get(f.object.id)).current.ownSettings, undefined);
 });

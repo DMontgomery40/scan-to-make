@@ -349,6 +349,11 @@ final class ObjectsClientTests: XCTestCase {
                 [try reply(request, result: ["objects": [], "objectsAvailable": false, "updateBusy": true])]
             }
         }
+        let delta = try offline()
+        do {
+            _ = try await ControlClient(socketPath: delta.path).objectsAndExtras()
+            XCTFail("A window and the event relay need the same setup notice as a full read")
+        } catch let error as ControlRemoteError { XCTAssertEqual(error.code, "unavailable") }
         let state = try offline()
         let work = try await ControlClient(socketPath: state.path).workBeforeUpdate()
         XCTAssertEqual(work.busy, true)

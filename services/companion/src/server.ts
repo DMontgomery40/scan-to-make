@@ -558,7 +558,7 @@ export async function startCompanionServer(
       }
     }
   };
-  let server;
+  let server: ReturnType<typeof createServer> | ReturnType<typeof createHttpsServer>;
   try {
     server = lan ? createHttpsServer(options.lanTls!, handler) : createServer(handler);
   } catch (error) {
@@ -635,13 +635,49 @@ export async function startCompanionServer(
   };
   // One look at a time: a tick that arrives while one runs waits for it instead.
   const sync = () => (syncing ??= syncExtras().finally(() => { syncing = undefined; }));
-  await sync();
-  const timer = options.lanAddresses ? setInterval(() => void sync(), options.rediscoverMs ?? 30_000) : undefined;
-  timer?.unref();
-  // Advertised only once every listener is up, and withdrawn first on close.
-  const advert: Advert | undefined = options.nearby
-    ? (options.nearby.advertise ?? advertise)({ name: macName!, port, txt: { v: '1', k: publicKeySha256! } })
-    : undefined;
+  let timer: NodeJS.Timeout | undefined;
+  let advert: Advert | undefined;
+  async function shutdown() {
+    stopping = true;
+    if (timer) clearInterval(timer);
+    // Withdraw first. A Bonjour failure must never strand a listener, a
+    // job or the capture-directory lock. Start all drains before awaiting.
+    const drain = async (work: () => unknown) => work();
+    const results = await Promise.allSettled([
+      drain(() => nearby?.close()),
+      drain(() => advert?.close()),
+      drain(async () => {
+        try { await syncing; }
+        finally {
+          await Promise.all([...extras.values()].map(closeExtra));
+          extras.clear();
+        }
+      }),
+      new Promise<void>((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve());
+        server.closeAllConnections();
+      }),
+      drain(() => captureRoutes?.close()),
+      drain(() => printHandoffRoutes?.close()),
+      drain(() => objectRoutes?.close()),
+      drain(() => options.objects?.close()),
+    ]);
+    await instanceLock?.release();
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+  try {
+    await sync();
+    // Advertise only once every listener is up.
+    if (options.nearby)
+      advert = (options.nearby.advertise ?? advertise)({name: macName!, port, txt: {v: '1', k: publicKeySha256!}});
+    if (options.lanAddresses) {
+      timer = setInterval(() => void sync().catch(() => undefined), options.rediscoverMs ?? 30_000);
+      timer.unref();
+    }
+  } catch (error) {
+    await shutdown().catch(() => undefined);
+    throw error;
+  }
   return {
     url: lan ? auth!.baseUrl : `http://${authority}`,
     ...(lan ? { publicKeySha256 } : {}),
@@ -659,30 +695,7 @@ export async function startCompanionServer(
     },
     ...(nearby ? { nearby: { pending: () => nearby.pending(), answer: (id: string, allow: boolean) => nearby.answer(id, allow) } } : {}),
     close() {
-      if (!closing)
-        closing = (async () => {
-          stopping = true;
-          if (timer) clearInterval(timer);
-          nearby?.close();
-          await advert?.close();
-          // No listener outlives close(): a look in progress finishes first, then every extra closes.
-          await syncing;
-          await Promise.all([...extras.values()].map(closeExtra));
-          extras.clear();
-          const stopped = new Promise<void>((resolve, reject) =>
-            server.close((error) => (error ? reject(error) : resolve()))
-          );
-          const capturesStopped=captureRoutes?.close();
-          const handoffStopped=printHandoffRoutes?.close();
-          // Object touch-ups and prints stop before the server's resources go.
-          const objectsStopped=options.objects?.close();
-          server.closeAllConnections();
-          await stopped;
-          await capturesStopped;
-          await handoffStopped;
-          await objectsStopped;
-          await instanceLock?.release();
-        })();
+      closing ??= shutdown();
       return closing;
     },
   };

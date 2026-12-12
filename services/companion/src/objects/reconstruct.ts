@@ -522,7 +522,7 @@ async function probeReadiness(platform: string, env: NodeJS.ProcessEnv): Promise
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { out = (out + chunk).slice(-16384); });
     child.stderr.on('data', (chunk: string) => { err = (err + chunk).slice(-4096); });
-    child.on('error', () => { clearTimeout(timer); resolve({ok: false, error: QUALIFY_NOT_INSTALLED}); });
+    child.on('error', () => { macProbes.delete(stop); clearTimeout(timer); resolve({ok: false, error: QUALIFY_NOT_INSTALLED}); });
     child.on('close', code => {
       macProbes.delete(stop);
       clearTimeout(timer);

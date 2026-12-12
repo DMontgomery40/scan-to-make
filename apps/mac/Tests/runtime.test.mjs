@@ -34,8 +34,8 @@ async function runAgent(t, workerEnvironment = {}, configuration = '', prepare =
   await writeFile(join(state, 'app-agent-enabled'), '');
   await writeFile(join(state, 'app-migration.json'), JSON.stringify({workerEnvironment}));
   if (configuration) await writeFile(join(state, 'companion.env'), configuration);
-  await writeFile(join(server, 'server-cli.js'), `
-    require('node:fs').writeFileSync(require('node:path').join(process.env.STM_STATE, 'receipt.json'),
+  await writeFile(join(server, 'companion-runtime.js'), `
+    exports.serveCompanion = () => require('node:fs').writeFileSync(require('node:path').join(process.env.STM_STATE, 'receipt.json'),
       JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key]) =>
         key.startsWith('SCAN_TO_MAKE_') || key === 'BLENDER'))));
   `);
@@ -214,11 +214,13 @@ async function supervise(t, {enabled = true, login = '', server} = {}) {
   const dist = path('Payload/source/services/companion/dist');
   await mkdir(dist, {recursive:true});
   await copyFile(new URL('../Resources/agent.mjs', import.meta.url), path('agent.mjs'));
-  await writeFile(join(dist, 'server-cli.js'), server ?? `
+  await writeFile(join(dist, 'companion-runtime.js'), server ?? `
     const fs = require('node:fs'), root = process.env.STM_STATE;
     const timer = setTimeout(() => process.exit(2), 6000);
-    process.once('SIGTERM', () => { clearTimeout(timer); fs.writeFileSync(root+'/closed', 'yes'); });
-    fs.writeFileSync(root+'/ready', String(process.pid));
+    exports.serveCompanion = signal => new Promise(resolve => {
+      signal.addEventListener('abort', () => { clearTimeout(timer); fs.writeFileSync(root+'/closed', 'yes'); resolve(); });
+      fs.writeFileSync(root+'/ready', String(process.pid));
+    });
   `);
   const shell = await fakeShell(root, root);
   if (login) await writeFile(shell, '#!/bin/sh\n'+login+'\n');
@@ -305,17 +307,32 @@ test('cancelling the short-lived auth command closes the inherited output pipe',
   assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
 });
 
-test('owner loss during ESM startup drains as soon as the server can close', async t => {
+test('owner loss while importing the server prevents any service from starting', async t => {
   const {child, path, wait} = await supervise(t, {server:`
     import fs from 'node:fs';
     const root = process.env.STM_STATE;
     fs.writeFileSync(root+'/loading', '');
     await new Promise(resolve => setTimeout(resolve, 150));
-    const timer = setTimeout(() => process.exit(2), 6000);
-    process.once('SIGTERM', () => { clearTimeout(timer); fs.writeFileSync(root+'/closed', 'yes'); });
+    export function serveCompanion() { throw Error('owner already gone'); }
   `});
   await eventually(() => existsSync(path('loading')));
   child.stdin.end();
   assert.equal(await wait(), 0);
-  assert.ok(existsSync(path('closed')));
+});
+
+test('configure responds to a shutdown during certificate generation and reaps the helper', async t => {
+  const {resources, state} = await runAgent(t);
+  const helper = join(resources, 'Payload/python/bin/python3');
+  await mkdir(join(helper, '..'), {recursive:true});
+  const receipt = join(state,'python-ready');
+  await writeFile(helper, '#!/bin/sh\necho $$ > "$STM_STATE/python-ready"\nexec /bin/sleep 8\n', {mode:0o755});
+  const child = spawn(process.execPath,[join(resources,'agent.mjs'),'configure','localhost'],
+    {env:{STM_STATE:state,HOME:state,PATH:'/usr/bin:/bin'}, stdio:'ignore'});
+  const closed = once(child,'close');
+  await eventually(() => existsSync(receipt));
+  const pid = Number(await readFile(receipt));
+  child.kill('SIGTERM');
+  await closed;
+  assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
+  assert.equal(existsSync(join(state,'auth')), false);
 });

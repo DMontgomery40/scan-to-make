@@ -47,6 +47,7 @@ func fail(_ message: String) -> Never { emit(["error": message]); removeTemporar
 
 let usage = """
 usage: mac-reconstruct <images-folder> <output.usdz> [reduced|medium|full|raw] [--feature normal|high] [--honor-box] [--backdrop auto|off|samples]
+       mac-reconstruct thumbnail < photo > preview.jpg
        mac-reconstruct backdrop <images-folder> [--save-masks <dir>]
        mac-reconstruct stl <model.usdz> <output.stl> [--render <overview.png>] [--remove-support]
        mac-reconstruct samples <images-folder> <output.usdz> [reduced|medium|full|raw] [--masks <dir> | --no-masks] [--save-masks <dir> [--masks-only]]
@@ -54,6 +55,14 @@ usage: mac-reconstruct <images-folder> <output.usdz> [reduced|medium|full|raw] [
 
 """
 var args = Array(CommandLine.arguments.dropFirst())
+// One listed scan frame through its already-open descriptor. No user-supplied
+// paths, temporary files or metadata survive on the way back to the grid.
+if args == ["thumbnail"] {
+    guard let data = try? FileHandle.standardInput.read(upToCount: 25 * 1024 * 1024 + 1),
+          let jpeg = scanThumbnail(data) else { exit(1) }
+    try FileHandle.standardOutput.write(contentsOf: jpeg)
+    exit(0)
+}
 // mac-reconstruct picture <output.png> [--model <file> [--z-up] [--tint RRGGBB]] [--object <scan.usdz> --seat m00,…,m33 …]
 //                         [--photo <file>] [--pixels N]
 //     A project's picture (PRD §5.1): the object alone on the apps' stage. A project STL (--z-up) in its spool's colour

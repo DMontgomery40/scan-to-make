@@ -2431,3 +2431,37 @@ test('an idle Mac relaunch holds a first download too, even with no printer ids 
   await assert.rejects(f.updates.download('bambu-printer-mcp'), /restarting/);
   assert.equal(f.updates.busy(), false);
 });
+
+test('closing the updater reaps npm and its helper without waiting for the lookup deadline', async t => {
+  const {runCommand} = await import('../dist/printing/mcp-updates.js');
+  const dir = await tempDir('owned-npm-'), file = join(dir, 'started');
+  let notify;
+  const started = new Promise(resolve => { notify = resolve; });
+  const updater = new McpUpdater({
+    destinations: () => [], env: mac({'/opt/homebrew/bin/npm': ''}), overrides: new McpOverrides(join(dir,'o.json')),
+    session: () => undefined, busy: async () => false, runningVersion: () => undefined, node: '/n', path: '/nowhere',
+    run: async (_command, _args, options) => {
+      const result = runCommand('/bin/sh', ['-c', 'sleep 6 & echo "$$ $!" > "$1"; wait', 'sh', file],
+        {...options, env: {PATH:'/usr/bin:/bin'}, timeoutMs: 7000});
+      notify();
+      return result;
+    },
+  });
+  t.after(() => updater.close());
+  const lookup = updater.checkLatest('bambu-printer-mcp');
+  await started;
+  let pids;
+  for (let tries = 0; tries < 200 && !pids; tries++) {
+    pids = await readFile(file,'utf8').catch(() => undefined);
+    if (!pids) await new Promise(resolve => setTimeout(resolve,10));
+  }
+  assert.match(pids, /^\d+ \d+\s*$/);
+  const then = Date.now();
+  await updater.close();
+  assert.equal(await lookup, undefined);
+  assert.ok(Date.now() - then < 4000, 'shutdown cancels the in-flight lookup');
+  for (const pid of pids.trim().split(' ')) await stopped(Number(pid), 'owned child');
+  assert.notEqual((await runCommand('/bin/sh', ['-c','exit 0'], {
+    env:{}, timeoutMs:1000, signal:AbortSignal.abort(),
+  })).code, 0);
+});

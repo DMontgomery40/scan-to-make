@@ -1021,3 +1021,26 @@ test('a retained limit stop only offers to carry on when the session can resume,
     }
   }
 });
+
+test('closing cancels a pending title, drains cleanup, and skips the remaining queue', async t => {
+  const root = await tempDir('objects-title-close-');
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const store = new ObjectStore(join(root, 'objects'));
+  for (const request of ['Cable clamp', 'Headset stand']) {
+    await store.update((await store.create(request)).id, o => ({...o, state:'ready'}));
+  }
+  let starts = 0, cleaned = false;
+  const service = new ObjectService({store, titleFor: async (_request, signal) => {
+    starts++;
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    await new Promise(resolve => setImmediate(resolve));
+    cleaned = true;
+    return 'Too late';
+  }});
+  await service.list();
+  await until(() => starts === 1);
+  await service.close();
+  assert.ok(cleaned);
+  assert.equal(starts, 1);
+  for (const object of await store.list()) assert.equal(object.title,undefined);
+});

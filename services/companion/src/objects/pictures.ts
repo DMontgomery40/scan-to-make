@@ -1,6 +1,7 @@
 import {projectPlates} from './plates.js';
 import {createHash} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {watch, type FSWatcher} from 'node:fs';
 import {reapWorkerGroup} from '../worker-group.js';
 import {lstat, mkdir, readdir, rename, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -145,10 +146,16 @@ export async function pictureName(dir: string, role: PictureRole, spec: PictureS
   const sources = [spec.model, spec.object, spec.photo, ...(spec.parts ?? []).map(part => part.mesh)].filter((path): path is string => !!path);
   if (!sources.length) return undefined;
   const files = [];
-  for (const source of sources) {
+  // A single plate can contain hundreds of meshes. Bound concurrency
+  // while retaining source order and the exact names of existing pictures.
+  const stamp = async (source: string) => {
     const info = await stat(join(dir, source)).catch(() => undefined);
-    if (!info?.isFile()) return undefined;
-    files.push([source, info.ino, info.size, Math.round(info.mtimeMs)]);
+    return info?.isFile() ? [source, info.ino, info.size, Math.round(info.mtimeMs)] : undefined;
+  };
+  for (let i = 0; i < sources.length; i += 8) {
+    const batch = sources.length === 1 ? [await stamp(sources[0]!)] : await Promise.all(sources.slice(i, i+8).map(stamp));
+    if (batch.includes(undefined)) return undefined;
+    files.push(...batch);
   }
   const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 8);
   return `pictures/${role}-${hash(files)}-${hash({v: PICTURE_VERSION, spec, files})}.png`;
@@ -221,6 +228,45 @@ async function wantedFor(dir: string, specs: ReturnType<typeof pictureSpecs>, ve
     if (name) wanted[role] = versionId ? `versions/${versionId}/${name}` : name;
   }
   return wanted;
+}
+
+/**
+ * One native directory subscription on the Mac, shared by both galleries.
+ * A list delta still checks every object.json. An unchanged immutable record
+ * only needs its pictures inspected when a file changed. Recheck periodically
+ * too (events can be coalesced or dropped). No per-file watchers or timers.
+ */
+export class GalleryChanges {
+  #watcher?: FSWatcher;
+  #checked = new Map<string, {record: WeakRef<StmObject>; at: number}>();
+
+  constructor(root: string, subscribe = (change: (name:string|null) => void) =>
+    watch(root, {recursive:true, persistent:false}, (_event,name) => change(name))) {
+    try {
+      this.#watcher = subscribe(name => {
+        const id = name?.split('/', 1)[0];
+        if (id && id !== '.' && id !== '..') this.#checked.delete(id);
+        else this.#checked.clear();
+      });
+      this.#watcher.once('error', () => this.close());
+      this.#watcher.once('close', () => { this.#watcher = undefined; this.#checked.clear(); });
+    } catch { /* A missing folder or unsupported volume needs the ordinary file checks. */ }
+  }
+
+  needsCheck(record: StmObject, incremental: boolean, now: number): boolean {
+    if (!this.#watcher || !Object.isFrozen(record)) return true;
+    const prior = this.#checked.get(record.id);
+    if (incremental && prior?.record.deref() === record && now - prior.at < 30_000) return false;
+    if (this.#checked.size >= 512) this.#checked.clear();
+    this.#checked.set(record.id, {record:new WeakRef(record), at:now});
+    return true;
+  }
+
+  close() {
+    this.#watcher?.close();
+    this.#watcher = undefined;
+    this.#checked.clear();
+  }
 }
 
 type SavePictures = (id: string, names: ProjectPictureNames, states: ProjectPictureStates,
@@ -364,8 +410,8 @@ export class ProjectPictures {
         if (leftover && !leftover.isFile()) return;
         if (leftover) await rm(temp, {force:true});
         try {
-          if (await this.draw!(dir,specs[role]!,temp,this.#stop.signal).catch(() => false) && !this.#stop.signal.aborted) {
-            if (!await exists(temp)) return;
+          if (await this.draw!(dir,specs[role]!,temp,this.#stop.signal).catch(() => false)
+              && !this.#stop.signal.aborted && await exists(temp)) {
             await rename(temp,output);
             created.push(name);
             drawn[role] = name;

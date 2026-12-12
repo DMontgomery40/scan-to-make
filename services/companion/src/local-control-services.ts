@@ -380,8 +380,10 @@ export function createControlDispatcher(services: ControlServices) {
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
-          if (!objects && method === 'objects.list' && services.appUpdate)
+          if (!objects && method === 'objects.list' && services.appUpdate) {
+            parameters[method].parse(raw);
             return {objects: [], objectsAvailable: false, updateBusy: services.appUpdate.busy()};
+          }
           if (!objects) throw new ControlFailure('unavailable');
           try {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.
@@ -396,8 +398,8 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
             if (method === 'objects.list') {
               const {since} = parameters[method].parse(raw);
-              const list = await objects.list();
               const previous = since && since === lastList?.snapshot ? lastList : undefined;
+              const list = await objects.list({incremental: !!previous});
               const hashes = new Map<string,string>(), changes: ReturnType<typeof local>[] = [];
               for (const o of list) {
                 // list() has already applied fresh file, monitor, estimate and

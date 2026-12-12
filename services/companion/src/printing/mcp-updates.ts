@@ -1,3 +1,4 @@
+import {reapWorkerGroup, WorkerLifetime} from '../worker-group.js';
 import {spawn, type ChildProcess} from 'node:child_process';
 import {StringDecoder} from 'node:string_decoder';
 import {mkdir, readdir, readFile, rename, rm as fsRm, writeFile} from 'node:fs/promises';
@@ -59,7 +60,7 @@ export type AutoUpdateOutcome =
 export interface AutoUpdateTarget {mcpId: string; pkg: PrinterBackend; fromVersion?: string; move?: true}
 /** Starts a copy as nothing but itself (no printer settings) and says why it doesn't answer `counterpart/1`, if it doesn't. */
 export type ContractCheck = (config: PrinterHandoffConfig, version: string) => Promise<string | undefined>;
-export type CommandRunner = (command: string, args: string[], options: {cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number}) => Promise<{code: number; output: string}>;
+export type CommandRunner = (command: string, args: string[], options: {cwd?: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal}) => Promise<{code: number; output: string}>;
 
 export class McpUpdateError extends Error {
   constructor(readonly code: 'not-found' | 'unavailable', message: string) { super(message); this.name = 'McpUpdateError'; }
@@ -121,20 +122,31 @@ export class McpOverrides {
 export const runCommand: CommandRunner = (command, args, options) => new Promise(resolve => {
   const limit = 16 * 1024 * 1024;
   let settled = false, output = '', bytes = 0, exitCode: number | null | undefined;
-  let child: ChildProcess;
-  // Never after the answer: a finished group's id may belong to another process group by then.
-  const group = (signal: NodeJS.Signals) => { try { if (child?.pid && !settled) process.kill(-child.pid, signal); } catch { /* already gone */ } };
+  const cancelled = {code: 1, output: 'Counterpart stopped the update.'};
+  if (options.signal?.aborted) { resolve(cancelled); return; }
+  let child: ChildProcess, group: (signal: NodeJS.Signals) => void = () => {};
+  let force: NodeJS.Timeout | undefined;
+  const cancel = () => {
+    group('SIGTERM');
+    force = setTimeout(() => group('SIGKILL'), 1000);
+    clearTimeout(abandon);
+    abandon = setTimeout(() => finish(cancelled), KILL_GRACE_MS);
+  };
   const finish = (value: {code: number; output: string}) => {
     if (settled) return;
     group('SIGKILL'); // whatever it started and left running goes with it
-    settled = true; clearTimeout(stop); clearTimeout(abandon); resolve(value);
+    options.signal?.removeEventListener('abort', cancel);
+    settled = true; clearTimeout(stop); clearTimeout(abandon); clearTimeout(force);
+    resolve(options.signal?.aborted ? cancelled : value);
   };
   const late = () => `${output}${output && !output.endsWith('\n') ? '\n' : ''}${command.split('/').at(-1)} didn't finish within ${Math.round(options.timeoutMs / 1000)} seconds, so Counterpart stopped it.`;
   const stop = setTimeout(() => { group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS / 2).unref?.(); }, options.timeoutMs);
-  const abandon = setTimeout(() => finish({code: 124, output: late()}), options.timeoutMs + KILL_GRACE_MS);
+  let abandon = setTimeout(() => finish({code: 124, output: late()}), options.timeoutMs + KILL_GRACE_MS);
   try {
     child = spawn(command, args, {cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
   } catch (error) { finish({code: 1, output: String((error as Error).message)}); return; }
+  group = reapWorkerGroup(child);
+  options.signal?.addEventListener('abort', cancel, {once:true});
   // One decoder per stream: a character split between two chunks reads whole.
   const take = (decoder: StringDecoder) => (chunk: Buffer) => {
     bytes += chunk.length;
@@ -414,6 +426,7 @@ export function nodeTooOldSentence(output: string, node?: string): string | unde
  */
 export class McpUpdater {
   readonly #deps: McpUpdaterDeps;
+  readonly #commands = new WorkerLifetime();
   readonly #run: CommandRunner;
   readonly #now: () => number;
   readonly #fs: UpdateFs;
@@ -436,7 +449,10 @@ export class McpUpdater {
   readonly #held = new Map<string, string[]>();
   #timer?: ReturnType<typeof setInterval>;
   constructor(deps: McpUpdaterDeps) {
-    this.#deps = deps; this.#run = deps.run ?? runCommand; this.#now = deps.now ?? Date.now; this.#fs = deps.fs ?? realFs;
+    this.#deps = deps; this.#now = deps.now ?? Date.now; this.#fs = deps.fs ?? realFs;
+    const launch = deps.run ?? runCommand;
+    this.#run = (command, args, options) =>
+      this.#commands.run(signal => launch(command, args, {...options, signal}), options.signal);
     if (deps.journal) this.#journals = new UpdateJournals(deps.journal);
   }
 
@@ -639,12 +655,16 @@ export class McpUpdater {
   }
   /** The daily check for every package in use. */
   start(): void {
+    if (this.#commands.closed || this.#timer) return;
     const all = () => { for (const pkg of new Set(this.#destinations().map(entry => entry.config.backend))) void this.checkLatest(pkg).catch(() => undefined); };
     all();
     this.#timer = setInterval(all, LATEST_EVERY_MS);
     this.#timer.unref?.();
   }
-  close(): void { if (this.#timer) clearInterval(this.#timer); }
+  close(): Promise<void> {
+    if (this.#timer) clearInterval(this.#timer);
+    return this.#commands.close();
+  }
 
   /** Loads saved overrides (npx version, fresh copy) and gives the sessions them, before they first connect. */
   /** A destination's profile as the companion runs it: with the override an update left, while that profile is unchanged. */

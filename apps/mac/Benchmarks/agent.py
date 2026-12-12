@@ -74,18 +74,28 @@ def main():
         dist.mkdir(parents=True)
         # Include the real import graph and socket ownership, with only a stub
         # status handler. Keep the same state folder for every restart.
-        (dist / 'server-cli.js').write_text(f"""
+        supervised = 'companion-runtime.js' in args.agent.read_text()
+        script = f"""
           const fs = require('node:fs'), state = process.env.STM_STATE;
-          (async () => {{
+          async function serveCompanion(signal) {{
             const dist = {json.dumps(args.dist.resolve().as_uri())};
             await import(dist + '/local-control-services.js');
             const {{ startLocalControl }} = await import(dist + '/local-control.js');
             const server = await startLocalControl({{path:state+'/control.sock', dispatch:async () => ({{}})}});
-            process.once('SIGTERM', () => server.close());
             fs.writeFileSync(state+'/starting', String(process.pid));
             fs.renameSync(state+'/starting', state+'/ready');
-          }})();
-        """)
+            if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve));
+            await server.close();
+          }}
+        """
+        if supervised:
+            (dist / 'companion-runtime.js').write_text(script + 'exports.serveCompanion = serveCompanion;')
+        else:
+            (dist / 'server-cli.js').write_text(script + """
+              const owner = new AbortController();
+              process.once('SIGTERM', () => owner.abort());
+              serveCompanion(owner.signal);
+            """)
         for cycle in range(args.cycles):
             run(args, root, cycle)
 

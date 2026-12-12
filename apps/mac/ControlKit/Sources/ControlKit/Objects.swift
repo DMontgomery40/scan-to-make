@@ -244,19 +244,6 @@ public extension Project {
 
 public extension ControlClient {
     /// Read one by one, so an object this app can't read never hides the rest of the list.
-    private struct ObjectList: Decodable {
-        private struct Lossy: Decodable { let project: Project?; init(from decoder: Decoder) throws { project = try? Project(from: decoder) } }
-        private enum CodingKeys: String, CodingKey { case objects, updateBusy, objectsAvailable }
-        let objects: [Project]
-        let updateBusy: Bool?
-        let objectsAvailable: Bool?
-        init(from decoder: Decoder) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            objects = try values.decode([Lossy].self, forKey: .objects).compactMap(\.project)
-            updateBusy = try values.decodeIfPresent(Bool.self, forKey: .updateBusy)
-            objectsAvailable = try values.decodeIfPresent(Bool.self, forKey: .objectsAvailable)
-        }
-    }
     private struct ObjectReply: Decodable { let object: Project }
     private struct PassActivityReply: Decodable { let activity: [Project.Activity] }
 
@@ -276,14 +263,13 @@ public extension ControlClient {
     }
     /// Every object on this Mac, newest first. Refused with `unavailable` when objects aren't set up here.
     func objects() async throws -> [Project] {
-        let result: ObjectList = try await call("objects.list")
-        if result.objectsAvailable == false { throw ControlRemoteError(code:"unavailable", message:"") }
-        return result.objects
+        let result: ProjectList.Reply = try await call("objects.list")
+        return try ProjectList(result, against: nil).projects
     }
     /// Older companions only report projects. A busy answer also covers work without a project.
     func workBeforeUpdate() async throws -> (projects: [Project], busy: Bool?) {
-        let result: ObjectList = try await call("objects.list")
-        return (result.objects, result.updateBusy)
+        let result: ProjectList.Reply = try await call("objects.list")
+        return (result.objects.compactMap(\.project), result.updateBusy)
     }
     private struct RestartReply: Decodable { let ready: Bool }
     /// Called only after an idle list. Check again and briefly reserve printer admission for the relaunch.

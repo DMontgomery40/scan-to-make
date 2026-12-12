@@ -375,7 +375,7 @@ test('review R4: printer.check says to add a printer on a companion without obje
 test('a fresh companion prints to the first printer added, with no restart', async t => {
   const {f,call,address,projectId,stop,stderr}=await freshCompanion(t,{project:true});
   // The app's own copy is already where the placeholder points: nothing may reach it before a printer is listed.
-  const mcp=await installAppMcp(f.root,'bambu-printer-mcp','1.1.94','setup-fields-bambu-printer-mcp-1.1.82.json');
+  const mcp=await installAppMcp(f.root,'bambu-printer-mcp','1.1.119','setup-fields-bambu-printer-mcp-1.1.82.json');
   const NO_PRINTER='Add a printer in Settings › Printers first.';
   assert.deepEqual((await call('objects.printers')).result?.destinations,[]);
   const refused=await call('objects.estimate',{id:projectId});
@@ -415,6 +415,7 @@ test('a fresh companion prints to the first printer added, with no restart', asy
   assert.ok((await call('printer.check',{start:true})).result,'printer.check starts');
   for(let i=0;i<200&&(await call('printer.check')).result?.state==='checking';i++)await new Promise(r=>setTimeout(r,50));
   const tools=(await readFile(join(mcp,'dist','calls.ndjson'),'utf8')).trim().split('\n').map(line=>JSON.parse(line).tool);
+  assert.ok(tools.includes('counterpart_propose_filaments') && tools.indexOf('counterpart_propose_filaments') < tools.indexOf('slice_stl'), tools.join());
   assert.ok(tools.includes('slice_stl')&&tools.includes('inspect_print_file'),tools.join());
   assert.ok(tools.includes('get_printer_status'),tools.join());
   await stop();
@@ -633,4 +634,22 @@ test('jobs.active reads only live work, independent of old records and paginatio
   assert.deepEqual((await f.call('jobs.active')).result, {items:[]});
   assert.equal(reads, 1);
   assert.equal((await f.call('jobs.list', {limit:100})).result.items.length, 62, 'the archive is still intact');
+});
+
+test('a failed companion close still drains every worker and the printer pool last', async () => {
+  const {drainCompanion} = await import('../dist/companion-runtime.js');
+  const steps = [];
+  const record = name => { steps.push(name); };
+  await assert.rejects(drainCompanion([
+    () => { throw Error('fixture'); },
+    async () => { await new Promise(resolve => setImmediate(resolve)); record('worker'); },
+    async () => { throw Error('socket'); },
+    () => record('events'),
+  ], () => record('pool'), () => record('probes')), /shutdown failed/);
+  assert.deepEqual(steps, ['events', 'worker', 'pool', 'probes']);
+});
+
+test('an already stopped owner never opens an HTTP or control listener', async () => {
+  const {serveCompanion} = await import('../dist/companion-runtime.js');
+  await serveCompanion(AbortSignal.abort());
 });

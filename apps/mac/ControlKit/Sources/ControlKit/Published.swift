@@ -110,12 +110,15 @@ struct ProjectList: Sendable {
             }
         }
         let objects: [Entry]
+        let objectsAvailable: Bool?
+        let updateBusy: Bool?
         let snapshot: String?
         let base: String?
         let order: [String]?
     }
 
     init(_ reply: Reply, against prior: ProjectList?) throws {
+        if reply.objectsAvailable == false { throw ControlRemoteError(code: "unavailable", message: "") }
         var extras: [String: PublishedExtras] = [:]
         if let base = reply.base {
             guard let prior, base == prior.snapshot, let order = reply.order, let snapshot = reply.snapshot else {
@@ -174,8 +177,10 @@ private actor ProjectLists {
                 reply = try await client.call("objects.list")
             }
         } else { reply = try await client.call("objects.list") }
+        // An unavailable store or invalid delta can't be a base for the next read.
+        if ticket == started { last = nil }
         let list = try ProjectList(reply, against: prior)
-        if ticket == started { last = list.snapshot == nil ? nil : (client.socketPath, list) }
+        if ticket == started, list.snapshot != nil { last = (client.socketPath, list) }
         return list
     }
 }

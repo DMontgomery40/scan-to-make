@@ -1,5 +1,6 @@
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
 import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate} from './plates.js';
+import {WorkerLifetime} from '../worker-group.js';
 import {copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {createHash, randomUUID} from 'node:crypto';
 import {constants as fsConstants} from 'node:fs';
@@ -41,7 +42,7 @@ import {EstimateSupersededError, InvalidStateError, SlicerRefusedError} from './
 import type {TouchupInput} from '../touchup/touchup.js';
 import {carriedSeats, scanBoundsFromObj, seatsProblem, stlBounds, stlFileBounds, type Bounds, type Seat} from './seats.js';
 import {convertScanMesh, createCaptureConverter} from '../capture-converter.js';
-import {ProjectPictures, leadPicture, type DrawPicture} from './pictures.js';
+import {GalleryChanges, ProjectPictures, leadPicture, type DrawPicture} from './pictures.js';
 import {NO_PRINTER, NO_SOFTWARE_FOR_DESIGN} from '../no-printer.js';
 import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type TouchupResult} from '../touchup/runner.js';
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
@@ -315,7 +316,7 @@ export interface ObjectServiceDeps {
   /** This Mac's real stage durations, for pass estimates. */
   passTimings?: PassTimings;
   /** A short title for a request ("Mic mount"), best effort; the worker names it otherwise. */
-  titleFor?: (request: string) => Promise<string | undefined>;
+  titleFor?: (request: string, signal: AbortSignal) => Promise<string | undefined>;
   reportsCompletion?: (note: string) => Promise<'works' | 'changes' | 'unknown'>;
   /** The clock a declared scan's lease is read by (tests set it). */
   now?: () => number;
@@ -650,6 +651,7 @@ export class ObjectService {
     this.#pictures = pictures(false);
     this.#versionPictures = pictures(true);
   }
+  #galleryChanges?: GalleryChanges;
   readonly #pictures: ProjectPictures;
   readonly #versionPictures: ProjectPictures;
   async picturesDrawn(): Promise<void> {
@@ -669,8 +671,9 @@ export class ObjectService {
   /** Stops running touch-ups and prints and waits for them to finish. */
   async close(): Promise<void> {
     this.#closed = true;
+    this.#galleryChanges?.close();
     this.#deps.camera?.close();
-    const pictures = Promise.all([this.#pictures.close(), this.#versionPictures.close()]);
+    const previews = Promise.allSettled([this.#pictures.close(), this.#versionPictures.close(), this.#background.close(), this.#backfills]);
     for (const controller of this.#controllers.values()) controller.abort();
     // #874 re-check P2-2: part-mesh jobs stop and are waited for; the next start makes them again.
     for (const stop of this.#partsStops) stop.abort();
@@ -679,7 +682,7 @@ export class ObjectService {
     for (const monitor of this.#monitors.values()) monitor.controller.abort();
     await Promise.allSettled([...this.#monitors.values()].map(monitor => monitor.done));
     for (const confirmation of this.#confirmations.values()) confirmation.printing.services.relay.respond(confirmation.pending.id, {action: 'cancel'});
-    await Promise.allSettled([pictures, ...this.#gates.values(), ...this.#running.values()]);
+    await Promise.allSettled([previews, ...this.#gates.values(), ...this.#running.values()]);
   }
 
   /** Print settings, controls and the monitor need the printers' sessions. */
@@ -1057,18 +1060,28 @@ export class ObjectService {
     const created = await this.#deps.store.create(instructions, link ? 'published' : kind, !link && kind === 'fit' && instructions?.trim() ? fit : undefined);
     return this.#changed(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
   }
-  async list() {
-    const objects = await Promise.all((await this.#deps.store.list({snapshots:true})).map(async o => this.named(await this.#read(o))));
-    // A project waiting only for Downloads access resumes, in the background, once macOS allows it.
-    for (const object of objects) void this.#resumeDownloads(object).catch(error => console.error(`project ${object.id}: couldn’t resume after Downloads access: ${error instanceof Error ? error.message : String(error)}`));
-    // Projects from before titles get one, once and in the background, the first time they're listed.
-    // (A new project gets its title at its first pass, from the request as it is then.)
-    for (const object of objects) if (object.state !== 'new') this.#title(object, {backfill: true});
-    // Whether each 3MF prints with its own settings, asked once per file and in the background.
-    for (const object of objects) void this.#askOwnSettings(object);
-    // Each project's picture, drawn once when what it shows changes (PRD §5.1).
-    for (const object of objects) { this.#pictures.ensure(object, this.dir(object.id)); this.#versionPictures.ensure(object, this.dir(object.id)); }
-    return objects;
+  async list(options?: {incremental: boolean}) {
+    const stored = await this.#deps.store.list({snapshots:true});
+    if (options && !this.#closed && process.platform === 'darwin' && this.#deps.drawPicture && stored.length)
+      this.#galleryChanges ??= new GalleryChanges(this.#deps.store.root);
+    const now = performance.now();
+    return Promise.all(stored.map(async record => {
+      const inspect = this.#galleryChanges?.needsCheck(record, !!options?.incremental, now) ?? true;
+      const object = this.named(await this.#read(record, inspect));
+      // A project waiting only for Downloads access resumes once macOS allows it.
+      if (object.state === 'needs-closeup')
+        void this.#resumeDownloads(object).catch(error => console.error(`project ${object.id}: couldn’t resume after Downloads access: ${error instanceof Error ? error.message : String(error)}`));
+      if (!object.title && object.state !== 'new') this.#title(object, {backfill: true});
+      if (object.current && isMultipart(object)) void this.#askOwnSettings(object);
+      // Dynamic projections (a monitor, printer name or estimated finish)
+      // still run every time, as do full reads and the regular repair pass.
+      if (inspect) {
+        const dir = this.dir(object.id);
+        this.#pictures.ensure(object, dir);
+        this.#versionPictures.ensure(object, dir);
+      }
+      return object;
+    }));
   }
 
   /**
@@ -1118,6 +1131,7 @@ export class ObjectService {
    * failed call is asked again later, and an MCP that can't answer leaves it absent. Never throws.
    */
   #askOwnSettings(object: StmObject, destinationId = this.#destinationId(object)): Promise<void> {
+    if (this.#closed) return Promise.resolve();
     const current = object.current;
     if (current?.ownSettings !== undefined && current.ownSettingsFor === this.#ownSettingsFor(destinationId)) return Promise.resolve();
     return (async () => {
@@ -1126,22 +1140,25 @@ export class ObjectService {
       const {key, file, modelPath} = asked;
       const pending = this.#ownSettingsAsking.get(key);
       if (pending) return pending;
-      const asking = this.#ownSettingsAnswer(object, key, file, modelPath, destinationId).finally(() => this.#ownSettingsAsking.delete(key));
+      if (this.#closed) return;
+      const asking = this.#background.run(signal => this.#ownSettingsAnswer(object, key, file, modelPath, destinationId, signal))
+        .finally(() => this.#ownSettingsAsking.delete(key));
       this.#ownSettingsAsking.set(key, asking);
       return asking;
     })();
   }
-  async #ownSettingsAnswer(object: StmObject, key: string, file: string, modelPath: string, destinationId: string | undefined): Promise<void> {
+  async #ownSettingsAnswer(object: StmObject, key: string, file: string, modelPath: string, destinationId: string | undefined, signal: AbortSignal): Promise<void> {
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
     const ask = services?.runner.ownProcess;
     if (!ask) return;
     try {
-      if (await this.#monitoring(destinationId)) return;
+      if (await this.#monitoring(destinationId) || signal.aborted) return;
       let own = this.#ownSettingsAsked.get(key);
       if (own === undefined) {
         // The design's own supports, as Print's slice sends them (`#sliceRecipe`).
         own = await ask.call(services.runner, {modelPath, ...(services.selection ? {selection: services.selection} : {}),
-          ...(Object.keys(designedSupports(object)).length ? {slicer: designedSupports(object)} : {}), signal: AbortSignal.timeout(60_000)});
+          ...(Object.keys(designedSupports(object)).length ? {slicer: designedSupports(object)} : {}), signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)])});
+        if (signal.aborted) return;
         this.#ownSettingsAsked.set(key, own);
         // Connecting for the question can tell the directory the MCP's version: the answer is that version's too.
         const after = await this.#ownSettingsKey(object, destinationId);
@@ -1151,7 +1168,7 @@ export class ObjectService {
       if (own === 'unsupported' || destinationId !== this.#destinationId(object)) return;
       // The answer is for the file that was asked about: a pass that replaced it since gets its own question.
       const now = await this.#ownSettingsKey(await this.#deps.store.get(object.id), destinationId);
-      if (now?.file !== file) return;
+      if (signal.aborted || now?.file !== file) return;
       let changed = false;
       const answer = own;
       const updated = await this.#deps.store.update(object.id, o => {
@@ -1200,9 +1217,10 @@ export class ObjectService {
     return listed && !listed.startsWith('Printer at ') ? listed : UNNAMED_PRINTER;
   }
 
-  async #read(stored: StmObject): Promise<StmObject> {
+  async #read(stored: StmObject, inspect = true): Promise<StmObject> {
     // A printed project's question is closed (#638), also one stored open before that rule: the service and every client agree.
-    let object = closedByPrint(await this.#mergedMeshes(await this.#scanFiles(stored)));
+    const scanned = inspect || stored.scan || stored.scanFiles ? await this.#scanFiles(stored) : stored;
+    let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
@@ -1214,11 +1232,9 @@ export class ObjectService {
         ...(active && report.job?.remainingSec !== undefined ? {remainingMinutes: Math.round(report.job.remainingSec / 60)} : {})};
     };
     if (object.print.live) return {...object, print: {...object.print, printerStatus: statusOf(object.print.live)}};
-    const printing = this.#deps.print;
     // A print recorded against a destination that has since become a duplicate reads through its winner.
     const recorded = object.print.destination?.id;
     const destinationId = recorded === undefined ? undefined : this.#deps.printerCatalog?.canonical(recorded) ?? recorded;
-    const services = destinationId ? printing?.destinations?.get(destinationId) : printing?.services;
     // The printer's last counterpart_print_progress report, as the printer list and the monitor read it:
     // a project read never asks the printer itself.
     const report = destinationId ? this.#deps.printers?.lastReport(destinationId) : undefined;
@@ -4097,6 +4113,7 @@ export class ObjectService {
     return this.#deps.passTimings ? this.#deps.passTimings.typical(kind, engine).catch(() => STAGE_DEFAULTS(kind)) : STAGE_DEFAULTS(kind);
   }
 
+  readonly #background = new WorkerLifetime();
   readonly #titling = new Set<string>();
   #backfills: Promise<unknown> = Promise.resolve();
   /**
@@ -4107,19 +4124,24 @@ export class ObjectService {
     // A model file's project is named by its source (the file's own title or its page's). Only once the file is
     // here and brought no name is it named from the person's words like any other project; before that, a generated
     // title would take the place the source's real name is about to fill.
+    const titleFor = this.#deps.titleFor;
+    if (this.#closed || object.title || !titleFor || this.#titling.has(object.id)) return;
     if (passKind(object) === 'published' && !object.current) return;
     // The title comes from the person's words, never from the brief below them.
-    const request = fitRequest(object).typed, titleFor = this.#deps.titleFor;
-    if (object.title || !request || !titleFor || this.#titling.has(object.id)) return;
+    const request = fitRequest(object).typed;
+    if (!request) return;
     this.#titling.add(object.id);
-    const save = async (title: string | undefined) => {
+    const generate = () => this.#background.run(async signal => {
+      const title = await titleFor(request, signal);
+      if (signal.aborted) return;
       const clean = title?.replace(/[\u0000-\u001f\u007f"]/g, '').replace(/[.!]+$/, '').trim().slice(0, 40);
       if (clean) this.#changed(await this.#deps.store.update(object.id, o => o.title ? o : {...o, title: clean}));
-    };
-    if (!options.backfill) { void titleFor(request).then(save).catch(() => undefined); return; }
+    });
+    if (!options.backfill) { void generate().catch(() => undefined); return; }
     this.#backfills = this.#backfills.then(async () => {
-      if ((await this.#deps.store.get(object.id).catch(() => undefined))?.title) return;
-      await save(await titleFor(request));
+      if (this.#closed) return;
+      const latest = await this.#deps.store.get(object.id);
+      if (!latest.title && fitRequest(latest).typed === request) await generate();
     }).catch(() => undefined);
   }
 

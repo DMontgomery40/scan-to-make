@@ -1,6 +1,7 @@
 import {CadSetupRefused} from '../cad-settings.js';
 import {galleryParts, keptFile, projectPlates, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
+import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFile, realpath, open} from 'node:fs/promises';
@@ -65,7 +66,7 @@ export function tagMatches(match: string | undefined, tag: string): boolean {
   return match.split(',').map(value => value.trim().replace(/^W\//, '')).some(value => value === '*' || value === tag);
 }
 
-async function exportFile(response: ServerResponse, directory: string, relative: string, headers: Record<string, string>, match?: string): Promise<void> {
+async function exportFile(response: ServerResponse, directory: string, relative: string, headers: Record<string, string>, match?: string, previews?: ScanThumbnails): Promise<void> {
   if (isAbsolute(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) throw new HttpFailure(404, 'not-found');
   let file: Awaited<ReturnType<typeof open>>;
   let size: number;
@@ -82,6 +83,27 @@ async function exportFile(response: ServerResponse, directory: string, relative:
     size = stat.size;
     tag = await fileTag(file, stat);
   } catch (error) { await file.close(); if (error instanceof HttpFailure) throw error; throw new HttpFailure(404, 'not-found'); }
+  if (previews && size <= MAX_PHOTO && !response.destroyed) {
+    const owner = new AbortController();
+    const stop = () => owner.abort();
+    response.once('close', stop);
+    let thumbnail: Buffer | undefined;
+    try { thumbnail = await previews.get(file, tag, owner.signal); }
+    catch { /* The viewer can still use the original. */ }
+    finally { response.off('close', stop); }
+    if (response.destroyed || owner.signal.aborted) { await file.close(); return; }
+    if (thumbnail) {
+      await file.close();
+      const validator = bytesTag(thumbnail);
+      response.setHeader('etag', validator);
+      response.setHeader('cache-control', 'private, no-store');
+      response.setHeader('x-content-type-options', 'nosniff');
+      response.setHeader('content-type', 'image/jpeg');
+      if (tagMatches(match, validator)) { response.statusCode = 304; response.end(); }
+      else { response.setHeader('content-length', String(thumbnail.length)); response.end(thumbnail); }
+      return;
+    }
+  }
   for (const [name, value] of Object.entries(headers)) response.setHeader(name, value);
   response.setHeader('etag', tag);
   if (tagMatches(match, tag)) {
@@ -94,7 +116,7 @@ async function exportFile(response: ServerResponse, directory: string, relative:
   response.statusCode = 200;
   response.setHeader('content-length', String(size));
   // The stream closes the file when it ends or the phone goes away; a phone that leaves mid-way is not an error here.
-  await pipeline(file.createReadStream(), response).catch(() => undefined);
+  await pipeline(file.createReadStream({start: 0}), response).catch(() => undefined);
 }
 
 async function body(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -227,10 +249,12 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 }
 
 /** Phone-facing objects: start something, send its scan and photos, follow it, correct it, print it. */
-export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>} = {}) {
+export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>; scanThumbnail?: ScanThumbnail} = {}) {
+  const previews = new ScanThumbnails(options.scanThumbnail);
   // Every project a client reads names its printer as the catalog does now, never an older build's "Printer at <address>".
   const shown = (object: StmObject) => publicObject(service.named(object));
   return {
+    close: () => previews.close(),
     async handle(request: IncomingMessage, response: ServerResponse, authorize: (scope: RemoteScope) => Promise<void>, header: (name: string) => string | undefined): Promise<void> {
       const url = new URL(request.url ?? '/', 'http://localhost');
       const match = PATH.exec(url.pathname);
@@ -429,7 +453,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const object = await service.get(id);
           // A scan file is one the project lists (its scan, and the phone's own model kept beside a Mac rebuild).
           if (!type || !(kind === 'scan' ? object.scanFiles?.some(file => file.name === name) : object[kind]?.includes(name))) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'));
+          await exportFile(response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'),
+            kind === 'capture' && url.searchParams.get('size') === 'grid' ? previews : undefined);
           return;
         }
         if (action.startsWith('current/')) {

@@ -4,7 +4,8 @@ import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
-import {pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
+import {EventEmitter} from 'node:events';
+import {GalleryChanges, pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
 import {publicObject} from '../dist/objects/http.js';
 import {tempDir} from './support/temp.mjs';
 
@@ -125,14 +126,14 @@ test('the companion draws each picture once, records it on the project, and serv
 
 // Review of #451, blocker 3: a picture that can't be drawn is tried once per set of inputs, writes nothing and sends
 // no event after that, and a redraw that fails keeps the picture the role had.
-test('a photo whose subject cannot be cut out is tried once: no writes and no events after that', async t => {
+for (const result of [false, true]) test("a photo without an output file is tried once even when the renderer reports " + result, async t => {
   const root = await tempDir('objects-pictures-fail-');
   t.after(() => rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}));
   const store = new ObjectStore(join(root, 'objects')), events = [];
   let attempts = 0;
   const service = new ObjectService({store, runTouchup: async () => { throw new Error('unused'); }, stlInfo: async () => undefined, claudePath: '/unused',
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async event => { events.push(event); }},
-    drawPicture: async () => { attempts++; return false; }});
+    drawPicture: async () => { attempts++; return result; }});
   t.after(() => service.close());
   const object = await store.create('A clip', 'fit');
   await store.addFile(object.id, 'photos', 'room.jpg', Buffer.from('jpeg'));
@@ -422,4 +423,64 @@ test('metadata write failure leaves neither a staged nor an unreferenced gallery
   await service.list(); await service.picturesDrawn(); await service.close();
   assert.equal((await store.get(id)).picture, undefined);
   assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});
+
+test('Mac gallery deltas reuse immutable inputs only until a file event, a record change or the repair deadline', () => {
+  let change;
+  const subscription = new EventEmitter();
+  let closed = 0;
+  subscription.close = () => { closed++; };
+  const changes = new GalleryChanges('/unused', fn => { change = fn; return subscription; });
+  const a = Object.freeze({...base}), b = Object.freeze({...base, id:'other'});
+  assert.ok(changes.needsCheck(a,false,0));
+  assert.ok(changes.needsCheck(b,false,0));
+  assert.equal(changes.needsCheck(a,true,5),false);
+  change(a.id + '/current/part.stl');
+  assert.ok(changes.needsCheck(a,true,6));
+  assert.equal(changes.needsCheck(b,true,7),false);
+  assert.ok(changes.needsCheck({...b},true,8));
+  assert.ok(changes.needsCheck(Object.freeze({...b}),true,9));
+  assert.ok(changes.needsCheck(a,true,30006));
+  assert.equal(changes.needsCheck(a,true,30007),false);
+  change(null);
+  assert.ok(changes.needsCheck(a,true,30008));
+  assert.ok(changes.needsCheck(a,false,30009));
+  subscription.emit('error', new Error('volume unavailable'));
+  assert.equal(closed,1);
+  assert.ok(changes.needsCheck(a,true,30010));
+  changes.close();
+  assert.equal(closed,1);
+  const missing = new GalleryChanges('/unused', () => { throw Error('unavailable'); });
+  assert.ok(missing.needsCheck(a,true,1));
+  assert.ok(missing.needsCheck(a,true,2));
+  missing.close();
+});
+
+test('one native Mac directory subscription notices replaced sources and retired pictures', {skip:process.platform !== 'darwin'}, async t => {
+  const root = await tempDir('mac-gallery-changes-');
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const record = Object.freeze({...base});
+  const dir = join(root,record.id,'current');
+  await mkdir(dir,{recursive:true});
+  const path = join(dir,'model.stl');
+  await writeFile(path,'original');
+  const changes = new GalleryChanges(root);
+  t.after(() => changes.close());
+  changes.needsCheck(record,false,0);
+  assert.equal(changes.needsCheck(record,true,1),false);
+  const changed = async (start = false) => {
+    for (let i=0;i<120;i++) {
+      // FSEvents subscribes asynchronously. Start with a sequence of edits,
+      // then require that one deletion by itself invalidates the gallery.
+      if (start && i%4 === 0) await writeFile(path,'replacement '+i);
+      await new Promise(resolve => setTimeout(resolve,25));
+      if (changes.needsCheck(record,true,i+2)) return;
+    }
+    assert.fail('file change was missed');
+  };
+  await changed(true);
+  await rm(path);
+  await changed();
+  changes.close();
+  assert.ok(changes.needsCheck(record,true,200));
 });

@@ -1078,3 +1078,41 @@ test('a status-only connection explains why it cannot print before any file or s
   assert.deepEqual((await f.calls()).filter(entry => entry.tool), []);
   assert.equal(f.seen.length, 0);
 });
+
+test('companion shutdown closes temporary MCPs, refuses a late connect and leaves other owners alone', async t => {
+  const {PrinterClientScope} = await import('../dist/index.js');
+  const {config} = await setup(t);
+  const owner = new PrinterClientScope();
+  const other = new PrinterMcpClient(config);
+  t.after(() => other.close());
+  await other.connect();
+  const clients = await owner.run(async () => {
+    const client = new PrinterMcpClient(config);
+    await client.connect();
+    return [client, new PrinterMcpClient(config)];
+  });
+  assert.ok(clients[0].connected);
+  await owner.close();
+  assert.ok(!clients[0].connected);
+  assert.ok(other.connected);
+  for (const client of clients) await assert.rejects(client.connect(), {code:'session-closed'});
+});
+
+test('concurrent connection requests own one MCP, and a cancelled waiter leaves it running', async t => {
+  const {config} = await setup(t);
+  let stderr = '';
+  const client = new PrinterMcpClient(config, {onStderr: chunk => { stderr += chunk; }});
+  t.after(() => client.close());
+  const joining = new AbortController();
+  const first = client.connect();
+  const second = client.connect();
+  const cancelled = assert.rejects(client.connect(joining.signal), {code: 'cancelled'});
+  joining.abort();
+  await cancelled;
+  assert.strictEqual(await second, await first);
+  assert.equal(stderr.split('fixture stderr ready').length - 1, 1);
+  await client.close();
+  assert.equal(client.connected, false);
+  await client.connect();
+  assert.equal(stderr.split('fixture stderr ready').length - 1, 2);
+});

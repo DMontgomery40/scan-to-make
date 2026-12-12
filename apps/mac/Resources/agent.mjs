@@ -4,7 +4,7 @@ import {existsSync, readFileSync, mkdirSync,writeFileSync,watch,statSync,accessS
 import {join, dirname, isAbsolute} from 'node:path';
 import {homedir, userInfo} from 'node:os';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {spawn, spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 const resources = dirname(fileURLToPath(import.meta.url));
 const payload = join(resources, 'Payload');
 const state = process.env.STM_STATE;
@@ -141,7 +141,7 @@ async function serve() {
   // Only the signed background supervisor owns this pipe. Closing a
   // window or quitting the foreground app has no effect on the server.
   if (process.argv[3] === '--owner-pipe') {
-    process.stdin.once('end', () => process.emit('SIGTERM'));
+    process.stdin.once('end', stop);
     process.stdin.resume();
     process.stdin.unref();
   }
@@ -152,35 +152,47 @@ async function serve() {
 
   // Swift already supplied the two private log descriptors. Run the
   // server here instead of keeping a second Node VM just to forward signals.
-  const entry = join(source,'services/companion/dist/server-cli.js');
+  const entry = join(source,'services/companion/dist/companion-runtime.js');
   process.chdir(source);
   process.argv.splice(1, process.argv.length - 1, entry);
   delete process.env.SCAN_TO_MAKE_CLAUDE_PATH;
   Object.assign(process.env, env);
-  await import(pathToFileURL(entry).href);
-  process.off('SIGTERM', stop);
-  process.off('SIGINT', stop);
-  // A signal during module initialization precedes the server's own
-  // handlers. Let it take the very same graceful shutdown path once ready.
-  if (startup.signal.aborted) process.emit('SIGTERM');
+  try {
+    const {serveCompanion} = await import(pathToFileURL(entry).href);
+    if (!startup.signal.aborted) await serveCompanion(startup.signal);
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGINT', stop);
+  }
 }
 
-// Short-lived local CLIs also have an owner. A timeout of the Swift
-// command must not leave an auth CLI holding its private output pipe open.
-function command(args, timeout, stdout = 'ignore') {
+// These private CLI invocations can start their own helpers (certificate
+// generation uses OpenSSL). Own their groups until the group leader exits.
+function command(args, timeout, stdout = 'ignore', executable = process.execPath) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, args, {env, cwd:source, stdio:['ignore',stdout,'ignore'], timeout, killSignal:'SIGKILL'});
-    let cancelled = false;
-    const cancel = () => { cancelled = true; child.kill('SIGKILL'); };
+    const child = spawn(executable, args, {env, cwd:source, detached:true, stdio:['ignore',stdout,'ignore']});
+    let cancelled = false, owned = !!child.pid, settled = false;
+    const kill = () => {
+      if (owned) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+    };
+    const cancel = () => { cancelled = true; kill(); };
+    const timer = setTimeout(cancel, timeout);
     process.on('SIGTERM', cancel);
     process.on('SIGINT', cancel);
-    child.on('error', () => {}); // close follows a failed spawn
-    child.once('close', code => {
+    const finish = code => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      kill();
+      owned = false;
       process.off('SIGTERM', cancel);
       process.off('SIGINT', cancel);
       if (cancelled) process.exit(1);
       resolve(code ?? 1);
-    });
+    };
+    child.once('error', () => { if (!child.pid) finish(1); });
+    child.once('exit', finish);
+    child.once('close', finish);
   });
 }
 
@@ -189,10 +201,8 @@ if (mode === 'configure') {
   mkdirSync(state,{recursive:true,mode:0o700});
   const address = process.argv[3];
   const port = process.env.STM_TEST_PORT || '9077';
-  const cert = spawnSync(python,['-B',join(source,'deploy/companion/generate-lan-tls.py'),join(state,'tls'),address],{env,stdio:'ignore'});
-  if (cert.status !== 0) process.exit(1);
-  const init = spawnSync(process.execPath,[cli,'init-lan',join(state,'auth'),`https://${address}:${port}`,join(state,'tls/cert.pem')],{env,stdio:'ignore'});
-  if (init.status !== 0) process.exit(1);
+  if (await command(['-B',join(source,'deploy/companion/generate-lan-tls.py'),join(state,'tls'),address], 12_000, 'ignore', python)) process.exit(1);
+  if (await command([cli,'init-lan',join(state,'auth'),`https://${address}:${port}`,join(state,'tls/cert.pem')], 6000)) process.exit(1);
   if (!existsSync(join(state,'companion.env'))) writeFileSync(join(state,'companion.env'),`SCAN_TO_MAKE_GENERATION_PORT=${port}\nMCP_TRANSPORT=stdio\n`,{mode:0o600,flag:'wx'});
 } else if (mode === 'devices' || mode === 'pair-capture-and-printer-handoff') {
   const extra = process.argv.slice(3);
