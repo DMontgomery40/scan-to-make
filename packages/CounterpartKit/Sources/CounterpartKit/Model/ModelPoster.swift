@@ -21,7 +21,7 @@ import simd
         let key = "\(key)#\(yaw)#\(pitch)#\(fit)"
         if let image = images.object(forKey: key as NSString) { MediaTrace.record("poster.hit"); return image }
         let image = await work.run(key: key) {
-            guard ModelEntityCache.hasGeometry(model), !Task.isCancelled else { return nil }
+            guard !Task.isCancelled, ModelEntityCache.hasGeometry(model) else { return nil }
             do { return try await render(model: model, yaw: yaw, pitch: pitch, fit: fit) }
             catch { MediaTrace.record("poster.render-error", ["code": String((error as NSError).code)]); return nil }
         }
@@ -40,7 +40,13 @@ import simd
     public static func deferPending() { work.cancelAll() }
 
     static func visiblePixels(_ bytes: [UInt8]) -> Int {
-        stride(from: 3, to: bytes.count, by: 4).reduce(0) { $0 + (bytes[$1] > 0 ? 1 : 0) }
+        bytes.withUnsafeBytes { visiblePixels($0) }
+    }
+
+    private static func visiblePixels(_ bytes: UnsafeRawBufferPointer) -> Int {
+        var count = 0
+        for i in 0..<(bytes.count / 4) { count += bytes[4 * i + 3] == 0 ? 0 : 1 }
+        return count
     }
 
     /// Shared framing makes the idle still and the interactive model agree.
@@ -99,12 +105,16 @@ import simd
             MediaTrace.record("poster.submit-error", ["code": String((error as NSError).code)])
         }
         guard await completion.wait(timeout: .seconds(12)), !Task.isCancelled else { return nil }
-        var bytes = [UInt8](repeating: 0, count: 768 * 768 * 4)
-        texture.getBytes(&bytes, bytesPerRow: 768 * 4, from: MTLRegionMake2D(0, 0, 768, 768), mipmapLevel: 0)
-        let visible = visiblePixels(bytes)
+        // Read Metal into the image provider's own storage. It is never mutated after publication.
+        let length = texture.width * texture.height * 4
+        guard let bytes = CFDataCreateMutable(nil, length) else { return nil }
+        CFDataSetLength(bytes, length)
+        guard let pixels = CFDataGetMutableBytePtr(bytes) else { return nil }
+        texture.getBytes(pixels, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
+        let visible = visiblePixels(UnsafeRawBufferPointer(start: pixels, count: length))
         MediaTrace.record("poster.readback", ["visiblePixels": String(visible)])
         guard visible > 0 else { return nil }
-        guard let provider = CGDataProvider(data: Data(bytes) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        guard let provider = CGDataProvider(data: bytes), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: 768, height: 768, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 768 * 4,
                        space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little),
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
