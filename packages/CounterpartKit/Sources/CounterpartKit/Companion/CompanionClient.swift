@@ -131,6 +131,10 @@ public final class CompanionClient: @unchecked Sendable {
             MediaTrace.record("pairing.read", ["success": "false", "code": String((error as? PairingError)?.status ?? 0)])
             throw Self.storageFailure(error)
         }
+        return try validated(record, for: scope)
+    }
+
+    private func validated(_ record: PairingRecord?, for scope: String) throws -> PairingRecord {
         guard let record, record.requestBaseURL != nil, !record.isExpired() else { throw CompanionError.transport("pairing-required") }
         guard record.has(scope: scope) else { throw CompanionError.transport("scope-denied") }
         return record
@@ -553,8 +557,11 @@ public final class CompanionClient: @unchecked Sendable {
                     if let deviceName { request.setValue(deviceName, forHTTPHeaderField: "X-Scan-Device-Name") }
                     func checkPairing() throws {
                         try Task.checkCancellation()
-                        guard paired.isSamePairing(as: try? pairing.store.read()) else { throw CompanionError.transport("pairing-changed") }
-                        _ = try record(scope)
+                        // One current Keychain snapshot per frame. A second read could
+                        // check permission against a different pairing from the first.
+                        let current = try? pairing.store.read()
+                        guard paired.isSamePairing(as: current) else { throw CompanionError.transport("pairing-changed") }
+                        _ = try validated(current, for: scope)
                     }
                     var decoder = CameraFrameDecoder(fullScreen: fullScreen)
                     try await transport.lines(request, trust: .record(paired), lineLimit: 65_536, response: { reply in
@@ -875,17 +882,17 @@ struct CameraFrameDecoder {
     let fullScreen: Bool
     private var lastSequence: Int64 = -1
     init(fullScreen: Bool) { self.fullScreen = fullScreen }
-    private struct Wire: Decodable { let v: Int; let seq: Int64; let capturedAt: String; let base64: String }
+    private let json = JSONDecoder()
+    private struct Wire: Decodable { let v: Int; let seq: Int64; let capturedAt: String; let base64: Data }
     mutating func decode(_ line: Data) throws -> CompanionClient.CameraFrame? {
         if line.isEmpty || line == Data([13]) { return nil }
-        guard line.count < 65_536, let wire = try? JSONDecoder().decode(Wire.self, from: line),
+        guard line.count < 65_536, let wire = try? json.decode(Wire.self, from: line),
               wire.v == 1, wire.seq >= 0, wire.seq > lastSequence, let capturedAt = ISO.date(wire.capturedAt),
-              let jpeg = Data(base64Encoded: wire.base64), jpeg.count <= (fullScreen ? 42_000 : 20_000),
-              jpeg.starts(with: [0xff, 0xd8, 0xff]) else {
+              wire.base64.count <= (fullScreen ? 42_000 : 20_000), wire.base64.starts(with: [0xff, 0xd8, 0xff]) else {
             throw CompanionError(code: "invalid-response", message: "Your Mac sent an invalid camera frame. Update both apps.")
         }
         lastSequence = wire.seq
-        return .init(jpeg: jpeg, capturedAt: capturedAt, streaming: true)
+        return .init(jpeg: wire.base64, capturedAt: capturedAt, streaming: true)
     }
 }
 

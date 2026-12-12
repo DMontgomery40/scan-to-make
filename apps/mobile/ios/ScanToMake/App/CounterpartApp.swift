@@ -21,6 +21,13 @@ enum PowerBudget: Equatable, Sendable {
         }
     }
     var pictureLimit: Int { switch self { case .normal: .max; case .reduced: 900; case .hot: 600 } }
+    func wantsOutline(last: TimeInterval?, now: TimeInterval) -> Bool {
+        switch self {
+        case .normal: true
+        case .reduced: last.map { now - $0 >= 1 } ?? true
+        case .hot: false
+        }
+    }
     func cameraInterval(_ regular: Double, fullScreen: Bool) -> Double {
         switch self {
         case .normal: regular

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One thing you want made (PRD §4), as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md).
 /// Wire names are the companion's. Unknown fields are ignored and unknown enum values decode as unknown,
@@ -1061,12 +1062,17 @@ public struct PrintPreviewImages: Codable, Equatable, Sendable {
 
 /// ISO 8601 dates with or without fractional seconds.
 public enum ISO {
-    public static func date(_ text: String) -> Date? {
+    // A stream carries one timestamp per frame. Configure each Foundation
+    // formatter once and keep the pair private to its lock.
+    private static let formats = OSAllocatedUnfairLock(uncheckedState: Formats())
+    private struct Formats {
         let plain = ISO8601DateFormatter()
-        if let date = plain.date(from: text) { return date }
         let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: text)
+        init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
+    }
+
+    public static func date(_ text: String) -> Date? {
+        formats.withLock { $0.plain.date(from: text) ?? $0.fractional.date(from: text) }
     }
 }
 

@@ -281,7 +281,7 @@ struct ModelStage: View {
     }
 
     private func realityView(_ holder: PivotHolder) -> some View {
-        RealityView { content in
+        RealityView { [weak holder] content in
             content.camera = .virtual
             let current = identity
             if let url {
@@ -296,7 +296,7 @@ struct ModelStage: View {
                     #endif
                     return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
                 }
-                guard !Task.isCancelled, liveSession === holder, wantedIdentity == current, scenePhase == .active else { return }
+                guard !Task.isCancelled, let holder, liveSession === holder, wantedIdentity == current, scenePhase == .active else { return }
                 guard let model = loaded else {
                     endLive()
                     failed = true
@@ -313,12 +313,12 @@ struct ModelStage: View {
                     Task { @MainActor [weak holder] in holder?.didDraw() }
                 }
             }
-        } update: { _ in
-            holder.pivot?.orientation = orientation
-            holder.pivot?.scale = SIMD3(repeating: zoom)
+        } update: { [weak holder] _ in
+            holder?.pivot?.orientation = orientation
+            holder?.pivot?.scale = SIMD3(repeating: zoom)
         }
         .id(ObjectIdentifier(holder))
-        .onDisappear { holder.releaseScene() }
+        .onDisappear { [weak holder] in holder?.releaseScene() }
     }
 
     private var orientation: simd_quatf {

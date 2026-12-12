@@ -1087,7 +1087,7 @@ final class CompanionClientTests: XCTestCase {
             return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
         }
         let manifest: [String: Any] = ["version": 1, "images": ["0001.heic", "0002.heic"], "depthRequired": false, "source": "object-capture"]
-        _ = try await try client(fake).declareCapture(id, manifest: manifest)
+        _ = try await client(fake).declareCapture(id, manifest: manifest)
         XCTAssertEqual(seen.path, "/v1/objects/\(id)/capture-manifest")
         XCTAssertEqual(Set(seen.body.keys), ["version", "images", "depthRequired", "source"])
         XCTAssertEqual(seen.body["source"] as? String, "object-capture")
@@ -1104,7 +1104,7 @@ final class CompanionClientTests: XCTestCase {
             return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
         }
         let run = "0c7d2e9b-3f10-4b5e-8a47-2d9e1b6c5a02"
-        _ = try await try client(fake).forgetCapture(id, run: run, images: ["0001.heic", "0002.heic"])
+        _ = try await client(fake).forgetCapture(id, run: run, images: ["0001.heic", "0002.heic"])
         XCTAssertEqual(seen.method, "DELETE")
         XCTAssertEqual(seen.path, "/v1/objects/\(id)/capture-manifest")
         // The run and its list name the scan, so the Mac never takes off another phone's (review of #819).

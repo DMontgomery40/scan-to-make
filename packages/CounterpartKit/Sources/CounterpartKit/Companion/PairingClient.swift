@@ -32,7 +32,7 @@ public final class PairingClient: @unchecked Sendable {
     private var generation = 0
     static let maxReply = 16_384
 
-    public init(store: PairingStore, transport: HTTPTransport = PinnedTransport(), now: @escaping @Sendable () -> Date = Date.init) {
+    public init(store: PairingStore, transport: HTTPTransport = PinnedTransport(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store; self.transport = transport; self.now = now
     }
 

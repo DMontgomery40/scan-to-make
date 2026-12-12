@@ -1,6 +1,6 @@
 # iPhone and iPad energy and lifetime checks
 
-Measured December 11, 2026 for #895 and #659. These runs count work avoided and objects released. A physical iPhone is still needed to measure joules and thermal impact.
+Measured December 11–12, 2026 for #895 and #659. These runs count work avoided and objects released. A physical iPhone is still needed to measure joules and thermal impact.
 
 ## Results
 
@@ -11,8 +11,18 @@ Measured December 11, 2026 for #895 and #659. These runs count work avoided and 
 | Five full-resolution HEICs in a grid | 17,471,459 bytes | 201,755 bytes | Mac companion with captured images |
 | Convert a 400,000-triangle binary STL | 32.62 ms | 6.43 ms | Release Swift on Apple silicon, median of seven runs |
 | Peak resident memory for the same conversion | 82.1 MiB | 54.6 MiB | Separate host processes |
+| Read and decode 50 printer-camera card frames, 20,000 bytes each | 45.2 ms CPU | 9.9 ms CPU | Release Swift, local HTTP |
+| Read and decode 50 full-screen camera frames, 42,000 bytes each | 73.4 ms CPU | 14.2 ms CPU | Same test, larger payload |
 
 The library test times the app model, including filling the list and applying progress. No new library transfer was requested for progress alone. The orbit check counts motion samples considered by the capture logic. It does not measure sensor power. Opening the five pictures individually still returned the originals. Repeating the grid read hit the preview cache. The previews contained no EXIF. Mesh timing covers decoding and geometry preparation. It excludes GPU presentation.
+
+## Camera stream
+
+The [paired camera samples](mobile-camera.csv) compare the decoder and transport at `d1fb6088` with the new line buffer, reusable JSON decoder and ISO formatters. Each of seven pairs alternated which build ran first. For each payload size, discard trial zero as warm-up and take the median of the other three, then the median across pairs. Every run received all 50 frames. Transfer and decoding time fell from 45.0 to 9.6 ms for a card and from 73.1 to 13.4 ms for the full screen.
+
+A local HTTP fixture sent 50 newline-delimited version 1 messages in order, with an ISO timestamp and base64 data beginning with the JPEG signature. Release Swift on the Mac measured elapsed time and process CPU from the start of `PinnedTransport.lines` through the last `CameraFrameDecoder.decode`. This isolates framing, timestamp validation and base64 decoding. It excludes image decompression, a real network, Keychain access and display. A separate test verifies one secure-store read per frame and refuses the next frame if the pairing disappears, expires or loses camera permission.
+
+The experimental Scan in Hand route is still disabled. Its optional Vision outline now requests assets at most once per camera session and releases its work on dismissal. The recorder continues to receive synchronized frames independently. None of the measurements above credit this disabled path.
 
 ## What stays alive
 

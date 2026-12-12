@@ -65,11 +65,13 @@ public extension HTTPTransport {
 /// Keeps the bound before allocation, including a peer that never sends a newline.
 struct HTTPLineBuffer {
     let limit: Int
-    private var bytes = Data()
+    // Keep the array allocation across frames. Appending to Data once per
+    // byte of a JPEG was the most expensive step in the stream.
+    private var bytes: [UInt8] = []
     init(limit: Int) { self.limit = limit }
     mutating func append(_ byte: UInt8) throws -> Data? {
         guard bytes.count < limit else { throw TransportError("too-large") }
-        if byte == 10 { let complete = bytes; bytes.removeAll(keepingCapacity: true); return complete }
+        if byte == 10 { let complete = Data(bytes); bytes.removeAll(keepingCapacity: true); return complete }
         bytes.append(byte)
         return nil
     }
@@ -185,9 +187,14 @@ public struct PinnedTransport: HTTPTransport {
                 try response(reply)
                 var buffer = HTTPLineBuffer(limit: lineLimit)
                 for try await byte in bytes {
-                    try Task.checkCancellation()
-                    if let complete = try buffer.append(byte) { try line(complete) }
+                    // The cancellation handler stops the network task even on an
+                    // incomplete line. Check here before delivering a buffered frame.
+                    if let complete = try buffer.append(byte) {
+                        try Task.checkCancellation()
+                        try line(complete)
+                    }
                 }
+                try Task.checkCancellation()
                 guard buffer.isEmpty else { throw TransportError("network") }
             } onCancel: { session.getAllTasks { tasks in for task in tasks { task.cancel() } } }
         } catch {

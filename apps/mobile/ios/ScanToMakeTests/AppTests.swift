@@ -257,6 +257,11 @@ import CounterpartKit
     }
 
     func testCameraCadenceRespondsToPowerAndHeat() {
+        XCTAssertTrue(PowerBudget.normal.wantsOutline(last: 1, now: 1.26))
+        XCTAssertTrue(PowerBudget.reduced.wantsOutline(last: nil, now: 1))
+        XCTAssertFalse(PowerBudget.reduced.wantsOutline(last: 1, now: 1.26))
+        XCTAssertTrue(PowerBudget.reduced.wantsOutline(last: 1, now: 2))
+        XCTAssertFalse(PowerBudget.hot.wantsOutline(last: nil, now: 2))
         XCTAssertEqual(PowerBudget.normal.stageIdle(3), 3)
         XCTAssertEqual(PowerBudget.reduced.stageIdle(3), 2)
         XCTAssertEqual(PowerBudget.hot.stageIdle(3), 1)

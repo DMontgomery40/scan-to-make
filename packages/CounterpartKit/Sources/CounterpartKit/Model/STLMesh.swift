@@ -33,7 +33,7 @@ public enum STLMesh {
     /// A zip's signatures (`PK` then 1 2, 3 4, 5 6, 7 8): a 3MF, a USDZ, any archive.
     static func isZip(_ data: Data) -> Bool {
         guard data.count >= 4 else { return false }
-        return data.withUnsafeBytes { raw in
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             raw[0] == 0x50 && raw[1] == 0x4B && [(1, 2), (3, 4), (5, 6), (7, 8)].contains { raw[2] == $0.0 && raw[3] == $0.1 }
         }
     }
