@@ -8,10 +8,10 @@ import {PrinterMcpClient, toolResultJson, type PrinterBackend, type PrinterHando
 import {appInstall, appMcpId, autoUpdateReason, installedVersion, mcpIdFor, resolveMcpInstall, type InstallEnvironment, type ResolvedMcpInstall} from './mcp-install.js';
 import type {McpUpdate} from './mcp-updates.js';
 import {UNNAMED_PRINTER, type PrinterCatalog} from '../objects/printers.js';
-import {envOf, field, kindFor, modelForSerial, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions} from './mcp-setup.js';
+import {envOf, field, webEndpointKey, kindFor, modelForSerial, monitorChoice, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
 import type {PrintGate} from './print-gate.js';
 import {newerVersion} from './directory.js';
-import {changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
+import {CHOSEN_NAME_MARKER, changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
 
 /**
  * Settings → Printers: both printer MCPs, whether this Mac has each, and Download for one it hasn't. The MCPs are
@@ -113,6 +113,8 @@ export interface McpPackageView {
   available?: string;
   /** #775: npm answered and nothing newer is published. Neither this nor `available` when npm didn't answer. */
   upToDate?: true;
+  /** An installed version and no registry answer. Retry reads versions only. */
+  canCheck?: true;
 }
 /**
  * A printer profile on a package. `managed`: it runs Counterpart's own copy (`<appPrinters>/bambu` or `/generic`).
@@ -222,6 +224,8 @@ export interface SetupCandidate {
   id: string;
   source: 'folder' | 'ssdp' | 'bonjour';
   name: string;
+  /** Only a distinct name from discovery belongs in the editable name field. */
+  suggestedName?: string;
   backend: PrinterBackend;
   printerType: string;
   model?: string;
@@ -256,7 +260,7 @@ export interface PrinterSetupDeps {
   autoReason?(destinationId: string): string | undefined;
   download?(pkg: PrinterBackend): Promise<McpUpdate>;
   /** The published version; Settings may wait briefly for a check it starts (McpUpdater.latestVersionSettled). */
-  latestVersion?(pkg: PrinterBackend, options?: {view?: boolean}): string | undefined | Promise<string | undefined>;
+  latestVersion?(pkg: PrinterBackend, options?: {view?: boolean; retry?: boolean}): string | undefined | Promise<string | undefined>;
   /** Copies in folders of their own (findMcpFolders). */
   folders?(): Promise<FoundFolder[]>;
   /** Directory listing, for the app's earlier copies (`<appPrinters>/bambu-1.1.46`). */
@@ -301,7 +305,8 @@ const DiscoverySchema = z.object({
   network: z.enum(['complete', 'unavailable']),
   printers: z.array(z.object({
     kind: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), source: z.enum(['ssdp', 'bonjour']), name: z.string().max(256),
-    host: z.string().max(253).regex(HOST), port: z.number().int().min(1).max(65535).optional(),
+    host: z.string().max(253).regex(HOST), url: z.string().max(512).optional(), port: z.number().int().min(1).max(65535).optional(),
+    statusOnlyModel: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
     serial: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(), model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(), firmware: z.string().max(64).optional(),
   })).max(128),
 });
@@ -309,6 +314,7 @@ type DiscoveredPrinter = z.infer<typeof DiscoverySchema>['printers'][number];
 
 /** How a setup read may answer: only from what was read (`cachedOnly`), within a time (`budgetMs`), or asked again (`fresh`). */
 type SetupRead = {cachedOnly?: boolean; budgetMs?: number; fresh?: boolean};
+type SetupSnapshot = SetupSource & {copyKey?: string};
 
 export class PrinterSetupError extends Error {
   constructor(readonly code: 'not-found' | 'unavailable' | 'invalid' | 'conflict', message: string) { super(message); this.name = 'PrinterSetupError'; }
@@ -332,7 +338,12 @@ export class PrinterSetup {
   /** Add printer…'s steps running now (Find Printers, Check, Add, Complete Settings, a Printer MCP choice, Remove, and
    * Settings → Printers reading each MCP's fields). */
   #working = 0;
-  async #tracked<T>(work: () => Promise<T>): Promise<T> {
+  async #tracked<T>(work: () => Promise<T>, mode: 'setup' | 'list' = 'setup'): Promise<T> {
+    // The local and paired clients enter here. Check the hold in the same
+    // synchronous turn in which setup starts counting as active work.
+    if (mode === 'setup' && this.deps.gate?.restarting()) {
+      throw new PrinterSetupError('conflict', 'Counterpart is restarting. Try again in a moment.');
+    }
     this.#working++;
     try { return await work(); } finally { this.#working--; }
   }
@@ -347,17 +358,27 @@ export class PrinterSetup {
     try { return readdirSync(path); } catch { return []; }
   }
 
+  /** Coalesce Settings reads for the same binaries. A late probe for a replaced copy must never win. */
+  #warmingSetups?: {key: string};
+  #nextSetupProbe = 0;
+  #setupWrites: Promise<void> = Promise.resolve();
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
-  mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps()); }
-  async #mcps(): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
+  mcps({retry = false}: {retry?: boolean} = {}): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps(retry), 'list'); }
+  async #mcps(retry: boolean): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
     // Settings answers within its deadline from the fields already read; reading them again never holds it up. That
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
-    const options = setupOptions(await this.#setups({cachedOnly: true}));
-    void this.#tracked(() => this.#setups()).catch(() => undefined);
-    return {packages: await this.#packages(), options};
+    const sources = await this.#setups({cachedOnly: true});
+    const options = setupOptions(sources);
+    const key = JSON.stringify(sources.map(item => item.copyKey));
+    if (!this.deps.gate?.restarting() && this.#warmingSetups?.key !== key) {
+      const probe = this.#warmingSetups = {key};
+      void this.#tracked(() => this.#setups()).catch(() => undefined)
+        .finally(() => { if (this.#warmingSetups === probe) this.#warmingSetups = undefined; });
+    }
+    return {packages: await this.#packages(retry), options};
   }
 
-  async #packages(): Promise<McpPackageView[]> {
+  async #packages(retry = false): Promise<McpPackageView[]> {
     const {env} = this.deps;
     const installs = new Map<PrinterBackend, Map<string, PackageInstall>>(MCP_PACKAGES.map(item => [item.package, new Map()]));
     const add = (pkg: PrinterBackend, key: string, install: PackageInstall) => { if (!installs.get(pkg)!.has(key)) installs.get(pkg)!.set(key, install); };
@@ -385,7 +406,7 @@ export class PrinterSetup {
       add(folder.package, `checkout:${folder.dir}`, {kind: 'folder', path: folder.dir, ...(folder.version ? {version: folder.version} : {})});
     }
     const latest = new Map(await Promise.all(MCP_PACKAGES.map(async item =>
-      [item.package, await Promise.resolve(this.deps.latestVersion?.(item.package, {view: true})).catch(() => undefined)] as const)));
+      [item.package, await Promise.resolve(this.deps.latestVersion?.(item.package, {view: true, ...(retry ? {retry: true} : {})})).catch(() => undefined)] as const)));
     const home = (path: string) => under(path, env.home) ? `~${path.slice(env.home.length)}` : path;
     return MCP_PACKAGES.map(item => {
       const found = [...installs.get(item.package)!.values()];
@@ -444,6 +465,7 @@ export class PrinterSetup {
       const newer = !!(latestVersion && current && newerVersion(latestVersion, current));
       return {...item, installed: !!selected, ...(version ? {version} : {}), ...(latestVersion ? {latestVersion} : {}),
         appMcpId: appMcpId(item.package, env), uses, moves, usedBy: printerNames(uses.filter(use => use.managed)),
+        ...(selected && current && !latestVersion && this.deps.latestVersion ? {canCheck: true as const} : {}),
         ...(newer ? {available: latestVersion} : {}), ...(latestVersion && current && !newer ? {upToDate: true as const} : {}),
         ...(appCopy ? {appCopy} : {}), installs: selected ? [selected, ...found.filter(install => install !== selected)] : found};
     });
@@ -472,60 +494,100 @@ export class PrinterSetup {
     finally { await client.close().catch(() => undefined); }
   }
 
-  readonly #setupCache = new Map<string, {at: number; setup?: McpSetup; failed?: boolean}>();
-  #setupKey(entry: string): string { return `${entry}|${statSync(entry, {throwIfNoEntry: false})?.mtimeMs ?? 0}`; }
+  readonly #setupCache = new Map<string, {at: number; confirmed?: number; setup?: McpSetup; failed?: boolean}>();
+  #setupKey(entry: string): string {
+    // An atomic replacement can keep the previous timestamp. Include file identity
+    // for swaps and change time for a copy rewritten in place.
+    const file = statSync(entry, {throwIfNoEntry: false});
+    return JSON.stringify([entry, file?.dev, file?.ino, file?.mtimeMs, file?.ctimeMs]);
+  }
   /**
    * One copy's own setup fields (`counterpart_setup_fields`), kept ten minutes per copy and version: an Update
    * replaces the files in place, so the entry's modification time is part of the key. None from a copy without the tool.
    * `fresh` asks the MCP again whatever the age (Add printer… opening, #851): the fields say whether the slicer is
    * installed, and a slicer installed meanwhile was still "not found" for up to ten minutes.
    */
-  async #setupFor(pkg: PrinterBackend, entry: string, options: SetupRead = {}): Promise<McpSetup | undefined> {
-    const key = this.#setupKey(entry);
+  async #setupFor(pkg: PrinterBackend, entry: string, options: SetupRead = {}, key = this.#setupKey(entry)): Promise<McpSetup | undefined> {
     const cached = this.#setupCache.get(key);
     // A confirmed answer (its fields, or no such tool) keeps ten minutes; an MCP that didn't start or answer in time, 20 s.
     if (options.cachedOnly || (!options.fresh && cached && Date.now() - cached.at < (cached.failed ? this.deps.retryAfterMs ?? 20_000 : 10 * 60_000))) return cached?.setup;
+    const probe = ++this.#nextSetupProbe;
     const answer = await this.#probe(pkg, entry, async (client, tools, remainingMs) => tools.has('counterpart_setup_fields')
       ? readMcpSetup(toolResultJson(await client.callTool('counterpart_setup_fields', {}, {timeoutMs: Math.min(10_000, remainingMs())}))) : undefined,
       options.budgetMs);
-    // A transient failure never hides fields an earlier answer gave.
-    const setup = answer ? answer.value : cached?.setup;
-    this.#setupCache.set(key, {at: Date.now(), ...(setup ? {setup} : {}), ...(answer ? {} : {failed: true})});
-    return setup;
+    // Rank confirmed answers, not starts. Discovery has a shorter deadline
+    // than Settings. Its timeout must not discard a valid concurrent reply.
+    const current = this.#setupCache.get(key);
+    if ((current?.confirmed ?? 0) > probe) return current?.setup;
+    if (!answer) {
+      // An overlapping Settings read may have succeeded while discovery
+      // was waiting. Keep its full lifetime whichever one finished first.
+      if (current?.confirmed !== cached?.confirmed) return current?.setup;
+      this.#setupCache.set(key, {...current, at: Date.now(), failed: true});
+      return current?.setup;
+    }
+    this.#setupCache.set(key, {at: Date.now(), confirmed: probe, ...(answer.value ? {setup: answer.value} : {})});
+    return answer.value;
   }
   /**
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
    * minutes per copy. An MCP that isn't on this Mac, or doesn't have the tool, has none.
    */
-  async #setups(options: SetupRead = {}): Promise<{package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean}[]> {
-    // Both MCPs at once: a slow one never delays the other's fields.
-    type Setup = {package: PrinterBackend; label: string; entry?: string; setup?: McpSetup; installed: boolean; unanswered?: boolean};
-    const out = await Promise.all(MCP_PACKAGES.map(async (item): Promise<Setup> => {
+  async #setups(options: SetupRead = {}, only?: PrinterBackend): Promise<SetupSnapshot[]> {
+    const packages = only ? MCP_PACKAGES.filter(item => item.package === only) : MCP_PACKAGES;
+    const out = await Promise.all(packages.map(async (item): Promise<SetupSnapshot> => {
       const entry = await this.#entry(item.package).catch(() => undefined);
       if (!entry) return {package: item.package, label: item.label, installed: false};
-      const setup = await this.#setupFor(item.package, entry, options);
-      const unanswered = !setup && !!this.#setupCache.get(this.#setupKey(entry))?.failed;
-      return {package: item.package, label: item.label, entry, ...(setup ? {setup} : {}), installed: true, ...(unanswered ? {unanswered} : {})};
+      const copyKey = this.#setupKey(entry);
+      const setup = await this.#setupFor(item.package, entry, options, copyKey);
+      // No record for this exact copy means its probe hasn't answered yet.
+      // Only a completed probe can tell us that a tool is missing (#873).
+      const record = this.#setupCache.get(copyKey);
+      const probe = !record ? 'checking' : record.failed ? 'unanswered' : undefined;
+      return {package: item.package, label: item.label, entry, copyKey, installed: true, ...(setup ? {setup} : probe ? {probe} : {})};
     }));
-    if (!options.cachedOnly) await this.#saveSetups(new Map(out.flatMap(item => item.setup ? [[item.package, item.setup] as const] : [])));
+    if (options.cachedOnly) return out;
+    // Add, discovery and Settings all update the same file. Serialize only the
+    // read/merge/write, never an MCP start or an unanswered probe.
+    const save = this.#setupWrites.then(() => this.#saveSetups(out));
+    this.#setupWrites = save.catch(() => undefined);
+    await save;
     return out;
   }
-  /** The printer list judges each .env by these fields: when they change, it reads them again now, not at a restart. */
-  async #saveSetups(known: Map<PrinterBackend, McpSetup>, merge = false): Promise<void> {
-    if (!this.deps.setupCachePath) return;
-    const saved = await readSetupCache(this.deps.setupCachePath);
-    const next = merge ? new Map([...saved, ...known]) : known;
-    if (JSON.stringify(Object.fromEntries(next)) === JSON.stringify(Object.fromEntries(saved))) return;
-    await writeSetupCache(this.deps.setupCachePath, next).catch(() => undefined);
+  /** Re-resolve the preferred copy: installing a managed copy leaves a previous checkout untouched. */
+  async #saveSetups(items: SetupSnapshot[]): Promise<void> {
+    const path = this.deps.setupCachePath;
+    const saved = path ? await readSetupCache(path) : new Map<PrinterBackend, McpSetup>();
+    const next = new Map(saved);
+    await Promise.all(items.map(async item => {
+      if (!item.entry) return;
+      const entry = await this.#entry(item.package).catch(() => undefined);
+      if (!entry || !item.copyKey || item.copyKey !== this.#setupKey(entry)) {
+        delete item.setup;
+        item.probe = 'checking';
+        delete item.copyKey;
+        return;
+      }
+      // Save only confirmed answers from the selected copy. A timeout cannot
+      // erase fields from a previous session. A confirmed missing tool can.
+      const record = this.#setupCache.get(item.copyKey);
+      if (!record || record.failed) return;
+      delete item.probe;
+      if (record.setup) {
+        item.setup = record.setup;
+        next.set(item.package, record.setup);
+      } else {
+        delete item.setup;
+        next.delete(item.package);
+      }
+    }));
+    if (!path || JSON.stringify(Object.fromEntries(next)) === JSON.stringify(Object.fromEntries(saved))) return;
+    await writeSetupCache(path, next).catch(() => undefined);
     await this.deps.reload?.();
   }
-  /** One MCP's fields, from the copy an added printer would run: never waits on the other MCP. */
-  async #setupOf(pkg: PrinterBackend, options: {cachedOnly?: boolean; budgetMs?: number} = {}): Promise<McpSetup | undefined> {
-    const entry = await this.#entry(pkg).catch(() => undefined);
-    if (!entry) return undefined;
-    const setup = await this.#setupFor(pkg, entry, options);
-    if (setup && !options.cachedOnly) await this.#saveSetups(new Map([[pkg, setup]]), true);
-    return setup;
+  /** One MCP's fields, from the copy an added printer would run: never probes the other MCP. */
+  async #setupOf(pkg: PrinterBackend, options: SetupRead = {}): Promise<McpSetup | undefined> {
+    return (await this.#setups(options, pkg))[0]?.setup;
   }
   /** The fields already read (the chosen MCP's among them): naming a printer never starts another MCP. */
   async #cachedOptions(): Promise<SetupOptions> { return setupOptions(await this.#setups({cachedOnly: true})); }
@@ -582,12 +644,12 @@ export class PrinterSetup {
 
   /**
    * A found printer's name in Add printer, before the person names it: the model in its MCP's own words (its setup
-   * choice's label, else the model as the MCP gave it), else "Your printer" (never its address); "via <MCP>" when another MCP is the usual one.
+   * choice's label), else "Your printer" (never its address); "via <MCP>" when another MCP is the usual one.
    * No brand is composed and no casing applied (review F1 follow-up).
    */
   #nameFor(options: SetupOptions, printerType: string, model?: string, host?: string, backend?: PrinterBackend): string {
     const type = options.types.find(item => item.printerType === printerType);
-    const modelLabel = model ? (backend ? options.models[backend] : undefined)?.find(choice => choice.value === model)?.label ?? model : undefined;
+    const modelLabel = model ? (backend ? options.models[backend] : undefined)?.find(choice => choice.value === model)?.label : undefined;
     const base = modelLabel ?? UNNAMED_PRINTER;
     const via = backend && type && type.backends.length > 1 && type.backends[0] !== backend ? ` via ${this.#label(backend)}` : '';
     return (base + via).slice(0, 120);
@@ -627,7 +689,19 @@ export class PrinterSetup {
       const result = answer?.value;
       if (!result?.success) continue;
       if (result.data.network === 'complete') network = 'complete';
-      for (const printer of result.data.printers) announced.push({package: item.package, printer});
+      for (const printer of result.data.printers) {
+        if (printer.url !== undefined) {
+          const kind = item.setup?.kinds.find(kind => kind.kind === printer.kind);
+          const address = field(kind, 'host');
+          if (address?.input !== 'url' || !webAddress(printer.url) || !printer.port || printer.serial) continue;
+          const url = new URL(printer.url);
+          // An advertised path can qualify this service, never pick a different host or port.
+          if (url.hostname !== printer.host.toLowerCase() ||
+              url.port !== new URL(`${url.protocol}//${url.hostname}:${printer.port}`).port) continue;
+          printer.host = printer.url;
+        }
+        announced.push({package: item.package, printer});
+      }
     }
     const catalog = this.deps.catalog?.();
     const known = new Set((catalog?.entries() ?? []).map(entry => catalog!.choiceKey(entry.id)).filter((key): key is string => !!key));
@@ -637,11 +711,12 @@ export class PrinterSetup {
       const read = reads[i];
       if (!read?.host || !read.kind) continue;
       // A model its .env lacks: the printer's own announcement first, else the model its MCP says the serial names.
-      const heard = announced.find(item => read.serial && item.printer.serial?.toUpperCase() === read.serial)?.printer.model;
+      const announcement = announced.find(item => read.serial && item.printer.serial?.toUpperCase() === read.serial)?.printer;
+      const heard = monitorChoice(read.kind, read.serial, announcement?.statusOnlyModel)?.value ?? announcement?.model;
       const route = await this.#route(folder.package, read.env, join(folder.dir, 'dist', 'index.js'), folder.dir);
       const gap = settingsGap(folder.package, read.env, read.kind, {...(heard ? {model: heard} : {}), ...(route ? {route} : {})});
       const modelEnv = field(read.kind, 'model')?.env;
-      const model = read.model ?? (modelEnv ? gap.fill[modelEnv] : undefined);
+      const model = monitorChoice(read.kind, read.serial)?.value ?? read.model ?? (modelEnv ? gap.fill[modelEnv] : undefined);
       found.push({id: `folder:${folder.dir}`, source: 'folder', name: this.#nameFor(options, read.printerType, model, read.host, folder.package),
         backend: folder.package, printerType: read.printerType, host: read.host, ...(read.serial ? {serial: read.serial} : {}),
         ...(model ? {model} : {}), folder: folder.dir, added: false,
@@ -649,19 +724,27 @@ export class PrinterSetup {
     }
     const listed = new Set<string>();
     for (const {package: pkg, printer} of announced) {
-      const key = printer.serial ? `serial:${printer.serial.toUpperCase()}` : `host:${printer.host.toLowerCase()}:${printer.port ?? ''}`;
+      const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
+      const port = printer.port === undefined ? undefined : String(printer.port);
+      const key = printer.serial ? `serial:${printer.serial.toUpperCase()}`
+        : webEndpointKey(kind, printer.host, port) ?? `host:${printer.host.toLowerCase()}:${port ?? ''}`;
       // The MCP listed first for this kind takes a printer both find.
       const preferred = options.types.find(type => type.printerType === printer.kind)?.backends
         .find(backend => announced.some(item => item.package === backend && item.printer.host === printer.host && item.printer.serial === printer.serial));
       if (listed.has(key) || (preferred && preferred !== pkg)) continue;
       listed.add(key);
-      const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
-      const model = printer.model ?? modelForSerial(kind, printer.serial);
-      const port = printer.port === undefined ? undefined : String(printer.port);
+      const model = monitorChoice(kind, printer.serial, printer.statusOnlyModel)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
+      const fallback = this.#nameFor(options, printer.kind, model, printer.host, pkg);
+      const name = printer.name.trim().slice(0, 120) || fallback;
+      const label = options.models[pkg]?.find(choice => choice.value === model)?.label;
+      // A display label is useful in the list, but pre-filling it would make it
+      // a permanent chosen name when the person accepts the form unchanged.
+      const generated = [UNNAMED_PRINTER, fallback, model, label, kind && label ? `${kind.label} ${label}` : undefined]
+        .some(value => value?.toLowerCase() === name.toLowerCase());
       found.push({id: printer.serial ? `${printer.source}:${printer.serial}` : `${printer.source}:${printer.host}:${port ?? ''}`, source: printer.source,
-        name: (printer.name || this.#nameFor(options, printer.kind, model, printer.host, pkg)).slice(0, 120), backend: pkg, printerType: printer.kind,
+        name, ...(!generated ? {suggestedName: name} : {}), backend: pkg, printerType: printer.kind,
         host: printer.host, ...(port ? {port} : {}), ...(printer.serial ? {serial: printer.serial} : {}), ...(model ? {model} : {}),
-        added: known.has(printer.serial ? `serial:${printer.serial.toUpperCase()}` : `host:${printer.host.toLowerCase()}:${port}`)});
+        added: known.has(key)});
     }
     return {found, network, options};
   }
@@ -679,26 +762,27 @@ export class PrinterSetup {
   }
 
   /** How Check runs the MCP, and the kind its own fields say this printer is (undefined for a folder it can't tell). */
-  async #config(input: PrinterForm, options: {budgetMs?: number} = {}): Promise<{config: PrinterHandoffConfig; kind?: SetupKind}> {
+  async #config(input: PrinterForm, options: {budgetMs?: number} = {}): Promise<{config: PrinterHandoffConfig; kind?: SetupKind; monitor?: boolean}> {
     if ('folder' in input) {
-      const {found, kind} = await this.#folder(input.folder, options);
-      return {config: {backend: found.package, process: {command: this.#node, args: [join(found.dir, 'dist', 'index.js')], cwd: found.dir}}, kind};
+      const {found, kind, serial, model} = await this.#folder(input.folder, options);
+      return {config: {backend: found.package, process: {command: this.#node, args: [join(found.dir, 'dist', 'index.js')], cwd: found.dir}}, kind, monitor: !!monitorChoice(kind, serial, model)};
     }
     // Check runs the MCP with these settings and no .env (its working directory has none); nothing is written.
     const cwd = join(this.deps.env.appPrinters, 'profiles');
     await mkdir(cwd, {recursive: true, mode: 0o700});
-    const entry = await this.#entry(input.backend);
-    const {kind, setup} = await this.#kindForForm(input, options);
-    return {config: {backend: input.backend, process: {command: this.#node, args: [entry], cwd, env: envFor(input, kind, setup.slicer)}}, kind};
+    const {entry, kind, setup} = await this.#kindForForm(input, options);
+    return {config: {backend: input.backend, process: {command: this.#node, args: [entry], cwd, env: envFor(input, kind, setup.slicer)}}, kind, monitor: !!monitorChoice(kind, input.serial, input.model)};
   }
 
   /**
    * The form checked against the MCP's own fields: a kind it drives, every required printer field filled, a model
    * from its choices. Nothing about any printer is known here beyond what that MCP declares.
    */
-  async #kindForForm(input: FormFields, options: {budgetMs?: number} = {}): Promise<{kind: SetupKind; setup: McpSetup}> {
-    const setup = await this.#setupOf(input.backend, options);
-    if (!setup) throw new PrinterSetupError('unavailable', `Update ${this.#label(input.backend)} in Settings → Printers so Counterpart can set up printers with it.`);
+  async #kindForForm(input: FormFields, options: {budgetMs?: number} = {}): Promise<{entry: string; kind: SetupKind; setup: McpSetup}> {
+    const [selected] = await this.#setups(options, input.backend);
+    if (!selected?.entry) throw new PrinterSetupError('unavailable', `Download ${this.#label(input.backend)} first, then add the printer.`);
+    const {entry, setup} = selected;
+    if (!setup) throw new PrinterSetupError('unavailable', setupOptions([selected]).updates[0]!.message);
     const kind = setup.kinds.find(item => item.kind === input.printerType);
     if (!kind) throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t drive that kind of printer.`);
     // A web address only where the MCP's own host field says it takes one (mcp-3d-printer-server 1.2.55+: OctoPrint).
@@ -708,12 +792,15 @@ export class PrinterSetup {
     for (const item of kind.fields) if (item.required && item.name !== 'secret' && item.name in values && !values[item.name])
       throw new PrinterSetupError('invalid', `Enter the printer’s ${item.label.toLowerCase()}.`);
     const model = field(kind, 'model');
+    const monitor = monitorChoice(kind, input.serial);
+    if (monitor && input.model !== monitor.value)
+      throw new PrinterSetupError('invalid', `This serial number identifies ${monitor.label}. Choose that model to continue.`);
     if (input.model !== undefined && (!model || (model.choices && !model.choices.some(choice => choice.value === input.model))))
       throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t know that model.`);
     const slicer = field(setup.slicer ? {...kind, fields: setup.slicer.fields} : undefined, 'slicer');
     if (input.slicer !== undefined && (!slicer?.choices || !slicer.choices.some(choice => choice.value === input.slicer)))
       throw new PrinterSetupError('invalid', `${this.#label(input.backend)} doesn’t use that slicer.`);
-    return {kind, setup};
+    return {entry, kind, setup};
   }
 
   /**
@@ -726,7 +813,7 @@ export class PrinterSetup {
     // One budget for the whole check, inside local-control's 60 s: reading the MCP's fields comes out of it too.
     const total = this.deps.checkBudgetMs ?? 55_000;
     const until = Date.now() + total, remainingMs = () => Math.max(0, Math.floor(until - Date.now()));
-    const {config, kind} = await this.#config(input, {budgetMs: Math.floor(total * 10 / 55)});
+    const {config, kind, monitor} = await this.#config(input, {budgetMs: Math.floor(total * 10 / 55)});
     const result: CheckResult = {reached: false, camera: 'not-supported'};
     const client = this.deps.client?.(config) ?? new PrinterMcpClient(config);
     // The budget holds even for an MCP that ignores its timeouts: whatever is still pending when it runs out is dropped.
@@ -740,7 +827,7 @@ export class PrinterSetup {
       if (config.backend === 'bambu-printer-mcp') {
         result.reached = status.connected === true && status.status !== 'error';
       } else result.reached = status.error === undefined && status.status !== 'error' && status.connected !== false && Object.keys(status).length > 0;
-      if (result.reached && kind?.cameraSnapshot === true && catalog.tools.some(tool => tool.name === 'camera_snapshot') && remainingMs() >= 2_000) {
+      if (result.reached && !monitor && kind?.cameraSnapshot === true && catalog.tools.some(tool => tool.name === 'camera_snapshot') && remainingMs() >= 2_000) {
         result.camera = 'failed';
         try {
           const frame = toolResultJson(await within(client.callTool('camera_snapshot', {timeout_ms: Math.min(8000, remainingMs() - 1000)}, {timeoutMs: Math.min(12_000, remainingMs())})));
@@ -770,14 +857,13 @@ export class PrinterSetup {
       return this.#obtainAnswer(input.session, open, () => open.client.callTool(open.tool, {host: input.host, ...(input.port ? {port: input.port} : {}), request_id: open.requestId, wait_ms: OBTAIN_WAIT_MS},
         {timeoutMs: OBTAIN_WAIT_MS + 10_000}));
     }
-    const {kind} = await this.#kindForForm({backend: input.backend, printerType: input.printerType, host: input.host, ...(input.port ? {port: input.port} : {})});
+    const {entry, kind} = await this.#kindForForm({backend: input.backend, printerType: input.printerType, host: input.host, ...(input.port ? {port: input.port} : {})});
     const item = field(kind, input.field);
     if (!item?.obtain) throw new PrinterSetupError('invalid', `${this.#label(input.backend)} can’t fetch that for you. Enter it in the form.`);
     // A sheet that closed or moved to another printer stops asking without saying so: a new start for the same printer
     // replaces its approval, and one nobody has asked about for a while is let go before the limit applies.
     for (const [id, open] of [...this.#obtaining]) if (open.key === key || (!open.asking && Date.now() - open.seen > OBTAIN_IDLE_MS)) this.#closeObtain(id);
     if (this.#obtaining.size >= MAX_OBTAIN_SESSIONS) throw new PrinterSetupError('conflict', 'Finish or close the other approvals first.');
-    const entry = await this.#entry(input.backend);
     const cwd = join(this.deps.env.appPrinters, 'profiles');
     await mkdir(cwd, {recursive: true, mode: 0o700});
     // No printer settings: the MCP asks the printer named in the call, never one of its own.
@@ -862,12 +948,17 @@ export class PrinterSetup {
         process: {command: this.#node, args: [join(read.found.dir, 'dist', 'index.js')], cwd: read.found.dir}, owned: false,
         ...((model ?? read.model) && /^[a-z0-9]{1,16}$/.test(model ?? read.model!) ? {model: model ?? read.model!} : {})};
     } else {
-      const entry = await this.#entry(input.backend);
+      const {entry, kind, setup} = await this.#kindForForm(input, {budgetMs: ADD_SETUP_BUDGET_MS});
+      const env = envFor(input, kind, setup.slicer);
       created = join(this.deps.env.appPrinters, 'profiles', id);
       await mkdir(created, {recursive: true, mode: 0o700});
-      const {kind, setup} = await this.#kindForForm(input, {budgetMs: ADD_SETUP_BUDGET_MS});
-      const env = envFor(input, kind, setup.slicer);
-      await writeFile(join(created, '.env'), envFile(env), {mode: 0o600, flag: 'wx'});
+      try {
+        await writeFile(join(created, '.env'), envFile(env), {mode: 0o600, flag: 'wx'});
+        if (input.name) await writeFile(join(created, CHOSEN_NAME_MARKER), '', {mode: 0o600, flag: 'wx'});
+      } catch (error) {
+        await rm(created, {recursive: true, force: true});
+        throw error;
+      }
       profile = {id, name: input.name ?? UNNAMED_PRINTER, backend: input.backend,
         process: {command: this.#node, args: [entry], cwd: created}, owned: true, ...(input.model ? {model: input.model} : {})};
     }
@@ -959,6 +1050,12 @@ export class PrinterSetup {
     }
     const modelField = field(kind, 'model');
     const existing = modelField ? names(modelField).map(key => env[key]?.trim()).find(value => !!value)?.toLowerCase() : undefined;
+    const serialField = field(kind, 'serial');
+    const serial = serialField && names(serialField).map(key => env[key]?.trim()).find(value => !!value);
+    const monitor = monitorChoice(kind, serial);
+    if (monitor && existing && monitor.value !== existing) {
+      throw new PrinterSetupError('invalid', `This folder’s serial number identifies ${monitor.label}. Correct the model in the folder or add the printer separately.`);
+    }
     if (modelField && gap.missing.includes(modelField.env) && !gap.fill[modelField.env]) {
       if (model !== undefined) throw new PrinterSetupError('invalid', `${this.#label(backend)} doesn’t know that model.`);
       throw new PrinterSetupError('invalid', 'Choose the printer’s model: its MCP needs it, and Counterpart couldn’t tell it from the printer.');

@@ -12,7 +12,7 @@ import ControlKit
 struct NewProjectPane: View {
     @ObservedObject var model: ObjectsModel
     let close: () -> Void
-    @ObservedObject private var opened = OpenedFiles.shared
+    private let opened = OpenedFiles.shared
     @State private var request = ""
     @State private var files: [URL]
     /// The kind the person chose, or nil: then none is sent and the companion decides from the words and files (#867:
@@ -101,10 +101,12 @@ struct NewProjectPane: View {
         // A file opened with Counterpart while New Project is open joins it, as dropping it on the drop zone does. On
         // the pane, not the drop zone: a held scan hides the drop zone, and the file opened is what the person chose
         // now, so it lets go of the scan as Remove does and shows the drop zone with the file (or names it).
-        .onReceive(opened.$waiting) { waiting in
+        .onReceive(opened.arrivals) { waiting in
             guard !waiting.isEmpty else { return }
+            let files = opened.take()
+            guard !files.isEmpty else { return }
             if seed != nil { seed = nil; scanUse = nil }
-            add(opened.take())
+            add(files)
         }
     }
 
@@ -303,24 +305,17 @@ private struct DroppedChip: View {
 /// link shown now fills it: an answer for an earlier link is dropped.
 private struct LinkCard: NSViewRepresentable {
     let url: URL
-    final class Coordinator { var requested: URL? }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> LPLinkView {
-        let view = LPLinkView(url: url)
-        load(into: view, context.coordinator)
-        return view
-    }
+
+    func makeCoordinator() -> ModelLinkPreview { ModelLinkPreview() }
+    func makeNSView(context: Context) -> LPLinkView { LPLinkView(url: url) }
+
     func updateNSView(_ view: LPLinkView, context: Context) {
-        guard context.coordinator.requested != url else { return }
-        view.metadata = LPLinkMetadata()
-        load(into: view, context.coordinator)
+        let loader = context.coordinator
+        if let old = loader.address, old != url { view.metadata = LPLinkMetadata() }
+        loader.load(url) { [weak view] metadata in view?.metadata = metadata }
     }
-    private func load(into view: LPLinkView, _ coordinator: Coordinator) {
-        let address = url
-        coordinator.requested = address
-        LPMetadataProvider().startFetchingMetadata(for: address) { metadata, _ in
-            guard let metadata else { return }
-            DispatchQueue.main.async { if coordinator.requested == address { view.metadata = metadata } }
-        }
+
+    static func dismantleNSView(_ view: LPLinkView, coordinator: ModelLinkPreview) {
+        coordinator.stop()
     }
 }

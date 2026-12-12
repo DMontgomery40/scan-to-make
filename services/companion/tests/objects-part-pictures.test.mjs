@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {PassTimings} from '../dist/touchup/stages.js';
-import {copyLeadsWithScan, leadPicture, macDrawPicture} from '../dist/objects/pictures.js';
+import {copyLeadsWithScan, leadPicture, macDrawPicture, pictureSpecs} from '../dist/objects/pictures.js';
 import {tempDir} from './support/temp.mjs';
 
 const STL = 'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n';
@@ -92,6 +92,11 @@ test('a copy leads with its scan until its result is drawn in its real colours: 
   const copy = {kind: 'copy', current: {model: 'current/model.3mf', renders: []}};
   assert.equal(leadPicture(names, copy), names.scan, 'one colour, no spool: the scan in its own colours');
   const parts = [{id: '1/1', colour: '#C9A26B', mesh: 'current/parts/part-1.stl'}, {id: '1/2', colour: '#1A1A1A', mesh: 'current/parts/part-2.stl'}];
+  for (const bad of [{}, {mesh:''}, {mesh:'../wrong.stl'}, {mesh:'/absolute.stl'}, {mesh:'current/parts/b.stl',plate:1.5}, null]) {
+    const broken = {...copy, current: {...copy.current, parts: [parts[0], bad]}};
+    assert.equal(leadPicture(names, broken), names.scan, 'a bad part keeps the entire gallery on the scan');
+    assert.equal(pictureSpecs(broken).part?.parts, undefined, 'no partial or unsafe draw');
+  }
   assert.equal(leadPicture(names, {...copy, current: {...copy.current, parts}}), names.part, 'parts in their colours');
   assert.equal(leadPicture(names, {...copy, current: {...copy.current, parts: parts.map(({colour: _c, ...part}) => part)}}), names.scan, 'parts with no colour are neutral');
   assert.equal(leadPicture(names, {...copy, print: {bundleId: 'b', spools: [{index: 1, colour: '#FF0000'}]}}), names.part, 'a spool is chosen');

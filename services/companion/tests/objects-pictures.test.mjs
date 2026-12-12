@@ -1,15 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
-import {pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
+import {EventEmitter} from 'node:events';
+import {GalleryChanges, pictureName, pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
 import {publicObject} from '../dist/objects/http.js';
 import {tempDir} from './support/temp.mjs';
 
 const base = {id: '11111111-1111-4111-8111-111111111111', createdAtMs: 1, updatedAtMs: 2, photos: [], passes: [], state: 'ready'};
 const seats = [{rotationDeg: [0, 0, 0], translationMm: [0, -19.5, 3]}];
+
+test('the new framing retires only the model pictures of an existing gallery', async t => {
+  const dir = await tempDir('framing-');
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 8);
+  for (const [role, spec, file, changed] of [
+    ['part', {model: 'pick.stl', zUp: true}, 'pick.stl', true],
+    ['scan', {model: 'mesh.stl', zUp: true}, 'mesh.stl', true],
+    ['scan', {model: 'scan.usdz'}, 'scan.usdz', false],
+    ['photo', {photo: 'photo.heic'}, 'photo.heic', false],
+  ]) {
+    await writeFile(join(dir, file), 'data');
+    const info = await stat(join(dir, file));
+    const files = [[file, info.ino, info.size, Math.round(info.mtimeMs)]];
+    const old = 'pictures/' + role + '-' + hash(files) + '-' + hash({v: 5, spec, files}) + '.png';
+    const current = await pictureName(dir, role, spec);
+    assert.ok(current);
+    assert.equal(current !== old, changed, file);
+    assert.equal(current, await pictureName(dir, role, spec), 'stable on the next read');
+  }
+});
 
 test("a project's picture is its result in its spool, else its scan, else a photo's subject: never the room (David, Nov 10)", () => {
   const holder = {...base, kind: 'fit', scan: 'scan.usdz', capture: ['0001.heic'], current: {model: 'current/model.stl', renders: ['current/renders/1.png'], seats}};
@@ -125,14 +148,14 @@ test('the companion draws each picture once, records it on the project, and serv
 
 // Review of #451, blocker 3: a picture that can't be drawn is tried once per set of inputs, writes nothing and sends
 // no event after that, and a redraw that fails keeps the picture the role had.
-test('a photo whose subject cannot be cut out is tried once: no writes and no events after that', async t => {
+for (const result of [false, true]) test("a photo without an output file is tried once even when the renderer reports " + result, async t => {
   const root = await tempDir('objects-pictures-fail-');
   t.after(() => rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}));
   const store = new ObjectStore(join(root, 'objects')), events = [];
   let attempts = 0;
   const service = new ObjectService({store, runTouchup: async () => { throw new Error('unused'); }, stlInfo: async () => undefined, claudePath: '/unused',
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async event => { events.push(event); }},
-    drawPicture: async () => { attempts++; return false; }});
+    drawPicture: async () => { attempts++; return result; }});
   t.after(() => service.close());
   const object = await store.create('A clip', 'fit');
   await store.addFile(object.id, 'photos', 'room.jpg', Buffer.from('jpeg'));
@@ -305,4 +328,181 @@ test("a file replaced while its project is already queued never draws with the o
   assert.ok(after.pictures.part);
   assert.notEqual(after.pictures.part, v1);
   assert.equal(after.pictureStates, undefined);
+});
+
+test('a retired sealed design never publishes a late picture, even when the version list becomes empty', async t => {
+  const {readdir} = await import('node:fs/promises');
+  const root = await tempDir('retired-drawing-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  const key = '24bab0f4-1254-4008-98c0-2cdff969080b', model = `versions/${key}/model.stl`;
+  const folder = join(dir, 'versions', key, 'pictures');
+  await mkdir(folder,{recursive:true});
+  await writeFile(join(dir,model),'mesh');
+  await store.update(id,o=>({...o,versions:[{id:key,result:{model,renders:[]}}]}));
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), events = [];
+  const service = new ObjectService({store, events:{emit:async event=>events.push(event)},
+    drawPicture: async (_dir,_spec,out) => {
+      await writeFile(out,'drawing'); started.resolve();
+      await release.promise;
+      return true;
+    }});
+  t.after(()=>service.close());
+  await service.list();
+  await started.promise;
+  await store.update(id,o=>({...o,versions:[]}));
+  await service.list();
+  release.resolve();
+  await service.picturesDrawn();
+  assert.deepEqual(await readdir(folder),[]);
+  assert.deepEqual((await store.get(id)).versions,[]);
+  assert.equal(events.length,0,'no stale metadata event');
+});
+
+test('startup prunes only retired gallery artifacts and interrupted drawings, never user files or symlink targets', async t => {
+  const {readdir,symlink} = await import('node:fs/promises');
+  const root = await tempDir('retired-thumbnails-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  const sealed = join(dir,'versions','24bab0f4-1254-4008-98c0-2cdff969080b','pictures');
+  const link = join(dir,'versions','24bab0f4-1254-4008-98c0-2cdff969080c');
+  const external = join(root,'outside'), current = join(dir,'pictures');
+  const owned = 'part-12345678-abcdef01.png';
+  for (const folder of [current,sealed,external]) {
+    await mkdir(folder,{recursive:true});
+    await writeFile(join(folder,owned),'old');
+    await writeFile(join(folder,owned+'.drawing.png'),'partial');
+    await writeFile(join(folder,'user.png'),'important');
+  }
+  await mkdir(link);
+  await symlink(external,join(link,'pictures'));
+  const service = new ObjectService({store,drawPicture:async()=>false});
+  t.after(()=>service.close());
+  await service.list(); await service.picturesDrawn();
+  for (const folder of [current,sealed]) assert.deepEqual(await readdir(folder),['user.png']);
+  assert.equal((await readdir(external)).length,3);
+});
+
+test('replacing the source during a draw never publishes a stale picture or leaves a partial', async t => {
+  const {readdir} = await import('node:fs/promises');
+  const root = await tempDir('superseded-gallery-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  const model = 'current/model.stl';
+  await writeFile(join(dir,model),'original');
+  await store.update(id,o=>({...o,current:{model,renders:[]}}));
+  let draws=0;
+  const published = [];
+  const service = new ObjectService({store,onChange:o=>published.push(o.picture),
+    drawPicture: async (_dir,_spec,out) => {
+      await writeFile(out,'drawing '+(++draws));
+      if (draws===1) await writeFile(join(dir,model),'replacement');
+      return true;
+    }});
+  t.after(()=>service.close());
+  await service.list(); await service.picturesDrawn();
+  const saved = await store.get(id);
+  assert.deepEqual(published,[saved.picture]);
+  assert.equal(await readFile(join(dir,saved.picture),'utf8'),'drawing 2');
+  assert.deepEqual(await readdir(join(dir,'pictures')),[saved.picture.split('/').at(-1)]);
+});
+
+test('shutdown during the second picture discards the first unpublished output too', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-abort-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await mkdir(join(dir,'scan'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await writeFile(join(dir,'scan/scan.usdz'),'scan');
+  await store.update(id,o=>({...o, scan:'scan.usdz', current:{model:'current/model.stl',renders:[]}}));
+  const started = Promise.withResolvers();
+  let count = 0;
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out,signal) => {
+    await writeFile(out,'picture');
+    if (++count === 1) return true;
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    return false;
+  }});
+  await service.list();
+  await started.promise;
+  await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});
+
+test('metadata write failure leaves neither a staged nor an unreferenced gallery picture', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-save-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await store.update(id,o=>({...o, title:'Example', current:{model:'current/model.stl',renders:[]}}));
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out) => {
+    await writeFile(out,'picture');
+    store.update = async () => { throw new Error('disk full'); };
+    return true;
+  }});
+  await service.list(); await service.picturesDrawn(); await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});
+
+test('Mac gallery deltas reuse immutable inputs only until a file event, a record change or the repair deadline', () => {
+  let change;
+  const subscription = new EventEmitter();
+  let closed = 0;
+  subscription.close = () => { closed++; };
+  const changes = new GalleryChanges('/unused', fn => { change = fn; return subscription; });
+  const a = Object.freeze({...base}), b = Object.freeze({...base, id:'other'});
+  assert.ok(changes.needsCheck(a,false,0));
+  assert.ok(changes.needsCheck(b,false,0));
+  assert.equal(changes.needsCheck(a,true,5),false);
+  change(a.id + '/current/part.stl');
+  assert.ok(changes.needsCheck(a,true,6));
+  assert.equal(changes.needsCheck(b,true,7),false);
+  assert.ok(changes.needsCheck({...b},true,8));
+  assert.ok(changes.needsCheck(Object.freeze({...b}),true,9));
+  assert.ok(changes.needsCheck(a,true,30006));
+  assert.equal(changes.needsCheck(a,true,30007),false);
+  change(null);
+  assert.ok(changes.needsCheck(a,true,30008));
+  assert.ok(changes.needsCheck(a,false,30009));
+  subscription.emit('error', new Error('volume unavailable'));
+  assert.equal(closed,1);
+  assert.ok(changes.needsCheck(a,true,30010));
+  changes.close();
+  assert.equal(closed,1);
+  const missing = new GalleryChanges('/unused', () => { throw Error('unavailable'); });
+  assert.ok(missing.needsCheck(a,true,1));
+  assert.ok(missing.needsCheck(a,true,2));
+  missing.close();
+});
+
+test('one native Mac directory subscription notices replaced sources and retired pictures', {skip:process.platform !== 'darwin'}, async t => {
+  const root = await tempDir('mac-gallery-changes-');
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const record = Object.freeze({...base});
+  const dir = join(root,record.id,'current');
+  await mkdir(dir,{recursive:true});
+  const path = join(dir,'model.stl');
+  await writeFile(path,'original');
+  const changes = new GalleryChanges(root);
+  t.after(() => changes.close());
+  changes.needsCheck(record,false,0);
+  assert.equal(changes.needsCheck(record,true,1),false);
+  const changed = async (start = false) => {
+    for (let i=0;i<120;i++) {
+      // FSEvents subscribes asynchronously. Start with a sequence of edits,
+      // then require that one deletion by itself invalidates the gallery.
+      if (start && i%4 === 0) await writeFile(path,'replacement '+i);
+      await new Promise(resolve => setTimeout(resolve,25));
+      if (changes.needsCheck(record,true,i+2)) return;
+    }
+    assert.fail('file change was missed');
+  };
+  await changed(true);
+  await rm(path);
+  await changed();
+  changes.close();
+  assert.ok(changes.needsCheck(record,true,200));
 });

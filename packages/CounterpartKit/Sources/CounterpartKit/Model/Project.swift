@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One thing you want made (PRD §4), as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md).
 /// Wire names are the companion's. Unknown fields are ignored and unknown enum values decode as unknown,
@@ -544,7 +545,13 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             // All or nothing (review of #872, P2-4): one malformed part and the design is drawn as if it had no parts (the
             // merged mesh, neutral), never with a piece silently missing. Android and Linux read it the same way.
             let decoded = (try? c.decodeIfPresent([ResultPart].self, forKey: .parts)) ?? nil
-            parts = decoded?.isEmpty == false ? decoded : nil
+            if let decoded, !decoded.isEmpty, decoded.allSatisfy({
+                !$0.mesh.isEmpty && !$0.mesh.hasPrefix("/") && !$0.mesh.split(separator: "/").contains("..")
+            }) {
+                parts = decoded
+            } else {
+                parts = nil
+            }
         }
     }
 
@@ -1031,6 +1038,9 @@ public struct SliceEstimate: Codable, Equatable, Sendable {
     public var preview: PrintPreviewImages?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.
     public var ownSettingsUpdate: String?
+    /// The printer's reason for the selection and the slicer's warning belong to the preview.
+    public var spoolNote: String?
+    public var slicerWarning: String?
 }
 
 /// What will print, drawn by the printer MCP from the exact sliced G-code (never a thumbnail or a design render).
@@ -1052,12 +1062,17 @@ public struct PrintPreviewImages: Codable, Equatable, Sendable {
 
 /// ISO 8601 dates with or without fractional seconds.
 public enum ISO {
-    public static func date(_ text: String) -> Date? {
+    // A stream carries one timestamp per frame. Configure each Foundation
+    // formatter once and keep the pair private to its lock.
+    private static let formats = OSAllocatedUnfairLock(uncheckedState: Formats())
+    private struct Formats {
         let plain = ISO8601DateFormatter()
-        if let date = plain.date(from: text) { return date }
         let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: text)
+        init() { fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds] }
+    }
+
+    public static func date(_ text: String) -> Date? {
+        formats.withLock { $0.plain.date(from: text) ?? $0.fractional.date(from: text) }
     }
 }
 

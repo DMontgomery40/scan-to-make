@@ -4,7 +4,9 @@ import {mkdtemp, mkdir, copyFile, writeFile, readFile, realpath, rm, chmod} from
 import {existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
+import {once} from 'node:events';
+import {setTimeout as delay} from 'node:timers/promises';
 
 /** A login shell whose PATH is `path`, running the agent's own command (`-ilc <script>`) after `before`. */
 async function fakeShell(root, path, before = '') {
@@ -32,8 +34,8 @@ async function runAgent(t, workerEnvironment = {}, configuration = '', prepare =
   await writeFile(join(state, 'app-agent-enabled'), '');
   await writeFile(join(state, 'app-migration.json'), JSON.stringify({workerEnvironment}));
   if (configuration) await writeFile(join(state, 'companion.env'), configuration);
-  await writeFile(join(server, 'server-cli.js'), `
-    require('node:fs').writeFileSync(require('node:path').join(process.env.STM_STATE, 'receipt.json'),
+  await writeFile(join(server, 'companion-runtime.js'), `
+    exports.serveCompanion = () => require('node:fs').writeFileSync(require('node:path').join(process.env.STM_STATE, 'receipt.json'),
       JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key]) =>
         key.startsWith('SCAN_TO_MAKE_') || key === 'BLENDER'))));
   `);
@@ -194,4 +196,152 @@ test('startup health waits for the companion rather than failing after five imme
   const result=spawnSync(process.execPath,[join(resources,'agent.mjs'),'health'],{env:{STM_STATE:state,HOME:root,PATH:process.env.PATH},timeout:20000,encoding:'utf8'});
   assert.equal(result.status,0,'a background companion may take longer than five immediate connection refusals to start');
   assert.equal(Number(await readFile(join(state,'attempts'),'utf8')),6);
+});
+
+async function eventually(check) {
+  for (let i = 0; i < 200; i++) {
+    if (await check()) return;
+    await delay(10);
+  }
+  assert.fail('owned fixture did not settle');
+}
+
+// A disposable login shell and server. No LaunchAgent registration, real
+// shell profile, network listener, auth, printer or installed copy is used.
+async function supervise(t, {enabled = true, login = '', server} = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'stm-supervisor-')));
+  const path = name => join(root, name);
+  const dist = path('Payload/source/services/companion/dist');
+  await mkdir(dist, {recursive:true});
+  await copyFile(new URL('../Resources/agent.mjs', import.meta.url), path('agent.mjs'));
+  await writeFile(join(dist, 'companion-runtime.js'), server ?? `
+    const fs = require('node:fs'), root = process.env.STM_STATE;
+    const timer = setTimeout(() => process.exit(2), 6000);
+    exports.serveCompanion = signal => new Promise(resolve => {
+      signal.addEventListener('abort', () => { clearTimeout(timer); fs.writeFileSync(root+'/closed', 'yes'); resolve(); });
+      fs.writeFileSync(root+'/ready', String(process.pid));
+    });
+  `);
+  const shell = await fakeShell(root, root);
+  if (login) await writeFile(shell, '#!/bin/sh\n'+login+'\n');
+  const enable = () => writeFile(path('app-agent-enabled'), '');
+  if (enabled) await enable();
+  const child = spawn(process.execPath, [path('agent.mjs'), 'serve', '--owner-pipe'], {
+    env:{STM_STATE:root, HOME:root, SHELL:shell, PATH:'/usr/bin:/bin'}, stdio:['pipe','ignore','ignore'],
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    await closed;
+    await rm(root, {recursive:true, force:true});
+  });
+  return {child, path, enable, async wait() {
+    await eventually(() => child.exitCode !== null || child.signalCode !== null);
+    return (await closed)[0];
+  }};
+}
+
+test('approval wakes the agent, one Node serves, and owner EOF drains it', async t => {
+  const {child, path, enable, wait} = await supervise(t, {enabled:false});
+  await delay(120);
+  assert.equal(existsSync(path('ready')), false);
+  await enable();
+  await eventually(() => existsSync(path('ready')));
+  assert.equal(Number(await readFile(path('ready'))), child.pid);
+  child.stdin.end();
+  assert.equal(await wait(), 0);
+  assert.ok(existsSync(path('closed')));
+});
+
+test('owner EOF during migration releases the approval watcher without binding', async t => {
+  const {child, path, wait} = await supervise(t, {enabled:false});
+  child.stdin.end();
+  assert.equal(await wait(), 0);
+  assert.equal(existsSync(path('ready')), false);
+});
+
+for (const cancelled of [false, true]) {
+  test(`login shell descendants are reaped on ${cancelled ? 'shutdown' : 'successful discovery'}`, async t => {
+    const {child, path, wait} = await supervise(t, {login:`
+      /bin/sleep 5 &
+      echo "$!" > "$HOME/descendant"
+      ${cancelled ? 'wait' : 'printf __SCAN_TO_MAKE_CLAUDE____SCAN_TO_MAKE_CLAUDE__'}
+    `});
+    await eventually(() => existsSync(path('descendant')));
+    if (cancelled) child.kill('SIGTERM');
+    else {
+      await eventually(() => existsSync(path('ready')));
+      child.kill('SIGTERM');
+    }
+    assert.equal(await wait(), 0);
+    assert.equal(existsSync(path('ready')), !cancelled);
+    const pid = Number(await readFile(path('descendant')));
+    await eventually(() => {
+      try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+    });
+  });
+}
+
+test('agent startup failure exits nonzero even with the owner pipe open', async t => {
+  const {wait} = await supervise(t, {server:'throw new Error("fixture")'});
+  assert.equal(await wait(), 1);
+});
+
+test('cancelling the short-lived auth command closes the inherited output pipe', async t => {
+  const {resources, state} = await runAgent(t);
+  const receipt = join(state, 'probe');
+  await writeFile(join(resources, 'Payload/source/services/companion/dist/remote-auth-cli.js'), `
+    require('node:fs').writeFileSync(${JSON.stringify(receipt)}, String(process.pid));
+    setTimeout(() => {}, 5000);
+  `);
+  const child = spawn(process.execPath, [join(resources,'agent.mjs'),'devices'], {
+    env:{STM_STATE:state,HOME:state,PATH:'/usr/bin:/bin'}, stdio:['ignore','pipe','ignore'],
+  });
+  const closed = once(child, 'close');
+  t.after(() => { if (child.exitCode === null) child.kill('SIGTERM'); });
+  await eventually(() => existsSync(receipt));
+  const pid = Number(await readFile(receipt));
+  child.kill('SIGTERM');
+  await eventually(() => child.stdout.destroyed);
+  assert.equal((await closed)[0], 1);
+  assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
+});
+
+test('owner loss while importing the server prevents any service from starting', async t => {
+  const {child, path, wait} = await supervise(t, {server:`
+    import fs from 'node:fs';
+    const root = process.env.STM_STATE;
+    fs.writeFileSync(root+'/loading', '');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    export function serveCompanion() { throw Error('owner already gone'); }
+  `});
+  await eventually(() => existsSync(path('loading')));
+  child.stdin.end();
+  assert.equal(await wait(), 0);
+});
+
+test('configure responds to a shutdown during certificate generation and reaps the helper', async t => {
+  const {resources, state} = await runAgent(t);
+  const helper = join(resources, 'Payload/python/bin/python3');
+  await mkdir(join(helper, '..'), {recursive:true});
+  const receipt = join(state,'python-ready');
+  await writeFile(helper, '#!/bin/sh\necho $$ > "$STM_STATE/python-ready"\nexec /bin/sleep 8\n', {mode:0o755});
+  const child = spawn(process.execPath,[join(resources,'agent.mjs'),'configure','localhost'],
+    {env:{STM_STATE:state,HOME:state,PATH:'/usr/bin:/bin'}, stdio:'ignore'});
+  const closed = once(child,'close');
+  await eventually(() => existsSync(receipt));
+  const pid = Number(await readFile(receipt));
+  child.kill('SIGTERM');
+  await closed;
+  assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
+  assert.equal(existsSync(join(state,'auth')), false);
+});
+
+test('the signed model worker owns login selection without starting an extra shell per launch', async t => {
+  const {env,root}=await runAgent(t,{},'SCAN_TO_MAKE_CLAUDE_PATH=relative\n',async ({root})=>({
+    SCAN_TO_MAKE_MODEL_WORKER:'/opt/Counterpart',
+    SHELL:await fakeShell(root,join(root,'empty'),"/usr/bin/touch '"+join(root,'unexpected')+"'; "),
+  }));
+  assert.equal(env.SCAN_TO_MAKE_CLAUDE_PATH,undefined);
+  await assert.rejects(readFile(join(root,'unexpected')),{code:'ENOENT'});
 });

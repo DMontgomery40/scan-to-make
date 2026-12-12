@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrinterSession, detectCapabilities, readPrintReport, readPrinterInfo, readiness, updateCommand, readPrintRecordFrames, submitPrintAssessment,
+  PrinterHandoffRunner, PrinterSession, detectCapabilities, readPrintReport, readPrinterInfo, readiness, updateCommand, readPrintRecordFrames, submitPrintAssessment,
 } from '../dist/index.js';
 
 const at = new Date('2026-11-01T18:00:00.000Z');
@@ -21,8 +21,8 @@ test('capabilities come only from counterpart_printer_info; an MCP without the c
     assert.equal(old.filaments, 'none', 'no AMS is assumed from the package');
     assert.equal(old.pause, false);
     assert.equal(old.cancel, false);
-    assert.deepEqual(old.missing, ['progress', 'quality', 'strength']);
-    assert.match(old.update.message, /^Update (bambu-printer-mcp|mcp-3D-printer-server) to see progress and choose quality and strength\.$/);
+    assert.deepEqual(old.missing, ['progress', 'filaments', 'quality', 'strength']);
+    assert.match(old.update.message, /^Update (bambu-printer-mcp|mcp-3D-printer-server) to see progress and the loaded filament and choose quality and strength\.$/);
   }
   assert.deepEqual(detectCapabilities(bambu, catalog(...tools), undefined, at).update.command, ['npm', 'install', '-g', 'bambu-printer-mcp@latest']);
   const oldGeneric = detectCapabilities(generic, catalog(tool('get_printer_status'), tool('cancel_print'), tool('slice_stl')), undefined, at);
@@ -182,4 +182,37 @@ test('copies are offered only where the MCP says its slice makes them (capabilit
   assert.equal(detectCapabilities(config, tools, info(false)).copies, false, 'its slice would make one');
   assert.equal(detectCapabilities(config, tools, info(undefined)).copies, false, 'an MCP from before the field: Update');
   assert.equal(detectCapabilities(config, {server: tools.server, tools: [{name: 'slice_stl', inputSchema: {type: 'object', properties: {}}}]}, info(true)).copies, false);
+});
+
+test('diagnostics asks for configuration only when the MCP advertises it (#815)', async () => {
+  const {readDiagnostics} = await import('../dist/counterpart.js');
+  for (const supported of [true, false]) {
+    const properties = {host: {}, type: {}, ...(supported ? {configured_only: {type: 'boolean'}} : {})};
+    const {session, calls} = sessionWith([tool('counterpart_printer_info', properties), tool('counterpart_diagnostics')], {
+      counterpart_printer_info: json({contract: 'counterpart/1', server: {name: 'srv', version: '1'},
+        printer: {kind: 'octoprint', host: 'octopi.local'}, live: false, capabilities: {progress: true, layers: false,
+          camera: 'none', filaments: 'single', pause: false, resume: false, cancel: true, print3mf: false, gcode: true, diagnostics: false}}),
+    });
+    const result = await readDiagnostics(session, 1024);
+    assert.equal(result.unsupported, true);
+    assert.deepEqual(calls[0].args, {host: 'octopi.local', type: 'octoprint', ...(supported ? {configured_only: true} : {})});
+    assert.equal((await readPrinterInfo(session)).live, false);
+    assert.equal(Object.hasOwn(calls[1].args, 'configured_only'), false);
+  }
+});
+
+test('filament inventory and proposal use the same configured printer route as dispatch', async () => {
+  const calls = [], properties = {type:{}, host:{}, port:{}, filaments:{}, single:{}, nozzle_diameter:{}};
+  const config = {...generic, selection: {printerType:'klipper', host:'second.local', port:'7125', nozzleDiameterMm:0.6}};
+  const session = {connect: async () => {}, hold: () => () => {}, hasTool: () => true, getTool: name => tool(name, properties),
+    call: async (name, args) => { calls.push([name,args]); return {structuredContent:{},content:[]}; }};
+  const runner = new PrinterHandoffRunner(config, {session});
+  await runner.filaments();
+  await runner.proposeFilaments({filaments:[],single:{}});
+  const route = {type:'klipper', host:'second.local', port:'7125', nozzle_diameter:'0.6'};
+  assert.deepEqual(calls, [['get_printer_filaments',route], ['counterpart_propose_filaments',{...route,filaments:[],single:{}}]]);
+  delete properties.host;
+  await assert.rejects(runner.filaments(), e => e.code === 'filament-inventory-unavailable');
+  await assert.rejects(runner.proposeFilaments({filaments:[],single:{}}), e => e.code === 'filament-proposal-unavailable');
+  assert.equal(calls.length, 2, "never silently ask the server's default printer");
 });

@@ -217,6 +217,8 @@ export const PrintEstimateSchema = z.strictObject({
   copies: z.number().int().min(1).max(64).optional(),
   /** Bambu Studio's own warning on this slice, verbatim (KAN-223), e.g. a floating cantilever. Print asks before sending. */
   slicerWarning: text(2000).optional(),
+  /** The printer MCP's explanation of this slice's spool choice or unverified preset. */
+  spoolNote: text(1024).optional(),
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it, in its own words. */
   ownSettingsUpdate: text(500).optional(),
   slicedAt: iso,
@@ -239,6 +241,7 @@ export type PrintEstimate = z.infer<typeof PrintEstimateSchema>;
 
 /** What a destination's installed MCP can do, read from its `initialize` reply and tool list (PRD §8.2). */
 export const PrinterCapabilitiesSchema = z.strictObject({
+  statusOnly: z.literal(true).optional(),
   server: z.strictObject({ name: text(128), version: text(64) }),
   /** "counterpart/1" when the MCP has `counterpart_printer_info`. */
   contract: z.literal('counterpart/1').optional(),
@@ -275,11 +278,13 @@ export const PrinterCapabilitiesSchema = z.strictObject({
 });
 export type PrinterCapabilities = z.infer<typeof PrinterCapabilitiesSchema>;
 
-export const PrinterReadinessSchema = z.enum(['ready', 'busy', 'offline', 'unknown']);
+export const PrinterReadinessSchema = z.enum(['ready', 'busy', 'offline', 'monitoring', 'unknown']);
 
 /** One entry of `GET /v1/objects/printers` / `objects.printers`. */
 export const PrinterDestinationSchema = z.strictObject({
   id: text(256),
+  /** Earlier profile ids that resolve to this physical printer. */
+  aliases: z.array(text(256)).optional(),
   name: text(120),
   backend: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server']),
   model: text(64).optional(),
@@ -459,7 +464,7 @@ export const CompanionSettingsSchema = z.strictObject({
 });
 export type CompanionSettings = z.infer<typeof CompanionSettingsSchema>;
 export const PhoneAIChangeSchema = z.strictObject({
-  expectedRevision: z.uuid(), choice: z.strictObject({kind: z.enum(['none', 'claude-code', 'codex-cli'])}),
+  expectedRevision: z.uuid(), choice: z.strictObject({kind: z.enum(['none', 'automatic', 'claude-code', 'codex-cli', 'antigravity-cli'])}),
 });
 export const CompanionSettingsPatchSchema = z.strictObject({
   milestones: MilestonesSchema.optional(),

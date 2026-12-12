@@ -11,7 +11,7 @@ import {startLocalControl} from '../dist/local-control.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {MAX_REQUEST_BYTES} from '../dist/local-control-protocol.js';
 import {InMemoryElicitationRelay,HandoffBundleStore} from '@scan-to-make/printer-handoff';
-import {fixture as captureFixture} from './fixtures/scan-processing.mjs';
+import {fixture as captureFixture, fakeRunner} from './fixtures/scan-processing.mjs';
 
 async function fixture(t, extra={}) {
   // '/tmp', not tmpdir(): the control socket under root must stay within macOS's sun_path limit.
@@ -296,7 +296,7 @@ async function installAppMcp(root,pkg,version,fields){
 test('server CLI with no printer set up answers projects, settings and the design tool rows', async t => {
   const {f,call,address,stop}=await freshCompanion(t);
   const {request}=await import('node:http');
-  assert.deepEqual((await call('objects.list')).result,{objects:[]});
+  assert.deepEqual((await call('objects.list')).result,{objects:[],updateBusy:false});
   assert.ok((await call('settings.get')).result?.settings,'settings answer');
   assert.deepEqual((await call('objects.printers')).result?.destinations,[]);
   const status=(await call('status.get')).result.capabilities;
@@ -375,7 +375,7 @@ test('review R4: printer.check says to add a printer on a companion without obje
 test('a fresh companion prints to the first printer added, with no restart', async t => {
   const {f,call,address,projectId,stop,stderr}=await freshCompanion(t,{project:true});
   // The app's own copy is already where the placeholder points: nothing may reach it before a printer is listed.
-  const mcp=await installAppMcp(f.root,'bambu-printer-mcp','1.1.94','setup-fields-bambu-printer-mcp-1.1.82.json');
+  const mcp=await installAppMcp(f.root,'bambu-printer-mcp','1.1.119','setup-fields-bambu-printer-mcp-1.1.82.json');
   const NO_PRINTER='Add a printer in Settings › Printers first.';
   assert.deepEqual((await call('objects.printers')).result?.destinations,[]);
   const refused=await call('objects.estimate',{id:projectId});
@@ -415,6 +415,7 @@ test('a fresh companion prints to the first printer added, with no restart', asy
   assert.ok((await call('printer.check',{start:true})).result,'printer.check starts');
   for(let i=0;i<200&&(await call('printer.check')).result?.state==='checking';i++)await new Promise(r=>setTimeout(r,50));
   const tools=(await readFile(join(mcp,'dist','calls.ndjson'),'utf8')).trim().split('\n').map(line=>JSON.parse(line).tool);
+  assert.ok(tools.includes('counterpart_propose_filaments') && tools.indexOf('counterpart_propose_filaments') < tools.indexOf('slice_stl'), tools.join());
   assert.ok(tools.includes('slice_stl')&&tools.includes('inspect_print_file'),tools.join());
   assert.ok(tools.includes('get_printer_status'),tools.join());
   await stop();
@@ -558,4 +559,97 @@ test('/healthz answers at once while the reconstruction check runs, and says it 
   assert.equal(health.status,200);
   assert.equal(health.body.capabilities.reconstructionReviewV1,false);
   assert.deepEqual(health.body.checking,['reconstructionReviewV1']);
+});
+
+test('app relaunch waits for projectless work and closes the last-poll race with a short admission hold', async t => {
+  const {PrintGate, PrinterUpdatingError} = await import('../dist/printing/print-gate.js');
+  const {localWork} = await import('../dist/printing/mcp-auto-update.js');
+  let updating = false, settingUp = false, now = 100;
+  const gate = new PrintGate(() => now);
+  const sources = {gate, updates: {busy: () => updating}, cad: {current: () => ({state: settingUp ? 'setting-up' : 'ready'})}};
+  const {call} = await fixture(t, {objects: {list: async () => []},
+    appUpdate: {busy: () => !!localWork(sources), prepare: () => gate.prepareRestart(), restarting: () => gate.restarting()}});
+  assert.deepEqual((await call('objects.list')).result, {objects: [], updateBusy: false});
+  const release = gate.hold('phone');
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  assert.equal((await call('objects.list')).result.updateBusy, true);
+  release();
+  updating = true;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  updating = false;
+  settingUp = true;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: false});
+  settingUp = false;
+  assert.deepEqual((await call('app.prepareUpdate')).result, {ready: true});
+  assert.throws(() => gate.hold('other'), PrinterUpdatingError);
+  assert.equal((await call('cad.setup')).error.code, 'conflict');
+  assert.equal(gate.beginUpdate(['printer']), false);
+  // An abandoned or refused relaunch cannot lock out the next print.
+  now += 30_000;
+  gate.hold('phone')();
+  assert.equal(gate.beginUpdate(['printer']), true);
+  assert.equal(gate.prepareRestart(), false);
+  gate.endUpdate(['printer']);
+});
+
+test('a Mac without a project store still reports work to the updater and keeps its setup notice', async t => {
+  const {call} = await fixture(t, {appUpdate: {busy: () => true, prepare: () => false, restarting: () => false}});
+  assert.deepEqual((await call('objects.list')).result, {objects: [], objectsAvailable: false, updateBusy: true});
+});
+
+test('jobs.active reads only live work, independent of old records and pagination (#893)', async t => {
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const capture = await captureFixture(t, {
+    async run(...args) {
+      started.resolve();
+      await resume.promise;
+      return fakeRunner.run(...args);
+    },
+  });
+  const history = Array.from({length: 60}, (_, i) => ({id:randomUUID(), status:i % 2 ? 'printed' : 'uncertain'}));
+  let reads = 0;
+  const store = new HandoffBundleStore(join(capture.root, 'bundles'));
+  store.list = async () => { reads++; return history; };
+  const f = await fixture(t, {
+    capture:{storage:capture.storage, captures:capture.captures, scanProcessing:capture.store},
+    captureDirectory:join(capture.root, 'captures'), printHandoff:{store},
+  });
+  assert.equal((await f.call('jobs.list')).result.items.length, 50);
+  await capture.store.start(capture.input);
+  try {
+    await started.promise;
+    await capture.projects.create({id:'second',brief:{object:'New scan', context:'', addition:''}});
+    const next = await capture.captures.importCapture({projectId:'second',projectRevision:0,source:Buffer.from('another source')});
+    await capture.store.start({projectId:'second',projectRevision:0,captureId:next.captureId});
+    const active = (await f.call('jobs.active')).result;
+    assert.deepEqual(active.items.map(row => [row.kind, row.projectName, row.status]), [
+      ['cleanup', 'Box', 'running'],
+      ['cleanup', 'New scan', 'queued'],
+    ]);
+    assert.equal(reads, 1, 'active work never opens the archive of printer handoffs');
+  } finally {
+    resume.resolve();
+    await capture.store.wait();
+  }
+  assert.deepEqual((await f.call('jobs.active')).result, {items:[]});
+  assert.equal(reads, 1);
+  assert.equal((await f.call('jobs.list', {limit:100})).result.items.length, 62, 'the archive is still intact');
+});
+
+test('a failed companion close still drains every worker and the printer pool last', async () => {
+  const {drainCompanion} = await import('../dist/companion-runtime.js');
+  const steps = [];
+  const record = name => { steps.push(name); };
+  await assert.rejects(drainCompanion([
+    () => { throw Error('fixture'); },
+    async () => { await new Promise(resolve => setImmediate(resolve)); record('worker'); },
+    async () => { throw Error('socket'); },
+    () => record('events'),
+  ], () => record('pool'), () => record('probes')), /shutdown failed/);
+  assert.deepEqual(steps, ['events', 'worker', 'pool', 'probes']);
+});
+
+test('an already stopped owner never opens an HTTP or control listener', async () => {
+  const {serveCompanion} = await import('../dist/companion-runtime.js');
+  await serveCompanion(AbortSignal.abort());
 });

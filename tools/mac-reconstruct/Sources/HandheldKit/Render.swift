@@ -39,7 +39,7 @@ public func renderOverview(model: URL, to output: URL, pixels: Int = 900, zUp: B
     camera.position = SCNVector3(CGFloat(eye.x), CGFloat(eye.y), CGFloat(eye.z))
     camera.look(at: SCNVector3(CGFloat(centre.x), CGFloat(centre.y), CGFloat(centre.z)))
     let image = renderer.snapshot(atTime: 0, with: CGSize(width: pixels, height: pixels), antialiasingMode: .multisampling4X)
-    guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
-          let png = bitmap.representation(using: .png, properties: [:]) else { throw HandheldError.io("couldn't draw \(model.lastPathComponent)") }
+    guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+          let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { throw HandheldError.io("couldn't draw \(model.lastPathComponent)") }
     try png.write(to: output, options: .atomic)
 }

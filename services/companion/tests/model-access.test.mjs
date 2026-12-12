@@ -102,7 +102,9 @@ test('cleanup invocation snapshots metadata and propagates cancellation signal',
  let captured;const {service}=await fixture(t,async(choice,args,options)=>{captured={choice,args,options};return {exitCode:0,stdout:'{}'};});
  const choice=api();await service.set(service.get().revision,choice);const controller=new AbortController();
  await service.run(['--mesh','/private/input.obj','--out','/private/output'],{signal:controller.signal});
- assert.deepEqual(captured.choice,choice);assert.equal(captured.args[0],'run');assert.equal(captured.options.signal,controller.signal);
+ assert.deepEqual(captured.choice,choice);assert.equal(captured.args[0],'run');assert.equal(captured.options.signal.aborted, false);
+ controller.abort();
+ assert.equal(captured.options.signal.reason, controller.signal.reason);
  await service.set(service.get().revision,{kind:'none'});assert.deepEqual(captured.choice,choice);
 });
 
@@ -218,4 +220,27 @@ test('project supervisor forwards limits and gives the helper time to report its
  const run=await service.projectWorker()(inv,{timeoutMs:2000,inactivityMs:500});
  assert.equal(seen[0].request.inactivityMs,500);assert.equal(seen[0].timeoutMs,17000);
  assert.deepEqual(run.limit,{kind:'absolute',value:2000});assert.notEqual(run.stopReason,'cancelled');
+});
+
+test('shutdown cancels background project workers, waits for their cleanup and refuses late launches', async t => {
+  let notify, stopped = 0, launches = 0;
+  const started = new Promise(resolve => { notify = resolve; });
+  const {root, service} = await fixture(t, async (_choice, _args, {signal}) => {
+    ++launches;
+    notify();
+    if (!signal) throw new Error('missing owner signal');
+    await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+    await tick();
+    ++stopped;
+    signal.throwIfAborted();
+  });
+  await service.set(service.get().revision, {kind:'claude-code'});
+  const project = service.projectWorker(), invocation = {args:[],cwd:root,mcpConfig:{mcpServers:{}}};
+  const running = assert.rejects(project(invocation, {}), {name:'AbortError'});
+  await started;
+  await service.close();
+  assert.equal(stopped, 1);
+  await running;
+  await assert.rejects(project(invocation, {}), {name:'AbortError'});
+  assert.equal(launches, 1);
 });

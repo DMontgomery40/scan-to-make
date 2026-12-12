@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {ModelAccessChoiceSchema} from './model-access-protocol.js';
+import {ModelPreferenceSchema} from './model-access-protocol.js';
 import {ObtainRequestSchema, PrinterFormSchema} from './printing/setup.js';
 import {CompanionSettingsPatchSchema, FitSchema, ProjectSettingsPatchSchema, SizesAnswerSchema, PrintColourSchema, PrintQualitySchema, PrintStrengthSchema, PrintSettingsSchema} from '@scan-to-make/contracts/counterpart';
 import {ReconstructionAnswerSchema} from '@scan-to-make/contracts/reconstruction';
@@ -36,15 +36,33 @@ const answer = z.union([
   ]))}),
   z.strictObject({action: z.enum(['decline', 'cancel'])}),
 ]);
+// The preview and Print must accept the same full identity, including the optional note shown on the sheet.
+const trayChoice = z.strictObject({
+  slot: z.number().int().min(0).max(4095), colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/),
+  material: z.string().min(1).max(128), name: z.string().max(256), filamentId: z.string().max(128),
+  destinationId: z.string().min(1).max(256), label: z.string().max(64).optional(), feed: z.string().max(32).optional(),
+  suggested: z.boolean().optional(), suggestion: z.string().max(1024).optional(),
+});
+// The preview and dispatch accept exactly the same choices, including their slot range.
+const printChoices = {
+  id: z.uuid(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(),
+  colour: PrintColourSchema.optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers,
+  copies: z.number().int().min(1).max(64).optional(), filament: trayChoice.optional(),
+  filaments: z.array(trayChoice).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional(),
+};
+const oneColour = (args: {filament?: unknown; colour?: unknown}) => !(args.filament && args.colour);
+
 export const parameters = {
   'blender.status': empty,
   'blender.check': empty,
   'blender.update': empty,
   'printer.check': z.strictObject({start:z.boolean().default(false)}),
   'modelAccess.get': empty,
-  'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelAccessChoiceSchema}),
+  'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelPreferenceSchema}),
   'modelAccess.check': z.strictObject({revision:z.uuid()}),
   'status.get': empty,
+  'app.prepareUpdate': empty,
+  'jobs.active': empty,
   'jobs.list': z.strictObject({projectId: projectId.optional(), cursor: z.string().max(1024).optional(), limit: z.number().int().min(1).max(100).default(50)}),
   'devices.list': empty,
   'devices.remove': z.strictObject({deviceId: z.uuid()}),
@@ -59,7 +77,7 @@ export const parameters = {
   'confirmations.answer': z.strictObject({id: z.uuid(), answer}),
   'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'blender', 'bambu-studio', 'orca'])})
     .refine(p => (p.projectId === undefined) !== (p.handoffId === undefined)),
-  'objects.list': empty,
+  'objects.list': z.strictObject({since: z.string().regex(/^[a-f0-9]{64}$/).optional()}),
   'objects.printers': empty,
   'objects.filaments': z.strictObject({id: z.uuid()}),
   'objects.colourMapping': z.strictObject({id: z.uuid()}),
@@ -86,32 +104,16 @@ export const parameters = {
     // `SizesAnswerSchema`).
     sizes: SizesAnswerSchema.shape.sizes.optional(), measured: SizesAnswerSchema.shape.measured}),
   'objects.answerReconstruction': z.strictObject({id: z.uuid(), reviewId: z.uuid(), answer: ReconstructionAnswerSchema}),
-  'objects.print': z.strictObject({id: z.uuid(), expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(), checked: z.boolean().optional(), filament: z.strictObject({
-    slot:z.number().int().min(0).max(255), colour:z.string().regex(/^#[0-9A-F]{6}$/), material:z.string().min(1).max(128),
-    name:z.string().max(256), filamentId:z.string().max(128), destinationId:z.string().min(1).max(256), label:z.string().max(64).optional(), feed:z.string().max(32).optional(), suggested:z.boolean().optional(),
-  }).optional(), filaments: z.array(z.strictObject({
-    slot:z.number().int().min(0).max(4095), colour:z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/), material:z.string().min(1).max(128),
-    name:z.string().max(256), filamentId:z.string().max(128), destinationId:z.string().min(1).max(256), label:z.string().max(64).optional(), feed:z.string().max(32).optional(), suggested:z.boolean().optional(),
-  })).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(), colour: PrintColourSchema.optional(),
-    copies: z.number().int().min(1).max(64).optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers,
-    sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}),
-  // The print sheet's estimate takes every choice Print takes: it slices exactly what Print will send (Nov 5).
-  'objects.estimate': z.strictObject({id: z.uuid(), destinationId: z.string().min(1).max(256).optional(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(),
-    colour: PrintColourSchema.optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers, filament: z.strictObject({
-      slot:z.number().int().min(0).max(255), colour:z.string().regex(/^#[0-9A-F]{6}$/), material:z.string().min(1).max(128),
-      name:z.string().max(256), filamentId:z.string().max(128), destinationId:z.string().min(1).max(256), label:z.string().max(64).optional(), feed:z.string().max(32).optional(), suggested:z.boolean().optional(),
-    }).optional(),
-    copies: z.number().int().min(1).max(64).optional(), filaments: z.array(z.strictObject({
-      slot:z.number().int().min(0).max(4095), colour:z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/), material:z.string().min(1).max(128),
-      name:z.string().max(256), filamentId:z.string().max(128), destinationId:z.string().min(1).max(256), label:z.string().max(64).optional(), feed:z.string().max(32).optional(), suggested:z.boolean().optional(),
-    })).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional()}),
+  'objects.print': z.strictObject({...printChoices, expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
+    checked: z.boolean().optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
+  'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.pausePrint': z.strictObject({id: z.uuid()}),
   'objects.resumePrint': z.strictObject({id: z.uuid()}),
   'objects.cancelPrint': z.strictObject({id: z.uuid()}),
   'objects.camera': z.strictObject({id: z.uuid()}),
   'printers.camera': z.strictObject({destinationId: z.string().min(1).max(256)}),
   'printers.route': z.strictObject({destinationId: z.string().min(1).max(256), route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional()}),
-  'printers.mcps': empty,
+  'printers.mcps': z.strictObject({retry: z.boolean().optional()}),
   'printers.installMcp': z.strictObject({package: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server'])}),
   'printers.discover': empty,
   'printers.check': z.strictObject({printer: PrinterFormSchema}),

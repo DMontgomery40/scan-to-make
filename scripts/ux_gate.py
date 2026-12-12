@@ -39,7 +39,10 @@ def hold_error(code: int, text: str) -> str:
 
 def gated_commit() -> str:
     """The commit this gate checks: the checkout ux_screens.py builds the app and companion from."""
-    return subprocess.run(['git', '-C', str(REPO), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
+    git = ['git', '-C', str(REPO)]
+    if subprocess.run([*git, 'status', '--porcelain'], capture_output=True, text=True, check=True).stdout:
+        raise SystemExit('Commit the changes before running the screenshot gate so saved frames can be verified.')
+    return subprocess.run([*git, 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
 
 
 def built_from(row: dict, commit: str) -> bool:
@@ -47,7 +50,7 @@ def built_from(row: dict, commit: str) -> bool:
     "<short sha> (<branch>)[ with uncommitted changes]": a rerun into the same folder must not pass on an earlier
     build's frames."""
     recorded = (row.get('source') or '').split(' ')[0]
-    return len(recorded) >= 7 and commit.startswith(recorded)
+    return len(recorded) >= 7 and commit.startswith(recorded) and 'with uncommitted changes' not in row['source']
 
 
 def shortfall(out: Path, commit: str) -> tuple[int, int | None, list[str]]:
@@ -60,7 +63,10 @@ def shortfall(out: Path, commit: str) -> tuple[int, int | None, list[str]]:
     asked = [(s['device'], s['name']) for s in json.loads(asked_path.read_text())['screens']]
     rows = [json.loads(line) for line in (out / 'results.jsonl').read_text().splitlines() if line.strip()] \
         if (out / 'results.jsonl').exists() else []
-    framed = {(r['device'], r['name']) for r in rows if Path(r['image']).exists() and built_from(r, commit)}
+    # A later build may have overwritten the same PNG.
+    current = {row['image']: row for row in rows}
+    framed = {(r['device'], r['name']) for r in current.values()
+              if r.get('page', 1) == 1 and Path(r['image']).is_file() and built_from(r, commit)}
     missing = [f'{d}/{n}' for d, n in asked if (d, n) not in framed]
     return len(asked) - len(missing), len(asked), missing
 
@@ -69,10 +75,21 @@ def run_until_done(out: Path, work: Path, device: str, condition: str, max_minut
                    commit: str) -> list[str]:
     """ux_screens.py holds for one device and condition until every screen it is asked for has a frame. Returns what
     went wrong: each failed hold, and the screens left without a frame; empty only when every screen has one."""
+    # Resume a finished pair before starting another simulator or pairing a
+    # companion. The main loop still checks every saved frame for blanks.
+    receipt = out / 'finished.json'
+    key = {'commit': commit, 'device': device, 'condition': condition}
+    if receipt.exists():
+        if json.loads(receipt.read_text()) == key:
+            framed, asked, _ = shortfall(out, commit)
+            if asked and framed == asked:
+                return []
+        receipt.unlink()
     errors: list[str] = []
     for hold in range(1, holds + 1):
         run = subprocess.run([sys.executable, str(REPO / 'scripts/ux_screens.py'), str(out), '--work', str(work),
-                              '--devices', device, '--condition', condition, '--project', 'all', '--screens', 'result',
+                              '--devices', device, '--fresh-simulator', '--condition', condition,
+                              '--project', 'all', '--screens', 'result',
                               '--pages', '1', '--max-minutes', str(max_minutes)], capture_output=True, text=True)
         text = run.stdout + run.stderr
         (out.parent / f'{out.name}-hold{hold}.log').write_text(text)
@@ -90,6 +107,10 @@ def run_until_done(out: Path, work: Path, device: str, condition: str, max_minut
     elif framed < asked:
         errors.append(f'{framed} of {asked} screens captured from this commit; without a frame: {", ".join(missing[:10])}'
                       + (f' and {len(missing) - 10} more' if len(missing) > 10 else ''))
+    if not errors:
+        temp = receipt.with_suffix('.tmp')
+        temp.write_text(json.dumps(key))
+        temp.replace(receipt)
     for error in errors:
         print(f'{device} {condition}: {error}', file=sys.stderr)
     return errors

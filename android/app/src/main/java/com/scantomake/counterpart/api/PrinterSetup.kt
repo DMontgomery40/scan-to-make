@@ -51,7 +51,7 @@ data class PrinterSetupOptions(val types: List<PrinterType> = emptyList(), val m
 data class PrinterCandidate(val id: String, val source: String, val name: String, val backend: String, val printerType: String,
                             val model: String? = null, val host: String? = null, val port: String? = null, val serial: String? = null,
                             val folder: String? = null, val added: Boolean = false, val missing: List<String>? = null,
-                            val fill: Map<String, String>? = null) {
+                            val fill: Map<String, String>? = null, val suggestedName: String? = null) {
     /** The `.env` variable its MCP declares for the printer's model (`counterpart_setup_fields`), never a name the app knows. */
     fun modelSetting(options: PrinterSetupOptions?): String? = options?.type(printerType)?.field("model")?.env
     /** Its MCP needs a model Counterpart couldn't tell, by the MCP's own model field: the phone asks. */

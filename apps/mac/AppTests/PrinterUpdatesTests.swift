@@ -289,7 +289,7 @@ import struct CounterpartKit.PrinterSoftwareRow
 }
 
 /// A companion control socket that answers one request, and keeps that request.
-private final class OneRequestSocket: @unchecked Sendable {
+final class OneRequestSocket: @unchecked Sendable {
     let path = "/tmp/stm-update-\(UUID().uuidString.prefix(8)).sock"
     private let descriptor: Int32
     private let lock = NSLock()

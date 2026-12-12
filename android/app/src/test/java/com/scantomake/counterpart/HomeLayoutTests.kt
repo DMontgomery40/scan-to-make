@@ -32,7 +32,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertAll
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
@@ -48,7 +47,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertTextEquals
@@ -372,6 +374,8 @@ class HomeLayoutTests {
         compose.onNodeWithTag("design-$first").performScrollTo().performClick()
         compose.onNodeWithTag("viewing-earlier-design").performScrollTo().assertExists()
         compose.onNodeWithText("Earlier design · Printed Nov", substring = true).assertExists()
+        compose.onNodeWithText("Ready to print").assertDoesNotExist()
+        compose.onNodeWithText("Show the newest design to print or ask for changes.").assertExists()
         compose.onNodeWithTag("print").performScrollTo().assertIsNotEnabled()
         compose.waitUntil(5_000) { fake.paths.any { it.endsWith("/versions/$first/renders/front.png") } }
         compose.onNodeWithContentDescription("More").performClick()
@@ -379,6 +383,7 @@ class HomeLayoutTests {
         compose.onNodeWithText("Duplicate").assertExists()
         compose.onNodeWithTag("show-newest").performScrollTo().performClick()
         compose.onNodeWithTag("viewing-earlier-design").assertDoesNotExist()
+        compose.onNodeWithText("New one ready · printed", substring = true).assertExists()
         compose.onNodeWithTag("print").performScrollTo().assertIsEnabled()
     }
 
@@ -432,6 +437,16 @@ class HomeLayoutTests {
         compose.onAllNodesWithTag("draft-design-reason").assertCountEquals(0)
         compose.onNodeWithTag("draft-design-more").assertDoesNotExist()
         compose.onNodeWithTag("print").performScrollTo().assertIsEnabled()
+    }
+
+    @Test fun anEarlierPrintRemainsVisibleOnItsCardWithProjectsPresent() {
+        val data = parseObject(contractFixture("project-versions.json").readText())!!["project"]!!.jsonObject
+        val printed = requireNotNull(Project.decode(data))
+        state.projects.value = listOf(project("other", "Existing project", "ready"), printed)
+        state.loaded.value = true
+        home()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(requireNotNull(printed.title)))
+        compose.onNodeWithText("New one ready · printed", substring = true).assertExists()
     }
 
     private val firstDesign = "10000000-0000-4000-8000-000000000001"
@@ -1228,9 +1243,32 @@ class HomeLayoutTests {
             "secret" to "OCTO-KEY-FROM-APPROVAL", "name" to "OctoPi"), added.mapValues { (it.value as JsonPrimitive).content })
     }
 
-    /** Home with a project, then Printers → Add a Printer, answered from packages/contracts/fixtures/printer-setup-phone.json. */
-    private fun addPrinterFixture(): FakeTransport {
-        val answers = WireJson.parseToJsonElement(contractFixture("printer-setup-phone.json").readText()).jsonObject
+    @Test fun addStatusOnlyPrinterWithProjectsPresent() {
+        val transport = addPrinterFixture("printer-setup-status.json")
+        compose.onNodeWithTag("add-printer-found-ssdp:32XTEST").performClick()
+        compose.onNodeWithTag("add-printer-model").assertTextContains("H3C (status only)")
+        compose.onNodeWithTag("add-printer-secret").performScrollTo().performTextInput("12345678")
+        compose.onNodeWithTag("add-printer-check").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-connected")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("add-printer-add").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Added.")).fetchSemanticsNodes().isNotEmpty() }
+        for (step in listOf("check", "add")) {
+            val sent = transport.calls.single { it.request.url.endsWith("/v1/printers/setup/$step") }
+            val values = WireJson.parseToJsonElement(String(sent.request.body!!)).jsonObject["printer"]!!.jsonObject
+            assertEquals("h3c", (values["model"] as JsonPrimitive).content)
+            assertEquals("32XTEST", (values["serial"] as JsonPrimitive).content)
+            assertEquals("Workshop", (values["name"] as JsonPrimitive).content)
+        }
+        assertEquals("Monitoring", PrinterDestination(id = "monitor", name = "Workshop", state = "monitoring").stateWords)
+        val monitor = PrinterDestination(id = "monitor", name = "Workshop", capabilities = PrinterDestination.Capabilities(statusOnly = true))
+        for (state in listOf("ready", "busy", "offline", "unknown"))
+            org.junit.Assert.assertTrue(monitor.copy(state = state).isMonitoring)
+        org.junit.Assert.assertFalse(PrinterDestination(id = "printer", name = "Office", backend = "bambu-printer-mcp").hasCamera)
+    }
+
+    /** Home with a project, then Printers → Add a Printer using the companion discovery fixture. */
+    private fun addPrinterFixture(file: String = "printer-setup-phone.json"): FakeTransport {
+        val answers = WireJson.parseToJsonElement(contractFixture(file).readText()).jsonObject
         fun answer(key: String) = HttpReply(200, answers[key].toString().toByteArray())
         app.pairingStore.save(v2Record(), false)
         val transport = FakeTransport { request, _ ->
@@ -1260,7 +1298,9 @@ class HomeLayoutTests {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Existing project"))
         compose.onNodeWithContentDescription("Printers").performClick()
         compose.onNodeWithTag("add-printer").performScrollTo().performClick()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-found-ssdp:01P00A451601106")).fetchSemanticsNodes().isNotEmpty() }
+        val first = answers.getValue("discover").jsonObject.getValue("found").jsonArray.first().jsonObject
+        val id = (first.getValue("id") as JsonPrimitive).content
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("add-printer-found-$id")).fetchSemanticsNodes().isNotEmpty() }
         return transport
     }
 
@@ -1297,6 +1337,35 @@ class HomeLayoutTests {
             compose.runOnIdle { state.mcpUpdateEvents.value = mapOf(id to event) }
             compose.onNode(hasText("$type on the Mac") and hasAnyAncestor(hasTestTag("mcp-package-mcp-3d-printer-server"))).assertExists()
         }
+        org.junit.Assert.assertTrue(state.mcpUpdateAttempts.value.isEmpty())
+    }
+
+    @Test fun printerSoftwareCanCheckAgainWithoutInstallingWithProjects() {
+        val offline = contractFixture("mcp-printer-software-offline.json").readBytes()
+        val answered = contractFixture("mcp-printer-software-update.json").readBytes()
+        app.pairingStore.save(v2Record(), false)
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("mcpCopies" to true, "mcpUpdates" to true)))
+                request.url.endsWith("/mcps") -> HttpReply(200, offline)
+                request.method == "GET" && request.url.endsWith("/mcps?retry=1") -> HttpReply(200, answered)
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.capabilities.value = setOf("mcpCopies", "mcpUpdates")
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(id = "p1s", name = "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        val check = hasContentDescription("Check for updates to bambu-printer-mcp")
+        val update = hasContentDescription("Update bambu-printer-mcp")
+        compose.waitUntil(5_000) { compose.onAllNodes(check).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(update).assertDoesNotExist()
+        compose.onNode(check).performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(update).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(check).assertDoesNotExist()
         org.junit.Assert.assertTrue(state.mcpUpdateAttempts.value.isEmpty())
     }
 
@@ -1366,6 +1435,57 @@ class HomeLayoutTests {
         compose.onNodeWithTag("library-clear").assertExists()
     }
 
+    /** #896. Read the companion's fixture, pin a login, return to Automatic, then explicitly test it. */
+    @Test fun settingsFollowsTheComputersLoginOrderWithoutTestingOnSave() {
+        app.pairingStore.save(v2Record(), false)
+        val initial = WireJson.parseToJsonElement(kitFixture("runtime-settings.json").readText()).jsonObject
+        val ai = initial.getValue("settings").jsonObject.getValue("ai").jsonObject
+        val logins = ai.getValue("logins").jsonArray
+        var revision = ai.getValue("revision").jsonPrimitive.content
+        val choices = mutableListOf<String>()
+        var tested = false
+        val transport = FakeTransport { request, _ ->
+            if (request.url.endsWith("/v1/settings") || request.url.endsWith("/v1/settings/ai/test")) {
+                if (request.method == "PATCH") {
+                    val patch = WireJson.parseToJsonElement(String(request.body!!)).jsonObject.getValue("ai").jsonObject
+                    assertEquals(revision, patch.getValue("expectedRevision").jsonPrimitive.content)
+                    choices += patch.getValue("choice").jsonObject.getValue("kind").jsonPrimitive.content
+                    revision = java.util.UUID.randomUUID().toString()
+                }
+                if (request.method == "POST") {
+                    val check = WireJson.parseToJsonElement(String(request.body!!)).jsonObject
+                    assertEquals(revision, check.getValue("revision").jsonPrimitive.content)
+                    tested = true
+                }
+                val automatic = choices.lastOrNull() != "antigravity-cli"
+                val login = if (choices.isEmpty()) WireJson.parseToJsonElement("""{"kind":"none"}""").jsonObject else logins[if (automatic) 0 else 1].jsonObject
+                json(200, mapOf("settings" to mapOf("ai" to mapOf("automatic" to automatic,
+                    "logins" to logins, "revision" to revision, "modelLabel" to login["label"],
+                    "choice" to mapOf("kind" to login["kind"]), "check" to if (tested) mapOf("state" to "connected") else null))))
+            } else json(404, mapOf("error" to "not-found"))
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        compose.setContent { WithApp { SettingsScreen(back = {}, pairAgain = {}, openPrinters = {}) } }
+        fun waitFor(label: String) = compose.waitUntil(5_000) { compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("Automatic · No login found")
+        compose.onNodeWithText("Check for logins").performScrollTo().performClick()
+        waitFor("Automatic · GPT-6.3 Astra")
+        compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
+        compose.onNodeWithTag("login-antigravity-cli").performClick()
+        waitFor("Uses your Antigravity plan quota. Credit overages are off.")
+        compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
+        compose.onNodeWithTag("login-automatic").performClick()
+        waitFor("Automatic · GPT-6.3 Astra")
+        assertEquals(listOf("automatic", "antigravity-cli", "automatic"), choices)
+        assertEquals(false, tested)
+        compose.onNodeWithText("Test connection").performScrollTo().performClick()
+        waitFor("Connected")
+        assertTrue(tested)
+    }
+
     /** PRD §8.9, §6.1: Settings shows the code design engine from the computer's settings, and Set Up asks the computer to set it up. */
     @Test fun settingsShowsTheCodeDesignEngineAndSetsItUpOnTheComputer() {
         app.pairingStore.save(v2Record(), false)
@@ -1415,35 +1535,150 @@ class HomeLayoutTests {
      * spool in its words, with its note (#365, the Android side of #341's rows).
      */
     private val PROJECT = "1f1c5515-0000-4000-8000-000000000365"
-    private fun multiColourSheet(mapping: (String) -> FakeTransport) {
+    private fun multiColourSheet(model: String = "current/part.stl", mapping: (String) -> FakeTransport) {
         app.pairingStore.save(v2Record(ADDRESSES[0]), false)
         val fake = mapping(PROJECT)
         app.pairing = PairingClient(app.pairingStore, fake)
         app.companion = CompanionClient(app.pairing, fake, null, null, app.cacheDir)
         state.projects.value = listOf(requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"p1s"}""").jsonObject)))
+            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"current":{"model":"$model"},"printerDestinationId":"p1s"}""").jsonObject)))
         state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
     }
 
+    @Test fun aPublishedPlateWithoutAMappingKeepsItsFilamentsAndStillPreviews() {
+        lateinit var transport: FakeTransport
+        multiColourSheet(model = "current/card.3MF") { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
+                else -> json(503, mapOf("error" to "unexpected request"))
+            } }.also { transport = it }
+        }
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
+        assertTrue(transport.paths.any { it.endsWith("/colour-mapping") })
+        assertTrue(transport.paths.none { it.endsWith("/filaments") })
+        compose.onAllNodes(hasText("Filament")).assertCountEquals(0)
+        val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
+        val input = WireJson.parseToJsonElement(String(preview.body!!)).jsonObject
+        assertTrue(input.keys.intersect(setOf("filament", "colour", "filaments", "material")).isEmpty())
+    }
+
+    @Test fun oneColourSheetEstimatesTheSuggestedTrayThenTheExplicitChoiceWithProjectsPresent() {
+        lateinit var transport: FakeTransport
+        multiColourSheet { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/filaments") -> HttpReply(200, contractFixture("single-spool-print.json").readBytes())
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60, "spoolNote" to "The preview uses the selected spool."))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            } }.also { transport = it }
+        }
+        fun estimates() = transport.calls.filter { it.request.url.endsWith("/estimate") }.map {
+            WireJson.parseToJsonElement(String(it.request.body!!)).jsonObject["filament"]?.jsonObject?.get("filamentId")?.jsonPrimitive?.content
+        }
+        compose.waitUntil(10_000) { estimates().isNotEmpty() }
+        assertEquals("GFA00", estimates().last())
+        compose.onNodeWithText("Black PLA is feeding the printer now.", substring = true).assertExists()
+        compose.onNodeWithText("Teal PETG").performScrollTo().performClick()
+        compose.waitUntil(10_000) { estimates().lastOrNull() == "GFG01" }
+        compose.onNodeWithText("The preview uses the selected spool.").assertExists()
+        compose.onAllNodes(hasText("Black PLA is feeding the printer now.", substring = true)).assertCountEquals(0)
+    }
+
+    @Test fun failedFeedReadWaitsForRetryBeforeUsingThePresetWithProjectsPresent() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val estimates = java.util.concurrent.atomic.AtomicInteger()
+        multiColourSheet { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/filaments") -> if (reads.incrementAndGet() == 1)
+                    json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Try reading the spool again.")))
+                else json(200, mapOf("filaments" to emptyList<Any>()))
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> {
+                    estimates.incrementAndGet()
+                    json(200, mapOf("destinationId" to "p1s", "seconds" to 60, "spoolNote" to "Check the loaded spool against the preset."))
+                }
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            } }
+        }
+        compose.waitUntil(10_000) { reads.get() == 1 }
+        compose.onNodeWithText("Read Again").performScrollTo().assertExists()
+        assertEquals(0, estimates.get())
+        compose.onNodeWithText("Read Again").performClick()
+        compose.waitUntil(10_000) { estimates.get() == 1 }
+        compose.onNodeWithText("Check the loaded spool against the preset.").assertExists()
+    }
+
+    @Test fun switchingFromABusyMonitorOnlyLoadsSpoolsForTheChosenPrinter() {
+        app.pairingStore.save(v2Record(ADDRESSES[0]), false)
+        fun card(printer: String) = WireJson.parseToJsonElement(
+            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"$printer"}""").jsonObject
+        val fake = FakeTransport { request, _ -> when {
+            request.url.endsWith("/v1/objects/$PROJECT/printer") ->
+                HttpReply(200, WireJson.encodeToString(JsonElement.serializer(), JsonObject(mapOf("object" to card("office")))).toByteArray())
+            request.url.endsWith("/v1/objects/$PROJECT/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$PROJECT/filaments") -> json(200, mapOf("filaments" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$PROJECT/estimate") -> json(200, mapOf("destinationId" to "office", "seconds" to 100))
+            else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+        } }
+        app.pairing = PairingClient(app.pairingStore, fake)
+        app.companion = CompanionClient(app.pairing, fake, null, null, app.cacheDir)
+        state.projects.value = listOf(requireNotNull(Project.decode(card("monitor"))))
+        state.catalog.value = PrinterCatalog(listOf(
+            PrinterDestination("monitor", "Workshop", state = "busy", capabilities = PrinterDestination.Capabilities(statusOnly = true)),
+            PrinterDestination("office", "Office", state = "ready")), "monitor")
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.onNodeWithText("This connection shows printer status only.", substring = true).assertExists()
+        compose.waitForIdle()
+        assertTrue(fake.paths.none { it.contains("/v1/objects/$PROJECT/") })
+        compose.onNodeWithText("Office").performScrollTo().performClick()
+        compose.waitUntil(10_000) { fake.paths.any { it.endsWith("/estimate") } }
+        val operations = fake.paths.filter { it.contains("/v1/objects/$PROJECT/") }.map { it.substringAfterLast('/') }
+        assertEquals("printer", operations.first())
+        assertTrue(operations.containsAll(listOf("filaments", "colour-mapping", "estimate")))
+        org.junit.Assert.assertFalse(operations.contains("print"))
+        val selection = fake.calls.single { it.request.url.endsWith("/printer") }
+        assertEquals("office", WireJson.parseToJsonElement(String(selection.request.body!!)).jsonObject["destinationId"]!!.jsonPrimitive.content)
+        compose.onAllNodes(hasText("This connection shows printer status only.", substring = true)).assertCountEquals(0)
+    }
+
     @Test fun aMultiColourModelShowsEachPartsSpoolAsTheMcpProposesIt() {
+        lateinit var transport: FakeTransport
         val tray = { slot: Int, label: String, name: String, colour: String ->
             mapOf("slot" to slot, "colour" to colour, "material" to "PLA", "name" to name, "filamentId" to "GFA00", "destinationId" to "p1s", "label" to label, "feed" to "ams") }
-        multiColourSheet { id -> FakeTransport { request, _ -> when {
+        multiColourSheet(model = "current/parts.3mf") { id -> FakeTransport { request, _ -> when {
             request.url.endsWith("/v1/objects/$id/colour-mapping") -> json(200, mapOf(
                 "filaments" to listOf(mapOf("index" to 1, "name" to "body", "colour" to "#000000", "material" to "PLA", "slot" to 0, "verdict" to "same-colour"),
-                    mapOf("index" to 2, "name" to "markings", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",
+                    mapOf("index" to 2, "name" to "Letters and inscription", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",
                         "note" to "White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.")),
                 "trays" to listOf(tray(0, "A1", "Black PLA Basic", "#000000"), tray(1, "A2", "Sunflower Yellow PLA Basic", "#FEC600")), "modelVersion" to "v1"))
-            request.url.endsWith("/v1/objects/$id/filaments") -> json(200, mapOf("filaments" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$id/filaments") -> json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Single spool unavailable")))
+            request.url.endsWith("/v1/objects/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
             else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
-        } } }
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("markings")).fetchSemanticsNodes().isNotEmpty() }
+        } }.also { transport = it } }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Letters and inscription")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
+        val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
+        org.junit.Assert.assertTrue(WireJson.parseToJsonElement(String(preview.body!!)).jsonObject.containsKey("filaments"))
         compose.onNodeWithText("Colours").assertExists()
         compose.onNodeWithText("body").assertExists()
-        compose.onNodeWithText("  A1 · Black PLA Basic").assertExists()
-        compose.onNodeWithText("  A2 · Sunflower Yellow PLA Basic").assertExists()
+        compose.onNodeWithText("A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for Letters and inscription, A2 · Sunflower Yellow PLA Basic").assertExists()
+        // Accessibility retains the full name even when maxLines clips the visible label.
+        for (text in listOf("Letters and inscription", "A2 · Sunflower Yellow PLA Basic")) {
+            val layout = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            org.junit.Assert.assertFalse("$text was clipped", layout.single().hasVisualOverflow)
+        }
         compose.onNodeWithText("White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.").assertExists()
+        compose.onNodeWithText("A2 · Sunflower Yellow PLA Basic").performScrollTo().performClick()
+        compose.onAllNodesWithText("A2 · Sunflower Yellow PLA Basic").assertCountEquals(2)
+        compose.onNode(hasText("A1 · Black PLA Basic") and !hasContentDescription("Spool for body, A1 · Black PLA Basic")).performClick()
+        compose.onNodeWithContentDescription("Spool for Letters and inscription, A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
     }
 
     @Test fun colourMappingThatFailsHoldsPrintAndSaysWhy() {

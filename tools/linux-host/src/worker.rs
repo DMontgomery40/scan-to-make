@@ -42,7 +42,7 @@ pub fn read_choice(input: &mut dyn Read) -> Result<Choice, WorkerError> {
     Choice::from_value(&value).map_err(|_| WorkerError::Input)
 }
 
-const UNKEYED: [&str; 8] = ["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"];
+const UNKEYED: [&str; 9] = ["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"];
 
 /// Blender where a Linux package, snap, Flatpak export or manual install puts it.
 pub fn linux_blender(account: &Account) -> Option<PathBuf> {

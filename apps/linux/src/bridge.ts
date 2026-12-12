@@ -2,6 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type { HostStatus, ModelChoice, Project } from "./types";
 export const call = <T>(method: string, params: object = {}): Promise<T> =>
   invoke("control", { method, params });
+export function readPrinterSoftware(retry: boolean) {
+  return call<{ packages: import("./types").McpPackage[]; options: import("./types").SetupOptions }>(
+    "printers.mcps", retry ? { retry: true } : {},
+  );
+}
 export const host = (action: "status" | "setup" | "start" | "stop") =>
   invoke<HostStatus>("host_action", { action });
 export const storeCredential = (choice: ModelChoice, secret: string) =>

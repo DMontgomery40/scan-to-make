@@ -106,6 +106,19 @@ final class HandheldKitTests: XCTestCase {
         XCTAssertEqual(summary.sizeMm.z, 20, accuracy: 0.01, "its height is on Z, as a slicer expects")
         let bytes = try Data(contentsOf: stl)
         XCTAssertEqual(bytes.count, 84 + 12 * 50)
+        XCTAssertEqual(bytes.prefix(80), Data(count: 80))
+        // Odd-numbered records have unaligned 32-bit fields in packed STL.
+        for t in 0..<12 {
+            let record = 84 + t * 50
+            let normal = bytes.withUnsafeBytes { raw in
+                SIMD3<Float>(raw.loadUnaligned(fromByteOffset: record, as: Float.self),
+                             raw.loadUnaligned(fromByteOffset: record + 4, as: Float.self),
+                             raw.loadUnaligned(fromByteOffset: record + 8, as: Float.self))
+            }
+            XCTAssertEqual(simd_length(normal), 1, accuracy: 0.00001)
+            XCTAssertEqual(bytes[record+48], 0)
+            XCTAssertEqual(bytes[record+49], 0)
+        }
         XCTAssertEqual(bytes.subdata(in: 80..<84).withUnsafeBytes { $0.load(as: UInt32.self) }, 12)
         var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
         for t in 0..<12 { for k in 0..<3 {

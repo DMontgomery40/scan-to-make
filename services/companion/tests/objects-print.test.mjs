@@ -3,7 +3,8 @@ import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {DispatchedPrintError, HandoffBundleStore, InMemoryElicitationRelay, PrinterMcpError} from '@scan-to-make/printer-handoff';
+import {fileURLToPath} from 'node:url';
+import {DispatchedPrintError, HandoffBundleStore, InMemoryElicitationRelay, PrinterHandoffRunner, PrinterMcpError} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService, InvalidStateError, sendingWords} from '../dist/objects/service.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
@@ -18,7 +19,7 @@ const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\n
 // The advertised Bambu hardware-confirmation schema (including its unchecked default).
 const CONFIRM = {type: 'object', properties: {confirmed: {type: 'boolean', title: 'I checked the printer and confirm this operation', default: false}}, required: ['confirmed']};
 
-async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory, progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
+async function setup({singleService, runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory = loadedSpools(), progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
   const root = await tempDir('objects-print-');
   const store = new ObjectStore(join(root, 'objects'));
   const relay = new InMemoryElicitationRelay({timeoutMs});
@@ -56,14 +57,14 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
   showingRunner(runner);
   // One printer, 'default', whose MCP reports an AMS (counterpart_printer_info) and its last counterpart_print_progress.
   const services = {store: bundles, relay, runner};
-  const printers = {capabilities: () => ({filaments: 'ams'}), lastReport: () => printerReport, session: () => undefined,
+  const printers = {capabilities: () => ({contract:'counterpart/1', filaments: 'ams'}), lastReport: () => printerReport, session: () => undefined,
     record() {}, refresh: async () => {}, printing: async () => false, list: () => ({defaultDestinationId: 'default', destinations: []})};
   const emitted = [];
   const service = showing(new ObjectService({store, events: {emit: async event => { emitted.push(event); }}, runTouchup: runTouchup ?? (async () => { throw new Error('not used'); }), stlInfo: async () => undefined, claudePath: '/c',
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, printers,
     printerCatalog: {defaultDestinationId: 'default', canonical: id => id, destinations: [{id: 'default', name: 'Bambu Lab P1S', backend: 'bambu-printer-mcp', source: 'current', origin: 'printer-handoff'}],
       resolve: id => id === 'default' ? {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}} : undefined},
-    print: {services, destinations: new Map([['default', services]])}}));
+    print: {services, ...(singleService ? {} : {destinations: new Map([['default', services]])})}}));
   const made = [];
   for (let i = 0; i < objects; i++) {
     const object = await store.create('A hook.');
@@ -72,7 +73,7 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
     await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
     made.push(object);
   }
-  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted};
+  return {service, store, object: made[0], objects: made, answers, relay, runs, bundles, emitted, runner, root, printers};
 }
 const approve = async (service, id) => {
   const question = await until(async () => (await service.get(id)).printConfirmation);
@@ -98,20 +99,78 @@ function assertUncertainPlate(object) {
   assert.equal(plateNeedsPrinterCheck(object), true);
 }
 
+async function checkedRetry(f) {
+  await assert.rejects(f.service.print(f.object.id), InvalidStateError);
+  const before = f.runs.length;
+  await f.service.print(f.object.id, {checked: true});
+  await approve(f.service, f.object.id);
+  await f.service.settled(f.object.id);
+  assert.equal(f.runs.length, before + 1);
+}
+
 for (const reread of ['unreadable', 'failed', 'printed'])
 test(`a print stays uncertain when its record is ${reread === 'unreadable' ? 'unreadable' : `read as ${reread}`} after a lost reply or a dispatch-uncertain error`, async t => {
   const f = await setup({afterDispatch: reread === 'unreadable' ? new Error('fixture reply lost') : new PrinterMcpError('dispatch-uncertain')});
   t.after(() => f.service.close());
   await retainedPlate(f);
   await f.service.print(f.object.id);
-  if (reread === 'unreadable') f.bundles.read = async () => { throw new Error('fixture bundle read failed'); };
-  else await f.bundles.setStatus((await f.service.get(f.object.id)).print.bundleId, reread);
+  const id = (await f.service.get(f.object.id)).print.bundleId;
+  if (reread === 'unreadable') await writeFile(join(f.bundles.directory(id), 'handoff.json'), '{');
+  else await f.bundles.setStatus(id, reread);
   await approve(f.service, f.object.id);
   const failed = await f.service.settled(f.object.id);
   assertUncertainPlate(failed);
   assert.equal(f.emitted.some(e => e.type === 'print.not-started'), false);
-  await assert.rejects(f.service.print(f.object.id), InvalidStateError);
+  await checkedRetry(f);
 });
+
+test("an ordinary lost reply with a readable failed handoff tells the phone the print didn't start", async t => {
+  const f = await setup({afterDispatch: new Error('fixture reply lost')});
+  t.after(() => f.service.close());
+  await f.service.print(f.object.id);
+  await f.bundles.setStatus((await f.service.get(f.object.id)).print.bundleId, 'failed');
+  await approve(f.service, f.object.id);
+  const failed = await f.service.settled(f.object.id);
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.print?.uncertain, undefined);
+  assert.equal(f.emitted.some(event => event.type === 'print.not-started'), true);
+});
+
+for (const dispatch of ['timeout', 'accepted', 'upload-error']) {
+  test('the companion uses the handoff runner’s real status writes on ' + dispatch, async t => {
+    const f = await setup();
+    t.after(() => f.service.close());
+    const server = fileURLToPath(new URL('../../printer-handoff/tests/fixtures/fixture-printer-server.mjs', import.meta.url));
+    const log = join(f.root, 'calls.jsonl');
+    const handoff = new PrinterHandoffRunner({
+      backend: f.runner.backend, selection: {model: 'p1s', nozzleDiameterMm: 0.4, material: 'PLA'},
+      process: {command: process.execPath, args: [server, 'bambu', log], cwd: f.root, env: {HANDOFF_FIXTURE_DISPATCH: dispatch}},
+      timeouts: {connectMs: 5000, toolMs: 1200, elicitationMs: 5000},
+    }, {relay: f.relay, onStep(step) {
+      if (step === 'print' && dispatch === 'accepted') throw new Error('progress observer stopped');
+    }});
+    const simulate = f.runner.runBundle;
+    f.runner.runBundle = handoff.runBundle.bind(handoff);
+    await f.service.print(f.object.id);
+    if (dispatch !== 'upload-error') await approve(f.service, f.object.id);
+    const object = await f.service.settled(f.object.id);
+    const bundle = await f.bundles.read(object.print.bundleId);
+    assert.equal(f.emitted.some(e => e.type === 'print.not-started'), dispatch === 'upload-error');
+    if (dispatch === 'timeout') {
+      assert.equal(bundle.status, 'uncertain');
+      assert.equal(object.print.uncertain, true);
+      f.runner.runBundle = simulate;
+      await checkedRetry(f);
+    } else if (dispatch === 'accepted') {
+      assert.equal(bundle.status, 'printed');
+      assert.equal(object.state, 'sent');
+    } else {
+      assert.equal(bundle.status, 'failed');
+      assert.equal(object.state, 'failed');
+    }
+    assert.equal((await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse).filter(c => c.tool === 'print_3mf').length, 1);
+  });
+}
 
 for (const unavailable of ['an unreadable record', 'its destination gone'])
 test(`after a restart, a print being sent stays uncertain with ${unavailable}`, async t => {
@@ -137,13 +196,20 @@ test('after a restart, a print already marked uncertain stays uncertain even whe
   assertUncertainPlate(await f.store.get(f.object.id));
 });
 
-test('after a restart, a print whose readable record shows it never left reads as interrupted, without a printer check', async t => {
+for (const status of ['ready', 'failed', 'sliced', 'printed', 'uncertain'])
+test('restart recovers the print from a readable ' + status + ' record', async t => {
   const f = await setup(); t.after(() => f.service.close());
   const plate = await retainedPlate(f);
   const bundle = await f.bundles.create({stl: STL, prompt: '', backend: 'bambu-printer-mcp'});
   await f.store.update(f.object.id, o => ({...o, state: 'printing', print: {bundleId: bundle.id, printId: 'interrupted', plate, destinationId: 'default'}}));
+  if (status !== 'ready') await f.bundles.setStatus(bundle.id, status);
   await f.service.resume();
   const object = await f.store.get(f.object.id);
+  if (status === 'printed' || status === 'uncertain') {
+    assertUncertainPlate(object);
+    await checkedRetry(f);
+    return;
+  }
   assert.equal(object.failure, 'interrupted when your Mac restarted the app');
   assert.equal(object.print.uncertain, undefined);
   assert.equal(plateNeedsPrinterCheck(object), false);
@@ -177,14 +243,15 @@ test('chosen live filament sets slicing profile and AMS slot; a changed spool is
   const {service, object, runs, bundles} = await setup({inventory:{trays:[tray]}});
   const [choice] = await service.filaments(object.id);
   // The spool in the MCP's words (spool_name, label), never its raw display string (Nov 2–3 review: "A1 · PLA PLA Basic PLA #000000").
-  assert.deepEqual(choice, {slot:1, colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic', label:'A2', filamentId:'GFA00', destinationId:'default', suggested:true});
+  assert.deepEqual(choice, {slot:1, colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic', label:'A2', filamentId:'GFA00', destinationId:'default', feed:'ams', suggested:true,
+    suggestion:'A2 · Sunflower Yellow PLA Basic is the first loaded spool with a slicing profile.'});
   delete tray.spool_name; delete tray.label;
   const [older] = await service.filaments(object.id);
   assert.equal(older.name, 'PLA', 'an MCP without spool names shows the material, not its display string');
   tray.spool_name = 'Sunflower Yellow PLA Basic'; tray.label = 'A2';
   await assert.rejects(service.print(object.id, {filament:{...choice, destinationId:'other-printer'}}), /filament changed/);
   tray.tray_color = '000000FF';
-  await assert.rejects(service.print(object.id, {filament:choice}), /filament changed/);
+  await assert.rejects(service.print(object.id, {filament:choice}), /chosen spool changed/);
   assert.equal(runs.length, 0);
   tray.tray_color = 'FEC600FF';
   const started = await service.print(object.id, {filament:choice});
@@ -225,13 +292,15 @@ test('phone inventory and print route preserve filament selection and printer sc
   assert.equal(filament.colour, '#FEC600');
   assert.equal('profile' in filament, false);
   const send = body => fetch(endpoint + '/print', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)});
-  assert.equal((await send({filament:{...filament, slot:999}})).status, 400);
+  assert.equal((await send({filament:{...filament, slot:4096}})).status, 400, 'outside the protocol range');
+  assert.equal((await send({filament:{...filament, slot:999}})).status, 409, 'valid slot number, absent from this inventory');
+  assert.equal(runs.length, 0);
   const result = await send({checked:false, filament});
   assert.equal(result.status, 200);
   const started = (await result.json()).object;
   assert.deepEqual((await bundles.read(started.print.bundleId)).selection.amsSlots, [1]);
   assert.equal(runs[0].options.slicer.filamentColours, '#FEC600');
-  assert.deepEqual(scopes, ['printer-handoff:use', 'printer-handoff:use', 'printer-handoff:use']);
+  assert.deepEqual(scopes, Array(4).fill('printer-handoff:use'));
   await approve(service, object.id);
   await service.settled(object.id);
 });
@@ -757,7 +826,7 @@ test("the designer's supports choice reaches the slicer as it is, and an MCP tha
   assert.deepEqual(old.tools, []);
 });
 
-test('a print keeps the colour of the spool it was sent with, as the MCP reported it; with the MCP choosing, none', async () => {
+test('the print records the spool the MCP verified, including a default the MCP selected', async () => {
   // Lead review, Nov 10: a printed part is drawn in the colour it was printed in, recorded when it is sent; with no
   // record it is neutral, never the colour of whatever spool is loaded later.
   const trays = [{slot:2, loaded:true, tray_color:'5B6579FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Blue Gray PLA Basic', label:'A3', resolved_profile_path:'/profiles/blue-gray.json'}];
@@ -771,14 +840,14 @@ test('a print keeps the colour of the spool it was sent with, as the MCP reporte
   assert.deepEqual(auto.print.spools, sent.print.spools, 'until this print is sent, the part keeps the colour it was printed in');
   await approve(service, object.id);
   const done = await service.settled(object.id);
-  assert.equal(done.print.spools, undefined, 'the MCP choosing the tray records no spool: nothing is guessed');
+  assert.deepEqual(done.print.spools, sent.print.spools, 'the MCP proposed and verified the same blue-grey spool');
   // Swapping the loaded spool afterwards changes nothing about what was printed.
   trays[0].tray_color = 'FFFFFFFF';
-  assert.equal((await service.get(object.id)).print.spools, undefined);
+  assert.deepEqual((await service.get(object.id)).print.spools, sent.print.spools);
   assert.equal(done.print.printId, auto.print.printId);
 });
 
-test("a print that never goes out leaves the part's colour alone; a spool swapped while it waited is the colour recorded", async () => {
+test("a print that never goes out leaves the part's colour alone; a spool swapped during confirmation stops the job", async () => {
   // Review of #451, blocker 2: refused, timed out at the printer's question, or declined: nothing printed, so the part
   // keeps the colour of the last print that was sent. And the tray is read again as the print goes out.
   const trays = [{slot:1, loaded:true, tray_color:'FEC600FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Sunflower Yellow PLA Basic', label:'A2', resolved_profile_path:'/profiles/yellow.json'},
@@ -812,15 +881,194 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
     const after = await service.settled(object.id);
     assert.deepEqual(after.print.spools, previous, 'declined: still the colour it was printed in');
   }
-  // The blue-grey spool was swapped for a white one of the same material while the question waited: white prints.
+  // Even a swap to another colour of the same material invalidates the preview.
   {
     const live = trays.map(tray => ({...tray}));
-    const {service, object} = await setup({inventory:{trays:live}});
-    await service.print(object.id, {colour:{amsSlot:2}});
+    const {service, object, store, answers} = await setup({inventory:{trays:live}});
+    await store.update(object.id, sentBefore);
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
     const question = await until(async () => (await service.get(object.id)).printConfirmation);
     live[1].tray_color = 'FFFFFFFF'; live[1].spool_name = 'Jade White PLA Basic';
-    await service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}});
+    await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}}), /chosen spool changed/);
     const after = await service.settled(object.id);
-    assert.deepEqual(after.print.spools, [{colour:'#FFFFFF', material:'PLA', name:'Jade White PLA Basic'}], 'the tray as it was when the print went out');
+    assert.equal(answers.at(-1).result.action, 'decline');
+    assert.deepEqual(after.print.spools, previous);
+  }
+});
+
+test('switching to a monitoring connection rejects even a kept slice and leaves the project ready (#892)', async () => {
+  const f = await setup();
+  const estimate = await f.service.estimate(f.object.id);
+  assert.ok(estimate.sliceSha256);
+  const monitor = {statusOnly:true, filaments:'ams'};
+  f.printers.capabilities = () => monitor;
+  let inventoryCalls = 0;
+  f.runner.filaments = async () => { inventoryCalls++; return {slots:[]}; };
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  assert.deepEqual(await f.service.colourMapping(f.object.id), {filaments:[],trays:[]});
+  assert.equal(inventoryCalls, 0);
+  // The latest report has not arrived on a fresh connection.
+  f.printers.capabilities = () => undefined;
+  f.printers.capabilitiesForPrint = async () => monitor;
+  f.runner.estimate = async () => assert.fail('no slicing on a monitor');
+  await assert.rejects(f.service.estimate(f.object.id), /status only/i);
+  await assert.rejects(f.service.print(f.object.id, {sliceSha256:estimate.sliceSha256}), /status only/i);
+  assert.equal((await f.service.get(f.object.id)).state, 'ready');
+  assert.equal(f.runs.length, 0);
+});
+
+test('a single-spool request never gets filtered into an ordinary proposal by an older tool schema', async () => {
+  const calls = [], properties = {filaments:{}};
+  const session = {connect: async () => {}, hold: () => () => {}, hasTool: () => true,
+    getTool: name => ({name,inputSchema:{type:'object',properties}}),
+    call:async (name,args) => { calls.push(args); return {structuredContent:{ok:true},content:[]}; }};
+  const runner = new PrinterHandoffRunner({backend:'bambu-printer-mcp',process:{command:'/usr/bin/true'}}, {session});
+  const input = {single:{preferredMaterial:'PLA'},filaments:[],chosen:[{index:1,slot:2,material:'PETG',colour:'#77EDD7',filamentId:'GFG01'}]};
+  for (const key of ['single','chosen']) {
+    await assert.rejects(runner.proposeFilaments(input), e => e.code === 'filament-proposal-unavailable');
+    assert.deepEqual(calls, []);
+    properties[key] = {};
+  }
+  await runner.proposeFilaments(input);
+  assert.deepEqual(calls, [input]);
+});
+
+function loadedSpools() {
+  return {current_slot:0, trays:[
+    {slot:0, loaded:true, tray_color:'000000FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Black PLA', label:'A1', resolved_profile_path:'/profiles/black.json'},
+    {slot:2, loaded:true, tray_color:'77EDD7FF', tray_type:'PETG', tray_info_idx:'GFG01', spool_name:'Teal PETG', label:'A3', resolved_profile_path:'/profiles/teal.json'},
+  ]};
+}
+
+test('a single-colour job distinguishes the proposed black spool from the selected teal one and checks it at confirmation', async () => {
+  const inventory = loadedSpools();
+  const {service, object, runner, runs, bundles, answers} = await setup({inventory});
+  const seen = [], propose = runner.proposeFilaments.bind(runner);
+  runner.proposeFilaments = async input => { seen.push(input); return propose(input); };
+  const [black, teal] = await service.filaments(object.id);
+  assert.equal(black.suggested, true);
+  assert.match(black.suggestion, /feeding the printer/);
+  assert.ok(!teal.suggested);
+  assert.ok(!JSON.stringify([black,teal]).includes('/profiles/'));
+  const started = await service.print(object.id, {filament:teal});
+  assert.deepEqual((await bundles.read(started.print.bundleId)).selection, {material:'PETG', useAms:true, amsSlots:[2], autoMatchAms:false});
+  assert.deepEqual(runs[0].options.slicer, {loadFilaments:'/profiles/teal.json', filamentColours:'#77EDD7'});
+  assert.deepEqual(seen.at(-1).chosen, [{index:1,slot:2,material:'PETG',colour:'#77EDD7',filamentId:'GFG01'}]);
+  assert.equal(started.print.spoolDecision.proposedSlot, 0);
+  assert.equal(started.print.spoolDecision.selectedSlot, 2);
+  assert.equal(started.print.spoolDecision.reason, 'chosen');
+  assert.ok(!JSON.stringify(started.print.spoolDecision).includes('/profiles/'));
+  inventory.trays[1].tray_info_idx = 'DIFFERENT';
+  const question = await until(async () => (await service.get(object.id)).printConfirmation);
+  await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept',content:{confirmed:true}}), /spool changed/);
+  await service.settled(object.id);
+  assert.equal(answers.at(-1).result.action, 'decline');
+  assert.equal(seen.at(-1).chosen[0].filamentId, 'GFG01');
+});
+
+test('a default single-colour print pins the MCP proposal, including the identity behind a reused slot', async () => {
+  const inventory = loadedSpools();
+  inventory.current_slot = 2;
+  const {service, object, runs} = await setup({inventory});
+  const choices = await service.filaments(object.id);
+  assert.deepEqual(choices.filter(t => t.suggested).map(t => t.slot), [2]);
+  const estimate = await service.estimate(object.id);
+  inventory.trays[1].tray_info_idx = 'OTHER_ID';
+  await assert.rejects(service.print(object.id, {sliceSha256:estimate.sliceSha256}), /preview|changed/);
+  assert.equal(runs.length, 0);
+});
+
+test('an absent single-colour capability or an old multi-only response asks for an update, without slicing', async () => {
+  const {service, object, runner, runs} = await setup({inventory:loadedSpools()});
+  for (const proposal of [undefined, async () => ({contract:'counterpart/1',trays:[],proposal:[],problems:[]})]) {
+    runner.proposeFilaments = proposal;
+    await assert.rejects(service.filaments(object.id), /Update/);
+    await assert.rejects(service.estimate(object.id, {colour:{auto:true}}), /Update/);
+  }
+  assert.equal(runs.length,0);
+});
+
+test('no selectable feed is an empty list, including while a new printer answers its first capability read', async () => {
+  const f = await setup({inventory: loadedSpools()});
+  f.runner.proposeFilaments = async () => assert.fail('no choices to propose');
+  f.printers.capabilities = () => ({filaments:'none',contract:true});
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  f.printers.capabilities = () => undefined;
+  f.printers.capabilitiesForPrint = async () => ({filaments:'single',contract:true});
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  f.printers.capabilitiesForPrint = async () => undefined;
+  await assert.rejects(f.service.filaments(f.object.id), /unavailable|try again/i);
+});
+
+test('Print and Estimate reject conflicting colour choices and accept the same tray range as a proposal', async () => {
+  const {parameters} = await import('../dist/local-control-protocol.js');
+  const {service, object:{id}, runs} = await setup({inventory: loadedSpools()});
+  const [filament] = await service.filaments(id);
+  const conflict = {filament, colour:{auto:true}};
+  for (const method of ['print', 'estimate']) {
+    const schema = parameters['objects.' + method];
+    assert.equal(schema.safeParse({id, ...conflict}).success, false);
+    assert.equal(schema.safeParse({id, filament:{...filament, slot:4095}}).success, true);
+    assert.equal(schema.safeParse({id, filament:{...filament, slot:4096}}).success, false);
+    await assert.rejects(service[method](id, conflict), /one colour/);
+  }
+  assert.equal(runs.length, 0);
+});
+
+test('Print Another rechecks the chosen spool on its own printer, including the side of an external pair', async () => {
+  for (const slot of [2, 255]) {
+    const inventory = loadedSpools();
+    if (slot === 255) {
+      inventory.trays[1].slot = slot;
+      inventory.trays.push({...inventory.trays[0], slot:254});
+    }
+    const {service, object, runner, store} = await setup({inventory});
+    const chosen = (await service.filaments(object.id)).find(t => t.slot === slot);
+    await service.print(object.id, {filament:chosen});
+    await approve(service, object.id);
+    await service.settled(object.id);
+    const proposed = runner.proposeFilaments.bind(runner);
+    let sent;
+    runner.proposeFilaments = input => { sent = input; return proposed(input); };
+    const suggested = async () => (await service.filaments(object.id)).filter(t => t.suggested).map(t => t.slot);
+    assert.deepEqual(await suggested(), [slot], 'restore only the exact choice that the server verifies');
+    assert.deepEqual(sent.chosen, [{index:1, slot, colour:'#77EDD7', material:'PETG', filamentId:'GFG01'}]);
+    assert.ok(!JSON.stringify((await service.get(object.id)).print.spoolDecision).includes('/profiles/'));
+    inventory.trays[1].tray_info_idx = 'DIFFERENT';
+    assert.deepEqual(await suggested(), [], 'a replaced spool needs a new choice, even when the colour still matches');
+    await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'a-different-printer'}}));
+    assert.deepEqual(await suggested(), [0]);
+    assert.equal(sent.chosen, undefined, 'never replay the choice on a different printer');
+  }
+});
+
+test('Print Another gets a fresh suggestion for legacy slot-only history and honours explicit project preferences', async () => {
+  const {service, object, store} = await setup();
+  await store.update(object.id, o => ({...o, print:{bundleId:'old',destinationId:'default',settings:{colour:{amsSlot:2}}}}));
+  const suggested = async () => (await service.filaments(object.id)).filter(t => t.suggested).map(t => t.slot);
+  assert.deepEqual(await suggested(), [0]);
+  await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:2}}}}));
+  assert.deepEqual(await suggested(), [2]);
+});
+
+test('missing printer info cannot turn an outdated service into a feedless printer', async () => {
+  const f = await setup();
+  f.printers.capabilities = () => ({filaments:'none', server:{name:'old', version:'0.4'}, missing:['progress','filaments']});
+  for (const call of [() => f.service.filaments(f.object.id), () => f.service.estimate(f.object.id), () => f.service.print(f.object.id)])
+    await assert.rejects(call(), /Update bambu-printer-mcp in Settings/);
+  assert.equal(f.runs.length, 0);
+});
+
+test('a transient printer-info failure asks to reconnect, while a missing tool needs an update even with a single service', async () => {
+  for (const singleService of [false, true]) {
+    const f = await setup({singleService});
+    for (const [missing, reason] of [[[], /Check the printer connection/], [['filaments'], /Update bambu-printer-mcp in Settings/]]) {
+      f.printers.capabilities = () => ({filaments:'none', server:{name:'service', version:'1'}, missing});
+      await assert.rejects(f.service.filaments(f.object.id), reason);
+      // A missing route must also stop the send, even if a default runner exists.
+      await assert.rejects(f.service.estimate(f.object.id), singleService ? /Estimates are unavailable/ : reason);
+      await assert.rejects(f.service.printUnshown(f.object.id), singleService ? /Printing is not set up/ : reason);
+    }
+    assert.equal(f.runs.length, 0);
   }
 });

@@ -9,6 +9,7 @@ final class EventStreamTests: XCTestCase {
         private let lock = NSLock()
         private var pages: [Result<EventsPage, Error>]
         private(set) var requests: [(after: Int, wait: Int, limit: Int)] = []
+        var requestCount: Int { lock.withLock { requests.count } }
         init(_ pages: [Result<EventsPage, Error>]) { self.pages = pages }
         func page(after cursor: Int, wait: Int, limit: Int) async throws -> EventsPage {
             let next: Result<EventsPage, Error>? = lock.withLock {
@@ -116,5 +117,53 @@ final class EventStreamTests: XCTestCase {
         } catch let error as CompanionError {
             XCTAssertTrue(error.isUnsupported)
         } catch { XCTFail("\(error)") }
+    }
+}
+
+extension EventStreamTests {
+    func testASlowReaderDoesNotStartAnotherNetworkRequest() async throws {
+        let feed = ScriptedFeed([.success(page([], next: 0)), .success(page([event(1), event(2)], next: 2))])
+        var iterator = EventStream(feed: feed).updates.makeAsyncIterator()
+        let first = try await iterator.next()
+        XCTAssertEqual(first, .event(event(1)))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(feed.requestCount, 2)
+        let second = try await iterator.next()
+        XCTAssertEqual(second, .event(event(2)), "The default stream remains lossless")
+    }
+
+    func testEmptyRepliesCannotSpinAndCancellationStopsThePoll() async throws {
+        let feed = ScriptedFeed(Array(repeating: .success(page([], next: 0)), count: 100))
+        let task = Task {
+            for try await _ in EventStream(feed: feed).updates { XCTFail("No activity") }
+        }
+        for _ in 0..<100 where feed.requestCount < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(50))
+        task.cancel()
+        try await task.value
+        XCTAssertEqual(feed.requestCount, 2, "The initial cursor and one early empty reply")
+    }
+}
+
+extension EventStreamTests {
+    func testProjectReloadsAreBoundedByChangedProjectsAndKeepTombstones() async throws {
+        var other = event(98)
+        other.projectId = "other"
+        var update = event(99, "mcp.update.done")
+        update.projectId = nil
+        let removed = event(100, "project.deleted")
+        let batch = (1...97).map { event($0, "print.progress") } + [other, update, removed]
+        let feed = ScriptedFeed([.success(page([], next: 0)), .success(page(batch, next: 100)),
+                                 .success(page([event(101)], next: 101))])
+        var changes: [EventUpdate] = []
+        for try await change in EventStream(feed: feed).projectUpdates {
+            changes.append(change)
+            if changes.count == 4 { break }
+        }
+        XCTAssertEqual(changes, [.event(other), .event(update), .event(removed), .event(event(101))])
+        XCTAssertEqual(feed.requests.map(\.after), [0, 0, 100])
+        let all = ScriptedFeed([.success(page([], next: 0)), .success(page(batch, next: 100))])
+        let ordered = try await collect(all, count: batch.count)
+        XCTAssertEqual(ordered, batch.map(EventUpdate.event))
     }
 }

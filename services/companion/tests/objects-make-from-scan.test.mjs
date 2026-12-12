@@ -245,7 +245,7 @@ test('Copy this object with no words keeps an imported scan with no photos as th
   const passesBefore = inputs.length;
   const made = await call('POST', `/v1/objects/${source.id}/make-from-scan`, {kind: 'copy'});
   assert.equal(made.status, 201);
-  const ready = await until(() => store.get(made.json.object.id), o => o.state !== 'touching-up', 'the copy');
+  const ready = await until(() => store.get(made.json.object.id), o => o.state === 'ready' || o.state === 'failed', 'the copy');
   assert.equal(ready.state, 'ready', ready.failure);
   assert.equal(ready.instructions, undefined, 'the source\'s words are not carried over');
   assert.ok(ready.current?.model, 'the scan is the model');

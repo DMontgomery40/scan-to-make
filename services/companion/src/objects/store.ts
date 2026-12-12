@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, open, stat, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {Fit, SizeFrom} from '@scan-to-make/contracts/counterpart';
 import {withPassEnded, type PassStatus} from './pass-end.js';
@@ -199,7 +199,7 @@ export interface StmObject {
   /** The source phone confirmed the entire finished capture; the digest binds its retained file names. */
   /** A walk-around's images, declared by the phone before it sends any; cleared when its start completes the capture. */
   /** `atMs`: when it was declared, or its last frame or depth file came; the lease an answer waits on (review of #831, F2). Store only. */
-  captureDeclared?: {source: 'object-capture'; images: string[]; run?: string; atMs?: number};
+  captureDeclared?: {source: 'object-capture'; images: string[]; run?: string; atMs?: number; deviceId?: string};
   captureCompletion?: {version: 1; depthRequired: boolean; cameraMetadataRequired?: boolean; scaleQualificationRequired?: boolean; source?: 'object-capture'; frameCount: number; sha256: string; completedAtMs: number};
   /** capture-camera v1 was supplied and bound to the saved photos; only its digest is public. */
   captureCamera?: {sha256: string; frameCount: number};
@@ -263,9 +263,11 @@ export interface StmObject {
   /**
    * #874: the last model a part-mesh job checked (its path, its bytes' SHA-256, what came of it and the printer MCP's
    * version when known), so a start only asks the MCP again about a design that changed, was never checked, met an MCP
-   * without the tool, or met another MCP version. Store only: never sent to clients.
+   * without the tool, or had no meshes on an older MCP. Store only: never sent to clients.
    */
-  partsChecked?: {model: string; sha256: string; outcome: 'parts' | 'none' | 'unlisted'; server?: string};
+  partsChecked?: {model: string; sha256: string; outcome: 'parts' | 'none' | 'unlisted' | 'retry'; server?: string;
+    /** #845, #882: keep the MCP's local plate numbers by original file hash. Each empty array means a checked file with no parts. An absent hash can be retried. */
+    byFile?: Record<string, NonNullable<NonNullable<StmObject['current']>['parts']>>};
   /** The last print; `uncertain` when it may have reached the printer and must not be sent again by itself. */
   print?: {versionId?: string; plate?: import('./plates.js').PlateIdentity; bundleId: string; uncertain?: boolean; destination?: {id: string; name: string}; printerStatus?: {state: string; job?: string; checkedAtMs: number; percent?: number; remainingMinutes?: number}; sliced?: boolean; estimate?: {seconds?: number; grams?: number}; events?: {atMs: number; message: string}[];
     /** PRD §8.5: one uuid per print, from Print. */
@@ -285,6 +287,8 @@ export interface StmObject {
      * one for a one-spool print, one per model filament (`index`) for a multi-part model. The result is drawn in them.
      */
     spools?: import('./service.js').PrintSpool[];
+    /** The printer service’s proposal and the resulting job choice, without local paths. */
+    spoolDecision?: import('./filament-proposal.js').SpoolDecision;
     /** The latest report of this print's job (PRD §8.6). */
     live?: PrintLive;
     monitor?: PrintMonitor;
@@ -304,6 +308,21 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/;
 
 export class ObjectNotFoundError extends Error {
   constructor() { super('Object not found'); this.name = 'ObjectNotFoundError'; }
+}
+
+// Only list and gallery readers share these values. Modifiers always start
+// from a private get(), including the read inside the per-object write queue.
+function immutable(value: unknown) {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) immutable(child);
+  Object.freeze(value);
+}
+
+function parse(text: string): StmObject {
+  const object = JSON.parse(text) as StmObject & {plate?: unknown};
+  // PRD §5.6: legacy plate observations are never shown again.
+  if ('plate' in object) delete object.plate;
+  return object;
 }
 
 /** Objects on this Mac, one folder each: object.json plus scan/, photos/, current/ and passes/. */
@@ -330,21 +349,63 @@ export class ObjectStore {
   }
 
   async get(id: string): Promise<StmObject> {
-    try {
-      const object = JSON.parse(await readFile(join(this.dir(id), 'object.json'), 'utf8')) as StmObject & {plate?: unknown};
-      // PRD §5.6: there is no bed check. A plate observation saved by an older companion is dropped, never shown again.
-      if ('plate' in object) delete object.plate;
-      return object;
-    }
+    try { return parse(await readFile(join(this.dir(id), 'object.json'), 'utf8')); }
     catch { throw new ObjectNotFoundError(); }
   }
 
-  async list(): Promise<StmObject[]> {
+  // Bound both the number of records and their source bytes. The recency
+  // timestamp is deliberately unchanged when gallery pictures are replaced.
+  readonly #snapshots = new Map<string, {stamp: string; bytes: number; object: StmObject}>();
+  #bytes = 0;
+  #forget(id: string) {
+    this.#bytes -= this.#snapshots.get(id)?.bytes ?? 0;
+    this.#snapshots.delete(id);
+  }
+
+  async snapshot(id: string): Promise<StmObject> {
+    const path = join(this.dir(id), 'object.json');
+    const stamp = (s: import('node:fs').BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':');
+    try {
+      const cached = this.#snapshots.get(id);
+      if (cached && cached.stamp === stamp(await stat(path, {bigint:true}))) return cached.object;
+      // Pin the bytes and identity to the same open file across an atomic replace.
+      const file = await open(path, 'r');
+      try {
+        const info = await file.stat({bigint:true});
+        const object = parse(await file.readFile('utf8'));
+        if (object.id !== id) throw new ObjectNotFoundError();
+        const bytes = Number(info.size);
+        this.#forget(id);
+        // Do not churn every slot on each pass through an oversized library.
+        if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 512) {
+          immutable(object);
+          this.#snapshots.set(id, {stamp:stamp(info), bytes, object});
+          this.#bytes += bytes;
+        }
+        return object;
+      } finally { await file.close(); }
+    } catch { this.#forget(id); throw new ObjectNotFoundError(); }
+  }
+
+  async list(options: {snapshots?: boolean} = {}): Promise<StmObject[]> {
     let names: string[];
-    try { names = await readdir(this.#root); } catch { return []; }
+    try { names = (await readdir(this.#root)).filter(name => ID.test(name)); } catch { return []; }
+    if (this.#snapshots.size) {
+      const present = new Set(names);
+      for (const id of this.#snapshots.keys()) if (!present.has(id)) this.#forget(id);
+    }
+    // Keep directory order for equal timestamps and cap simultaneous open files.
     const objects: StmObject[] = [];
-    for (const name of names) if (ID.test(name)) objects.push(...await this.get(name).then(o => [o], () => []));
-    return objects.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    let index = 0;
+    const read = async () => {
+      while (index < names.length) {
+        const at = index++, name = names[at]!;
+        try { objects[at] = options.snapshots ? await this.snapshot(name) : await this.get(name); }
+        catch { /* a missing or damaged project does not hide the rest */ }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(12,names.length)}, read));
+    return objects.filter(Boolean).sort((a,b) => b.createdAtMs - a.createdAtMs);
   }
 
   /** `keepUpdatedAt`: a change that isn't the project's news (its picture redrawn) keeps its place in recency order. */
@@ -379,6 +440,7 @@ export class ObjectStore {
   async remove(id: string): Promise<void> {
     await this.get(id);
     await rm(this.dir(id), {recursive: true, force: true});
+    this.#forget(id);
   }
 
   /**
@@ -390,13 +452,17 @@ export class ObjectStore {
   async migrateVersions(options: {eventsPath?: string; stlInfo?: (path: string) => Promise<[number, number, number] | undefined>;
     freeBytes?: (dir: string) => Promise<number>; reserveBytes?: number} = {}): Promise<VersionsMigrationReport> {
     const report: VersionsMigrationReport = {migrated: [], skipped: [], failed: []};
-    const lines = options.eventsPath ? await readFile(options.eventsPath, 'utf8').catch(() => '') : '';
-    const events = lines.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
     const reserve = options.reserveBytes ?? 2 * 1024 ** 3, free = options.freeBytes ?? freeBytes;
     let objects: StmObject[];
-    try { objects = await this.list(); } catch (error) { report.failed.push({id: '*', reason: String((error as Error)?.message ?? error)}); return report; }
-    for (const object of objects) {
-      if (object.versionsV1) continue;
+    try { objects = await this.list({snapshots:true}); } catch (error) { report.failed.push({id: '*', reason: String((error as Error)?.message ?? error)}); return report; }
+    // On an upgraded library there is no history to restore. Don't read
+    // and parse a second copy of the entire event log on every restart.
+    if (objects.every(object => object.versionsV1)) return report;
+    const lines = options.eventsPath ? await readFile(options.eventsPath, 'utf8').catch(() => '') : '';
+    const events = lines.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+    for (const snapshot of objects) {
+      if (snapshot.versionsV1) continue;
+      const object = structuredClone(snapshot);
       const dir = this.dir(object.id);
       try {
         const needed = await migrationBytes(object, dir), available = await free(dir);
@@ -416,7 +482,7 @@ export class ObjectStore {
 
   /** After a restart nothing is still running: record interruption, never successful completion. */
   async recoverInterrupted(options: {keepPrinting?: boolean} = {}): Promise<void> {
-    for (const object of await this.list()) {
+    for (const object of await this.list({snapshots:true})) {
       // A dispatched print keeps going on the printer: its monitor resumes (PRD §8.6).
       if (object.state === 'printing' && (options.keepPrinting || object.print?.monitor?.phase === 'starting' || object.print?.monitor?.phase === 'watching')) continue;
       if (object.state === 'touching-up' || object.state === 'printing') {
@@ -439,7 +505,13 @@ export class ObjectStore {
 
   async #write(object: StmObject): Promise<void> {
     const path = join(this.dir(object.id), 'object.json'), temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(object, null, 2));
-    await rename(temp, path);
+    try {
+      await writeFile(temp, JSON.stringify(object, null, 2));
+      await rename(temp, path);
+    } catch (error) {
+      await rm(temp, {force:true}).catch(() => undefined);
+      throw error;
+    }
+    this.#forget(object.id);
   }
 }

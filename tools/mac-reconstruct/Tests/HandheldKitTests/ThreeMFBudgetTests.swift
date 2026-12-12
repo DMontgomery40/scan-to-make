@@ -69,7 +69,9 @@ extension ThreeMFTests {
     }
 
     func testDeclaredZipSizeCannotBypassTheInflationBound() throws {
-        let url = try package("false-size", ["3D/3dmodel.model": model(box(1, "cube"), build: "<item objectid=\"1\"/>")])
+        // More than a pipe can hold. A reader that waits before closing the overflowed pipe hangs.
+        let xml = model(box(1, "cube"), build: "<item objectid=\"1\"/>") + String(repeating: " ", count: 1 << 20)
+        let url = try package("false-size", ["3D/3dmodel.model": xml])
         var data = try Data(contentsOf: url)
         let signature = Data([0x50, 0x4b, 0x01, 0x02])
         var cursor = 0

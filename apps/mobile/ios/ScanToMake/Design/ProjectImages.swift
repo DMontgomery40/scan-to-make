@@ -7,13 +7,26 @@ import CounterpartKit
     static let shared = ImageMemory()
     private let cache = NSCache<NSString, UIImage>()
     func image(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
-    func store(_ image: UIImage, _ key: String) { cache.setObject(image, forKey: key as NSString) }
+    // A fallback lookup must not keep a second strong reference to every decoded bitmap.
+    private let latest = NSCache<NSString, NSString>()
+    init() {
+        cache.totalCostLimit = 40 << 20
+        cache.countLimit = 128
+        latest.countLimit = 128
+    }
+    func clear() { cache.removeAllObjects(); latest.removeAllObjects() }
+    func store(_ image: UIImage, _ key: String) {
+        guard let bitmap = image.cgImage else { return }
+        let bytes = bitmap.bytesPerRow * bitmap.height
+        guard bytes <= cache.totalCostLimit else { return }
+        cache.setObject(image, forKey: key as NSString, cost: bytes)
+    }
     /// A picture of the project this phone has already decoded at any size the lists use (`ProjectImage`'s keys), or the
     /// last one decoded for this path at any version (shown while the current one comes, never "coming from your Mac").
     func anySize(_ project: Project, _ path: String?) -> UIImage? {
         guard let path else { return nil }
         return [500, 300, 160, 600, 1200].lazy.compactMap { self.image(Self.key(project, path, $0)) }.first
-            ?? cache.object(forKey: "latest#\(project.id)#\(path)" as NSString)
+            ?? latest.object(forKey: "\(project.id)#\(path)" as NSString).flatMap { self.image($0 as String) }
     }
 
     /// The decoded picture's key. A Mac picture (`pictures/…`) is named by what it draws, so its key is its name alone
@@ -26,7 +39,7 @@ import CounterpartKit
     /// Remembers a decoded picture under its key and as this path's latest.
     func store(_ image: UIImage, _ key: String, project: String, path: String?) {
         store(image, key)
-        if let path { cache.setObject(image, forKey: "latest#\(project)#\(path)" as NSString) }
+        if let path { latest.setObject(key as NSString, forKey: "\(project)#\(path)" as NSString) }
     }
 
     /// Decode only the pixels a view can show, without expanding a full capture first.
@@ -122,7 +135,7 @@ extension ImageMemory {
 
     /// Downloads one of the project's pictures and decodes it at `maxPixelSize`. Nil when it can't be had.
     static func load(_ app: AppModel, _ project: Project, _ path: String, maxPixelSize size: Int) async -> UIImage? {
-        guard let url = try? await app.projects.mac.download(project, path) else { return nil }
+        guard let url = try? await app.projects.mac.download(project, path, grid: size <= 384) else { return nil }
         // A few at a time: a grid of scan frames decoding two dozen HEICs at once got nothing back (Nov 10).
         var decoded: UIImage?
         for _ in 0..<2 where decoded == nil && !Task.isCancelled {
@@ -336,14 +349,16 @@ private extension StagePicture.Shows {
     var problem: String?
     var unsupported = false
 
-    func run(_ client: CompanionClient, project: String? = nil, printer: String? = nil, every seconds: Double, maxPixelSize: Int = 1200) async {
+    func run(_ client: CompanionClient, project: String? = nil, printer: String? = nil, every seconds: Double, maxPixelSize: Int = 1200, budget: PowerBudget = .normal) async {
         guard project != nil || printer != nil else { return }
         var previous: CompanionClient.CameraFrame?
         let fullScreen = seconds < 10
-        var snapshots = false
+        // Defer the stream under energy pressure. A visible camera still gets a fresh
+        // picture and a capture time, then inexpensive conditional reads.
+        var snapshots = budget != .normal
         unsupported = false
         func display(_ frame: CompanionClient.CameraFrame) async {
-            let size = fullScreen ? maxPixelSize : 300
+            let size = fullScreen ? min(maxPixelSize, budget.pictureLimit) : 300
             let decoded = await Task.detached { ImageMemory.thumbnail(data: frame.jpeg, maxPixelSize: size) }.value
             guard !Task.isCancelled else { return }
             if let decoded { image = decoded; capturedAt = frame.capturedAt ?? Date() }
@@ -371,7 +386,8 @@ private extension StagePicture.Shows {
                 }
                 problem = error.message
             } catch { return }
-            try? await Task.sleep(for: .seconds(fullScreen && previous?.streaming == true ? 2 : seconds))
+            let interval = fullScreen && previous?.streaming == true ? 2 : seconds
+            try? await Task.sleep(for: .seconds(budget.cameraInterval(interval, fullScreen: fullScreen)))
         }
     }
 }

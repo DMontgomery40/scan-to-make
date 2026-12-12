@@ -76,7 +76,7 @@ test('a multi-colour run slices with one profile and colour per filament and pri
     },
   };
   const runner = new PrinterHandoffRunner(
-    {backend: 'bambu-printer-mcp', process: {command: '/unused'}, selection: {model: 'p1s', printerType: 'bambu'}},
+    {backend: 'bambu-printer-mcp', process: {command: '/unused'}, selection: {model: 'p1s', printerType: 'bambu', amsSlots: [2]}},
     {session});
   await runner.run({
     stlPath: path,
@@ -89,5 +89,6 @@ test('a multi-colour run slices with one profile and colour per filament and pri
   const print = calls.find(x => x.name === 'print_3mf');
   assert.equal(print.args.use_ams, true);
   assert.deepEqual(print.args.ams_mapping, [0, 1]);
+  assert.equal(print.args.ams_slots, undefined, 'a saved single spool must not override the mapping');
   assert.equal(print.args.auto_match_ams, false);
 });

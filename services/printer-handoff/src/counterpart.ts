@@ -2,7 +2,7 @@ import {basename} from 'node:path';
 import type {Tool} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import type {PrinterBackend, PrinterHandoffConfig, PrinterSelection} from './config.js';
-import {PrinterMcpError, toolResultJson, type PrinterToolCatalog} from './mcp-client.js';
+import {PrinterMcpError, toolResultJson, type PrinterMcpClient, type PrinterToolCatalog} from './mcp-client.js';
 import type {PrinterSession, SessionCallOptions} from './session.js';
 
 /**
@@ -12,9 +12,18 @@ import type {PrinterSession, SessionCallOptions} from './session.js';
  * newer MCP are dropped.
  */
 
+const promptName = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
 const printerKinds = ['bambu', 'octoprint', 'klipper', 'prusa', 'duet', 'repetier', 'creality'] as const;
 export const counterpartPrinterInfoSchema = z.object({
   contract: z.literal('counterpart/1'),
+  /** Configuration alone is usable now, but the next refresh should ask again for live capabilities. */
+  live: z.boolean().optional().catch(undefined),
+  /** Only pass workers require these names. A missing declaration must leave monitoring available. */
+  designPrompts: z.object({
+    design: promptName, slicing: promptName, cad: promptName.optional(),
+    onDemandTool: z.literal('design_guidance'),
+    onDemand: z.array(z.object({name: promptName, when: z.string().trim().min(1).max(512)})).max(64),
+  }).optional().catch(undefined),
   server: z.object({name: z.string().max(128), version: z.string().max(64)}),
   printer: z.object({
     kind: z.enum(printerKinds), model: z.string().max(64).optional(), serial: z.string().max(64).optional(),
@@ -200,29 +209,33 @@ export async function submitPrintAssessment(session: PrinterSession, assessment:
   return physical.success ? physical.data : undefined;
 }
 
+/** Diagnostics, slicing and design need installed capabilities even when a printer is unreachable (#815). */
+function printerInfoArgs(tool: Tool, config: PrinterHandoffConfig, configuredOnly = false): Record<string, unknown> {
+  const offline = configuredOnly && Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only');
+  return argsFor(tool, {...routeArgs(config), ...(offline ? {configured_only: true} : {})});
+}
+
 /** `counterpart_printer_info`, when the install has it; undefined otherwise or when its result is invalid. */
-export async function readPrinterInfo(session: PrinterSession, options: SessionCallOptions = {}): Promise<CounterpartPrinterInfo | undefined> {
+export async function readPrinterInfo(session: PrinterSession, {configuredOnly, ...options}: SessionCallOptions & {configuredOnly?: boolean} = {}): Promise<CounterpartPrinterInfo | undefined> {
   if (!session.hasTool('counterpart_printer_info')) return undefined;
-  const result = await session.call('counterpart_printer_info', argsFor(session.getTool('counterpart_printer_info'), routeArgs(session.config)), {timeoutMs: 15000, ...options});
+  const tool = session.getTool('counterpart_printer_info');
+  const result = await session.call('counterpart_printer_info', printerInfoArgs(tool, session.config, configuredOnly), {timeoutMs: 15000, ...options});
   const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result));
   return parsed.success ? parsed.data : undefined;
 }
 
-/**
- * #858: whether the printer MCP advertises `capabilities.partMeshes` (its release that takes each part's colour), read
- * through any connected client. False when it has no `counterpart_printer_info`, doesn't answer, or says otherwise.
+/** One offline lookup on the worker’s existing MCP connection supplies the prompt names and part colours.
+ * An absent declaration means update the MCP. A connection failure can be retried by the caller.
  */
-export async function advertisesPartMeshes(client: {hasTool(name: string): boolean; getTool(name: string): Tool;
-  callTool(name: string, args?: Record<string, unknown>, options?: {signal?: AbortSignal; timeoutMs?: number}): Promise<unknown>}, config: PrinterHandoffConfig, signal?: AbortSignal): Promise<boolean> {
-  if (!client.hasTool('counterpart_printer_info')) return false;
-  try {
-    const result = await client.callTool('counterpart_printer_info', argsFor(client.getTool('counterpart_printer_info'), routeArgs(config)), {timeoutMs: 15000, ...(signal ? {signal} : {})});
-    const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result as Parameters<typeof toolResultJson>[0]));
-    return parsed.success && parsed.data.capabilities.partMeshes === true;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return false;
-  }
+export async function readDesignInfo(client: Pick<PrinterMcpClient, 'hasTool' | 'getTool' | 'callTool'>,
+  config: PrinterHandoffConfig, signal?: AbortSignal): Promise<CounterpartPrinterInfo | undefined> {
+  if (!client.hasTool('counterpart_printer_info')) return undefined;
+  const tool = client.getTool('counterpart_printer_info');
+  if (!Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only')) return undefined;
+  const result = await client.callTool('counterpart_printer_info', printerInfoArgs(tool, config, true),
+    {timeoutMs: 15000, ...(signal ? {signal} : {})});
+  const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result));
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**
@@ -249,7 +262,7 @@ export async function readDiagnostics(session: PrinterSession, maxBytes: number,
   if (!session.hasTool('counterpart_diagnostics')) return {server, unsupported: true};
   // Printer info may ask the printer itself (an OctoPrint that's away times out): a printer that can't be reached is
   // when diagnostics matter most, so an unreadable answer doesn't stop the ask; the listed tool says it's there.
-  const info = await readPrinterInfo(session, {...options, timeoutMs: 8000}).catch(() => undefined);
+  const info = await readPrinterInfo(session, {...options, configuredOnly: true, timeoutMs: 8000}).catch(() => undefined);
   if (info && info.capabilities.diagnostics !== true) return {server, unsupported: true};
   const result = await session.call('counterpart_diagnostics', {max_bytes: maxBytes}, {timeoutMs: 20000, largeResult: true, ...options});
   const parsed = counterpartDiagnosticsSchema.safeParse(toolResultJson(result));
@@ -293,7 +306,14 @@ export async function setPrintRoute(session: PrinterSession, route: PrintRoute['
 }
 
 export type CapabilityFeature = 'progress' | 'camera' | 'filaments' | 'pause' | 'resume' | 'quality' | 'strength' | 'multi-colour';
+/** An explicit refusal of both file formats is a monitoring connection.
+ * A missing reply, or a printer that accepts only one format, is different. */
+export function statusOnlyPrinter(info: CounterpartPrinterInfo | undefined): boolean {
+  return info?.capabilities.print3mf === false && info.capabilities.gcode === false;
+}
+
 export interface PrinterCapabilities {
+  statusOnly?: true;
   server: {name: string; version: string};
   contract?: 'counterpart/1';
   progress: boolean; layers: boolean;
@@ -344,9 +364,10 @@ function sentence(items: string[]): string {
 export function detectCapabilities(config: PrinterHandoffConfig, catalog: PrinterToolCatalog, info?: CounterpartPrinterInfo, at = new Date()): PrinterCapabilities {
   const has = (tool: string) => catalog.tools.some(item => item.name === tool);
   const contract = has('counterpart_printer_info');
+  const statusOnly = statusOnlyPrinter(info);
   const progress = has('counterpart_print_progress') && info?.capabilities.progress === true;
   const camera = has('camera_snapshot') ? info?.capabilities.camera ?? 'none' : 'none';
-  const filaments = has('get_printer_filaments') ? info?.capabilities.filaments ?? 'none' : 'none';
+  const filaments = !statusOnly && has('get_printer_filaments') ? info?.capabilities.filaments ?? 'none' : 'none';
   const pause = has('pause_print') && info?.capabilities.pause === true;
   const resume = has('resume_print') && info?.capabilities.resume === true;
   const cancel = has('cancel_print') && info?.capabilities.cancel === true;
@@ -361,7 +382,7 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   const missing: CapabilityFeature[] = [];
   if (!contract || !has('counterpart_print_progress')) missing.push('progress');
   if (!has('camera_snapshot')) missing.push('camera');
-  if (!has('get_printer_filaments')) missing.push('filaments');
+  if (!contract || !has('get_printer_filaments')) missing.push('filaments');
   if (!has('pause_print')) missing.push('pause');
   if (!has('resume_print')) missing.push('resume');
   if (!quality) missing.push('quality');
@@ -380,11 +401,13 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   return {
     server: {name: catalog.server.name.slice(0, 128), version: catalog.server.version.slice(0, 64)},
     ...(info ? {contract: 'counterpart/1' as const} : {}),
+    ...(statusOnly ? {statusOnly: true as const} : {}),
     progress, layers: progress && info?.capabilities.layers === true,
-    camera, filaments, pause, resume, cancel, quality, strength, multiColour, copies, layerPauses,
-    // Every printer can be told what's loaded: the companion slices it with the profile of a spool the printer
-    // reports for it (mcp-3D-printer-server: the profile its filament report gives), or refuses with what to do.
-    materialChoice: true,
+    camera, filaments, pause, resume, cancel,
+    quality: !statusOnly && quality, strength: !statusOnly && strength, multiColour: !statusOnly && multiColour,
+    copies: !statusOnly && copies, layerPauses: !statusOnly && layerPauses,
+    // Choosing a material makes sense only when this connection accepts a print.
+    materialChoice: !statusOnly,
     missing,
     ...(missing.length ? {update: {message: `Update ${PACKAGE_NAMES[config.backend]} to ${sentence(phrases)}.`, package: config.backend, ...(command ? {command} : {})}} : {}),
     detectedAt: at.toISOString(),

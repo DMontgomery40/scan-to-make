@@ -297,6 +297,11 @@ final class ProjectGalleryTests: XCTestCase {
         let plain = [["id": "1/1", "mesh": "current/parts/part-1.stl"], ["id": "1/2", "mesh": "current/parts/part-2.stl"]]
         XCTAssertEqual(ProjectGallery(project: try copy(plain)).first?.kind, .scan, "parts with no colour: the scan leads")
         XCTAssertEqual(ProjectGallery(project: try copy(nil)).first?.kind, .scan, "no parts: the scan leads")
+        for mesh in ["", "/tmp/b.stl", "current/../b.stl"] {
+            let unsafe = try copy([coloured[0], ["id": "1/2", "mesh": mesh]])
+            XCTAssertNil(unsafe.current?.parts)
+            XCTAssertEqual(ProjectGallery(project: unsafe).first?.kind, .scan)
+        }
         let unreadable = [["id": "1/1", "colour": "#C9A26B", "mesh": "current/parts/part-1.stl"], ["id": "1/2", "colour": "#1A1A1A"]]
         XCTAssertEqual(ProjectGallery(project: try copy(unreadable)).first?.kind, .scan, "a part list that can't be read: the scan leads")
     }

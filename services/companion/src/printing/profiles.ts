@@ -4,7 +4,7 @@ import {parseEnv} from 'node:util';
 import {dirname} from 'node:path';
 import {z} from 'zod';
 import {printerBackendSchema} from '@scan-to-make/printer-handoff';
-import {field, modelForSerial, names, requiredOf, type SetupKind} from './mcp-setup.js';
+import {field, modelForSerial, monitorChoice, names, requiredOf, type SetupKind} from './mcp-setup.js';
 
 /**
  * Printers added in Counterpart (Settings → Printers → Add printer…): `<appPrinters>/profiles.json`. Each runs one
@@ -22,6 +22,10 @@ export const SavedProfileSchema = z.strictObject({
   model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
 });
 export type SavedProfile = z.infer<typeof SavedProfileSchema>;
+
+/** A marker beside .env, so a rollback can still parse the strict profiles.json
+ * it already knows. Only a profile folder created by this app can have one. */
+export const CHOSEN_NAME_MARKER = '.counterpart-named';
 export const SavedProfilesSchema = z.strictObject({
   version: z.literal(1),
   profiles: z.array(SavedProfileSchema).max(64),
@@ -99,7 +103,8 @@ export function settingsGap(backend: string, env: Record<string, string | undefi
   const fill: Record<string, string> = {}, lines: Record<string, string> = {};
   const modelField = field(kind, 'model'), serialField = field(kind, 'serial');
   if (modelField && missing.includes(modelField.env)) {
-    const model = options.model ?? modelForSerial(kind, serialField ? value(names(serialField)) : undefined);
+    const serial = serialField ? value(names(serialField)) : undefined;
+    const model = monitorChoice(kind, serial)?.value ?? options.model ?? modelForSerial(kind, serial);
     if (model && /^[a-z0-9]{1,16}$/.test(model) && (!modelField.choices || modelField.choices.some(choice => choice.value === model))) {
       fill[modelField.env] = model; lines[modelField.env] = `${modelField.env}='${model}'`;
     }

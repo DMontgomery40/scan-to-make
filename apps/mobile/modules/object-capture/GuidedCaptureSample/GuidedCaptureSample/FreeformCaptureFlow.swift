@@ -84,6 +84,13 @@ struct FreeformCaptureFlow: Equatable {
         }
     }
 
+    enum MotionUse { case off, height, shutter }
+
+    func motionUse(sessionCapturing: Bool, paused: Bool, manual: Bool) -> MotionUse {
+        guard step == .capturing, sessionCapturing, !paused else { return .off }
+        return manual ? .shutter : .height
+    }
+
     /// Our app decides when a photo is taken, not Apple's auto-capture cadence: on David's Nov 9 unicorn, three full
     /// turns gave Apple's auto-capture 9 photos. With `isAutoCaptureEnabled = false` the app calls
     /// `requestImageCapture()` each time the camera's view has turned at least `degrees` since the last photo, at most
@@ -104,6 +111,21 @@ struct FreeformCaptureFlow: Equatable {
         private(set) var unanswered = 0
         /// When the current run of unanswered requests began.
         private var streakStart: Double?
+
+        /// No motion reading could cause a shot during the rate limit. Once eligible,
+        /// keep checking at the original 30 Hz so a brief change of view still counts.
+        func nextCheck(after time: Double) -> Double {
+            max(1.0 / 30, (lastRequestAt ?? -.infinity) + 1 / Self.perSecond - time)
+        }
+
+        /// Core Motion chooses a new arbitrary horizontal reference on restart. The old
+        /// direction and pending requests no longer describe this frame of reference.
+        mutating func newMotionReference() {
+            last = nil
+            pending = nil
+            unanswered = 0
+            streakStart = nil
+        }
 
         /// A photo is due: the first one, or once the view has turned `degrees` from the last photo taken, at most
         /// `perSecond` requests a second. A request Apple dropped is asked again without waiting for another turn.

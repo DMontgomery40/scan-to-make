@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PrinterSession} from '@scan-to-make/printer-handoff';
+import {PrinterDestinationSchema} from '@scan-to-make/contracts/counterpart';
 import {PrinterDirectory, READINESS_REFRESH_MS} from '../dist/printing/directory.js';
 
 const tool = (name, properties = {}) => ({name, inputSchema: {type: 'object', properties}});
@@ -211,6 +212,13 @@ test('a printer nobody named is listed by the display name its MCP reports, exac
   assert.equal((await listedName(named('Your printer', 'mcp-3d-printer-server'), prusa)).after, 'Original Prusa MK4S');
 });
 
+test('a chosen name that looks generated stays after the live printer replies (#781)', async () => {
+  for (const name of ['Your printer', 'Printer 2', 'Bambu printer', 'Configured printer', 'Printer at the back']) {
+    const catalog = {...named(name), namedByUser: id => id === 'current'};
+    assert.deepEqual(await listedName(catalog), {before: name, after: name});
+  }
+});
+
 test('names older builds generated count as unnamed; a name someone gave stays (review F6)', async () => {
   for (const legacy of ['Bambu printer', 'Configured printer', 'Printer at 192.0.2.1', 'Printer 2']) assert.equal((await listedName(named(legacy))).after, 'A1 Mini', legacy);
   assert.equal((await listedName(named('Garage printer'))).after, 'Garage printer');
@@ -276,4 +284,121 @@ test('PRD §8.10: each MCP a printer is set up in names its install, label and v
   directory.useVersions({mcpId: () => undefined, latestVersion: () => undefined});
   assert.deepEqual(directory.list().destinations[0].mcps, [{backend: 'bambu-printer-mcp', destinationId: 'current', label: 'bambu-printer-mcp'},
     {backend: 'mcp-3d-printer-server', destinationId: 'counterpart-a07c6f7d', label: 'mcp-3D-printer-server'}]);
+});
+
+test("configuration-only capabilities are usable immediately and refreshed after a printer comes back (#815)", async () => {
+  let now = 1_000_000;
+  const info = {...INFO, live: false, capabilities: {...INFO.capabilities, camera: 'none', pause: false}};
+  const d = destination({tools: [...CONTRACT, tool('camera_snapshot'), tool('pause_print')], status: () => progress('idle'), info});
+  const directory = new PrinterDirectory(catalog, () => d.session, {now: () => now});
+  d.set(directory);
+  await directory.refresh('current');
+  await until(() => directory.capabilities('current')?.contract === 'counterpart/1');
+  assert.equal(directory.capabilities('current').pause, false);
+  Object.assign(info, INFO, {live: true});
+  // The active print monitor refreshes progress more often than capabilities.
+  now += READINESS_REFRESH_MS;
+  directory.record('current', progress('printing'));
+  await directory.refresh('current');
+  assert.equal(directory.capabilities('current').pause, true);
+  assert.equal(directory.capabilities('current').camera, 'bambu-tcp');
+  // A subsequent progress read must not probe again once live capabilities are in hand.
+  info.capabilities = {...INFO.capabilities, pause: false};
+  now += READINESS_REFRESH_MS;
+  await directory.refresh('current');
+  assert.equal(directory.capabilities('current').pause, true);
+});
+
+test('a connection and immediate refresh share the same live capabilities probe (#815)', async () => {
+  const reply = Promise.withResolvers();
+  const tools = [...CONTRACT, tool('pause_print')];
+  const published = {server: INFO.server, tools};
+  let calls = 0;
+  const session = {
+    config: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
+    catalog: published, getTool: name => tools.find(item => item.name === name), hasTool: () => true,
+    call: async name => {
+      if (name !== 'counterpart_printer_info') return {structuredContent: progress('idle')};
+      calls++;
+      await reply.promise;
+      return {structuredContent: {...INFO, live: true}};
+    },
+  };
+  const directory = new PrinterDirectory(catalog, () => session);
+  directory.connected('current', published);
+  const refreshing = directory.refresh('current');
+  await new Promise(resolve => setImmediate(resolve));
+  reply.resolve();
+  await refreshing;
+  assert.equal(calls, 1);
+  assert.equal(directory.capabilities('current').pause, true);
+});
+
+test('only explicit refusal of both print formats labels a connection status only (#892)', async () => {
+  for (const [print3mf, gcode] of [[false, false], [true, false], [false, true]]) {
+    const info = {...INFO, printer: {...INFO.printer, displayName: 'Example'}, capabilities: {...INFO.capabilities, print3mf, gcode}};
+    const d = destination({tools: [...CONTRACT, tool('get_printer_filaments')], status: () => progress('idle'), info});
+    const directory = new PrinterDirectory(catalog, () => d.session);
+    d.set(directory);
+    await directory.refresh('current');
+    await until(() => directory.capabilities('current')?.contract);
+    const row = directory.list().destinations[0];
+    assert.equal(row.name.includes('(status only)'), !print3mf && !gcode);
+    const parsed = PrinterDestinationSchema.safeParse(row);
+    assert.ok(parsed.success, parsed.error?.message);
+    assert.equal(row.state, print3mf || gcode ? 'ready' : 'monitoring');
+    assert.equal(directory.lastState('current'), row.state);
+    assert.equal(row.capabilities.materialChoice, print3mf || gcode);
+    assert.equal(row.capabilities.filaments, print3mf || gcode ? 'ams' : 'none');
+    if (!print3mf && !gcode) {
+      for (const feature of ['quality','strength','multiColour','copies','layerPauses']) assert.equal(row.capabilities[feature], false);
+      directory.record('current', progress('printing'));
+      assert.equal(directory.lastState('current'), 'busy');
+      directory.record('current', undefined, true);
+      assert.equal(directory.lastState('current'), 'offline');
+      directory.record('current', progress('idle'));
+    }
+    assert.equal(row.capabilities.progress, true);
+    assert.equal(directory.lastReport('current').state, 'idle');
+    await d.session.close();
+  }
+});
+
+
+for (const liveFirst of [false, true]) test(`a cold print checks the destination before trays and plates (#892, live first ${liveFirst})`, async () => {
+  const live = Promise.withResolvers(), configured = Promise.withResolvers();
+  const tools = [tool('counterpart_printer_info', {configured_only: {type: 'boolean'}}), tool('get_printer_filaments')];
+  const published = {server: INFO.server, tools};
+  const asks = [];
+  let connected = false;
+  const session = {
+    config: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
+    connect: async () => {
+      if (!connected) { connected = true; directory.connected('current', published); }
+      return published;
+    },
+    hasTool: () => true, getTool: name => tools.find(item => item.name === name),
+    call: async (name, args) => {
+      assert.equal(name, 'counterpart_printer_info');
+      asks.push(!!args.configured_only);
+      return {structuredContent: await (args.configured_only ? configured.promise : live.promise)};
+    },
+  };
+  const directory = new PrinterDirectory(catalog, () => session);
+  const first = directory.capabilitiesForPrint('old-duplicate');
+  const second = directory.capabilitiesForPrint('current');
+  const monitor = {...INFO, live:false, capabilities:{...INFO.capabilities, print3mf:false, gcode:false}};
+  await until(() => asks.length === 2);
+  if (liveFirst) {
+    live.resolve({...INFO, live:true});
+    await until(() => directory.capabilities('current')?.filaments === 'ams');
+  }
+  configured.resolve(monitor);
+  assert.equal((await first).statusOnly, liveFirst ? undefined : true);
+  assert.equal((await second).filaments, liveFirst ? 'ams' : 'none');
+  assert.deepEqual(asks, [false, true]);
+  live.resolve({...INFO, live:true});
+  await until(() => directory.capabilities('current')?.filaments === 'ams');
+  assert.equal((await directory.capabilitiesForPrint('current')).statusOnly, undefined);
+  assert.deepEqual(asks, [false, true]);
 });

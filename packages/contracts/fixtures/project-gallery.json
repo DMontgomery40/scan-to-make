@@ -1379,7 +1379,51 @@
    ]
   },
   {
-   "name": "a designer's published 3MF has no merged mesh: it stays its picture (#769 keeps this)",
+   "name": "a designer's single-part 3MF opens in AR from the mesh the printer MCP supplied (#845)",
+   "project": {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "photos": [],
+    "passes": [],
+    "state": "ready",
+    "kind": "published",
+    "current": {
+     "model": "original/abc-lid.3mf",
+     "renders": [
+      "renders/1_overview.png"
+     ],
+     "parts": [
+      {
+       "id": "1/1",
+       "mesh": "current/parts/part-1.stl",
+       "colour": "#215AAD"
+      }
+     ]
+    }
+   },
+   "entries": [
+    {
+     "id": "result",
+     "kind": "part",
+     "label": "Model",
+     "drawing": {
+      "parts": [
+       {
+        "mesh": "current/parts/part-1.stl",
+        "colour": "#215AAD"
+       }
+      ]
+     },
+     "colour": "own",
+     "measures": "Part",
+     "still": "renders/1_overview.png",
+     "ar": "current/parts/part-1.stl"
+    }
+   ]
+  },
+  {
+   "name": "a designer's published 3MF keeps its picture when the printer MCP returned no mesh (#769)",
    "project": {
     "id": "11111111-1111-4111-8111-111111111111",
     "createdAtMs": 1,

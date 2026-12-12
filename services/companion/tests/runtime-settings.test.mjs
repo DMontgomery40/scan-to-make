@@ -297,7 +297,10 @@ test('cad.status and cad.setup reach the code design engine row over the control
   const root = await tempDir('stm-cad-http-');
   t.after(() => rm(root, {recursive: true, force: true}));
   const cadSettings = make();
-  const service = new ObjectService({store: new ObjectStore(join(root, 'objects')), runTouchup: async () => assert.fail('no pass'), stlInfo: async () => [1, 1, 1], claudePath: '/c',
+  const {PrintGate} = await import('../dist/printing/print-gate.js');
+  let now = 0;
+  const printGate = new PrintGate(() => now);
+  const service = new ObjectService({printGate, store: new ObjectStore(join(root, 'objects')), runTouchup: async () => assert.fail('no pass'), stlInfo: async () => [1, 1, 1], claudePath: '/c',
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async () => {}}, cadSettings});
   t.after(() => service.close());
   await cadSettings.refresh();
@@ -312,6 +315,14 @@ test('cad.status and cad.setup reach the code design engine row over the control
   const before = cadSettings.current();
   assert.equal((await (await fetch(`${base}/cad`)).json()).cad.state, before.state);
   assert.equal(scopes.at(-1), 'projects:read');
+  assert.equal(printGate.prepareRestart(), true);
+  for (const path of ['/cad/setup', '/fusion/setup']) {
+    const refused = await fetch(base + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'});
+    assert.equal(refused.status, 409, path);
+    assert.match(JSON.stringify(await refused.json()), /restarting/);
+  }
+  assert.deepEqual(setups, ['setup'], 'no extra setup started during relaunch');
+  now = 20_001;
   const pressed = await fetch(`${base}/cad/setup`, {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'});
   assert.equal(pressed.status, 200);
   assert.equal((await pressed.json()).settings.cad.state, 'setting-up');

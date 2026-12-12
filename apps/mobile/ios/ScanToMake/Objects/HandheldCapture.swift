@@ -142,7 +142,6 @@ private final class AnalysisGate: @unchecked Sendable {
     }
     func leave() { lock.lock(); busy = false; lock.unlock() }
 }
-private let analysisGate = AnalysisGate()
 private let readinessGate = AnalysisGate()
 private let depthReadinessGate = AnalysisGate()
 
@@ -172,6 +171,10 @@ private let depthReadinessGate = AnalysisGate()
     private var countdownTask: Task<Void, Never>?
     private var watchdog: Timer?
     private var diagnosticsTask: Task<Void, Never>?
+    nonisolated private let analysisGate = AnalysisGate()
+    @ObservationIgnored private var maskJob: Task<Void, Never>?
+    @ObservationIgnored private var preparedMask = false
+    @ObservationIgnored private var lastMaskAt: TimeInterval?
     private var closed = false
     private var finishInProgress = false
     private var restartInProgress = false
@@ -495,6 +498,7 @@ private let depthReadinessGate = AnalysisGate()
         guard !closed else { return }
         closed = true; countdownTask?.cancel(); watchdog?.invalidate(); watchdog = nil
         diagnosticsTask?.cancel(); diagnosticsTask = nil
+        maskJob?.cancel(); maskJob = nil; mask = nil
         let recorder = recorder, session = session, queue = queue
         // The camera is released first, whatever the writer is doing; the last write drains after.
         queue.async { session.stopRunning() }
@@ -510,22 +514,65 @@ private let depthReadinessGate = AnalysisGate()
         }
         guard analysisGate.enter() else { return }
         nonisolated(unsafe) let frame = pixels
-        Task.detached { [weak self] in
-            let mask = await Self.objectMask(frame)
-            await MainActor.run { if let mask { self?.mask = mask } }
-            analysisGate.leave()
+        Task { @MainActor [weak self, analysisGate] in
+            guard let self, !self.closed else { analysisGate.leave(); return }
+            self.startMask(frame)
         }
+    }
+
+    /// The outline is optional. No frame waits for a Vision asset download and
+    /// no part of the RGB/depth recorder depends on the outline being ready.
+    private func startMask(_ pixels: CVPixelBuffer) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let budget = PowerBudget.current
+        guard budget.wantsOutline(last: lastMaskAt, now: now) else {
+            if budget == .hot { mask = nil }
+            analysisGate.leave()
+            return
+        }
+        if maskJob == nil {
+            // One attempt per camera, including when offline. Don't capture pixels.
+            maskJob = Task(priority: .utility) { [weak self, analysisGate] in
+                defer { analysisGate.leave() }
+                let ready = await Self.prepareOutline()
+                if !Task.isCancelled { self?.preparedMask = ready }
+            }
+            return
+        }
+        guard preparedMask else { analysisGate.leave(); return }
+        lastMaskAt = now
+        nonisolated(unsafe) let frame = pixels
+        maskJob = Task.detached(priority: .utility) { [weak self, analysisGate] in
+            defer { analysisGate.leave() }
+            guard !Task.isCancelled, let mask = await Self.objectMask(frame), !Task.isCancelled else { return }
+            await self?.showMask(mask)
+        }
+    }
+
+    private func showMask(_ image: CGImage) {
+        if !closed, PowerBudget.current != .hot { mask = image }
+    }
+
+    @available(iOS 27.0, *)
+    nonisolated private static func outlineRequest() -> GenerateIterativeSegmentationRequest {
+        let request = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
+        request.qualityLevel = .fast
+        return request
+    }
+
+    nonisolated private static func prepareOutline() async -> Bool {
+        guard #available(iOS 27.0, *), !Task.isCancelled else { return false }
+        let request = outlineRequest()
+        if case .ready = await request.assetStatus { return true }
+        guard !Task.isCancelled else { return false }
+        do { try await request.downloadAssets() } catch { return false }
+        if case .ready = await request.assetStatus { return true }
+        return false
     }
 
     nonisolated static func objectMask(_ pixels: CVPixelBuffer) async -> CGImage? {
         guard #available(iOS 27.0, *) else { return nil }
-        let request = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
-        guard case .ready = await request.assetStatus else {
-            Task.detached(priority: .background) { try? await request.downloadAssets() }
-            return nil
-        }
-        request.qualityLevel = .fast
-        return try? await request.perform(on: pixels, orientation: nil)?.cgImage
+        return try? await outlineRequest().perform(on: pixels, orientation: nil)?.cgImage
     }
 }
 

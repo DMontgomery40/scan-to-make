@@ -5,7 +5,7 @@ import {
 import {isGeneratedName, type PrinterCatalog, type PrinterDestination} from '../objects/printers.js';
 import type {PrinterBackend} from '@scan-to-make/printer-handoff';
 
-export type Readiness = ReturnType<typeof readiness>;
+export type Readiness = ReturnType<typeof readiness> | 'monitoring';
 /**
  * One MCP the printer is set up in. Beyond the backend and its profile: the install it runs, its name as people know
  * it, and its versions, so Settings can give every MCP its own row and Update without naming packages itself (PRD §8.10).
@@ -66,6 +66,10 @@ export class PrinterDirectory {
   readonly #capabilities = new Map<string, PrinterCapabilities>();
   /** The name each printer's MCP gave in `counterpart_printer_info`: its `displayName`, else its model (#766). */
   readonly #models = new Map<string, string>();
+  readonly #configurationOnly = new Set<string>();
+  readonly #infoCheckedAt = new Map<string, number>();
+  readonly #configuredReads = new Map<string, {catalog: PrinterToolCatalog; read: Promise<void>}>();
+  readonly #infoReads = new Map<string, {catalog: PrinterToolCatalog; read: Promise<void>}>();
   /** The tool list each destination's session connected with, for reading its printer info again. */
   readonly #catalogs = new Map<string, PrinterToolCatalog>();
   readonly #reports = new Map<string, {report?: PrintReport; state: Readiness; checkedAt: number}>();
@@ -87,18 +91,45 @@ export class PrinterDirectory {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#session(id) : undefined;
   }
+  /** Available before a session connects. Reading the installed version must not wake the printer. */
+  installedVersion(destinationId: string): string | undefined {
+    return this.#versions?.version?.(destinationId);
+  }
+
   capabilities(destinationId: string): PrinterCapabilities | undefined {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#capabilities.get(id) : undefined;
+  }
+  /** Before asking about spools, plates or a preview, let a newly connected MCP identify
+   * a monitor. Its configuration answer need not wait on a live printer. */
+  async capabilitiesForPrint(destinationId: string): Promise<PrinterCapabilities | undefined> {
+    const id = this.catalog.canonical(destinationId);
+    if (!id) return undefined;
+    const current = this.#capabilities.get(id);
+    if (current?.contract) return current;
+    const session = this.#session(id);
+    if (!session) return current;
+    const catalog = await session.connect({failFast: true}).catch(() => undefined);
+    const tool = catalog?.tools.find(item => item.name === 'counterpart_printer_info');
+    if (catalog && tool && this.#catalogs.get(id) === catalog && !this.#capabilities.get(id)?.contract) {
+      await this.#readInfo(id, session, catalog, Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only'));
+    }
+    return this.#capabilities.get(id);
   }
   lastReport(destinationId: string): PrintReport | undefined {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#reports.get(id)?.report : undefined;
   }
-  /** The readiness last read (ready, busy, offline, unknown), without asking the printer again. */
+  /** Idle monitors can report a job but cannot count towards printers ready for a send. */
+  #readiness(id: string): Readiness | undefined {
+    const state = this.#reports.get(id)?.state;
+    return state === 'ready' && this.#capabilities.get(id)?.statusOnly ? 'monitoring' : state;
+  }
+
+  /** The readiness last read, without asking the printer again. */
   lastState(destinationId: string): string | undefined {
     const id = this.catalog.canonical(destinationId);
-    return id ? this.#reports.get(id)?.state : undefined;
+    return id ? this.#readiness(id) : undefined;
   }
 
   /** Call from the session's onConnect: reads `counterpart_printer_info` when present, then records capabilities. */
@@ -106,6 +137,7 @@ export class PrinterDirectory {
     const session = this.#session(destinationId);
     if (!session) return;
     this.#catalogs.set(destinationId, catalog);
+    this.#configurationOnly.delete(destinationId);
     this.#capabilities.set(destinationId, detectCapabilities(session.config, catalog));
     void this.#readInfo(destinationId, session, catalog);
   }
@@ -114,9 +146,24 @@ export class PrinterDirectory {
    * Capabilities come only from `counterpart_printer_info` (PRD §8.0 item 4), so a read that failed (a timeout, the
    * printer briefly away) is tried again at the next refresh instead of leaving the printer without them.
    */
-  async #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
-    const info = await readPrinterInfo(session, {failFast: true}).catch(() => undefined);
+  #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog, configuredOnly = false): Promise<void> {
+    const reads = configuredOnly ? this.#configuredReads : this.#infoReads;
+    const pending = reads.get(destinationId);
+    if (pending?.catalog === catalog) return pending.read;
+    if (!configuredOnly) this.#infoCheckedAt.set(destinationId, this.#now());
+    const read = this.#loadInfo(destinationId, session, catalog, configuredOnly).finally(() => {
+      if (reads.get(destinationId)?.read === read) reads.delete(destinationId);
+    });
+    reads.set(destinationId, {catalog, read});
+    return read;
+  }
+  async #loadInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog, configuredOnly = false): Promise<void> {
+    const info = await readPrinterInfo(session, {failFast: true, configuredOnly}).catch(() => undefined);
     if (info && this.#catalogs.get(destinationId) === catalog) {
+      // A late configuration response must never replace a completed live probe.
+      if (configuredOnly && this.#capabilities.get(destinationId)?.contract) return;
+      if (configuredOnly || info.live === false) this.#configurationOnly.add(destinationId);
+      else this.#configurationOnly.delete(destinationId);
       this.#capabilities.set(destinationId, detectCapabilities(session.config, catalog, info));
       // The MCP's display name (the model with its maker, #766), else its model, as before.
       const reported = info.printer.displayName ?? info.printer.model;
@@ -130,8 +177,13 @@ export class PrinterDirectory {
    */
   #named(destination: PrinterDestination): Pick<PrinterDestination, 'name'> {
     const reported = this.#models.get(destination.id);
-    const unnamed = isGeneratedName(destination.name);
+    const unnamed = !this.catalog.namedByUser?.(destination.id) && isGeneratedName(destination.name);
     // Also when its config names a model: what the MCP reports is what's shown, not the config's code ("p1s").
+    if (this.#capabilities.get(destination.id)?.statusOnly) {
+      const name = reported && unnamed ? reported : destination.name;
+      const suffix = ' (status only)';
+      return {name: name.endsWith(suffix) ? name : name.slice(0, 120 - suffix.length).trimEnd() + suffix};
+    }
     if (!reported || !unnamed) return {name: destination.name};
     // The MCP's own display name, exactly as it says it ("Bambu Lab P1S"; an older install's model, "A1 Mini"): no brand
     // added, nothing reformatted, no branching on which MCP it is (AGENTS.md, "The app staples onto the MCPs").
@@ -164,14 +216,17 @@ export class PrinterDirectory {
     const session = id ? this.#session(id) : undefined;
     if (!id || !session) return Promise.resolve();
     const last = this.#reports.get(id);
-    if (last && this.#now() - last.checkedAt < READINESS_REFRESH_MS) return Promise.resolve();
+    const refreshReport = !last || this.#now() - last.checkedAt >= READINESS_REFRESH_MS;
     const running = this.#refreshing.get(id);
     if (running) return running;
     const catalog = this.#catalogs.get(id);
-    const retryInfo = catalog && !this.#capabilities.get(id)?.contract && catalog.tools.some(tool => tool.name === 'counterpart_printer_info');
+    const retryInfo = catalog && (this.#configurationOnly.has(id) || !this.#capabilities.get(id)?.contract)
+      && catalog.tools.some(tool => tool.name === 'counterpart_printer_info')
+      && (this.#infoReads.has(id) || this.#now() - (this.#infoCheckedAt.get(id) ?? -Infinity) >= READINESS_REFRESH_MS);
+    if (!refreshReport && !retryInfo) return Promise.resolve();
     const work = Promise.all([
-      readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
-        .then(report => this.record(id, report), () => this.record(id, undefined, true)),
+      ...(refreshReport ? [readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
+        .then(report => this.record(id, report), () => this.record(id, undefined, true))] : []),
       ...(retryInfo ? [this.#readInfo(id, session, catalog)] : []),
     ]).then(() => undefined).finally(() => this.#refreshing.delete(id));
     this.#refreshing.set(id, work);
@@ -191,7 +246,7 @@ export class PrinterDirectory {
       void this.refresh(destination.id);
       const known = this.#reports.get(destination.id), capabilities = this.#capabilities.get(destination.id);
       const mcpId = this.#versions?.mcpId(destination.id);
-      return {...destination, ...this.#named(destination), state: known?.state ?? 'unknown',
+      return {...destination, ...this.#named(destination), state: this.#readiness(destination.id) ?? 'unknown',
         ...(known ? {stateCheckedAt: new Date(known.checkedAt).toISOString()} : {}),
         ...(capabilities ? {capabilities: this.#withLatest(structuredClone(capabilities), destination.backend)} : {}),
         ...(mcpId ? {mcpId} : {}),

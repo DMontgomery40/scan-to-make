@@ -14,7 +14,8 @@ struct MainWindow: View {
     @ObservedObject var model: ObjectsModel
     /// The AI choice, for what the start page says is still missing (#827).
     @ObservedObject var ai: ModelAccessModel = AppModels.modelAccess
-    @ObservedObject private var opened = OpenedFiles.shared
+    private let opened = OpenedFiles.shared
+    @ObservedObject private var localNetwork = AppModels.localNetwork
     @State private var inspector = true
     @State private var deleting: Project?
     @State private var stopping: Project?
@@ -31,6 +32,13 @@ struct MainWindow: View {
             Sidebar(model: model, deleting: $deleting, stopping: $stopping)
         } detail: {
             detail
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if localNetwork.denied {
+                        LocalNetworkNotice()
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.bar)
+                    }
+                }
                 .toolbar { toolbar }
                 .inspector(isPresented: Binding(get: { inspector && newProject == nil }, set: { inspector = $0 })) {
                     Group {
@@ -302,7 +310,7 @@ private struct Sidebar: View {
                         Button { shownPrinter = printer } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    HStack { Text(model.sidebarPrinterStatus(printer)).fixedSize(horizontal: false, vertical: true); Spacer(); ReadyDot(state: printer.state) }
+                                    HStack { Text(model.sidebarPrinterStatus(printer)).fixedSize(horizontal: false, vertical: true); Spacer(); ReadyDot(state: printer.displayState) }
                                     if printer.state == "offline" || printer.capabilities?.update != nil {
                                         Label("Needs attention", systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
                                     }
@@ -505,15 +513,16 @@ enum ModelEditor {
 /// already open, the pane takes it as a drop on its drop zone. Files it can't use are named: in the drop zone beside
 /// the ones it took, or alone in an alert.
 private struct OpenedFilesHandler: ViewModifier {
-    @ObservedObject var opened: OpenedFiles
+    let opened: OpenedFiles
     let composing: Bool
     @Binding var refusal: String?
     let start: (NewProjectDraft) -> Void
     func body(content: Content) -> some View {
         content
-            .onReceive(opened.$waiting) { waiting in
+            .onReceive(opened.arrivals) { waiting in
                 guard !waiting.isEmpty, !composing else { return }
                 let urls = opened.take()
+                guard !urls.isEmpty else { return }
                 if let draft = NewProjectDraft.from(urls) { start(draft) } else { refusal = ObjectsModel.refusal(for: urls) }
             }
             .alert("Couldn’t Open That File", isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })) {
@@ -595,8 +604,7 @@ private struct SidebarPrinter: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let printer {
-                HStack { ReadyDot(state: printer.state); Text(PrintersSettings.readiness(printer.state)) }
-                if let name = printer.model { LabeledContent("Model", value: name) }
+                HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
                 if let address = printer.address { LabeledContent("Address", value: address) }
                 let projects = model.projects(forPrinter: printer.id)
                 if projects.isEmpty {

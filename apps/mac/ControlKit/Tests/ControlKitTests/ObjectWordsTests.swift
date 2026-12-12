@@ -22,6 +22,15 @@ private func ready(_ fields: [String: Any] = [:]) -> Project { object(readyField
 private func status(_ phase: String, _ text: String) -> [String: Any] { ["status": ["phase": phase, "text": text, "symbol": "", "tint": "secondary"]] }
 
 final class ObjectWordsTests: XCTestCase {
+    func testPollingMatchesTheRowsBusyDecision() {
+        for state in ["new", "touching-up", "needs-closeup", "ready", "printing", "printed", "failed", "sent", "confirmed"] {
+            for phase in ["confirmed", "working", "printing", "ready", "unknown", "needs-you"] {
+                let project = object(status(phase, "Status").merging(["state":state]) { $1 })
+                XCTAssertEqual(ObjectWords.isBusy(project), project.words.busy, "\(state) / \(phase)")
+            }
+        }
+    }
+
     /// A print's words are the companion's, as they are: getting ready shows no percent (the printer's raw progress
     /// is 3% before it prints anything), and a stopped print says only what the printer said.
     /// The sidebar groups rows by phase. With a current companion (a status carrying both `text` and `detail`) the
@@ -292,15 +301,17 @@ final class PrintSettingsTests: XCTestCase {
         XCTAssertEqual(PrintSettings(last: nil), PrintSettings(), "a first print starts at Standard")
         let spools = [PrinterFilament(slot: 1, colour: "#fff", material: "PLA", name: "White", filamentId: "a", destinationId: "x1c", suggested: true),
                       PrinterFilament(slot: 3, colour: "#000", material: "PETG", name: "Black", filamentId: "b", destinationId: "x1c"),
-                      PrinterFilament(slot: 254, colour: "#f00", material: "TPU", name: "Red", filamentId: "c", destinationId: "x1c")]
-        XCTAssertEqual(PrintSettings.lastSlot(.amsSlot(3), lastPrinter: "x1c", printer: "x1c", in: spools), 3)
-        XCTAssertEqual(PrintSettings.lastSlot(.external, lastPrinter: "x1c", printer: "x1c", in: spools), 254)
-        XCTAssertNil(PrintSettings.lastSlot(.amsSlot(3), lastPrinter: "x1c", printer: "a1", in: spools), "slots belong to their printer")
-        XCTAssertNil(PrintSettings.lastSlot(.amsSlot(4), lastPrinter: "x1c", printer: "x1c", in: spools), "that spool is gone")
-        XCTAssertNil(PrintSettings.lastSlot(.auto, lastPrinter: "x1c", printer: "x1c", in: spools), "the suggestion again")
-        XCTAssertEqual(PrintSettings.lastSlot(.material("petg"), lastPrinter: "x1c", printer: "a1", in: spools), 3,
-                       "the material it was sliced for, on any printer, never the PLA suggestion")
-        XCTAssertNil(PrintSettings.lastSlot(.material("ASA"), lastPrinter: "x1c", printer: "x1c", in: spools), "nothing loaded matches")
+                      PrinterFilament(slot: 254, colour: "#f00", material: "TPU", name: "Red", filamentId: "c", destinationId: "x1c", feed: "external")]
+        XCTAssertEqual(PrintSettings.suggestedSlot(spools, for: "x1c"), 1, "the MCP's suggestion wins over an old slot number")
+        XCTAssertNil(PrintSettings.suggestedSlot(spools, for: "a1"))
+        XCTAssertNil(PrintSettings.suggestedSlot(Array(spools.dropFirst()), for: "x1c"), "a changed spool requires an explicit choice")
+        let both = Array(spools.dropFirst()) + [PrinterFilament(slot:255, colour:"#ddd", material:"PLA", name:"Gray", filamentId:"d", destinationId:"x1c", suggested:true, feed:"external")]
+        XCTAssertEqual(PrintSettings.suggestedSlot(both, for:"x1c"), 255)
+        XCTAssertNil(PrintSettings.suggestedSlot(both + spools, for:"x1c"), "ambiguous suggestions")
+        let routed = PrintSettings(colour:.tray(both[2])).params
+        XCTAssertNil(routed["colour"])
+        guard case let .object(tray) = routed["filament"] else { return XCTFail("Missing the selected spool") }
+        XCTAssertEqual(tray["slot"], .number(255))
         let petg = try JSONDecoder().decode(Project.Print.self, from: Data(#"{"bundleId":"b","settings":{"colour":{"material":"PETG"}}}"#.utf8))
         XCTAssertEqual(PrintSettings(last: petg).colour, .material("PETG"))
     }
@@ -320,10 +331,12 @@ final class PrintSettingsTests: XCTestCase {
         """.utf8))
         XCTAssertEqual(estimate.layers, 212)
         XCTAssertNil(estimate.slicerWarning)
+        XCTAssertNil(estimate.spoolNote)
         // KAN-224: Bambu Studio's warning comes through word for word; Print stays on.
         let words = "It seems object clean_flat.stl has floating cantilever. Please re-orient the object or enable support generation."
-        let warned = try JSONDecoder().decode(PrintEstimate.self, from: Data(#"{"destinationId":"current","quality":"standard","strength":"standard","seconds":2575,"slicerWarning":"\#(words)","slicedAt":"2026-11-02T10:00:00Z"}"#.utf8))
+        let warned = try JSONDecoder().decode(PrintEstimate.self, from: Data(#"{"destinationId":"current","quality":"standard","strength":"standard","seconds":2575,"slicerWarning":"\#(words)","spoolNote":"Check the loaded spool.","slicedAt":"2026-11-02T10:00:00Z"}"#.utf8))
         XCTAssertEqual(warned.slicerWarning, words)
+        XCTAssertEqual(warned.spoolNote, "Check the loaded spool.")
         // Studio's refusal holds Print with its own words; any other failure leaves Print on.
         let refusal = "Found 3 empty layers.\nPlease re-orient the object or enable support generation."
         XCTAssertEqual(EstimateOutcome(error: ControlRemoteError(code: "slicer-error", message: refusal)), .refused(refusal))
@@ -335,7 +348,7 @@ final class PrintSettingsTests: XCTestCase {
         XCTAssertFalse(EstimateOutcome(error: ControlRemoteError(code: "slicer-error", message: " ")).holdsPrint, "no words, no hold")
         let trays = try JSONDecoder().decode([PrinterFilament].self, from: Data("""
         [{"slot":0,"colour":"#141414","material":"PLA","name":"Black","filamentId":"GFA00","destinationId":"current","suggested":true},
-         {"slot":254,"colour":"#FFFFFF","material":"PETG","name":"White","filamentId":"GFG00","destinationId":"current"}]
+         {"slot":254,"colour":"#FFFFFF","material":"PETG","name":"White","filamentId":"GFG00","destinationId":"current","feed":"external"}]
         """.utf8))
         XCTAssertEqual(trays.map(\.suggested), [true, nil])
         XCTAssertTrue(trays[1].external)

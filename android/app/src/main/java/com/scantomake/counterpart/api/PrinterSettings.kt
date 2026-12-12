@@ -70,7 +70,7 @@ data class McpPackageCopies(val `package`: String, val label: String, val appMcp
     /** The copy Check and Add run (Counterpart's when it has one). */
     val version: String? = null,
     /** #775: the printers that use it, each once; a newer version Update installs; npm said nothing is newer. A companion before #775 sends none. */
-    val usedBy: List<String>? = null, val available: String? = null, val upToDate: Boolean? = null) {
+    val usedBy: List<String>? = null, val available: String? = null, val upToDate: Boolean? = null, val canCheck: Boolean? = null) {
     @Serializable data class Copy(val version: String? = null)
     @Serializable data class Usage(val destinationId: String, val printerId: String, val printer: String, val mcpId: String,
         val kind: String, val path: String? = null, val version: String? = null, val canMove: Boolean,
@@ -144,5 +144,5 @@ data class PrinterSoftwareRow(val name: String, val version: String?, val status
     }
 }
 @Serializable private data class McpCopiesReply(val packages: List<McpPackageCopies>)
-suspend fun CompanionClient.mcpCopies(): List<McpPackageCopies> =
-    WireJson.decodeFromJsonElement<McpCopiesReply>(request("GET", "/v1/printers/mcps")).packages
+suspend fun CompanionClient.mcpCopies(retry: Boolean = false): List<McpPackageCopies> =
+    WireJson.decodeFromJsonElement<McpCopiesReply>(request("GET", if (retry) "/v1/printers/mcps?retry=1" else "/v1/printers/mcps")).packages

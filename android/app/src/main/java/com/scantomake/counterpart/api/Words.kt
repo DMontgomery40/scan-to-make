@@ -96,6 +96,7 @@ class ProjectWords(project: Project, sending: Boolean = false, localScan: Boolea
     val phase: ProjectPhase = phase(project, sending)
     val status: String
     val line: String
+    val earlierPrintLine: String?
     val busy: Boolean
     val size: String? = Format.size(project.current?.sizeMm)
     val actions: List<ProjectAction>
@@ -264,7 +265,9 @@ class ProjectWords(project: Project, sending: Boolean = false, localScan: Boolea
         // The Mac's own words win when it writes them, except while this phone is still sending.
         val mac = project.status?.takeIf { it.text.isNotEmpty() && project.state != Project.State.New }
         // #616: a computer that knows designs writes the two-truth line itself; with none written it is derived here.
-        line = if (mac != null && !(phase == ProjectPhase.Confirmed && mac.phase != ProjectPhase.Confirmed.wire)) mac.text else DesignHistory(project).line ?: l
+        val earlier = DesignHistory(project).line
+        line = if (mac != null && !(phase == ProjectPhase.Confirmed && mac.phase != ProjectPhase.Confirmed.wire)) mac.text else earlier ?: l
+        earlierPrintLine = line.takeIf { earlier != null && project.current?.draft == null && phase == ProjectPhase.Ready }
     }
 }
 

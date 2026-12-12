@@ -1,5 +1,6 @@
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
 import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate} from './plates.js';
+import {WorkerLifetime} from '../worker-group.js';
 import {copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {createHash, randomUUID} from 'node:crypto';
 import {constants as fsConstants} from 'node:fs';
@@ -7,7 +8,7 @@ import {homedir, tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {basename, dirname, extname, isAbsolute, join, relative} from 'node:path';
-import {type PrintAsk, DispatchedPrintError, PrinterMcpError, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
+import {type PrintAsk, DispatchedPrintError, PrinterMcpError, STATUS_ONLY_MESSAGE, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
   type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput} from '@scan-to-make/printer-handoff';
 import type {PrintEstimate, PrintSettings, ProjectStatus, ProjectSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PrintMonitorRunner, matchJob, milestonesFor, type EventDraft, type MonitorClock, type MonitorEnd, type MonitorTarget} from '../printing/monitor.js';
@@ -41,20 +42,20 @@ import {EstimateSupersededError, InvalidStateError, SlicerRefusedError} from './
 import type {TouchupInput} from '../touchup/touchup.js';
 import {carriedSeats, scanBoundsFromObj, seatsProblem, stlBounds, stlFileBounds, type Bounds, type Seat} from './seats.js';
 import {convertScanMesh, createCaptureConverter} from '../capture-converter.js';
-import {ProjectPictures, VersionPictures, leadPicture, type DrawPicture} from './pictures.js';
+import {GalleryChanges, ProjectPictures, leadPicture, type DrawPicture} from './pictures.js';
 import {NO_PRINTER, NO_SOFTWARE_FOR_DESIGN} from '../no-printer.js';
 import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type TouchupResult} from '../touchup/runner.js';
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
-import {sealVersion} from './versions.js';
+import {colourFileChanged, printedAt, sealVersion} from './versions.js';
 import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mergeCheckedSizes, sizesMessage, sizesNote, withCheckedSizes} from './asks.js';
 /** An answer to an open question: photos, words, Best Guess, and for a sizes question its numbers with `measured`,
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
 export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string[]; sizes?: {id: string; mm: number}[]; measured?: string[]};
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
-import {lastDesignPass, passResume, withPassEnded, type PassEnd} from './pass-end.js';
-import {readFilamentProposal, type FilamentProposal, type ProposalTray} from './filament-proposal.js';
+import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
+import {readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision} from './filament-proposal.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
@@ -99,14 +100,6 @@ const BEST_GUESS_NOTE = "Make your best guess for the parts you couldn't see in 
  * so an open question, a failure and Done are exactly as they were when it ends.
  */
 const SUPERSEDES_A_QUESTION: ReadonlySet<NonNullable<StmObject['passes'][number]['trigger']>> = new Set(['new', 'changes', 'late-photos', 'ask-answer']);
-/**
- * What follows the reason a pass stopped at a limit, where Try Again is offered. A hint may only say something true
- * that the button under it does not. Until Nov 10 it read "Try again or review the saved checkpoint.": the first
- * half is the button, and no client has anywhere to review a checkpoint. What a person wants to know then is whether
- * the work is lost: when the next request carries on the worker's session (`passResume`), say so; when it would start
- * over, say nothing and let the reason stand alone. New stops only: a stored failure keeps the words it was given.
- */
-const stopHint = (carriesOn: boolean) => carriesOn ? ' Trying again carries on from where it stopped.' : '';
 const UNCERTAIN = 'The printer may have started this print. Check the printer before printing again.';
 
 export {EstimateSupersededError, InvalidStateError, SlicerRefusedError} from './errors.js';
@@ -226,6 +219,12 @@ const RUN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A different scan is waiting for this project: another phone's, or a newer one from this phone. */
 const NOT_THIS_SCAN = 'A different scan is waiting for this project, so this one was left as it is.';
 
+// A late upload can have the same name as a frame in the replacement run.
+// The route passes the device checked by authorize. Legacy declarations have no sender.
+function requireCaptureSender(object: StmObject, sender?: string): void {
+  if (object.captureDeclared?.deviceId && object.captureDeclared.deviceId !== sender) throw new InvalidStateError(NOT_THIS_SCAN);
+}
+
 /** The phone's run a walk-around manifest names (`run`, optional: phones before #819 send none). */
 function captureRun(value: unknown): string | undefined {
   const run = (value as Record<string, unknown>).run;
@@ -317,7 +316,7 @@ export interface ObjectServiceDeps {
   /** This Mac's real stage durations, for pass estimates. */
   passTimings?: PassTimings;
   /** A short title for a request ("Mic mount"), best effort; the worker names it otherwise. */
-  titleFor?: (request: string) => Promise<string | undefined>;
+  titleFor?: (request: string, signal: AbortSignal) => Promise<string | undefined>;
   reportsCompletion?: (note: string) => Promise<'works' | 'changes' | 'unknown'>;
   /** The clock a declared scan's lease is read by (tests set it). */
   now?: () => number;
@@ -357,9 +356,27 @@ export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, Confi
 /** A loaded spool. `label` ("A2", "External") and `name` ("Sunflower Yellow PLA Basic") are the printer MCP's words for it. */
 export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
   /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
-  feed?: string; suggested?: boolean}
+  feed?: string; suggested?: boolean; suggestion?: string}
 /** A loaded tray; `profile` is absent when the MCP resolves no slicer profile for it (usable for a sliced file, not for slicing). */
 type LiveFilament = FilamentChoice & {profile?: string};
+interface JobColour {
+  selection?: PrinterSelection;
+  slicer?: PrinterSlicer;
+  chosenTrays?: LiveFilament[];
+  spoolSlots?: SpoolSlot[];
+  single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
+}
+function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour']): NonNullable<FilamentProposalInput['single']> {
+  return {
+    ...(preferredMaterial ? {preferredMaterial} : {}),
+    ...(colour && 'material' in colour ? {material:colour.material.trim()} : {}),
+    ...(colour && 'external' in colour ? {feed:'external'} : {}),
+    ...(colour && 'amsSlot' in colour ? {feed:'ams', slot:colour.amsSlot} : {}),
+  };
+}
+function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, index = 1) {
+  return {index, slot, colour, material, filamentId};
+}
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
  * in afterwards (PRD §5.4). `index` is the model's 1-based filament for a multi-part model; absent for one spool.
@@ -400,7 +417,6 @@ async function defaultScanBounds(path: string): Promise<Bounds | undefined> {
 
 /** Which tray each of the print's filaments comes from (`index` for a multi-part model): read again when the print is sent. */
 export interface SpoolSlot {slot: number; index?: number}
-const withSpool = (tray: FilamentChoice): {spoolSlots: SpoolSlot[]} => ({spoolSlots: [{slot: tray.slot}]});
 const spools = (list: (PrintSpool | undefined)[]): PrintSpool[] | undefined => list.length && list.every(Boolean) ? list as PrintSpool[] : undefined;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** The installed MCP lacks a capability this needs: the person is asked to update it, never given a fallback. */
@@ -480,11 +496,13 @@ interface ShownSliceShape {recipe: string; previewed: boolean; previewSupported:
 const NOTHING_TO_PREVIEW = "Counterpart couldn't draw what this file would print, so it won't send it. Nothing was sent to the printer.";
 
 /** One string for a print's model, destination, selection and slicer arguments: equal only when the slice would be. */
-function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer}, model: Buffer): string {
+function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer; single?: JobColour['single']}, model: Buffer): string {
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
     : value;
-  return createHash('sha256').update(JSON.stringify(canonical({model: createHash('sha256').update(model).digest('hex'), destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced}))).digest('hex');
+  return createHash('sha256').update(JSON.stringify(canonical({model: createHash('sha256').update(model).digest('hex'), destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
+    ...(recipe.single?.tray ? {spool:chosenIdentity(recipe.single.tray)} : {}),
+    spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
 /**
@@ -493,9 +511,10 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
  */
 function printOptions(object: StmObject, options: PrintOptions, ownSettings: boolean): PrintOptions {
   const {pauseBeforeLayers: _savedPauses, ...defaults} = {...object.preferences?.printDefaults};
-  if (isMultipart(object)) delete defaults.colour;
+  if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
+  if (isMultipart(object) || options.filament) delete defaults.colour;
   if (ownSettings) { delete defaults.quality; delete defaults.strength; }
-  return {...defaults, ...options, ...(options.filament ? {colour: undefined} : {})};
+  return {...defaults, ...options};
 }
 
 /** The same project on another printer: whether its file prints with its own settings is asked again there. */
@@ -511,7 +530,7 @@ function isMultipart(object: Pick<StmObject, 'current'>): boolean {
 const MiB = 1024 * 1024, PART_MESH_LIMIT = 64 * MiB, PART_MESHES_LIMIT = 256 * MiB;
 type ModelParts = NonNullable<NonNullable<StmObject['current']>['parts']>;
 /** A design's parts, made and checked, in a folder beside `current/parts` until they land. */
-interface BuiltParts {folder: string; sha256: string; parts: ModelParts}
+interface BuiltParts {folder: string; sha256: string; parts: ModelParts; bytes: number}
 /** What a part-mesh job learned about a model (the project's `partsChecked`, without the path). */
 type PartsCheck = Omit<NonNullable<StmObject['partsChecked']>, 'model'>;
 /** A part-mesh job that failed on what the MCP gave it: the model was still checked. */
@@ -611,26 +630,33 @@ export class ObjectService {
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
-    this.#versionPictures = new VersionPictures(deps.drawPicture, id => deps.store.get(id), async (id, versionId, names, states) => {
-      const updated = await deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id !== versionId ? v : {...v, pictures: names, picture: names.part, pictureStates: states})}), {keepUpdatedAt: true});
-      deps.onChange?.(updated);
-      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
-    });
-    this.#pictures = new ProjectPictures(deps.drawPicture, async (id, names, _object, states) => {
-      // A redrawn picture is not news: the project keeps its place on Home and in the sidebar.
-      const updated = await deps.store.update(id, o => {
-        const {pictureStates: _old, ...rest} = o;
-        return {...rest, pictures: names, picture: leadPicture(names, o), ...(Object.keys(states).length ? {pictureStates: states} : {})};
-      }, {keepUpdatedAt: true}).catch(() => undefined);
-      if (!updated) return;
-      deps.onChange?.(updated);
-      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['picture']}});
-    }, id => deps.store.get(id));
+    const pictures = (sealed: boolean) => new ProjectPictures(deps.drawPicture, id => deps.store.snapshot(id),
+      async (id, names, states, matches, versionId) => {
+        const superseded = new Error('Picture inputs changed');
+        const updated = await deps.store.update(id, o => {
+          if (this.#closed || !matches(o)) throw superseded;
+          if (versionId) return {...o, versions:o.versions?.map(v => v.id !== versionId ? v :
+            {...v, pictures:names, picture:names.part, pictureStates:states})};
+          const {pictureStates: _old, ...rest} = o;
+          return {...rest, pictures:names, picture:leadPicture(names,o), ...(Object.keys(states).length ? {pictureStates:states} : {})};
+        }, {keepUpdatedAt:true}).catch(error => {
+          if (error !== superseded) throw error;
+          return undefined;
+        });
+        if (!updated) return false;
+        deps.onChange?.(updated);
+        await this.#emit({id: randomUUID(), type:'project.updated', projectId:id, data:{keys:[versionId ? 'versions' : 'picture']}});
+        return true;
+      }, sealed);
+    this.#pictures = pictures(false);
+    this.#versionPictures = pictures(true);
   }
+  #galleryChanges?: GalleryChanges;
   readonly #pictures: ProjectPictures;
-  readonly #versionPictures: VersionPictures;
-  /** Waits for the pictures being drawn (tests). */
-  picturesDrawn(): Promise<void> { return this.#pictures.idle(); }
+  readonly #versionPictures: ProjectPictures;
+  async picturesDrawn(): Promise<void> {
+    await Promise.all([this.#pictures.idle(), this.#versionPictures.idle()]);
+  }
 
   #gate<T>(id: string, action: () => Promise<T>): Promise<T> {
     const next = (this.#gates.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => {
@@ -645,7 +671,9 @@ export class ObjectService {
   /** Stops running touch-ups and prints and waits for them to finish. */
   async close(): Promise<void> {
     this.#closed = true;
+    this.#galleryChanges?.close();
     this.#deps.camera?.close();
+    const previews = Promise.allSettled([this.#pictures.close(), this.#versionPictures.close(), this.#background.close(), this.#backfills]);
     for (const controller of this.#controllers.values()) controller.abort();
     // #874 re-check P2-2: part-mesh jobs stop and are waited for; the next start makes them again.
     for (const stop of this.#partsStops) stop.abort();
@@ -654,7 +682,7 @@ export class ObjectService {
     for (const monitor of this.#monitors.values()) monitor.controller.abort();
     await Promise.allSettled([...this.#monitors.values()].map(monitor => monitor.done));
     for (const confirmation of this.#confirmations.values()) confirmation.printing.services.relay.respond(confirmation.pending.id, {action: 'cancel'});
-    await Promise.allSettled([...this.#gates.values(), ...this.#running.values()]);
+    await Promise.allSettled([previews, ...this.#gates.values(), ...this.#running.values()]);
   }
 
   /** Print settings, controls and the monitor need the printers' sessions. */
@@ -666,13 +694,17 @@ export class ObjectService {
     if (!this.#deps.cadSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.cadSettings.view();
   }
+  private admitSetup() {
+    if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Try again in a moment.');
+  }
   /** Settings → Set Up for the code design engine: starts the printer MCP's cad_setup and returns at once. */
   setupCad() {
+    this.admitSetup();
     if (!this.#deps.cadSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.cadSettings.setUp();
   }
   testAI(revision: string) { return this.runtimeSettings().testAI(revision); }
-  setupFusion() { return this.runtimeSettings().requestFusion(); }
+  setupFusion() { this.admitSetup(); return this.runtimeSettings().requestFusion(); }
   private runtimeSettings() {
     if (!this.#deps.runtimeSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.runtimeSettings;
@@ -883,13 +915,13 @@ export class ObjectService {
    * its own recipe is the same (`recipeKey`).
    */
   async #sliceRecipe(id: string, object: StmObject, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'], destination?: {destinationId?: string}) {
-    const {selection: colourSelection, slicer, chosenTrays, spoolSlots} = await this.#colour(id, options, selection, backend, destination);
+    const {selection: colourSelection, slicer, chosenTrays, spoolSlots, single} = await this.#colour(id, options, selection, backend, destination);
     const selected = object.publishedSelection ? {...colourSelection, plateIndex: object.publishedSelection.plateIndex} : colourSelection;
     const overrides = object.publishedSelection?.sliced
       ? {repetitions: 1, ...(options.pauseBeforeLayers?.length ? {pauseAtLayers: options.pauseBeforeLayers} : {})}
       : sliceOverrides(options);
     const sliced = {...slicer, ...overrides, ...designedSupports(object)};
-    return {selected, overrides, sliced, ...(chosenTrays ? {chosenTrays} : {}), ...(spoolSlots ? {spoolSlots} : {})};
+    return {selected, overrides, sliced, ...(single ? {single} : {}), ...(chosenTrays ? {chosenTrays} : {}), ...(spoolSlots ? {spoolSlots} : {})};
   }
 
   /**
@@ -920,8 +952,11 @@ export class ObjectService {
       // "Not printed" takes back a hand-set Printed as well as the answer (review finding 4); a print the monitor saw end
       // `done` is still on record in `prints` and still counts.
       const {printedAtMs: _printed, ...rest} = target;
+      // An answer to “Did it fit?” can arrive days later. Only a print without
+      // a recorded completion needs a manual date. Future attempts stay visible.
+      const markPrinted = (status === 'printed' || status === 'works') && printedAt(target, object.prints) === undefined;
       const version = {...(status === 'not-printed' ? rest : target), outcome: status === 'works' || status === 'needs-changes' ? status : undefined,
-        ...(status === 'printed' || status === 'works' ? {printedAtMs: target.printedAtMs ?? Date.now()} : {})};
+        ...(markPrinted ? {printedAtMs: Date.now()} : {})};
       if (version.outcome === undefined) delete version.outcome;
       answered = await this.#deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id === target.id ? version : v)}));
       if (target.id !== object.versions?.at(-1)?.id) {
@@ -1028,18 +1063,28 @@ export class ObjectService {
     const created = await this.#deps.store.create(instructions, link ? 'published' : kind, !link && kind === 'fit' && instructions?.trim() ? fit : undefined);
     return this.#changed(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
   }
-  async list() {
-    const objects = await Promise.all((await this.#deps.store.list()).map(o => this.get(o.id)));
-    // A project waiting only for Downloads access resumes, in the background, once macOS allows it.
-    for (const object of objects) void this.#resumeDownloads(object).catch(error => console.error(`project ${object.id}: couldn’t resume after Downloads access: ${error instanceof Error ? error.message : String(error)}`));
-    // Projects from before titles get one, once and in the background, the first time they're listed.
-    // (A new project gets its title at its first pass, from the request as it is then.)
-    for (const object of objects) if (object.state !== 'new') this.#title(object, {backfill: true});
-    // Whether each 3MF prints with its own settings, asked once per file and in the background.
-    for (const object of objects) void this.#askOwnSettings(object);
-    // Each project's picture, drawn once when what it shows changes (PRD §5.1).
-    for (const object of objects) { this.#pictures.ensure(object, this.dir(object.id)); this.#versionPictures.ensure(object, this.dir(object.id)); }
-    return objects;
+  async list(options?: {incremental: boolean}) {
+    const stored = await this.#deps.store.list({snapshots:true});
+    if (options && !this.#closed && process.platform === 'darwin' && this.#deps.drawPicture && stored.length)
+      this.#galleryChanges ??= new GalleryChanges(this.#deps.store.root);
+    const now = performance.now();
+    return Promise.all(stored.map(async record => {
+      const inspect = this.#galleryChanges?.needsCheck(record, !!options?.incremental, now) ?? true;
+      const object = this.named(await this.#read(record, inspect));
+      // A project waiting only for Downloads access resumes once macOS allows it.
+      if (object.state === 'needs-closeup')
+        void this.#resumeDownloads(object).catch(error => console.error(`project ${object.id}: couldn’t resume after Downloads access: ${error instanceof Error ? error.message : String(error)}`));
+      if (!object.title && object.state !== 'new') this.#title(object, {backfill: true});
+      if (object.current && isMultipart(object)) void this.#askOwnSettings(object);
+      // Dynamic projections (a monitor, printer name or estimated finish)
+      // still run every time, as do full reads and the regular repair pass.
+      if (inspect) {
+        const dir = this.dir(object.id);
+        this.#pictures.ensure(object, dir);
+        this.#versionPictures.ensure(object, dir);
+      }
+      return object;
+    }));
   }
 
   /**
@@ -1089,6 +1134,7 @@ export class ObjectService {
    * failed call is asked again later, and an MCP that can't answer leaves it absent. Never throws.
    */
   #askOwnSettings(object: StmObject, destinationId = this.#destinationId(object)): Promise<void> {
+    if (this.#closed) return Promise.resolve();
     const current = object.current;
     if (current?.ownSettings !== undefined && current.ownSettingsFor === this.#ownSettingsFor(destinationId)) return Promise.resolve();
     return (async () => {
@@ -1097,21 +1143,25 @@ export class ObjectService {
       const {key, file, modelPath} = asked;
       const pending = this.#ownSettingsAsking.get(key);
       if (pending) return pending;
-      const asking = this.#ownSettingsAnswer(object, key, file, modelPath, destinationId).finally(() => this.#ownSettingsAsking.delete(key));
+      if (this.#closed) return;
+      const asking = this.#background.run(signal => this.#ownSettingsAnswer(object, key, file, modelPath, destinationId, signal))
+        .finally(() => this.#ownSettingsAsking.delete(key));
       this.#ownSettingsAsking.set(key, asking);
       return asking;
     })();
   }
-  async #ownSettingsAnswer(object: StmObject, key: string, file: string, modelPath: string, destinationId: string | undefined): Promise<void> {
+  async #ownSettingsAnswer(object: StmObject, key: string, file: string, modelPath: string, destinationId: string | undefined, signal: AbortSignal): Promise<void> {
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
     const ask = services?.runner.ownProcess;
     if (!ask) return;
     try {
+      if (await this.#monitoring(destinationId) || signal.aborted) return;
       let own = this.#ownSettingsAsked.get(key);
       if (own === undefined) {
         // The design's own supports, as Print's slice sends them (`#sliceRecipe`).
         own = await ask.call(services.runner, {modelPath, ...(services.selection ? {selection: services.selection} : {}),
-          ...(Object.keys(designedSupports(object)).length ? {slicer: designedSupports(object)} : {}), signal: AbortSignal.timeout(60_000)});
+          ...(Object.keys(designedSupports(object)).length ? {slicer: designedSupports(object)} : {}), signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)])});
+        if (signal.aborted) return;
         this.#ownSettingsAsked.set(key, own);
         // Connecting for the question can tell the directory the MCP's version: the answer is that version's too.
         const after = await this.#ownSettingsKey(object, destinationId);
@@ -1121,7 +1171,7 @@ export class ObjectService {
       if (own === 'unsupported' || destinationId !== this.#destinationId(object)) return;
       // The answer is for the file that was asked about: a pass that replaced it since gets its own question.
       const now = await this.#ownSettingsKey(await this.#deps.store.get(object.id), destinationId);
-      if (now?.file !== file) return;
+      if (signal.aborted || now?.file !== file) return;
       let changed = false;
       const answer = own;
       const updated = await this.#deps.store.update(object.id, o => {
@@ -1136,7 +1186,7 @@ export class ObjectService {
     } catch { /* a failed call leaves it unknown; the next list or estimate asks again */ }
   }
   async get(id: string): Promise<StmObject> {
-    return this.named(await this.#read(id));
+    return this.named(await this.#read(await this.#deps.store.get(id)));
   }
 
   /**
@@ -1166,12 +1216,14 @@ export class ObjectService {
     // Read from what is already known, as the printer list shows it: a project read never asks a printer.
     const id = destinationId === undefined ? undefined : this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId;
     const listed = id === undefined ? undefined : this.#deps.printers?.nameOf(id) ?? this.#deps.printerCatalog?.destinations.find(item => item.id === id)?.name;
+    if (listed && id && this.#deps.printerCatalog?.namedByUser?.(id)) return listed;
     return listed && !listed.startsWith('Printer at ') ? listed : UNNAMED_PRINTER;
   }
 
-  async #read(id: string): Promise<StmObject> {
+  async #read(stored: StmObject, inspect = true): Promise<StmObject> {
     // A printed project's question is closed (#638), also one stored open before that rule: the service and every client agree.
-    let object = closedByPrint(await this.#mergedMeshes(await this.#scanFiles(await this.#deps.store.get(id))));
+    const scanned = inspect || stored.scan || stored.scanFiles ? await this.#scanFiles(stored) : stored;
+    let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
@@ -1183,11 +1235,9 @@ export class ObjectService {
         ...(active && report.job?.remainingSec !== undefined ? {remainingMinutes: Math.round(report.job.remainingSec / 60)} : {})};
     };
     if (object.print.live) return {...object, print: {...object.print, printerStatus: statusOf(object.print.live)}};
-    const printing = this.#deps.print;
     // A print recorded against a destination that has since become a duplicate reads through its winner.
     const recorded = object.print.destination?.id;
     const destinationId = recorded === undefined ? undefined : this.#deps.printerCatalog?.canonical(recorded) ?? recorded;
-    const services = destinationId ? printing?.destinations?.get(destinationId) : printing?.services;
     // The printer's last counterpart_print_progress report, as the printer list and the monitor read it:
     // a project read never asks the printer itself.
     const report = destinationId ? this.#deps.printers?.lastReport(destinationId) : undefined;
@@ -1201,7 +1251,10 @@ export class ObjectService {
     if (!Number.isSafeInteger(index) || index < 0) throw new ObjectNotFoundError();
     const pass = (await this.get(id)).passes[index];
     if (!pass) throw new ObjectNotFoundError();
-    return pass.activity ?? [];
+    const lines = pass.activity ?? [];
+    const last = lines.at(-1);
+    const text = displayedStop(last?.text, pass);
+    return last && text && text !== last.text ? [...lines.slice(0, -1), {...last, text}] : lines;
   }
 
   printers(): {defaultDestinationId?: string; destinations: PublicDestination[]} {
@@ -1233,27 +1286,12 @@ export class ObjectService {
     return defaults;
   }
 
-  /** A filament profile path mcp-3D-printer-server reports for a loaded material (`slots[].profile`), if any. */
-  async #genericProfile(id: string, material: string): Promise<string | undefined> {
-    const object = await this.get(id);
-    const destinationId = this.#destinationId(object);
-    const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    if (!services?.runner.filaments) return undefined;
-    const inventory = await services.runner.filaments().catch(() => undefined);
-    const slots = record(inventory) && Array.isArray(inventory.slots) ? inventory.slots : [];
-    for (const slot of slots) {
-      if (!record(slot) || typeof slot.material !== 'string' || slot.material.toLowerCase() !== material.toLowerCase()) continue;
-      const path = typeof slot.profile === 'string' ? slot.profile : typeof slot.resolved_profile_path === 'string' ? slot.resolved_profile_path : undefined;
-      if (path && path.startsWith('/')) return path;
-    }
-    return undefined;
-  }
-
   private async liveFilaments(id: string, override?: {destinationId?: string}): Promise<LiveFilament[]> {
     const object = await this.get(id), configured = this.#deps.print;
     // An estimate may name a different printer from the project's saved one: its spools are that printer's.
     const destinationId = override ? override.destinationId : this.#destinationId(object);
     const services = destinationId ? configured?.destinations?.get(destinationId) : configured?.services;
+    if (await this.#monitoring(destinationId)) return [];
     // Trays come from any MCP that reports them (counterpart_printer_info `filaments: "ams"`), not from one package.
     const ams = !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
     if (!services || !ams || !services.runner.filaments) throw new InvalidStateError('Filament choices are unavailable for this printer. Open the model in your slicer to choose a material.');
@@ -1287,14 +1325,29 @@ export class ObjectService {
     });
   }
 
-  /** Live filaments; `suggested` marks the preselected one: the configured material's first loaded tray, else the first tray.
-   * Single-colour choices slice with the spool's profile, so profile-less trays are not offered here. */
+  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
   async filaments(id: string): Promise<FilamentChoice[]> {
-    const live = (await this.liveFilaments(id)).filter(item => item.profile), object = await this.get(id);
-    const destinationId = this.#destinationId(object);
-    const material = (destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services)?.selection?.material?.toLowerCase();
-    const pick = live.find(item => material && item.profile && item.material.toLowerCase() === material) ?? live.find(item => item.profile) ?? live[0];
-    return live.map(({profile: _profile, ...choice}) => ({...choice, ...(choice === pick || (pick && choice.slot === pick.slot) ? {suggested: true} : {})}));
+    const object = await this.get(id);
+    const target = this.#destinationId(object);
+    const feed = await this.#filamentFeed(target);
+    if (feed === 'single' || feed === 'none') return [];
+    if (feed !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
+    const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
+    const saved = object.preferences?.printDefaults;
+    const recorded = object.print?.destinationId ?? object.print?.destination?.id;
+    const lastPrinter = recorded && (this.#deps.printerCatalog?.canonical(recorded) ?? recorded);
+    // Never turn an old slot number into a spool choice. Send the previous full identity back
+    // to the MCP for this printer. A replacement leaves the sheet waiting for a new choice.
+    const previous = !saved && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const {proposal, destinationId} = await this.#proposal(object, {filaments: [],
+      single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})});
+    const pick = proposal.single!;
+    const suggested = !pick.needsChoice && !proposal.problems.length && (!previous || pick.selectedSlot === previous.slot)
+      ? pick.selectedSlot : undefined;
+    return proposal.trays.map(tray => {
+      const {profile: _profile, ...choice} = ObjectService.#choice(tray, destinationId);
+      return {...choice, ...(tray.slot === suggested ? {suggested:true, suggestion:pick.note} : {})};
+    });
   }
 
   /**
@@ -1365,7 +1418,8 @@ export class ObjectService {
   #amsAvailable(object: StmObject, override?: {destinationId?: string}): boolean {
     const destinationId = override ? override.destinationId : this.#destinationId(object);
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    return !!services?.runner.filaments && !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
+    const capabilities = destinationId ? this.#deps.printers?.capabilities(destinationId) : undefined;
+    return !!services?.runner.filaments && !capabilities?.statusOnly && capabilities?.filaments === 'ams';
   }
 
   /**
@@ -1384,7 +1438,7 @@ export class ObjectService {
       throw new InvalidStateError('Couldn’t read the printer’s filament. Check its connection and try again.');
     }
     const proposal = readFilamentProposal(value);
-    if (!proposal) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (!proposal || (input.single && !proposal.single)) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
     return {proposal, destinationId: destinationId ?? 'default'};
   }
 
@@ -1398,6 +1452,7 @@ export class ObjectService {
   /** The print sheet's colour rows for a multi-part model: its filaments, the loaded spools, and the MCP's proposal for each. */
   async colourMapping(id: string): Promise<ColourMapping> {
     const object = await this.get(id);
+    if (await this.#monitoring(this.#destinationId(object))) return {filaments: [], trays: []};
     const {filaments: model, version} = await this.#modelData(object);
     if (!model.length || !this.#amsAvailable(object)) return {filaments: [], trays: []};
     const sliced = !!object.publishedSelection?.sliced;
@@ -1523,16 +1578,20 @@ export class ObjectService {
   /** Phone uploads arriving right now, per project. A `new` project with none and no files yet is a draft. */
   readonly #receiving = new Map<string, number>();
   /** Whether a phone upload for this project is arriving right now (its body is being read or stored). */
+  receivingAny(): boolean { return this.#receiving.size > 0; }
   receiving(id: string): boolean { return (this.#receiving.get(id) ?? 0) > 0; }
   /**
    * Counts one phone upload while its body arrives and is stored. The companion keeps no other trace of an upload in
    * progress (bodies are read whole before a file is written), so this is how the Mac tells a send from a draft.
    */
   async receive<T>(id: string, work: () => Promise<T>): Promise<T> {
+    if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Send the scan again in a moment.');
     const before = this.#receiving.get(id) ?? 0;
     this.#receiving.set(id, before + 1);
-    if (before === 0) await this.#draftChanged(id);
-    try { return await work(); }
+    try {
+      if (before === 0) await this.#draftChanged(id);
+      return await work();
+    }
     finally {
       const left = (this.#receiving.get(id) ?? 1) - 1;
       if (left > 0) this.#receiving.set(id, left);
@@ -1546,8 +1605,12 @@ export class ObjectService {
   }
 
   /** `preview`: the phone's own on-device model, kept as a preview of a capture, never mistaken for a full scan. */
-  async addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}): Promise<StmObject> {
+  addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}, sender?: string): Promise<StmObject> {
+    return this.#gate(id, () => this.#addScan(id, name, bytes, options, sender));
+  }
+  async #addScan(id: string, name: string, bytes: Buffer, options: {preview?: boolean} = {}, sender?: string): Promise<StmObject> {
     const object = await this.get(id);
+    requireCaptureSender(object, sender);
     if (object.state !== 'new') throw new InvalidStateError('The scan can only be added before the touch-up starts.');
     await this.#deps.store.addFile(id, 'scan', name, bytes);
     return this.#changed(await this.#deps.store.update(id, o => ({...o, scan: name, ...(options.preview ? {scanSource: 'phone-preview' as const} : {})})));
@@ -1557,7 +1620,7 @@ export class ObjectService {
    * A walk-around's every image, named before the phone sends any of them (`source: 'object-capture'`). Until a start
    * with the same manifest completes it, no start or pass runs on part of it, and frames outside the list are refused.
    */
-  declareCapture(id: string, value: unknown): Promise<StmObject> {
+  declareCapture(id: string, value: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const manifest = parseCaptureManifest(value);
       if (manifest.source !== 'object-capture') throw new InvalidCaptureManifestError();
@@ -1569,7 +1632,15 @@ export class ObjectService {
       // A project asking for photos with no model yet takes one too (#825): it started from its words while the scan was on the phone.
       if (!takesScan(object)) throw new InvalidStateError('The scan can only be added before the touch-up starts.');
       const run = captureRun(value);
-      return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), atMs: this.#now()}})));
+      const current = object.captureDeclared;
+      // A resuming phone can skip frames already here. Two runs use the
+      // same file names, so a different run must start with an empty set.
+      if (current && ((current.deviceId && current.deviceId !== sender) || run !== current.run
+          || JSON.stringify(manifest.images) !== JSON.stringify(current.images))) {
+        if (object.scan || await this.#captureArriving(object)) throw new InvalidStateError(NOT_THIS_SCAN);
+        await this.#dropCapture(id);
+      }
+      return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), ...(sender ? {deviceId: sender} : {}), atMs: this.#now()}})));
     });
   }
 
@@ -1581,11 +1652,12 @@ export class ObjectService {
    * list. Another device's newer one is refused, and capture data nobody declared (an in-hand or Android scan still
    * arriving) is never touched.
    */
-  forgetCapture(id: string, identity: unknown): Promise<StmObject> {
+  forgetCapture(id: string, identity: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       if (!this.objectCaptureImages) throw new InvalidStateError(SCANS_NEED_A_MAC);
       const named = forgetIdentity(identity);
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('The scan can only be changed before the touch-up starts.');
       const declared = object.captureDeclared;
       if (!declared) return object;
@@ -1610,10 +1682,23 @@ export class ObjectService {
 
   #now(): number { return this.#deps.now?.() ?? Date.now(); }
 
+  /** Called inside the project gate. Give legacy partial scans one full lease, once. */
+  async #captureArriving(object: StmObject): Promise<boolean> {
+    const current = object.captureDeclared;
+    if (!current) return false;
+    const now = this.#now();
+    if (current.atMs !== undefined) return now - current.atMs < CAPTURE_LEASE_MS;
+    if (!object.capture?.length) return false;
+    await this.#deps.store.update(object.id, o => o.captureDeclared
+      ? {...o, captureDeclared: {...o.captureDeclared, atMs: o.captureDeclared.atMs ?? now}} : o);
+    return true;
+  }
+
   /** One photo of a handheld scan (the object turned in front of a still phone). */
-  addCapturePhoto(id: string, name: string, bytes: Buffer): Promise<StmObject> {
+  addCapturePhoto(id: string, name: string, bytes: Buffer, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('The scan can only be added before the touch-up starts.');
       if (object.captureDeclared && !object.captureDeclared.images.includes(name)) throw new InvalidStateError("That photo isn't part of this scan. Resume sending it from the phone that recorded it.");
       // Replacing capture photos invalidates camera metadata bound to the old bytes.
@@ -1636,9 +1721,10 @@ export class ObjectService {
    * intrinsics). Only before start; every frame is bound to the exact saved
    * bytes, and the frame set must be exactly the captured set.
    */
-  addCaptureCamera(id: string, value: unknown): Promise<StmObject> {
+  addCaptureCamera(id: string, value: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('Camera information can only be added before the touch-up starts.');
       const camera = await validateCaptureCamera(value, join(this.dir(id), 'capture'), object.capture ?? []);
       // Store exactly what was validated; the digest binds those bytes to the completion.
@@ -1653,11 +1739,12 @@ export class ObjectService {
   }
 
   /** A lossless depth payload paired with a numbered RGB frame; retries retain the same identity. */
-  addCaptureDepth(id: string, name: string, bytes: Buffer): Promise<StmObject> {
+  addCaptureDepth(id: string, name: string, bytes: Buffer, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
       if (!/^[0-9]{4}\.depth\.plist$/.test(name) || bytes.length < 8 || bytes.subarray(0, 8).toString('ascii') !== 'bplist00')
         throw new Error('Invalid file name');
       const object = await this.get(id);
+      requireCaptureSender(object, sender);
       if (!takesScan(object) || object.scan) throw new InvalidStateError('Depth can only be added before reconstruction starts.');
       if (object.captureCompletion) await this.#deps.store.update(id, o => ({...o, captureCompletion: undefined}));
       await this.#deps.store.addFile(id, 'capture', name, bytes);
@@ -1712,14 +1799,14 @@ export class ObjectService {
     } finally { await handle.close(); }
     if (bytes.length > rule.limit || !looksLike(extension, bytes.subarray(0, 84))) throw new InvalidFileError(`That isn't ${rule.words}.`);
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
-    if (kind === 'scan') return {object: await this.addScan(id, `scan${extension}`, bytes)};
+    if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
     const name = photoName(path, (await this.get(id)).photos);
     return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
   /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */
-  start(id: string, captureManifest?: unknown): Promise<StmObject> { return this.#gate(id, () => this.#start(id, captureManifest)); }
-  async #start(id: string, captureManifest?: unknown): Promise<StmObject> {
+  start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> { return this.#gate(id, () => this.#start(id, captureManifest, sender)); }
+  async #start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> {
     let object = await this.get(id);
     // Made from another project's scan whose files never all came (a failure, or a restart halfway): Try Again brings them.
     if (object.scanFrom && !object.scan && (object.state === 'failed' || object.state === 'new') && captureManifest === undefined) {
@@ -1735,6 +1822,7 @@ export class ObjectService {
       throw new InvalidStateError((object.capture ?? []).length === 0 ? scanStillOnPhone(object.captureDeclared.images.length) : CAPTURE_PENDING);
     }
     if (captureManifest !== undefined) {
+      requireCaptureSender(object, sender);
       const manifest = parseCaptureManifest(captureManifest);
       if (manifest.source === 'object-capture' && !this.objectCaptureImages) throw new InvalidStateError(SCANS_NEED_A_MAC);
       if (object.captureDeclared && (manifest.source !== object.captureDeclared.source
@@ -1936,15 +2024,7 @@ export class ObjectService {
     // (once the answer itself is known to be good) and the answer goes ahead, so no project waits for a scan nobody
     // will send. A declaration from before the lease has no time: with frames its ten minutes start now; without, it
     // goes at once, as before.
-    if (object.captureDeclared) {
-      const frames = (object.capture ?? []).length > 0;
-      if (object.captureDeclared.atMs === undefined && frames) {
-        const now = this.#now();
-        await this.#deps.store.update(id, o => o.captureDeclared ? {...o, captureDeclared: {...o.captureDeclared, atMs: o.captureDeclared.atMs ?? now}} : o);
-        throw new InvalidStateError(CAPTURE_PENDING);
-      }
-      if (object.captureDeclared.atMs !== undefined && this.#now() - object.captureDeclared.atMs < CAPTURE_LEASE_MS) throw new InvalidStateError(CAPTURE_PENDING);
-    }
+    if (await this.#captureArriving(object)) throw new InvalidStateError(CAPTURE_PENDING);
     // Carry on with what the asking pass was doing: a correction keeps its note and its model.
     // Only this answer's explicit attachments belong to it. Other pending photos may already
     // be reserved by a correction queued on either client; Best Guess and text claim none.
@@ -1985,7 +2065,10 @@ export class ObjectService {
     const object = await this.get(id);
     if (object.state === 'touching-up' || object.state === 'printing' || this.#running.has(id))
       throw new InvalidStateError('Wait until the current step finishes.');
+    this.#partsWanted.delete(id);
     await this.#deps.store.remove(id);
+    this.#pictures.forget(id);
+    this.#versionPictures.forget(id);
     await this.#emit({id: randomUUID(), type: 'project.deleted', projectId: id, ...(by ? {data: {by: by.slice(0, 128)}} : {}),
       detail: {title: projectTitle(object)}});
   }
@@ -2002,21 +2085,50 @@ export class ObjectService {
       // #691: another file's parts are its own, made after the choice is saved (#874 P1-1); another plate of the same
       // file keeps them (each part names its plate).
       const another = !!file && file !== object.current?.model;
-      const updated = this.#changed(await this.#deps.store.update(id, o => {
-        const next = selectingPlate(o, fileIndex, plateIndex);
-        if (!another || !next.current) return next;
-        const {parts: _old, ...rest} = next.current;
-        return {...next, current: rest};
-      }));
-      if (another) this.#queueParts(id, file!);
+      const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
+      if (another) this.#queueSelectedParts(updated);
       return updated;
     });
+  }
+
+  async #printCapabilities(destinationId?: string) {
+    const directory = this.#deps.printers;
+    if (!destinationId || !directory) return undefined;
+    const current = directory.capabilities(destinationId);
+    if (current?.statusOnly || current?.contract) return current;
+    return await directory.capabilitiesForPrint?.(destinationId) ?? current;
+  }
+
+  async #filamentFeed(destinationId?: string) {
+    const capabilities = await this.#printCapabilities(destinationId);
+    if (capabilities?.statusOnly) return 'none';
+    if (capabilities?.missing?.includes('filaments')) {
+      // A missing tool requires an update. The selected service only supplies its display name.
+      const configured = this.#deps.print;
+      const backend = (destinationId && configured?.destinations?.get(destinationId)?.runner.backend)
+        || this.#deps.printerCatalog?.resolve(destinationId ?? '')?.backend || configured?.services?.runner.backend;
+      if (backend) throw new McpUpdateNeeded(filamentProposalUnavailable(backend));
+      throw new InvalidStateError('Check the printer selection and try again.');
+    }
+    if (!capabilities?.contract && destinationId && this.#deps.printers)
+      throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
+    return capabilities?.filaments;
+  }
+
+  async #monitoring(destinationId?: string): Promise<boolean> {
+    return (await this.#printCapabilities(destinationId))?.statusOnly === true;
+  }
+
+  // Check before asking about plates or using a kept preview, including on a cold session.
+  async #requirePrintableDestination(destinationId?: string) {
+    if (await this.#monitoring(destinationId)) throw new InvalidStateError(STATUS_ONLY_MESSAGE);
   }
 
   /** Prints the current model through the user's printer MCP. */
   print(id: string, options: PrintOptions = {}): Promise<StmObject> { return this.#gate(id, () => this.#print(id, options)); }
   async #print(id: string, options: PrintOptions): Promise<StmObject> {
     const object = await this.get(id);
+    await this.#requirePrintableDestination(this.#destinationId(object));
     if (options.expectedPlate && !projectPlates(object).some(p => p.selected && p.id === options.expectedPlate))
       throw new InvalidStateError('The selected plate changed. Open Print again for the plate you want.');
     // A 3MF owns its filament assignments; the sheets do not offer a single-spool override.
@@ -2028,7 +2140,6 @@ export class ObjectService {
     this.#publishedSettings(object, options);
     if (object.state === 'touching-up' || object.state === 'printing') throw new InvalidStateError('Wait until the current step finishes.');
     if (plateNeedsPrinterCheck(object) && !options.checked) throw new InvalidStateError("The printer may already be printing this. Check the printer, then print again if it isn't.");
-    if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
     const configured = this.#deps.print;
     if (!configured || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
     const catalog = this.#deps.printerCatalog;
@@ -2045,23 +2156,25 @@ export class ObjectService {
     const printDestination = destination ? {id: destination.id, name: destination.name} : undefined;
     const {store: bundles, relay, runner} = printing.services;
     const recipe = await this.#sliceRecipe(id, object, options, services.selection, runner.backend);
-    const {selected, overrides, sliced, chosenTrays, spoolSlots} = recipe;
+    const {selected, overrides, sliced, chosenTrays, spoolSlots, single} = recipe;
     // Slicing and confirmation can take minutes: re-read the spools at dispatch, so a spool
     // swapped in between can't silently take the mapping (the MCPs check material, not colour).
-    const recheckTrays = chosenTrays?.length ? async () => {
+    const recheckTrays = single?.recheck ?? (chosenTrays?.length ? async () => {
       const live = await this.liveFilaments(id);
       const rgb = (colour: string) => colour.slice(0, 7).toUpperCase();
       for (const tray of chosenTrays) if (!live.some(item => item.slot === tray.slot && rgb(item.colour) === rgb(tray.colour)
         && item.material === tray.material && item.filamentId === tray.filamentId && item.destinationId === tray.destinationId))
         throw new InvalidStateError('A chosen spool changed before printing started. Nothing was sent — open the print sheet and check the colours.');
-    } : undefined;
+    } : undefined);
     const capabilities = destinationId ? this.#deps.printers?.capabilities(destinationId) : undefined;
     if (capabilities && (('quality' in overrides && !capabilities.quality) || ('strength' in overrides && !capabilities.strength)
         || (overrides.repetitions !== undefined && overrides.repetitions > 1 && !capabilities.copies)
         || (overrides.pauseAtLayers?.length && !capabilities.layerPauses)))
       throw new InvalidStateError(settingsUnsupported(runner.backend, options));
+    // Keep the choice the person sent, scoped to this printer. An automatic proposal is recorded separately.
+    const savedColour = options.colour;
     const settings: PrintSettings = {...(options.quality ? {quality: options.quality} : {}), ...(options.strength ? {strength: options.strength} : {}),
-      ...(options.colour ? {colour: options.colour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
+      ...(savedColour ? {colour: savedColour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
       ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})};
     // What prints is what the sheet showed (Nov 5): the estimate's own sliced file, never a fresh slice nobody saw.
     // The shown file for this model and these settings: a correction or a changed setting since the sheet finds none.
@@ -2089,7 +2202,7 @@ export class ObjectService {
         : {...(o.versions?.length ? (({outcome: _outcome, ...rest}) => rest)(o) : o), versions: [...(o.versions ?? []), sealed]}, {keepUpdatedAt: true});
       design = sealed;
     }
-    const print = {bundleId: manifest.id, printId, ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
+    const print = {bundleId: manifest.id, printId, ...(single ? {spoolDecision:single.decision} : {}), ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
       ...(Object.keys(settings).length ? {settings} : {})};
     // PRD §8.10: held from here until the dispatch ends, so the printer's MCP isn't updated under it.
     let release: () => void = () => undefined;
@@ -2135,10 +2248,11 @@ export class ObjectService {
       if (logged && upload !== undefined) refreshedAtMs = Date.now();
     };
     if (recheckTrays) this.#dispatchRechecks.set(id, recheckTrays);
-    // The spools it prints from, read again from the printer MCP as the print is sent: a spool swapped while the sheet
-    // or the printer's question waited is the colour that prints. Recorded only once the print is known to be sent.
+    // The MCP verifies the chosen spool before dispatch and at confirmation. Keep the verified
+    // colour, even if a later inventory update arrives while the app waits for acceptance.
     let sentSpools: PrintSpool[] | undefined, spoolsRead = false;
     const readSpools = async () => {
+      if (single?.tray) return spools([spool(single.tray)]);
       if (!spoolSlots?.length) return undefined;
       const live = await this.liveFilaments(id).catch(() => [] as LiveFilament[]);
       return spools(spoolSlots.map(({slot, index}) => { const tray = live.find(item => item.slot === slot); return tray ? spool(tray, index) : undefined; }));
@@ -2183,6 +2297,7 @@ export class ObjectService {
             if (error.detail === 'remake') this.#remakes.add(id);
             return refused('ready', error.detail === 'remake' ? 'Not printed. Making it again in colour.' : 'Not printed.');
           }
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') return refused('ready', STATUS_ONLY_MESSAGE);
           if (error instanceof PrinterMcpError && error.code === 'print-settings-unsupported') return refused('ready', settingsUnsupported(runner.backend, {...options, supports: !!object.current?.supports}));
           return refused('failed', error instanceof PrinterMcpError && error.detail ? error.detail : error instanceof Error ? error.message : String(error));
         })
@@ -2202,66 +2317,67 @@ export class ObjectService {
     return this.#changed(started);
   }
 
-  /** The print sheet's colour, as the MCP's own selection and slicing options (PRD §8.5 colour v1). */
-  async #colour(id: string, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'], destination?: {destinationId?: string})
-    : Promise<{selection?: PrinterSelection; slicer?: PrinterSlicer; chosenTrays?: LiveFilament[]; spoolSlots?: SpoolSlot[]}> {
+  /** Route each type of model to the MCP. It owns selection, mapping, profiles and refusal text. */
+  async #colour(id: string, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'],
+      destination?: {destinationId?: string}): Promise<JobColour> {
     const object = await this.get(id);
-    // Per-colour choices for a model that is no longer a multi-part 3MF are stale, never ignored.
     if (options.filaments?.length && !isMultipart(object))
       throw new InvalidStateError('The model changed since you chose its spools. Reopen the print sheet and check the colours.');
     if (isMultipart(object)) {
-      // A 3MF owns its per-part filaments: map each to a spool, never one spool for the whole model.
       const multipart = await this.#multipartColour(object, options, selection, backend, destination);
       if (multipart) return multipart;
+      if (options.filament || (options.colour && !('auto' in options.colour)))
+        throw new InvalidStateError('This file has its own colours. Reopen Print and choose its spools.');
+      return selection ? {selection} : {};
     }
-    if (options.filament) {
-      const choice = options.filament;
-      const live = (await this.liveFilaments(id, destination)).find(item => item.slot === choice.slot && item.colour === choice.colour
-        && item.material === choice.material && item.filamentId === choice.filamentId && item.destinationId === choice.destinationId);
-      if (!live) throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
-      if (!live.profile) throw new InvalidStateError('That spool has no slicing profile on this Mac. Choose another spool.');
-      return {selection: {...selection, material:live.material, useAms:live.slot !== 254 && live.slot !== 255, amsSlots:[live.slot], amsMapping:undefined, autoMatchAms:false},
-        slicer: {loadFilaments:live.profile, filamentColours:live.colour}, ...withSpool(live)};
-    }
-    const colour = options.colour;
-    if (!colour) return {...(selection ? {selection} : {})};
-    // Trays are the MCP's to report (counterpart_printer_info `filaments: "ams"`), not one package's.
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
-    const ams = !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
-    if ('auto' in colour) return ams
-      ? {selection: {...selection, useAms: true, autoMatchAms: true, amsSlots: undefined, amsMapping: undefined}} : {...(selection ? {selection} : {})};
-    if ('material' in colour) {
-      // "What's loaded?" (PRD §8.4–8.5): the person says which material is in the printer.
-      const material = colour.material.trim();
-      if (ams) {
-        const live = await this.liveFilaments(id, destination).catch(() => [] as LiveFilament[]);
-        const match = live.find(item => item.profile && item.material.toLowerCase() === material.toLowerCase());
-        // A loaded spool of that material: print from it with its own profile.
-        if (match) return {selection: {...selection, material: match.material, useAms: match.slot !== 254 && match.slot !== 255,
-          amsSlots: [match.slot], amsMapping: undefined, autoMatchAms: false}, slicer: {loadFilaments: match.profile!, filamentColours: match.colour}, ...withSpool(match)};
-        // No spool reports it (the external spool counts once the printer knows its type): there is no profile to
-        // slice it with, and slicing with the preset's filament would print the wrong material's settings.
-        throw new InvalidStateError(`The printer doesn't report a ${material} spool. Set the external spool to ${material} on the printer, or load ${material} in the AMS, then try again.`);
+    const colour = options.colour, choice = options.filament;
+    const feed = await this.#filamentFeed(destinationId);
+    // A destination without a feed (for example a file export) supplies no spool choices.
+    if (!choice && !colour && (!feed || feed === 'none')) return selection ? {selection} : {};
+    if (choice && choice.destinationId !== (destinationId ?? 'default'))
+      throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
+    const single = singleRequest(selection?.material, colour);
+    const update = () => new McpUpdateNeeded(filamentProposalUnavailable(backend));
+    const query = async (chosen?: FilamentChoice) => {
+      const {proposal, destinationId: target} = await this.#proposal(object, {single, filaments: [],
+        ...(chosen ? {chosen: [chosenIdentity(chosen)]} : {})}, destinationId ? {destinationId} : {});
+      const answer = proposal.single!;
+      if (proposal.problems.length || answer.needsChoice)
+        throw new InvalidStateError(proposal.problems[0]?.message ?? answer.note);
+      if (answer.useSlicerDefault) {
+        // Only the printer service can authorize an unqualified, fixed-feed preset.
+        if (feed !== 'single' || chosen || Object.keys(single).length || answer.selection || answer.profile
+            || answer.colour || answer.spoolId !== undefined || answer.selectedSlot !== undefined || proposal.trays.length)
+          throw update();
+        return {...answer, tray:undefined};
       }
-      // A single-spool printer: sliced with the profile its filament report gives for that material. Without one,
-      // only the configured material (what the MCP's own preset is for) can be declared without a profile.
-      const profile = await this.#genericProfile(id, material);
-      if (profile) return {selection: {...selection, material}, slicer: {loadFilaments: profile}};
-      const configured = selection?.material?.trim();
-      if (configured && configured.toLowerCase() === material.toLowerCase()) return {selection: {...selection, material: configured}};
-      throw new InvalidStateError(`${packageLabel(backend)} doesn't give a slicing profile for ${material} on this printer, so Counterpart can't slice for it. ${configured ? `Choose ${configured}, the configured material, or update` : 'Update'} ${packageLabel(backend)}.`);
-    }
-    const live = await this.liveFilaments(id, destination);
-    if ('external' in colour) {
-      const tray = live.find(item => item.slot === 254 || item.slot === 255);
-      return {selection: {...selection, useAms: false, amsSlots: undefined, amsMapping: undefined, autoMatchAms: false, ...(tray ? {material: tray.material} : {})},
-        ...(tray?.profile ? {slicer: {loadFilaments: tray.profile, filamentColours: tray.colour}} : {}), ...(tray ? withSpool(tray) : {})};
-    }
-    const tray = live.find(item => item.slot === colour.amsSlot);
-    if (!tray) throw new InvalidStateError('That AMS slot is empty now. Choose a loaded spool and try again.');
-    if (!tray.profile) throw new InvalidStateError('That spool has no slicing profile on this Mac. Choose another spool.');
-    return {selection: {...selection, material: tray.material, useAms: true, amsSlots: [tray.slot], amsMapping: undefined, autoMatchAms: false},
-      slicer: {loadFilaments: tray.profile, filamentColours: tray.colour}, ...withSpool(tray)};
+      const tray = proposal.trays.find(t => t.slot === answer.selectedSlot);
+      if (!answer.selection || !answer.profile || (chosen && chosen.slot !== answer.selectedSlot)
+          || (feed === 'ams' && !tray)
+          || (answer.selectedSlot !== undefined && (!tray || !tray.sliceable || answer.profile !== tray.profile
+            || answer.selection.amsSlots?.[0] !== tray.slot || answer.selection.autoMatchAms !== false))) throw update();
+      return {...answer, tray:tray && ObjectService.#choice(tray, target)};
+    };
+    const plan = await query(choice);
+    const {proposedSlot, selectedSlot, reason, note} = plan;
+    const recheck = async () => {
+      // Re-submit the complete spool identity, even for a default picked by the service.
+      // A fixed feed has no tray. The job must still refer to the same material and profile.
+      const now = await query(plan.tray);
+      if (now.profile !== plan.profile || now.selection?.material !== plan.selection?.material
+          || now.colour !== plan.colour || now.selection?.useAms !== plan.selection?.useAms
+          || now.spoolId !== plan.spoolId || now.useSlicerDefault !== plan.useSlicerDefault
+          || now.selectedSlot !== plan.selectedSlot)
+        throw new InvalidStateError('The filament or its slicing profile changed. Reopen Print and check the preview.');
+    };
+    const {material: _material, useAms: _useAms, amsSlots: _slots, amsMapping: _mapping, autoMatchAms: _auto, ...printer} = selection ?? {};
+    return {selection:{...printer, ...plan.selection},
+      ...(plan.profile ? {slicer:{loadFilaments:plan.profile,
+        ...(plan.colour ? {filamentColours:plan.colour.slice(0,7).toUpperCase()} : {})}} : {}),
+      single:{decision:{proposedSlot,selectedSlot,reason,note,
+        ...(choice && plan.tray ? {chosen:chosenIdentity(plan.tray)} : {})}, ...(plan.tray ? {tray:plan.tray} : {}),
+        spoolId:plan.spoolId, useSlicerDefault:plan.useSlicerDefault, recheck}};
   }
 
   /**
@@ -2393,7 +2509,7 @@ export class ObjectService {
 
   /** After a restart: resume watching dispatched prints; a print still being prepared was interrupted. */
   async resume(): Promise<void> {
-    const objects = await this.#deps.store.list();
+    const objects = await this.#deps.store.list({snapshots:true});
     await this.#resumeParts(objects);
     for (let object of objects) {
       // A printer's question lives only as long as the process that asked it: none survives a restart.
@@ -2595,6 +2711,14 @@ export class ObjectService {
     return false;
   }
 
+  // An empty array means the MCP checked this original and found no geometry. An absent key is
+  // work that has never finished. Switching to either must preserve every other file's meshes.
+  #queueSelectedParts(object: StmObject) {
+    const model = object.current?.model, checked = object.partsChecked;
+    if (!model?.toLowerCase().endsWith('.3mf') || object.current?.parts || (checked?.model === model && checked.byFile?.[checked.sha256])) return;
+    void this.#queueParts(object.id, model);
+  }
+
   /** Part meshes being made (#691), newest request per project, and the jobs running with their stops (tests wait on them). */
   readonly #partsWanted = new Map<string, symbol>();
   readonly #partsRunning = new Set<Promise<void>>();
@@ -2606,11 +2730,10 @@ export class ObjectService {
    * #691, #874 P1-1: a model's parts are made out of band, after the model is kept and the project is ready, so a slow
    * printer MCP never holds a pass's end or a plate choice. The newest request for a project wins; its parts land only
    * while that model is still the project's (same path, same bytes), with an update event so clients redraw. A 3MF
-   * design that has them also gives them to the sealed design of the same bytes that has none yet. A job that fails
-   * lands as no parts (the old folder goes, logged); one stopped by `close()` lands nothing and the next start makes it
-   * again (#874 re-check P2-2, P3-2).
+   * design also gives parts to a matching sealed design that has none yet. A failed upgrade leaves
+   * the existing meshes alone. A job stopped by close() lands nothing and the next start retries it.
    */
-  #queueParts(id: string, model: string, declared?: {name?: string; colour?: string}[]): Promise<void> {
+  #queueParts(id: string, model: string, declared?: {name?: string; colour?: string}[], preserveOnFailure = false): Promise<void> {
     const token = Symbol(model), stop = new AbortController();
     this.#partsWanted.set(id, token);
     this.#partsStops.add(stop);
@@ -2619,15 +2742,33 @@ export class ObjectService {
     const job = (async () => {
       let built: BuiltParts | undefined, check: PartsCheck | undefined;
       try {
-        try { ({built, check} = await this.#buildParts(id, model, declared, stop.signal)); }
+        const existing = await this.#deps.store.get(id).catch(() => undefined);
+        if (!newest() || this.#closed || existing?.current?.model !== model) return;
+        if (existing.partsChecked?.byFile && existing.partsChecked.model === model && (existing.files?.receipts?.length ?? 0) > 1) {
+          await this.#otherFileParts(id, model, stop.signal, newest);
+          return;
+        }
+        const files = keptFile(existing) ? existing.files?.receipts : undefined;
+        const selected = files?.find(file => file.path === model);
+        try {
+          // A mixed kit can start with an STL. Only its 3MF neighbours need the part-mesh tool.
+          if (selected?.format === 'stl' && files?.some(file => file.format === '3mf'))
+            check = {sha256: selected.sha256, outcome: 'none'};
+          else ({built, check} = await this.#buildParts(id, model, declared, stop.signal));
+        }
         catch (error) {
           // A stopped job checked nothing: the next start asks again.
           if (stop.signal.aborted || this.#closed) return;
           said(error);
-          if (error instanceof PartsFailure) check = error.check;
+          if (error instanceof PartsFailure)
+            check = files && files.length > 1 ? {...error.check, byFile: {}} : error.check;
         }
-        if (!newest() || this.#closed) return;
+        // An older project can already draw the selected file. Keep that copy if an upgrade is offline.
+        if (!newest() || this.#closed || (preserveOnFailure && !built)) return;
         await this.#gate(id, () => this.#landParts(id, model, built, newest, check));
+        // A sliced-only file can lack geometry. Its neighbours can still be drawn.
+        if (check && check.outcome !== 'unlisted' && newest() && !this.#closed)
+          await this.#otherFileParts(id, model, stop.signal, newest, check.sha256);
       } finally {
         if (built) await rm(built.folder, {recursive: true, force: true});
         if (newest()) this.#partsWanted.delete(id);
@@ -2646,24 +2787,44 @@ export class ObjectService {
    */
   async #resumeParts(objects: StmObject[]): Promise<void> {
     const again: StmObject[] = [];
+    const installs = new Map<string, string | undefined>();
     for (const object of objects) {
       const current = join(this.dir(object.id), 'current');
       for (const name of await readdir(current).catch(() => [] as string[]))
         if (/^\.parts-(?:mcp|next|old)-/.test(name)) await rm(join(current, name), {recursive: true, force: true});
-      if (!object.current?.model.toLowerCase().endsWith('.3mf') || object.current.parts || object.state === 'touching-up' || object.state === 'printing') continue;
+      if (!object.current || object.state === 'touching-up' || object.state === 'printing') continue;
+      if (!object.current.model.toLowerCase().endsWith('.3mf') &&
+          !(keptFile(object) && object.files?.receipts?.some(file => file.format === '3mf'))) continue;
+      // Older companions dropped single-part imports and retained only the chosen file when several came together.
+      const upgrade = keptFile(object) && !object.partsChecked?.byFile
+        && (!object.current.parts || (object.files?.receipts?.length ?? 0) > 1);
       // #874: only a design that changed, was never checked (an interrupted job, one from before the marker), met an MCP
       // without the tool (a cheap question, no meshing), or met another MCP version than the one now known.
       const checked = object.partsChecked, destination = this.#destinationId(object);
-      const known = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
+      // On a kit one file can be finished while another is missing. Check the
+      // directory once. Only a missing mesh or a changed software version needs an MCP call.
+      if (checked?.byFile && (object.files?.receipts?.length ?? 0) > 1) {
+        const present = new Set(await readdir(join(current, 'parts')).catch(() => [] as string[]));
+        const originals = object.files!.receipts!.filter(file => file.format === '3mf');
+        if (originals.some(file => {
+          const parts = checked.byFile![file.sha256];
+          return !parts || parts.some(part => !present.has(basename(part.mesh)));
+        })) { again.push(object); continue; }
+        if (originals.every(file => checked.byFile![file.sha256]!.length)) continue;
+      } else if (!upgrade && object.current.parts) continue;
+      if (destination && !installs.has(destination))
+        installs.set(destination, this.#deps.printers?.capabilities(destination)?.server?.version ?? this.#deps.printers?.installedVersion?.(destination));
+      const known = destination ? installs.get(destination) : undefined;
+      const differentServer = known !== undefined && known !== checked?.server;
       const sha256 = checked?.model === object.current.model
         ? await readFile(join(this.dir(object.id), object.current.model)).then(bytes => createHash('sha256').update(bytes).digest('hex'), () => undefined) : undefined;
-      if (!checked || checked.model !== object.current.model || checked.sha256 !== sha256 || checked.outcome === 'unlisted'
-        || (checked.server !== undefined && known !== undefined && known !== checked.server)) again.push(object);
+      if (upgrade || !checked || checked.model !== object.current.model || checked.sha256 !== sha256 || checked.outcome === 'unlisted'
+        || checked.outcome === 'retry' || differentServer) again.push(object);
     }
     void (async () => {
       for (const object of again) {
         if (this.#closed) return;
-        await this.#queueParts(object.id, object.current!.model, object.current!.filaments);
+        await this.#queueParts(object.id, object.current!.model, object.current!.filaments, !!object.current!.parts);
       }
     })();
   }
@@ -2673,7 +2834,7 @@ export class ObjectService {
    * `counterpart_part_meshes`), copied into a folder of their own beside `current/parts` (never into it: clients keep
    * reading the old ones until the swap), with the MCP's id, the name, the colour and the plate. The colour is the one
    * the pass declared for that part (by name, then filament), as the print sheet reads it, else the 3MF's own. All of a
-   * design's parts or none, and only for more than one part (a one-part file is drawn by the spool rule, PRD §5.4):
+   * file's parts or none. A pass's one-part result already has an STL. An imported 3MF needs its mesh even for one part:
    * a part the MCP skipped, a mesh over 64 MiB or 256 MiB in all, any other model, an MCP without the tool, or a
    * failure leaves no parts, and a skip or failure is logged. Counterpart meshes nothing itself.
    */
@@ -2684,46 +2845,165 @@ export class ObjectService {
     const dir = this.dir(id), destination = this.#destinationId(object);
     const runner = (destination ? this.#deps.print?.destinations?.get(destination) : undefined)?.runner ?? this.#deps.print?.services.runner;
     if (!runner?.modelParts) return {};
-    const bytes = await readFile(join(dir, model)).catch(() => undefined);
+    const bytes = await readModelFile(join(dir, model)).catch(() => undefined);
     if (!bytes) return {};
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
-    const checked = (outcome: PartsCheck['outcome']): PartsCheck => ({sha256, outcome, ...(server ? {server} : {})});
+    let server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version
+      ?? this.#deps.printers?.installedVersion?.(destination) : undefined;
+    const imported = keptFile(object);
+    const checked = (outcome: PartsCheck['outcome']): PartsCheck => ({
+      sha256, outcome, ...(server ? {server} : {}),
+      ...(imported && (outcome === 'unlisted' || (object.files?.receipts?.length ?? 0) < 2) ? {byFile: {}} : {}),
+    });
     const staging = join(dir, 'current', `.parts-mcp-${randomUUID()}`), folder = join(dir, 'current', `.parts-next-${randomUUID()}`);
     try {
       stop?.throwIfAborted();
-      await mkdir(staging, {recursive: true, mode: 0o700});
-      const listed = await runner.modelParts({modelPath: join(dir, model), outputDir: staging, signal: stop ? AbortSignal.any([AbortSignal.timeout(120_000), stop]) : AbortSignal.timeout(120_000)});
+      // A deleted project must stay deleted while the MCP is working. Only create direct children of a live folder.
+      await mkdir(join(dir, 'current'), {mode: 0o700}).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
+      await mkdir(staging, {mode: 0o700});
+      const listed = await runner.modelParts({modelPath: join(dir, model), outputDir: staging,
+        signal: stop ? AbortSignal.any([AbortSignal.timeout(120_000), stop]) : AbortSignal.timeout(120_000)})
+        .catch(error => { throw new PartsFailure(error, checked('retry')); });
       stop?.throwIfAborted();
       if (!listed) return {check: checked('unlisted')};
-      if (listed.parts.length < 2) return {check: checked('none')};
+      // The tool can answer before the first capabilities probe, or after an MCP upgrade.
+      server = listed.server || server;
       if (listed.skipped.length) throw new Error(`the printer service couldn’t mesh ${listed.skipped.slice(0, 3).join(', ')}${listed.skipped.length > 3 ? ` and ${listed.skipped.length - 3} more` : ''}`);
       // #874 P2-3: sizes before any read, all or nothing.
+      if (!listed.parts.length || (!imported && listed.parts.length === 1)) return {check: checked('none')};
       let total = 0;
+      const sizes: number[] = [];
       for (const part of listed.parts) {
         const info = await lstat(part.stlPath);
         if (!info.isFile()) throw new Error(`the mesh of part ${part.name ?? part.id} isn’t a file`);
         if (info.size > PART_MESH_LIMIT) throw new Error(`the mesh of part ${part.name ?? part.id} is over ${PART_MESH_LIMIT / MiB} MB`);
+        sizes.push(info.size);
         if ((total += info.size) > PART_MESHES_LIMIT) throw new Error(`its part meshes are over ${PART_MESHES_LIMIT / MiB} MB in all`);
       }
-      await mkdir(folder, {recursive: true, mode: 0o700});
+      await mkdir(folder, {mode: 0o700});
       const parts: NonNullable<NonNullable<StmObject['current']>['parts']> = [];
       for (const [index, part] of listed.parts.entries()) {
         stop?.throwIfAborted();
-        if (!await isValidStl(part.stlPath)) throw new Error(`the mesh of part ${part.name ?? part.id} isn’t a complete STL`);
+        // Snapshot through one bounded, no-follow handle, then validate those exact bytes in our private folder.
+        const mesh = await readModelFile(part.stlPath);
+        if (mesh.length !== sizes[index]) throw new Error('a part changed size while it was being copied');
         const name = `part-${index + 1}.stl`;
-        await copyFile(part.stlPath, join(folder, name));
+        const target = join(folder, name);
+        await writeFile(target, mesh, {mode: 0o600, flag: 'wx'});
+        if (!await isValidStl(target)) throw new Error(`the mesh of part ${part.name ?? part.id} isn’t a complete STL`);
         const said = declared?.find(item => item.name && part.name && item.name.toLowerCase() === part.name.toLowerCase()) ?? (part.filament ? declared?.[part.filament - 1] : undefined);
         const colour = said?.colour ?? part.colour;
         parts.push({id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
           ...(part.painted ? {painted: true} : {}), mesh: join('current', 'parts', name)});
       }
-      return {built: {folder, sha256, parts}, check: checked('parts')};
+      return {built: {folder, sha256, parts, bytes: total}, check: checked('parts')};
     } catch (error) {
       await rm(folder, {recursive: true, force: true});
-      if (stop?.aborted) throw error;
+      if (stop?.aborted || error instanceof PartsFailure) throw error;
       throw new PartsFailure(error, checked('none'));
     } finally { await rm(staging, {recursive: true, force: true}); }
+  }
+
+  /** #882: the selected file lands first. Ask for the others in the background. Only a completed check is
+   * marked, so an interruption never leaves the other plates permanently without meshes. */
+  async #otherFileParts(id: string, model: string, signal: AbortSignal, newest: () => boolean, justTried?: string): Promise<void> {
+    const object = await this.#deps.store.get(id).catch(() => undefined);
+    const files = object?.files?.receipts, checked = object?.partsChecked;
+    if (!object || !keptFile(object) || !files || files.length < 2 || object.current?.model !== model || checked?.model !== model) return;
+    const dir = this.dir(id), folder = join(dir, 'current', 'parts');
+    const live = () => newest() && !signal.aborted && !this.#closed;
+    const destination = this.#destinationId(object);
+    let server = (destination && (this.#deps.printers?.capabilities(destination)?.server?.version
+      ?? this.#deps.printers?.installedVersion?.(destination))) || checked.server;
+    const byFile = {...checked.byFile};
+    const names = new Set(await readdir(folder).catch(() => [] as string[]));
+    const incomplete = new Map<string, {mesh:string; dev:number; ino:number; size:number}[]>();
+    let count = 0, total = 0;
+    for (const [hash, parts] of Object.entries(byFile)) {
+      // Keep the old record until its replacement lands. A different file
+      // may finish first or a failed read may need another try next launch.
+      const found = [];
+      for (const {mesh} of parts) {
+        if (!/^current\/parts\/part-\d+\.stl$/.test(mesh)) continue;
+        const info = await lstat(join(dir, mesh)).catch(() => undefined);
+        if (info?.isFile()) found.push({mesh,dev:info.dev,ino:info.ino,size:info.size});
+      }
+      if (found.length !== parts.length || (!parts.length && server !== checked.server && hash !== justTried)) {
+        incomplete.set(hash, found);
+        // Expired empty entries have no bytes to retain. A partial
+        // upgrade must leave them eligible for retry on the next start.
+        if (!parts.length) delete byFile[hash];
+      } else {
+        count += found.length;
+        for (const file of found) total += file.size;
+      }
+    }
+    const attempted = new Set(justTried ? [justTried] : []);
+    for (const file of files) {
+      if (!live()) return;
+      const hash = file.sha256;
+      if (file.format !== '3mf' || attempted.has(hash) || (byFile[hash] && !incomplete.has(hash)) || count >= 256 || total >= PART_MESHES_LIMIT) continue;
+      attempted.add(hash);
+      const extra = await this.#buildParts(id, file.path, undefined, signal).catch(() => undefined);
+      if (extra?.check?.outcome === 'unlisted') break; // One missing tool covers every file.
+      if (!extra?.check || extra.check.sha256 !== hash) {
+        if (extra?.built) await rm(extra.built.folder, {recursive: true, force: true});
+        continue;
+      }
+      const other = extra.built;
+      try {
+        if (other && (count + other.parts.length > 256 || total + other.bytes > PART_MESHES_LIMIT)) continue;
+        server = extra.check.server ?? server;
+        // Commit one original at a time. A later cancellation or plate
+        // switch must leave every file already moved onto disk reachable.
+        await this.#gate(id, async () => {
+          if (!live()) return;
+          const current = await this.#deps.store.get(id);
+          if (current.current?.model !== model || current.partsChecked?.sha256 !== checked.sha256) return;
+          if (createHash('sha256').update(await readModelFile(join(dir, file.path))).digest('hex') !== hash) return;
+          const staged: string[] = [], parts: ModelParts = [];
+          try {
+            if (other) {
+              await mkdir(folder, {mode: 0o700}).catch(error => { if (error.code !== 'EEXIST') throw error; });
+              if (!(await lstat(folder)).isDirectory()) return;
+              let index = 0;
+              for (const part of other.parts) {
+                let name: string;
+                do { name = 'part-' + (++index) + '.stl'; } while (names.has(name));
+                const mesh = join('current', 'parts', name);
+                await copyFile(join(other.folder, basename(part.mesh)), join(dir, mesh), fsConstants.COPYFILE_EXCL);
+                staged.push(join(dir, mesh));
+                names.add(name);
+                parts.push({...part, mesh});
+              }
+            }
+            if (!live()) return;
+            byFile[hash] = parts;
+            const selected = byFile[checked.sha256];
+            const outcome = selected?.length ? 'parts' : selected ? 'none' : 'retry';
+            const updated = await this.#deps.store.update(id, o => ({...o,
+              current: {...o.current!, parts: selected?.length ? selected : undefined},
+              partsChecked: {...o.partsChecked!, outcome, server, byFile: {...byFile}}}), {keepUpdatedAt: true});
+            staged.length = 0;
+            // Only retire a file we previously published, after the new
+            // record is durable and only if nobody replaced it meanwhile.
+            for (const old of incomplete.get(hash) ?? []) {
+              if (Object.values(byFile).some(list => list.some(p => p.mesh === old.mesh))) continue;
+              const target = join(dir, old.mesh);
+              const info = await lstat(target).catch(() => undefined);
+              if (info?.isFile() && info.dev === old.dev && info.ino === old.ino)
+                await rm(target, {force:true}).catch(() => undefined);
+            }
+            count += parts.length;
+            total += other?.bytes ?? 0;
+            this.#changed(updated);
+            await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
+          } finally {
+            for (const path of staged) await rm(path, {force: true});
+          }
+        });
+      } finally { if (other) await rm(other.folder, {recursive: true, force: true}); }
+    }
   }
 
   /**
@@ -2736,21 +3016,20 @@ export class ObjectService {
     if (!object?.current || object.current.model !== model) return;
     if (built && createHash('sha256').update(await readFile(join(dir, model)).catch(() => Buffer.alloc(0))).digest('hex') !== built.sha256) return;
     const target = join(dir, 'current', 'parts');
+    if (check && keptFile(object) && (object.files?.receipts?.length ?? 0) > 1 && check.outcome !== 'unlisted') {
+      check = {...check, byFile: check.byFile ?? {[check.sha256]: built?.parts ?? []}};
+    }
     const write = (versions: Record<string, ModelParts> = {}) => store.update(id, o => {
       if (o.current?.model !== model) return o;
       const {parts: _old, ...rest} = o.current;
-      return {...o, current: built ? {...rest, parts: built.parts} : rest, ...(check ? {partsChecked: {model, ...check}} : {}),
+      return {...o, current: built ? {...rest, parts: built.parts} : rest, partsChecked: check ? {model, ...check} : undefined,
         ...(Object.keys(versions).length ? {versions: o.versions?.map(v => versions[v.id] ? {...v, result: {...v.result, parts: versions[v.id]}} : v)} : {})};
     }, {keepUpdatedAt: true});
     // #874 re-check P3-1: no window where the record and the folder disagree. No parts: the record first, then the folder.
     if (!built) {
-      if (!object.current.parts) {
-        await rm(target, {recursive: true, force: true});
-        if (check) await store.update(id, o => o.current?.model === model ? {...o, partsChecked: {model, ...check}} : o, {keepUpdatedAt: true});
-        return;
-      }
       const updated = await write();
       await rm(target, {recursive: true, force: true});
+      if (!object.current.parts && !object.partsChecked?.byFile) return;
       // #858: parts that go are drawn away (the part picture, and its sealed design's) like parts that come.
       this.#changed(updated);
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
@@ -2898,8 +3177,9 @@ export class ObjectService {
     // defaults are the ones Print uses (`printOptions`): an answer arriving later would change Print's recipe.
     const {destinationId: requested, ...choices} = request;
     // A 3MF kept before there was a printer MCP gets its plates first, from the MCP of the printer this estimate is for.
-    await this.#listPlates(id, requested);
     const sliceFor = (o: StmObject) => requested ? this.#deps.printerCatalog?.canonical(requested) ?? requested : this.#destinationId(o);
+    await this.#requirePrintableDestination(sliceFor(await this.get(id)));
+    await this.#listPlates(id, requested);
     const before = await this.get(id);
     await this.#askOwnSettings(before, sliceFor(before));
     const object = await this.get(id);
@@ -2907,7 +3187,6 @@ export class ObjectService {
     const options = printOptions(object, choices, await this.#ownSettingsOn(object, sliceFor(object)));
     if (!object.current) throw new InvalidStateError('There is no model to print yet.');
     this.#publishedSettings(object, options);
-    if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
     if (!this.#deps.print || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
     const catalog = this.#deps.printerCatalog;
     const destinationId = requested ? catalog?.canonical(requested) : this.#destinationId(object);
@@ -2973,6 +3252,7 @@ export class ObjectService {
           // Which signal stopped it says why, in a sentence for the person; never the MCP client's own error text.
           if (superseded.signal.aborted) throw new EstimateSupersededError();
           if (timeout.aborted) throw new InvalidStateError('Slicing is taking longer than usual. Try again in a moment.');
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') throw new InvalidStateError(STATUS_ONLY_MESSAGE);
           throw error;
         } finally {
           if (this.#estimateSlices.get(key) === superseded) this.#estimateSlices.delete(key);
@@ -2986,7 +3266,8 @@ export class ObjectService {
     }
     // An MCP that can't say whether this file prints with its own settings: the person updates it (AGENTS.md).
     const update = await this.#ownSettingsUnsupported(object, sliceFor(object)) ? {ownSettingsUpdate: ownSettingsUnavailable(services.runner.backend)} : {};
-    try { return {...structuredClone(await running), ...update}; }
+    // A cached preview can still have a new explanation, e.g. a proposed spool the person then chose.
+    try { return {...structuredClone(await running), ...update, ...(recipe.single ? {spoolNote:recipe.single.decision.note} : {})}; }
     catch (error) {
       // Already a sentence for the person: a newer estimate replaced this one, or the slice ran out of time.
       if (error instanceof InvalidStateError) throw error;
@@ -3571,7 +3852,7 @@ export class ObjectService {
     const ask = options.length > 1 && !object.starterId ? {id: randomUUID(), type: 'choice' as const, kind: 'choice' as const, question: 'Which file and plate would you like to print?', options,
       multiple: false, answers: ['choice' as const], status: 'open' as const, askedAtMs: now} : undefined;
     const updated = await store.update(id, o => ({...o, ...(o.print ? {plateProgress: retainedPlateProgress(o)} : {}), print: undefined, printConfirmation: undefined, state: ask ? 'needs-closeup' : 'ready', progress: undefined, failure: undefined, kind: info.kind ?? 'published', current, files: published,
-      publishedSelection: {fileIndex: 0, plateIndex: firstPlate?.index ?? 0, sliced: firstPlate?.sliced ?? false},
+      partsChecked: undefined, publishedSelection: {fileIndex: 0, plateIndex: firstPlate?.index ?? 0, sliced: firstPlate?.sliced ?? false},
       ...(!o.title && (first.title || info.model?.title) ? {title: first.title ?? info.model!.title} : {}), ...(credit.url ? {credit: credit as NonNullable<StmObject['credit']>} : {}),
       ...(ask ? {ask} : o.ask?.status === 'open' ? {ask: {...o.ask, status: 'answered' as const}} : {}),
       passes: info.startedAtMs === undefined ? o.passes : withPassEnded(o.passes, info.startedAtMs, {status: 'done'}, now, summary ? {summary} : {})}));
@@ -3611,6 +3892,7 @@ export class ObjectService {
         const plate = file?.plates.find(item => item.index === plateIndex);
         if (!file || (file.format === '3mf' && !plate && !(file.platesListed === false && plateIndex === 0))) throw new InvalidStateError('Choose a plate in this model.');
         const updated = await this.#deps.store.update(id, o => selectingPlate(o, fileIndex!, plateIndex!));
+        if (file.path !== object.current?.model) this.#queueSelectedParts(updated);
         await this.#emit({id: randomUUID(), type: 'pass.ready', projectId: id});
         return this.#changed(updated);
       }
@@ -3834,6 +4116,7 @@ export class ObjectService {
     return this.#deps.passTimings ? this.#deps.passTimings.typical(kind, engine).catch(() => STAGE_DEFAULTS(kind)) : STAGE_DEFAULTS(kind);
   }
 
+  readonly #background = new WorkerLifetime();
   readonly #titling = new Set<string>();
   #backfills: Promise<unknown> = Promise.resolve();
   /**
@@ -3844,19 +4127,24 @@ export class ObjectService {
     // A model file's project is named by its source (the file's own title or its page's). Only once the file is
     // here and brought no name is it named from the person's words like any other project; before that, a generated
     // title would take the place the source's real name is about to fill.
+    const titleFor = this.#deps.titleFor;
+    if (this.#closed || object.title || !titleFor || this.#titling.has(object.id)) return;
     if (passKind(object) === 'published' && !object.current) return;
     // The title comes from the person's words, never from the brief below them.
-    const request = fitRequest(object).typed, titleFor = this.#deps.titleFor;
-    if (object.title || !request || !titleFor || this.#titling.has(object.id)) return;
+    const request = fitRequest(object).typed;
+    if (!request) return;
     this.#titling.add(object.id);
-    const save = async (title: string | undefined) => {
+    const generate = () => this.#background.run(async signal => {
+      const title = await titleFor(request, signal);
+      if (signal.aborted) return;
       const clean = title?.replace(/[\u0000-\u001f\u007f"]/g, '').replace(/[.!]+$/, '').trim().slice(0, 40);
       if (clean) this.#changed(await this.#deps.store.update(object.id, o => o.title ? o : {...o, title: clean}));
-    };
-    if (!options.backfill) { void titleFor(request).then(save).catch(() => undefined); return; }
+    });
+    if (!options.backfill) { void generate().catch(() => undefined); return; }
     this.#backfills = this.#backfills.then(async () => {
-      if ((await this.#deps.store.get(object.id).catch(() => undefined))?.title) return;
-      await save(await titleFor(request));
+      if (this.#closed) return;
+      const latest = await this.#deps.store.get(object.id);
+      if (!latest.title && fitRequest(latest).typed === request) await generate();
     }).catch(() => undefined);
   }
 
@@ -3886,6 +4174,14 @@ export class ObjectService {
         renders.push(join('current', 'renders', basename(render)));
       }
       const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl')).catch(() => undefined);
+      const before = await store.get(id);
+      const sameShape = result.status === 'unchanged';
+      const threeMF = join(currentDir, 'model.3mf');
+      if (result.parts) await copyFile(result.parts, threeMF);
+      else await rm(threeMF, {force: true});
+      if (sameShape && await colourFileChanged(before.versions?.at(-1), result.parts ? threeMF : undefined)) {
+        result = {...result, status: 'done'};
+      }
       const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
@@ -3902,12 +4198,9 @@ export class ObjectService {
         // PRD §8.9: the script and its parameters are the project's design source, as design.f3d is for Fusion.
         design = relativeDesign(dir, await copyDesign(result.design, join(currentDir, 'design')));
       }
-      if (result.parts) await copyFile(result.parts, join(currentDir, 'model.3mf'));
-      else await rm(join(currentDir, 'model.3mf'), {force: true});
-      // Where the scanned object sits: stated by this pass, or kept from a model this pass didn't change; never guessed.
-      const before = await store.get(id);
+      // A colour change alone does not move the scanned object inside the part.
       if (passKind(before) === 'fit' && before.scan) {
-        seats = carriedSeats(before.current?.seats, result.seats, result.status === 'unchanged');
+        seats = carriedSeats(before.current?.seats, result.seats, sameShape);
         const problem = result.seats?.length ? await this.#seatsProblem(before, result.seats, join(currentDir, 'model.stl')) : undefined;
         if (problem) { seats = undefined; seatNote = problem; }
       }
@@ -4128,6 +4421,11 @@ export class ObjectService {
   async #mergedMeshes(object: StmObject): Promise<StmObject> {
     const dir = this.dir(object.id);
     const published = object.kind === 'published';
+    // No sibling lookup or temporary maps for STL projects. Still remove
+    // obsolete mergedMesh fields left by an earlier result.
+    const needsCheck = (result: {model: string; mergedMesh?: string}) =>
+      result.mergedMesh !== undefined || (!published && result.model?.toLowerCase().endsWith('.3mf'));
+    if ((!object.current || !needsCheck(object.current)) && !object.versions?.some(v => needsCheck(v.result))) return object;
     const meshOf = async (model: string | undefined): Promise<string | undefined> => {
       if (!model || published || !model.toLowerCase().endsWith('.3mf') || !(model.startsWith('current/') || model.startsWith('versions/'))) return undefined;
       const path = `${model.slice(0, model.lastIndexOf('/'))}/model.stl`;

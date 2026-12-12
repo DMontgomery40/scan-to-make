@@ -1,6 +1,7 @@
 import {CadSetupRefused} from '../cad-settings.js';
-import {keptFile, projectPlates, type ProjectPlate} from './plates.js';
+import {galleryParts, keptFile, projectPlates, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
+import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
 import {readFile, realpath, open} from 'node:fs/promises';
@@ -18,7 +19,7 @@ import {withNotesOnce} from './notes.js';
 import {objectStatus, projectTitle} from '../events/words.js';
 import {ObjectNotFoundError, type ObjectPass, type StmObject} from './store.js';
 import {RECONSTRUCTION_FAILED} from './reconstruct.js';
-import {canRetryPass, passWords} from './pass-end.js';
+import {canRetryPass, displayedStop, lastDesignPass, passWords} from './pass-end.js';
 import {ControlFailure, parameters} from '../local-control-protocol.js';
 import {PrinterSetupError, type PrinterSetup} from '../printing/setup.js';
 
@@ -65,7 +66,7 @@ export function tagMatches(match: string | undefined, tag: string): boolean {
   return match.split(',').map(value => value.trim().replace(/^W\//, '')).some(value => value === '*' || value === tag);
 }
 
-async function exportFile(response: ServerResponse, directory: string, relative: string, headers: Record<string, string>, match?: string): Promise<void> {
+async function exportFile(response: ServerResponse, directory: string, relative: string, headers: Record<string, string>, match?: string, previews?: ScanThumbnails): Promise<void> {
   if (isAbsolute(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) throw new HttpFailure(404, 'not-found');
   let file: Awaited<ReturnType<typeof open>>;
   let size: number;
@@ -82,6 +83,27 @@ async function exportFile(response: ServerResponse, directory: string, relative:
     size = stat.size;
     tag = await fileTag(file, stat);
   } catch (error) { await file.close(); if (error instanceof HttpFailure) throw error; throw new HttpFailure(404, 'not-found'); }
+  if (previews && size <= MAX_PHOTO && !response.destroyed) {
+    const owner = new AbortController();
+    const stop = () => owner.abort();
+    response.once('close', stop);
+    let thumbnail: Buffer | undefined;
+    try { thumbnail = await previews.get(file, tag, owner.signal); }
+    catch { /* The viewer can still use the original. */ }
+    finally { response.off('close', stop); }
+    if (response.destroyed || owner.signal.aborted) { await file.close(); return; }
+    if (thumbnail) {
+      await file.close();
+      const validator = bytesTag(thumbnail);
+      response.setHeader('etag', validator);
+      response.setHeader('cache-control', 'private, no-store');
+      response.setHeader('x-content-type-options', 'nosniff');
+      response.setHeader('content-type', 'image/jpeg');
+      if (tagMatches(match, validator)) { response.statusCode = 304; response.end(); }
+      else { response.setHeader('content-length', String(thumbnail.length)); response.end(thumbnail); }
+      return;
+    }
+  }
   for (const [name, value] of Object.entries(headers)) response.setHeader(name, value);
   response.setHeader('etag', tag);
   if (tagMatches(match, tag)) {
@@ -94,7 +116,7 @@ async function exportFile(response: ServerResponse, directory: string, relative:
   response.statusCode = 200;
   response.setHeader('content-length', String(size));
   // The stream closes the file when it ends or the phone goes away; a phone that leaves mid-way is not an error here.
-  await pipeline(file.createReadStream(), response).catch(() => undefined);
+  await pipeline(file.createReadStream({start: 0}), response).catch(() => undefined);
 }
 
 async function body(request: IncomingMessage, limit: number): Promise<Buffer> {
@@ -137,20 +159,30 @@ export function publicObject(stored: StmObject): PublicObject {
   const kind = askKind(stored);
   // A printed project's question is closed (#638), also one stored open before that rule.
   const object: StmObject = closedByPrint({...rest, ...(typed ? {instructions: typed} : {}), ...(fit ? {fit} : {}), ...(rest.ask && kind ? {ask: {...rest.ask, kind}} : {})});
-  const failure = currentFailureText(object.failure);
   // Carry this worker stop's retry decision to every client, without exposing its local recovery fields.
   // A later printer failure must not inherit Retry from an older worker stop.
   const canRetryCleanup = canRetryPass(object);
+  const failure = currentFailureText(displayedStop(object.failure, canRetryCleanup ? lastDesignPass(object.passes) : undefined));
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
   const {failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
-  return {...shown, ...(keptFile(object) ? {plates: projectPlates(object)} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
+  if (shown.captureDeclared) {
+    const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
+    shown.captureDeclared = declared;
+  }
+  const plates = keptFile(object) ? projectPlates(object) : undefined;
+  if (plates && shown.current && (object.files?.receipts?.length ?? 0) > 1)
+    shown.current = {...shown.current, parts: galleryParts(object, plates)};
+  return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),
-    passes: object.passes.map(({dir: _dir, activity, sessionId: _session, sessionCwd: _sessionCwd, resumable: _resumable, checkpoints: _checkpoints, resume: _resume, ...pass}) => ({...pass,
-      summary: currentFailureText(pass.summary), activityCount: activity?.length ?? 0, ...(passWords(pass) ? {words: passWords(pass)} : {})}))};
+    passes: object.passes.map(saved => {
+      const {dir: _dir, activity, sessionId: _session, sessionCwd: _sessionCwd, resumable: _resumable, checkpoints: _checkpoints, resume: _resume, ...pass} = saved;
+      const words = passWords(pass);
+      return {...pass, summary: currentFailureText(displayedStop(pass.summary, saved)), activityCount: activity?.length ?? 0, ...(words ? {words} : {})};
+    })};
 }
 
 function sendFrame(response: ServerResponse, frame: CameraFrame, match?: string): void {
@@ -217,10 +249,12 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 }
 
 /** Phone-facing objects: start something, send its scan and photos, follow it, correct it, print it. */
-export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>} = {}) {
+export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>; scanThumbnail?: ScanThumbnail} = {}) {
+  const previews = new ScanThumbnails(options.scanThumbnail);
   // Every project a client reads names its printer as the catalog does now, never an older build's "Printer at <address>".
   const shown = (object: StmObject) => publicObject(service.named(object));
   return {
+    close: () => previews.close(),
     async handle(request: IncomingMessage, response: ServerResponse, authorize: (scope: RemoteScope) => Promise<void>, header: (name: string) => string | undefined): Promise<void> {
       const url = new URL(request.url ?? '/', 'http://localhost');
       const match = PATH.exec(url.pathname);
@@ -419,7 +453,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const object = await service.get(id);
           // A scan file is one the project lists (its scan, and the phone's own model kept beside a Mac rebuild).
           if (!type || !(kind === 'scan' ? object.scanFiles?.some(file => file.name === name) : object[kind]?.includes(name))) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'));
+          await exportFile(response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'),
+            kind === 'capture' && url.searchParams.get('size') === 'grid' ? previews : undefined);
           return;
         }
         if (action.startsWith('current/')) {
@@ -433,7 +468,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           // For a multi-part design only the merged mesh: its 3MF comes from model.stl, as the doc says (review of #770).
           const allowed = [...(!model?.startsWith('current/') ? [] : model.toLowerCase().endsWith('.3mf') ? (object.kind !== 'published' ? ['current/model.stl'] : []) : [model]),
             // #691: each part's own mesh, drawn in its colour (a designer's 3MF's too).
-            ...(object.current?.parts ?? []).map(part => part.mesh)];
+            ...(galleryParts(object, projectPlates(object)) ?? []).map(part => part.mesh)];
           if (!allowed.includes(action)) throw new HttpFailure(404, 'not-found');
           await exportFile(response, service.dir(id), action, {'content-type': action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
@@ -540,17 +575,18 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (action === 'capture-manifest' && method === 'DELETE') {
           // A walk-around taken off before its touch-up starts: its list and its frames go (forgetCapture).
           await authorize(WRITE);
-          return send(response, 200, {object: shown(await service.forgetCapture(id, await json<unknown>(request, 256 * 1024)))});
+          return send(response, 200, {object: shown(await service.forgetCapture(id, await json<unknown>(request, 256 * 1024), header('x-scan-device')))});
         }
         if (method !== (action === 'scan' ? 'PUT' : 'POST')) throw new HttpFailure(405, 'method-not-allowed');
         await authorize(['print', 'printer', 'print-confirmation'].includes(action) ? PRINT : WRITE);
+        const sender = header('x-scan-device');
         let object: StmObject;
         switch (action) {
           case 'scan': {
             const name = url.searchParams.get('name') ?? 'scan.usdz';
             if (!/^scan\.(usdz|stl|3mf)$/.test(name)) throw new HttpFailure(400, 'invalid-name');
             const preview = url.searchParams.get('preview') === 'true';
-            object = await service.receive(id, async () => service.addScan(id, name, await body(request, MAX_SCAN), {preview}));
+            object = await service.receive(id, async () => service.addScan(id, name, await body(request, MAX_SCAN), {preview}, sender));
             break;
           }
           case 'ask': {
@@ -570,13 +606,13 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           }
           case 'capture-manifest': {
             // A walk-around names its every image before sending any (source: object-capture).
-            object = await service.declareCapture(id, await json<unknown>(request, 256 * 1024));
+            object = await service.declareCapture(id, await json<unknown>(request, 256 * 1024), sender);
             break;
           }
           case 'capture-camera': {
             // capture-camera v1 JSON, bound by the service to the exact saved photos.
             const input = await json<unknown>(request, 4 * 1024 * 1024);
-            object = await service.addCaptureCamera(id, input);
+            object = await service.addCaptureCamera(id, input, sender);
             break;
           }
           case 'reconstruction': {
@@ -589,7 +625,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'capture-depth': {
             const name = url.searchParams.get('name') ?? '';
             if (!/^[0-9]{4}\.depth\.plist$/.test(name)) throw new HttpFailure(400, 'invalid-name');
-            object = await service.receive(id, async () => service.addCaptureDepth(id, name, await body(request, MAX_DEPTH)));
+            object = await service.receive(id, async () => service.addCaptureDepth(id, name, await body(request, MAX_DEPTH), sender));
             break;
           }
           case 'photos':
@@ -600,14 +636,14 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(name) || name.includes('..')) throw new HttpFailure(400, 'invalid-name');
             object = await service.receive(id, async () => {
               const bytes = await body(request, MAX_PHOTO);
-              return action === 'capture' ? service.addCapturePhoto(id, name, bytes) : service.addPhoto(id, name, bytes, messageIntent === 'true');
+              return action === 'capture' ? service.addCapturePhoto(id, name, bytes, sender) : service.addPhoto(id, name, bytes, messageIntent === 'true');
             });
             break;
           }
           case 'start': {
             const input = await json<unknown>(request, 128 * 1024);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
-            object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest);
+            object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest, sender);
             break;
           }
           case 'printer': {

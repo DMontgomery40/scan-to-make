@@ -1,3 +1,4 @@
+import {blender, blenderNeeded} from './support/blender.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -11,16 +12,16 @@ import {PrinterMcpClient} from '@scan-to-make/printer-handoff';
 import {createScanCleanupRunner} from '../dist/scan-cleanup-runner.js';
 import {tempDir} from './support/temp.mjs';
 
-test('real Blender preserves captured geometry and UVs while uniting shells', {skip:!process.env.BLENDER,timeout:120000},()=>{
- const result=spawnSync(process.env.BLENDER,['--background','--factory-startup','--python-exit-code','1','--threads','2','--python',
+test('real Blender preserves captured geometry and UVs while uniting shells', {skip:!blender && blenderNeeded,timeout:120000},()=>{
+ const result=spawnSync(blender,['--background','--factory-startup','--python-exit-code','1','--threads','2','--python',
   fileURLToPath(new URL('../../../tools/scan-repair/tests/printable_geometry.py',import.meta.url))],{encoding:'utf8',timeout:110000,maxBuffer:2*1024*1024});
  assert.equal(result.status,0,result.stdout+result.stderr);
 });
 
-test('headless MCP cancellation stops its actual Blender child', {skip:!process.env.BLENDER,timeout:30000},async t=>{
+test('headless MCP cancellation stops its actual Blender child', {skip:!blender && blenderNeeded,timeout:30000},async t=>{
  const root=await tempDir('printable-cancel-');t.after(()=>rm(root,{recursive:true,force:true}));
  const pidFile=join(root,'pid'),bridge=fileURLToPath(new URL('../python/headless_blender_mcp.py',import.meta.url));
- const client=new PrinterMcpClient({backend:'bambu-printer-mcp',process:{command:process.env.CAPTURE_TEST_PYTHON??'/usr/bin/python3',args:[bridge],env:{BLENDER_STM_EXECUTABLE:process.env.BLENDER}},timeouts:{toolMs:20000}});
+ const client=new PrinterMcpClient({backend:'bambu-printer-mcp',process:{command:process.env.CAPTURE_TEST_PYTHON??'/usr/bin/python3',args:[bridge],env:{BLENDER_STM_EXECUTABLE:blender}},timeouts:{toolMs:20000}});
  t.after(()=>client.close());await client.connect();
  const pending=client.callTool('execute_blender_code',{code:`import os,time\nopen(${JSON.stringify(pidFile)},'w').write(str(os.getpid()))\ntime.sleep(60)\n`}).catch(e=>e);
  let pid;

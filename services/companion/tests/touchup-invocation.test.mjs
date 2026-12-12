@@ -26,7 +26,7 @@ test('args are exactly the lean worker', async () => {
   const inv = buildTouchupInvocation({pass: p, printer, claudePath: '/usr/local/bin/claude', sourceEnv});
   assert.equal(inv.command, '/usr/local/bin/claude');
   for (const flag of ['-p', '--strict-mcp-config', '--disable-slash-commands', '--verbose']) assert.ok(inv.args.includes(flag), flag);
-  assert.equal(valueOf(inv.args, '--model'), 'claude-fable-5-2');
+  assert.equal(valueOf(inv.args, '--model'), 'claude-opus-5-5');
   assert.equal(valueOf(inv.args, '--effort'), 'high');
   assert.equal(valueOf(inv.args, '--effort'), 'high');
   assert.equal(valueOf(inv.args, '--mcp-config'), inv.mcpConfigPath);
@@ -128,7 +128,7 @@ test('every pass plans how it prints, with the printer MCP\'s own fdm_design and
   const slicing = 'How this printer MCP slices. Its slicer is Some Slicer.';
   for (const engine of ['blender', 'fusion']) {
     const rules = systemRules({kind: 'fit', engine, request: true}, {design, slicing});
-    assert.ok(rules.endsWith(`Manufacturing guidance from the printer MCP (its fdm_design prompt):\n${design}\n\nHow the printer MCP slices (its fdm_slicing prompt):\n${slicing}`), engine);
+    assert.ok(rules.endsWith(`Manufacturing guidance from the printer MCP:\n${design}\n\nHow the printer MCP slices:\n${slicing}`), engine);
     assert.doesNotMatch(rules, /Don't do print preparation/, 'supports and orientation are design choices now');
     assert.match(rules, /captured objects and new designs alike/);
     assert.doesNotMatch(rules, /PRINTER_FACTS|ENGINE_RULES|ENGINE_NAME/, 'no placeholder survives');
@@ -142,7 +142,7 @@ test('every pass plans how it prints, with the printer MCP\'s own fdm_design and
     for (const slicerFact of [/Bambu Studio/, /auto-orient/, /cantilever/, /orient true/, /enable_support/, /slice_stl/, /slicer_result/, /get_printer_filaments/, /get_slice_settings/, /OrcaSlicer|PrusaSlicer|Cura/])
       assert.doesNotMatch(own, slicerFact, `the app's own rules name no slicer detail: ${slicerFact}`);
     assert.doesNotMatch(own, /Manufacturing guidance from the printer MCP|How the printer MCP slices/, 'an MCP without the prompts adds nothing');
-    assert.ok(systemRules({kind: 'copy', engine}, {slicing}).endsWith(`How the printer MCP slices (its fdm_slicing prompt):\n${slicing}`), 'either prompt alone');
+    assert.ok(systemRules({kind: 'copy', engine}, {slicing}).endsWith(`How the printer MCP slices:\n${slicing}`), 'either prompt alone');
   }
   // Every provider reads the same rules from --append-system-prompt (project-worker.ts).
   const inv = buildTouchupInvocation({pass: await pass(), printer, claudePath: '/c', sourceEnv, guidance: {design, slicing}});
@@ -218,7 +218,7 @@ test('a fit settles a scan disagreement with the person before any fit-critical 
     if (engine === 'code') {
       const check = step('cad_check_fit');
       assert.ok(size < check, 'the fit check comes after the size is settled');
-      assert.match(fit, /as the printer MCP's cad_design prompt describes/, 'the reference and the never-resize rule are the MCP\'s');
+      assert.match(fit, /as the printer MCP's code design guidance describes/, 'the reference and the never-resize rule are the MCP\'s');
       assert.match(fit, /report the interference and gap, with what you changed in the reference, in your changes/);
       assert.doesNotMatch(fit, /never rescale|as information/, 'no sentence duplicates cad_design');
     } else assert.doesNotMatch(fit, /cad_check_fit/);
@@ -350,9 +350,11 @@ test('a copy is made in the colours its photos show, and the code engine makes t
   for (const engine of ['blender', 'fusion', 'code']) {
     const rules = systemRules({kind: 'copy', engine});
     const colours = rules.slice(rules.indexOf(`\n\n${S.colours}\n`)).split(/\n\n(?=\S)/)[1];
-    assert.match(colours, /A copy is also made as the original is, without being asked: when its photos plainly show it made of more than one material or colour/, engine);
+    assert.match(colours, /When the person leaves the colours up to you, match a copy to its original\. When its photos plainly show it made of more than one material or colour/, engine);
+    assert.match(colours, /latest colour request takes priority over the photos and earlier passes/, engine);
+    assert.match(colours, /For one colour, keep the whole shape in one STL and omit the 3MF and the parts list/, engine);
     assert.match(colours, /one part per colour/, engine);
-    assert.match(colours, /read its fdm_multicolor guidance/, `${engine}: the printer's judgement is the MCP's`);
+    assert.match(colours, /guidance on using several colours/, `${engine}: the printer's judgement is the MCP's`);
     assert.match(colours, /"Made as the original is: black letters in a wood-colour base\. Prints as one piece in two colours\."/, engine);
     assert.match(colours, /out\/touched\.3mf/, engine);
     assert.match(colours, /Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised/, engine);

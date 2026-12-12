@@ -599,7 +599,7 @@ test('print settings reach the slicer and printer; an MCP without them is refuse
   await f.approve(); await f.service.settled(f.object.id); await f.service.close();
   const g = await setup(t, {reports: [status('IDLE', 0)]});
   await g.service.print(g.object.id, {colour: {auto: true}});
-  assert.deepEqual((await until(() => g.runs.at(-1))).selection, {model: 'p1s', material: 'PLA', useAms: true, autoMatchAms: true});
+  assert.deepEqual((await until(() => g.runs.at(-1))).selection, {model: 'p1s', material: 'PLA', useAms: true, amsSlots: [1], autoMatchAms: false});
   await g.approve(); await g.service.settled(g.object.id); await g.service.close(); await reset(g);
   const h = await setup(t, {reports: [status('IDLE', 0)]});
   await h.service.print(h.object.id, {colour: {external: true}});
@@ -607,14 +607,14 @@ test('print settings reach the slicer and printer; an MCP without them is refuse
   assert.equal(h.runs.at(-1).options.slicer.loadFilaments, '/p/ext.json');
   await h.approve(); await h.service.settled(h.object.id); await h.service.close();
   const empty = await setup(t);
-  await assert.rejects(empty.service.print(empty.object.id, {colour: {amsSlot: 3}}), /empty now/);
+  await assert.rejects(empty.service.print(empty.object.id, {colour: {amsSlot: 3}}), /chosen spool changed or is unavailable/);
   const old = await setup(t);
   await assert.rejects(old.service.print(old.object.id, {quality: 'draft'}), /Update bambu-printer-mcp to choose quality/);
   await assert.rejects(old.service.estimate(old.object.id, {strength: 'max'}), /Update bambu-printer-mcp to choose strength/);
   assert.equal(old.runs.length, 0);
-  // Standard is always offered: the preset's own values, nothing sent.
+  // Standard keeps the preset’s quality and strength while still routing the chosen filament.
   await old.service.print(old.object.id, {quality: 'standard', strength: 'standard'});
-  assert.equal((await until(() => old.runs.at(-1))).options.slicer, undefined);
+  assert.deepEqual((await until(() => old.runs.at(-1))).options.slicer, {loadFilaments:'/p/pla.json', filamentColours:'#FEC600'});
   await old.approve();
 });
 
@@ -627,7 +627,7 @@ test('an estimate slices exactly as Print would, is shared by identical requests
   assert.equal(a.layerHeightMm, 0.12);
   assert.equal(a.quality, 'fine');
   assert.equal(a.strength, 'standard');
-  assert.deepEqual(f.runs.find(run => run.estimate).estimate.slicer, {quality: 'fine'});
+  assert.deepEqual(f.runs.find(run => run.estimate).estimate.slicer, {quality: 'fine', loadFilaments: '/p/pla.json', filamentColours: '#FEC600'});
   await f.service.estimate(f.object.id, {quality: 'fine'});
   assert.equal(f.runs.filter(run => run.estimate).length, 1);
   await writeFile(join(f.service.dir(f.object.id), 'current', 'model.stl'), Buffer.concat([STL, Buffer.from(' ')]));
@@ -652,7 +652,8 @@ test("a designer's 3MF prints with its own settings: the last print's quality an
   const listed = await until(async () => (await f.service.get(f.object.id)).current.ownSettings === true ? f.service.get(f.object.id) : undefined);
   assert.equal(listed.current.ownSettings, true);
   assert.deepEqual(asked, [join(f.store.dir(f.object.id), 'current', 'model.3mf')], 'the project file itself, asked once');
-  assert.ok(f.events.some(e => e.type === 'project.updated' && e.projectId === f.object.id && e.data.keys.includes('current')), 'the sheets hear it');
+  // Rename makes the record visible before the writer finishes publishing its event.
+  await until(() => f.events.some(e => e.type === 'project.updated' && e.projectId === f.object.id && e.data.keys.includes('current')));
   await f.service.list();
   assert.equal(asked.length, 1, 'once per file');
   // A sheet that names nothing slices the file's own settings: no layer height, wall or infill override.
@@ -1170,7 +1171,7 @@ test('"What\'s loaded?" on Bambu prints from a spool of that material with its p
   await f.service.settled(f.object.id);
   // No spool reports ASA: refused with what to do, nothing sliced or sent (the preset would slice it as PLA).
   const g = await setup(t);
-  await assert.rejects(g.service.print(g.object.id, {colour: {material: 'ASA'}}), /doesn't report a ASA spool\. Set the external spool to ASA on the printer/);
+  await assert.rejects(g.service.print(g.object.id, {colour: {material: 'ASA'}}), /does not report a ASA spool on this feed/);
   assert.equal(g.runs.length, 0);
   assert.equal((await g.service.get(g.object.id)).state, 'ready');
   assert.equal(g.directory.capabilities('current').materialChoice, true);
@@ -1339,7 +1340,8 @@ test('saved project defaults reach Print, and explicit Standard overrides a save
   assert.equal(overridden.options.slicer.quality, undefined, 'Standard sends nothing');
   assert.equal(overridden.options.slicer.strength, undefined);
   assert.equal(overridden.options.slicer.repetitions, 1);
-  assert.equal(overridden.selection.autoMatchAms, true);
+  assert.equal(overridden.selection.autoMatchAms, false);
+  assert.deepEqual(overridden.selection.amsSlots, [1]);
   await g.approve(); await g.service.settled(g.object.id);
 });
 
@@ -1606,6 +1608,9 @@ test('an estimate that runs out of time, or whose MCP call never finishes, says 
   const timedOut = await f.service.estimate(f.object.id).then(() => undefined, error => error);
   assert.ok(timedOut instanceof InvalidStateError);
   assert.equal(timedOut.message, 'Slicing is taking longer than usual. Try again in a moment.');
+  // Only the deliberately stalled call above gets a 50 ms deadline. Under load it could
+  // otherwise beat the independent connection-close and refusal cases below.
+  delete f.deps.estimateTimeoutMs;
   // A call cut short some other way (the MCP closed its connection) keeps its client's text out of the sentence too.
   f.deps.print.services.runner.estimate = async () => {
     throw Object.assign(new PrinterMcpError('tool-failed', new Error('closed'), 'MCP error -32000: Connection closed'), {incomplete: true});
@@ -1642,4 +1647,22 @@ test('make, print, monitor done, Works, then change preserves the printed design
   assert.equal(object.prints[0].versionId, first.id);
   assert.equal(object.prints[0].monitor.endState, 'done');
   assert.deepEqual(await readFile(join(f.store.dir(f.object.id), first.result.model)), bytes);
+});
+
+test('Mac shutdown cancels in-flight 3MF settings and never publishes the late result', async t => {
+  const f = await setup(t, {sliceArgs:true});
+  let asking = false, cleaned = false;
+  f.deps.print.services.runner.ownProcess = async ({signal}) => {
+    asking = true;
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    await new Promise(resolve => setImmediate(resolve));
+    cleaned = true;
+    return true;
+  };
+  await multipart(f, {bytes:twoPart3mf({layer_height:'0.16'}),kind:'copy'});
+  await f.service.list();
+  await until(() => asking);
+  await f.service.close();
+  assert.equal(cleaned,true);
+  assert.equal((await f.store.get(f.object.id)).current.ownSettings, undefined);
 });

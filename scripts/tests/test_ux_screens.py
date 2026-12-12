@@ -108,6 +108,23 @@ class UxScreensTests(unittest.TestCase):
         finally:
             for companion in companions: companion.stop()
 
+    @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('node') and (REPO / 'services/companion/dist/server-cli.js').exists(),
+                         'needs macOS, node and the built companion')
+    def test_restarting_in_the_same_copy_reuses_a_valid_simulator_pairing(self):
+        source = synthetic_state(self.tmp / 'state')
+        work = self.tmp / 'repeat'
+        ux_screens.prepare(source, work)
+        devices = set()
+        for i in range(6):
+            companion = ux_screens.Companion(work/'state', self.tmp/f'{i}.log')
+            try:
+                self.assertEqual(companion.info['objectsStatus'], 200)
+                self.assertEqual(companion.info['record']['baseUrl'], companion.info['url'])
+                devices.add(companion.info['record']['deviceId'])
+            finally:
+                companion.stop()
+        self.assertEqual(len(devices), 1)
+
     def test_project_images_are_named_by_title_and_an_id_prefix_no_other_project_shares(self):
         objects = [{'id': '5ea94301-84d9-5acd-b3b2-36f33d063099', 'title': 'Wall holder for three'},
                    {'id': '5ea94301-0000-4000-8000-000000000001', 'title': 'Wall holder for three'},
@@ -267,6 +284,13 @@ class FoldTests(unittest.TestCase):
         self.assertIn('fold open sent, but the capture is (466, 678) points', why)
         why, _ = self.fold('fold-hinge-angle-no-sample', 'closed', (951, 669))
         self.assertIn('fold-hinge-angle-no-sample', why)
+
+    def test_a_transitional_duo_frame_cannot_prove_the_open_pose(self):
+        from unittest import mock
+        self.assertIn('678, 466', self.fold('fold-hinge-angle-no-sample', 'open', (678, 466))[0])
+        with mock.patch.object(ux_screens.time, 'sleep'):
+            frames = iter([(678, 466), (951, 669)])
+            self.assertEqual(ux_screens.fold_failure('fold-hinge-angle-no-sample', 'open', lambda: next(frames)), '')
 
     def test_no_capture_at_all_fails(self):
         self.assertIn('None points', self.fold('fold-hinge-angle-no-sample', 'closed', None)[0])

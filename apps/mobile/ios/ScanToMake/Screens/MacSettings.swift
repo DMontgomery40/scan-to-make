@@ -37,22 +37,41 @@ import CounterpartKit
         catch { refusal = CompanionError.unreachable.message; return false }
     }
 
-    /// A new AI choice, then its test. A choice the Mac refuses keeps its reason and isn't tested.
+    /// Changing providers never submits a model request. Testing is an explicit action.
     func chooseAI(_ kind: String) async {
-        if await change("ai", SettingsPatch.ai(kind: kind, expectedRevision: settings?.ai?.revision)) { await testAI() }
+        guard let revision = settings?.ai?.revision else { return }
+        await change("ai", SettingsPatch.ai(kind: kind, expectedRevision: revision))
     }
 
     func testAI() async {
         guard let revision = settings?.ai?.revision, working == nil else { return }
         working = "ai.test"; refusal = nil
         defer { working = nil }
-        do { try await store.mac.client.testAI(revision: revision) } catch let failure as CompanionError { refusal = failure.message } catch {}
-        // The check runs on the Mac; read it as it goes.
-        for _ in 0..<20 where !Task.isCancelled {
-            await load()
-            if settings?.ai?.check?.state != "checking" { break }
-            try? await Task.sleep(for: .seconds(1.5))
-        }
+        do {
+            try await store.mac.client.testAI(revision: revision)
+            settings = try await store.mac.client.settings()
+            readFailure = nil
+        } catch is CancellationError { return }
+        catch let failure as CompanionError { refusal = failure.message }
+        catch { readFailure = CompanionError.unreachable.message }
+    }
+
+    /// Bound to the visible row, including when the test was started on another device.
+    func followCheck(_ ai: CompanionSettings.AI) async {
+        guard ai.check?.state == "checking", let revision = ai.revision else { return }
+        do {
+            for attempt in 1...36 {
+                try await Task.sleep(for: .seconds(min(attempt, 5)))
+                guard working == nil, settings?.ai?.revision == revision else { continue }
+                let current = try await store.mac.client.settings()
+                try Task.checkCancellation()
+                guard working == nil, settings?.ai?.revision == revision else { continue }
+                settings = current
+                readFailure = nil
+                guard current.ai?.revision == revision, current.ai?.check?.state == "checking" else { return }
+            }
+        } catch is CancellationError { return }
+        catch { if !Task.isCancelled { readFailure = CompanionError.unreachable.message } }
     }
 
     func setUpFusion() async {
@@ -218,7 +237,7 @@ struct MacSettingsSections: View {
                 .padding(.vertical, 2)
             }
         } header: { Text("Printers") } footer: {
-            Text("They come from bambu-printer-mcp and mcp-3D-printer-server on \(model.macName). Updates run there.")
+            Text("Printer software and updates run on \(model.macName).")
         }
     }
 
@@ -226,23 +245,38 @@ struct MacSettingsSections: View {
 
     private func aiSection(_ ai: CompanionSettings.AI) -> some View {
         Section {
-            Picker("AI provider", selection: Binding(get: { ai.choice?.kind ?? "none" }, set: { kind in Task { await model.chooseAI(kind) } })) {
-                ForEach(SettingsSchema.aiKinds.filter { $0.fromPhone || $0.kind == ai.choice?.kind }, id: \.kind) { Text($0.kind == "none" ? "Off" : $0.label).tag($0.kind) }
+            Picker("AI provider", selection: Binding(get: { ai.selection }, set: { kind in Task { await model.chooseAI(kind) } })) {
+                ForEach(ai.menu, id: \.kind) { Text($0.label).tag($0.kind) }
             }
             .pickerStyle(.menu)
-            HStack {
-                if let check = ai.check {
-                    if check.state == "checking" { ProgressView().controlSize(.small) }
-                    Text(checkWords(check)).font(.subheadline).foregroundStyle(check.state == "connected" ? Color.okGreen : .secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("Not tested yet").font(.subheadline).foregroundStyle(.secondary)
+            .accessibilityIdentifier("ai-provider")
+            .accessibilityValue(ai.menu.first { $0.kind == ai.selection }?.label ?? ai.selection)
+            .task(id: ai.check?.state == "checking" ? ai.check?.id ?? ai.revision : nil) {
+                await model.followCheck(ai)
+            }
+            .disabled(model.working != nil || ai.revision == nil)
+            if ai.choice?.kind == "antigravity-cli" {
+                Text("Uses your Antigravity plan quota. Credit overages are off.")
+                    .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ai-credit-policy")
+            }
+            if ai.automatic == true && ai.choice?.kind == "none" {
+                Button("Check for logins") { Task { await model.chooseAI("automatic") } }
+                    .disabled(model.working != nil || ai.revision == nil)
+            } else if ai.choice?.kind != "none" {
+                HStack {
+                    if let check = ai.check {
+                        if check.state == "checking" { ProgressView().controlSize(.small) }
+                        Text(checkWords(check)).font(.subheadline).foregroundStyle(check.state == "connected" ? Color.okGreen : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Not tested yet").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Test") { Task { await model.testAI() } }.disabled(model.working != nil || ai.revision == nil || ai.check?.state == "checking")
                 }
-                Spacer()
-                Button("Test") { Task { await model.testAI() } }.disabled(model.working != nil || ai.revision == nil)
             }
         } header: { Text("AI model jobs") } footer: {
-            Text("Save and test an AI connection on \(model.macName). New scan cleanup, designs and corrections use this choice. Jobs already running keep their provider. API keys and endpoints are set up on the Mac, where keys stay.")
+            Text("Automatic uses the first available login on \(model.macName) in the order shown. Choose a login to keep using it. Test sends a small request. Running jobs keep their provider. Manage keys and endpoints on the Mac.")
         }
     }
 
@@ -341,11 +375,12 @@ struct MCPCopiesView: View {
     var printerId: String? = nil
     @State private var working: String?
     @State private var problem: String?
+    @State private var checking = false
     private var packages: [MCPPackageCopies] {
         (store.mcpCopies ?? []).filter { package in printerId == nil || package.uses.contains { $0.printerId == printerId } }
     }
     private var canChange: Bool { store.macCapabilities.contains("mcpUpdates") }
-    private func busy(_ id: String) -> Bool { working != nil || store.mcpCopiesProblem != nil || store.mcpUpdates[id]?.isRunning == true }
+    private func busy(_ id: String) -> Bool { checking || working != nil || store.mcpCopiesProblem != nil || store.mcpUpdates[id]?.isRunning == true }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -407,6 +442,19 @@ struct MCPCopiesView: View {
                 }
             }
             Spacer(minLength: 8)
+            if package.canCheck == true, row.status == nil, progress?.isRunning != true {
+                Button(checking ? "Checking…" : "Check for updates") {
+                    checking = true
+                    Task {
+                        defer { checking = false }
+                        await store.loadMCPCopies(retry: true)
+                    }
+                }
+                .buttonStyle(.glass).controlSize(.small)
+                .disabled(checking || working != nil)
+                .accessibilityLabel(checking ? "Checking \(row.name)…" : "Check for updates to \(row.name)")
+                .accessibilityIdentifier("mcp-check-" + package.package)
+            }
             if let id = row.update, canChange, progress?.isRunning != true {
                 Button("Update") { Task { await update(id, fresh: false) } }
                     .buttonStyle(.glassProminent).controlSize(.small)

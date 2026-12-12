@@ -110,10 +110,17 @@ struct PairingView: View {
 /// white window, so the traffic lights are the only chrome; its 32 pt plus the top padding make the mockup's 49.
 struct PairingWindowContent: View {
     @ObservedObject var model: CompanionModel
+    @ObservedObject private var localNetwork = AppModels.localNetwork
     var body: some View {
-        PairingView(model:model,side:292)
-            .padding(EdgeInsets(top:17,leading:34,bottom:51,trailing:34))
-            .background(Color.white)
+        VStack(spacing:0) {
+            PairingView(model:model,side:292)
+                .padding(EdgeInsets(top:17,leading:34,bottom:localNetwork.denied ? 12 : 51,trailing:34))
+            if localNetwork.denied {
+                LocalNetworkNotice(compact:true).frame(width:292).padding(.bottom,22)
+            }
+        }
+        .background(Color.white)
+        .environment(\.colorScheme,.light)
     }
 }
 

@@ -87,3 +87,46 @@ test('simultaneous updates to one object all land, none lost', async () => {
   await Promise.all(Array.from({length: 20}, (_, i) => s.update(object.id, o => ({...o, photos: [...o.photos, `p${i}.jpg`]}))));
   assert.equal((await s.get(object.id)).photos.length, 20);
 });
+
+test('list snapshots notice rewrites without a recency bump, replacement, removal and corruption', async () => {
+  const {writeFile, rename, utimes, stat} = await import('node:fs/promises');
+  const s = await store(), {id} = await s.create('Original');
+  const read = async () => (await s.list({snapshots:true}))[0];
+  const first = await read();
+  assert.strictEqual(await read(), first);
+  assert.throws(() => first.photos.push('change.jpg'), TypeError);
+  const copy = await s.get(id);
+  copy.photos.push('safe.jpg');
+  assert.deepEqual((await read()).photos, []);
+  await s.update(id, o => ({...o, picture:'a.png'}), {keepUpdatedAt:true});
+  const second = await read();
+  assert.equal(second.updatedAtMs, first.updatedAtMs);
+  assert.equal(second.picture,'a.png');
+  const path = join(s.dir(id),'object.json'), before = await stat(path);
+  await writeFile(path+'.new', JSON.stringify({...second,picture:'b.png'}, null, 2));
+  await utimes(path+'.new',before.atime,before.mtime);
+  await rename(path+'.new',path);
+  assert.equal((await read()).picture,'b.png');
+  await writeFile(path,'{broken');
+  assert.equal(await read(), undefined);
+  await writeFile(path,JSON.stringify(first));
+  assert.deepEqual(await read(),first);
+  await s.remove(id);
+  assert.equal(await read(),undefined);
+});
+
+test('a 300-project gallery reuses small snapshots without admitting a history over the byte budget', async () => {
+  const s = await store();
+  for (let batch = 0; batch < 30; batch++) {
+    await Promise.all(Array.from({length: 10}, () => s.create()));
+  }
+  const read = () => s.list({snapshots:true});
+  const first = await read(), second = await read();
+  assert.equal(first.length, 300);
+  assert.equal(second.length, first.length);
+  const snapshots = new Map(first.map(item => [item.id, item]));
+  assert.ok(second.every(item => item === snapshots.get(item.id)));
+  const large = await s.create('x'.repeat(1024 * 1024));
+  assert.notStrictEqual(await s.snapshot(large.id), await s.snapshot(large.id));
+  assert.strictEqual(await s.snapshot(first[0].id), first[0]);
+});

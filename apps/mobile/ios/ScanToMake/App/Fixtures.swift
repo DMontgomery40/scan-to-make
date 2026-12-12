@@ -8,6 +8,7 @@ import CounterpartKit
 /// out of Git. Release builds don't contain any of this.
 enum Fixtures {
     static let mcpCopyState = FixtureMcpCopyState()
+    static let ai = FixtureLogin()
     static var folder: URL? {
         guard let path = UserDefaults.standard.string(forKey: "CounterpartFixtures"), !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
@@ -19,6 +20,7 @@ enum Fixtures {
     static var set: String { UserDefaults.standard.string(forKey: "CounterpartFixtureSet") ?? "all" }
     /// The mic mount's printer: the print sheet's selection, and what `-CounterpartScreen print-noams` starts on.
     nonisolated(unsafe) static var printer = "current"
+    nonisolated(unsafe) static var missedFilamentRead = false
     /// The `away-after-list` switch has let its one list through.
     nonisolated(unsafe) static var listedOnce = false
     /// `supported` or `unsupported`: the mic mount is waiting on its printer's own question.
@@ -568,13 +570,14 @@ enum Fixtures {
         // `dad-part-2.stl` and `dad-part.png` (the Mac's picture of it).
         if set == "parts-sign" {
             let ms = now.timeIntervalSince1970 * 1000
-            return [["id": ids.mic, "createdAtMs": ms - 600_000, "updatedAtMs": ms - 60_000, "state": "ready", "kind": "copy", "title": "DAD sign",
+            return [["id": ids.mic, "createdAtMs": ms - 600_000, "updatedAtMs": ms - 60_000, "state": "ready", "kind": "copy", "title": "DAD desk replica",
                      "instructions": "A replica of this DAD desk thing", "scan": "scan.usdz", "photos": [], "capture": ["0001.heic"], "messages": [],
                      "passes": [["startedAtMs": ms - 500_000, "endedAtMs": ms - 60_000, "status": "done", "trigger": "new"]],
                      "current": ["model": "current/model.3mf", "mergedMesh": "current/model.stl", "renders": [],
-                                 "filaments": [["name": "bar", "colour": "#B0855D"], ["name": "letters and inscription", "colour": "#111111"]],
-                                 "parts": [["id": "1/1", "name": "bar", "colour": "#B0855D", "mesh": "current/parts/part-1.stl"],
-                                           ["id": "1/2", "name": "letters and inscription", "colour": "#111111", "mesh": "current/parts/part-2.stl"]],
+                                 "filaments": [["name": "Base", "colour": "#C9A26B"], ["name": "Letters and inscription", "colour": "#1A1A1A"]],
+                                 "parts": [["id": "1/1", "name": "Base", "colour": "#C9A26B", "mesh": "current/parts/part-1.stl"],
+                                           ["id": "1/2", "name": "Letters and inscription", "colour": "#1A1A1A", "mesh": "current/parts/part-2.stl"]],
+                                 "sizeMm": [193.8, 20.4, 102],
                                  "seats": [["rotationDeg": [0, 0, 0], "translationMm": [0, 0, 0]]]],
                      "picture": "pictures/part-dad.png", "pictures": ["part": "pictures/part-dad.png", "together": "pictures/together-dad.png"]]]
         }
@@ -896,18 +899,17 @@ enum Fixtures {
         ["deviceId": "2b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a97", "deviceName": "iPhone", "legacy": true],
     ]
 
-    /// What each printer reports: the P1S's AMS, the MK4's one spool, nothing from the Ender.
+    /// Only the printer with selectable spools offers trays in the sheet.
     static func filaments(for destination: String) -> [[String: Any]] {
         switch destination {
-        case "mcp-garage": [["slot": 0, "colour": "#2B2B38", "material": "PLA", "name": "Galaxy Black", "filamentId": "", "destinationId": "mcp-garage"]]
-        case "mcp-ender": []
+        case "mcp-garage", "mcp-ender": []
         default: filaments
         }
     }
 
     static let filaments: [[String: Any]] = [
         // The printer MCP's words for each spool (label, name) and its feeds, as bambu-printer-mcp 1.1.63 reports them.
-        ["slot": 0, "colour": "#141414", "material": "PLA", "name": "Black PLA Basic", "filamentId": "GFA00", "destinationId": "current", "suggested": true, "label": "A1", "feed": "ams"],
+        ["slot": 0, "colour": "#141414", "material": "PLA", "name": "Black PLA Basic", "filamentId": "GFA00", "destinationId": "current", "suggested": true, "suggestion": "Black PLA is feeding the printer now.", "label": "A1", "feed": "ams"],
         ["slot": 1, "colour": "#FAC71A", "material": "PLA", "name": "Sunflower Yellow PLA Basic", "filamentId": "GFA00", "destinationId": "current", "label": "A2", "feed": "ams"],
         ["slot": 2, "colour": "#BFEBDB", "material": "PETG", "name": "Translucent Teal PETG Translucent", "filamentId": "GFG00", "destinationId": "current", "label": "A3", "feed": "ams"],
         ["slot": 3, "colour": "#6B7385", "material": "PLA", "name": "Blue Gray PLA Basic", "filamentId": "GFA00", "destinationId": "current", "label": "A4", "feed": "ams"],
@@ -995,6 +997,21 @@ enum Fixtures {
 }
 
 /// The move fixture changes its catalog and emits completion under the original installation ID.
+actor FixtureLogin {
+    private var choice = "automatic"
+    private var revision = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1aa1"
+
+    func selected(_ body: Data?) -> (String, String) {
+        if let body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let ai = json["ai"] as? [String: Any], ai["expectedRevision"] as? String == revision,
+           let kind = (ai["choice"] as? [String: String])?["kind"] {
+            choice = kind
+            revision = UUID().uuidString
+        }
+        return (choice, revision)
+    }
+}
+
 actor FixtureMcpCopyState {
     private(set) var moved = false
     func accept() { moved = true }
@@ -1038,6 +1055,10 @@ struct FixtureTransport: HTTPTransport {
         if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
         let completingMove = FileManager.default.fileExists(atPath: folder.appending(path: "mcp-profile-copies-moved.json").path)
         if path == "/v1/printers/mcps" {
+            if request.url?.query == "retry=1", method == "GET",
+               let data = try? Data(contentsOf: folder.appending(path: "mcp-printer-software-retry.json")) {
+                return HTTPReply(status: 200, body: data)
+            }
             // #775: a whole `printers.mcps` answer (both packages), as the companion writes `mcp-printer-software-*.json`.
             if let data = try? Data(contentsOf: folder.appending(path: "mcp-printer-software.json")) { return HTTPReply(status: 200, body: data) }
             let moved = await Fixtures.mcpCopyState.moved
@@ -1052,6 +1073,10 @@ struct FixtureTransport: HTTPTransport {
             // As the companion does (PrinterFormSchema against the MCP's fields): a form carries a value only for a field its
             // kind declares, and every required one, so these fixtures catch a phone sending another kind's values.
             if ["check", "add"].contains(String(path.dropFirst("/v1/printers/setup/".count))), let printer = body["printer"] as? [String: Any], printer["folder"] == nil {
+                if let expected = answers["expectedPrinter"] as? [String: String],
+                   !expected.allSatisfy({ (printer[$0.key] as? String) == $0.value }) {
+                    return json(["error": ["code": "invalid-request", "message": "The selected printer changed."]], 400)
+                }
                 let types = ((answers["discover"] as? [String: Any])?["options"] as? [String: Any])?["types"] as? [[String: Any]] ?? []
                 let fields = (types.first { $0["printerType"] as? String == printer["printerType"] as? String }?["fields"] as? [[String: Any]]) ?? []
                 let declared = Set(fields.compactMap { $0["name"] as? String })
@@ -1085,6 +1110,20 @@ struct FixtureTransport: HTTPTransport {
             // Review F3: `printers-slow` keeps the printer list waiting; `printers-refused` is a Mac that won't give it.
             if Fixtures.set == "printers-slow" { try await Task.sleep(for: .seconds(60)) }
             if Fixtures.set == "printers-refused" { return json(["error": ["code": "unavailable", "message": "refused"]], 503) }
+            if Fixtures.set == "monitoring-printer" {
+                var catalog = Fixtures.catalog
+                var rows = catalog["destinations"] as! [[String: Any]]
+                rows[0]["name"] = "Workshop (status only)"
+                rows[0]["state"] = "busy"
+                rows[0]["capabilities"] = [
+                    "statusOnly": true, "progress": true, "layers": true, "camera": "none", "filaments": "none",
+                    "pause": false, "resume": false, "cancel": false, "quality": false, "strength": false,
+                    "multiColour": false, "copies": false, "layerPauses": false, "materialChoice": false, "missing": [],
+                    "server": ["name": Fixtures.p1sBackend, "version": "1.1.117"]
+                ] as [String: Any]
+                catalog["destinations"] = rows
+                return json(catalog)
+            }
             return json(Fixtures.catalog)
         }
         if path.hasPrefix("/v1/objects/printers/"), path.hasSuffix("/route") {
@@ -1104,7 +1143,19 @@ struct FixtureTransport: HTTPTransport {
             reply.headers["X-Captured-At"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3))
             return reply
         }
-        if path == "/v1/settings" { return json(["settings": Fixtures.settings]) }
+        if path == "/v1/settings" {
+            let (selection, revision) = await Fixtures.ai.selected(method == "PATCH" ? request.httpBody : nil)
+            let logins = [
+                ["kind": "codex-cli", "provider": "Codex", "label": "GPT-6.3 Astra"],
+                ["kind": "antigravity-cli", "provider": "Antigravity", "label": "Gemini 4 Neon"],
+                ["kind": "claude-code", "provider": "Claude Code", "label": "Opus 5.5"]
+            ]
+            let kind = selection == "automatic" ? "codex-cli" : selection
+            var reply = Fixtures.settings
+            reply["ai"] = ["revision": revision, "choice": ["kind": kind], "logins": logins, "automatic": selection == "automatic",
+                           "modelLabel": logins.first { $0["kind"] == kind }?["label"] ?? ""] as [String: Any]
+            return json(["settings": reply])
+        }
         if path == "/v1/devices" && method == "GET" { return json(["devices": Fixtures.devices]) }
         if path.hasPrefix("/v1/devices/") && method == "DELETE" { return json(["removed": true]) }
         if path == "/v1/settings/cad" { return json(["cad": Fixtures.settings["cad"]!]) }
@@ -1186,8 +1237,23 @@ struct FixtureTransport: HTTPTransport {
                 return json(["object": made], 201)
             }
             if parts[3] == "make-from-scan" { return json(["error": ["code": "invalid-state", "message": "This project has no scan to make something from."]], 409) }
-            if parts[3] == "filaments" { return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")]) }
+            if parts[3] == "filaments" {
+                if Fixtures.set == "retry-spools", !Fixtures.missedFilamentRead {
+                    Fixtures.missedFilamentRead = true
+                    return json(["error": ["code": "invalid-state", "message": "Couldn't read the loaded spools."]], 409)
+                }
+                return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")])
+            }
             if parts[3] == "colour-mapping" {
+                if Fixtures.set == "parts-sign" {
+                    return json(["filaments": [
+                        ["index": 1, "name": "Base", "colour": "#C9A26B", "slot": 2, "distance": 0, "verdict": "same-colour"],
+                        ["index": 2, "name": "Letters and inscription", "colour": "#1A1A1A", "slot": 0, "distance": 0, "verdict": "same-colour"]
+                    ], "trays": [
+                        ["slot": 0, "colour": "#1A1A1A", "material": "PLA", "name": "Matte Charcoal Black PLA Basic", "filamentId": "GFA00", "label": "A1", "destinationId": "current", "feed": "ams"],
+                        ["slot": 2, "colour": "#C9A26B", "material": "PLA", "name": "PLA Basic", "filamentId": "GFA00", "label": "A3", "destinationId": "current", "feed": "ams"]
+                    ], "modelVersion": "fixture-sign-v1"])
+                }
                 // A two-colour pick, as the printer MCP proposes it: body on the black spool, letters on the closest yellow.
                 return json(["filaments": [["index": 1, "name": "body", "colour": "#111111", "material": "PLA", "slot": 0, "distance": 0.04, "verdict": "same-colour"],
                                            ["index": 2, "name": "letters", "colour": "#FFD200", "material": "PLA", "slot": 1, "distance": 0.12, "verdict": "closest",
@@ -1206,12 +1272,24 @@ struct FixtureTransport: HTTPTransport {
                 // drawn from that same file. Print sends only a slice whose pictures the sheet showed.
                 let sha = "f1c7e5a0b2d4c6e8f0a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5"
                 let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-                return json(["destinationId": destination, "quality": "standard", "strength": "standard", "seconds": seconds, "grams": 22, "layers": 212,
+                var answer: [String: Any] = ["destinationId": destination, "quality": "standard", "strength": "standard", "seconds": seconds, "grams": 22, "layers": 212,
                              "layerHeightMm": 0.2, "infillPercent": 15, "wallLoops": 2, "slicedAt": ISO8601DateFormatter().string(from: Date()),
                              "sliceSha256": sha,
                              "preview": ["sha256": sha, "views": [
                                 ["name": "top", "label": "Top, as it sits on the bed", "png": png, "width": 1, "height": 1],
-                                ["name": "bed_side", "label": "Bed side, turned over toward you", "png": png, "width": 1, "height": 1]]]])
+                                ["name": "bed_side", "label": "Bed side, turned over toward you", "png": png, "width": 1, "height": 1]]]]
+                if let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+                   let spool = body["filament"] as? [String: Any], body["colour"] == nil,
+                   spool["slot"] as? Int == 2, spool["material"] as? String == "PETG",
+                   spool["colour"] as? String == "#BFEBDB", spool["filamentId"] as? String == "GFG00",
+                   spool["destinationId"] as? String == destination {
+                    answer["spoolNote"] = "Printing from A3."
+                }
+                if destination == "mcp-garage" {
+                    answer["spoolNote"] = "Check the loaded spool against the preset."
+                    answer["slicerWarning"] = "Review the overhang."
+                }
+                return json(answer)
             }
             if parts[3] == "passes" {
                 return json(["activity": [

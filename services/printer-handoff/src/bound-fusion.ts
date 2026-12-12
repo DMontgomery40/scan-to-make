@@ -1,12 +1,12 @@
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {PrinterMcpClient, PrinterMcpError} from './mcp-client.js';
+import {PrinterMcpClient, PrinterMcpError, type McpConnectionConfig} from './mcp-client.js';
 import type {PrinterHandoffConfig} from './config.js';
 
 const FUSION_TOOLS = new Set(['fusion_mcp_status', 'fusion_mcp_call', 'fusion_mcp_export']);
-/** What a design pass reads to plan the print (the MCP's fdm_design guidance): the printer, its filaments and a check slice. */
-const PRINTER_TOOLS = new Set(['counterpart_printer_info', 'get_printer_filaments', 'get_slice_settings', 'slice_stl']);
+/** What a design pass reads to plan the print: the printer, its filaments and a check slice. */
+const PRINTER_TOOLS = new Set(['counterpart_printer_info', 'get_printer_filaments', 'get_slice_settings', 'slice_stl', 'design_guidance']);
 const TOOLS = new Set([...FUSION_TOOLS, ...PRINTER_TOOLS]);
 type Upstream = Pick<PrinterMcpClient, 'catalog' | 'callTool'>;
 
@@ -42,8 +42,32 @@ export function createBoundFusionServer(upstream: Upstream, documentId: string):
   return server;
 }
 
-/** Lifecycle for the worker's stdio child, using the existing SDK at both ends. */
 export async function serveBoundFusion(config: PrinterHandoffConfig, documentId: string): Promise<void> {
+  return serveWorkerTools(config, upstream => createBoundFusionServer(upstream, documentId));
+}
+
+/** Filter at the MCP boundary for clients that do not implement disabled_tools.
+ * A direct call must obey the same rules as tools/list. */
+export function serveFilteredTools(config: McpConnectionConfig, allowed: (name: string) => boolean) {
+  return serveWorkerTools(config, upstream => {
+    const tools = (upstream.catalog?.tools ?? []).filter(tool => allowed(tool.name));
+    const server = new Server({name: 'counterpart-design', version: '1'}, {capabilities: {tools: {}}});
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({tools}));
+    server.setRequestHandler(CallToolRequestSchema, async ({params}, extra) => {
+      if (!tools.some(tool => tool.name === params.name)) throw Error('Tool unavailable for this pass');
+      try {
+        return await upstream.callTool(params.name, params.arguments ?? {}, {signal: extra.signal, forwardResult: true});
+      } catch (error) {
+        if (!(error instanceof PrinterMcpError)) throw error;
+        return {isError: true, content: [{type: 'text', text: error.detail ?? error.message}]};
+      }
+    });
+    return server;
+  });
+}
+
+/** Shared lifetime for a pass's stdio child, using the SDK at both ends. */
+async function serveWorkerTools(config: McpConnectionConfig, create: (upstream: Upstream) => Server) {
   const upstream = new PrinterMcpClient(config);
   let server: Server | undefined;
   const controller = new AbortController();
@@ -55,7 +79,7 @@ export async function serveBoundFusion(config: PrinterHandoffConfig, documentId:
   process.once('SIGINT', stop);
   try {
     await upstream.connect(controller.signal);
-    server = createBoundFusionServer(upstream, documentId);
+    server = create(upstream);
     server.onclose = finish;
     await server.connect(new StdioServerTransport());
     await closed;

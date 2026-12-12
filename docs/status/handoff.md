@@ -6,6 +6,59 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 12 verification
+
+- TestFlight 2.0 (8) is already available in both tester groups. No password is needed to finish that release. On December 12 the build was valid, in external beta testing and present in both groups’ lists. [Distribution](../distribution.md) records the check.
+- The beta 8 review of #848 missed a clipped gallery control on DAD at maximum text size. The new test checks the complete first-screen action, view choices and dimensions. The iPhone recapture also covers four printed projects on #844. An AR retry in the simulator checks a failure path. #840 needs the physical phone.
+- The published multi-printer 1.2.95 adds the shared scan rotation inputs (#899). An off-centre scan turned and resized to the same dimensions through each MCP. Older software can size a scan that needs no rotation.
+- For #858, an explicit colour request wins over the photos. A colour change can create a new design even when the solid is unchanged. The DAD replay used a two-colour file and the real slicer with simulated spools. It neither changed the original project nor printed it.
+- The Android beta 8 history check found an older design could take its status from the newest one. The fix also keeps the active design selected after a fit answer and prevents automatic replays of the answer on a stale connection (#743, #684, #900). Repeat with the signed package.
+- The Duo toolbar survived repeat openings, closed and open keyboard edits, overflow and the largest text size (#897). The live Project stage now turns a thin two-colour print as one piece (#657). The companion also checks the faces of the separate parts for thumbnails. Test the two-colour guitar pick with both the independent parts and the merged model.
+- [Mobile camera measurements](../mobile-energy.md) cover 112 samples on the Mac. The parser spent 78–81% less CPU on the same payload. A 14-visit iPhone and iPad Metal turn lifetime run (`mobile-turns.csv`, `mobile-energy.md`) released all five live-turn objects after every visit and flagged zero new allocations across visits 2, 6 and 14. A physical phone is still needed for battery and thermal readings. Scan in Hand remains disabled.
+- Both printer MCPs shipped unsliced 3MF filament/preview and single-volume CAD edit fixes in [bambu-printer-mcp v1.1.120](https://github.com/DMontgomery40/bambu-printer-mcp/releases/tag/v1.1.120) (`9c9768d`) and [mcp-3D-printer-server v1.2.96](https://github.com/DMontgomery40/mcp-3D-printer-server/releases/tag/v1.2.96) (`85d65ce`), both verified on npm with signed provenance and clean `npx` startup (`75` / `67` tools). The installed Mac companion automatically updated both managed copies to `1.1.120` and `1.2.96` on December 12 at 15:06 UTC (#711).
+- The published Linux beta 8 AppImage passed the connected history test on agents-171 using an isolated desktop, the packaged companion and a simulated service status check (#744). That run exposed #898. A fit answer now leaves the print date alone. Check the earlier row as well as the newest after restarting.
+- The P1S is in transition. The H3C has not arrived for the live #892 check. Do not act on earlier printer requests in the history below.
+
+## December 12 iPhone Duo (#897)
+
+The [Duo checks](../design/overhaul/research/iphone-duo.md) use the 27.2 simulator with projects on both displays. Keep the whole part above the keyboard and the unsent note focused through a fold. Done must stay dismissed. The project list can swap a cached scan and result. Confirm precedes the bottle photo (#697), and the draft opens on the reason (#807). The lead owns integration and the release gate. Physical Duo motion, VoiceOver and energy still need a device.
+
+## December 11 model logins (#896)
+
+- New installations try Codex with GPT-6.3 Astra, then Antigravity with Gemini 4 Neon, then Claude Code with Opus 5.5. Change `LOGIN_MODELS` in `packages/contracts/src/model-access.ts` to rank them again. Existing saved choices stay pinned until the person selects Automatic.
+- The installed Codex CLI and Google Antigravity ACP CLI each read 47.13 mm through a synthetic MCP. A sealed Neon attempt also wrote its expected verdict. These were isolated checks with no customer scans. Antigravity uses personal OAuth and `useG1Credits: false` in a temporary profile. Test uses plan quota.
+
+## December 11 Mac refresh and cleanup
+
+- In [the integrated Mac comparison](../../apps/mac/Benchmarks/README.md), unchanged 80-project refreshes took 1.49 ms instead of 19.93 ms. CPU fell 25.55× on that path. A first list improved 1.54× and a saved update 7.01×. The cache retained about 9 MiB more live heap at 300 projects. [GPU results](../../apps/mac/Benchmarks/GPU.md) include faster loading, mixed orbit timings and measured residency after hiding. There is no general 15× result (#894).
+- [iPhone and iPad checks](../mobile-energy.md) cover repeated release, idle rendering and reduced motion and transfer work (#895, #659). The same initial allocations were flagged after 80 visits. Device energy, heat and attribution of the startup allocations remain open.
+- The signed supervisor runs the companion in one Node process. Dedicated workers retire their own groups and both drawing queues drain at shutdown (#876). On a generated scan ten Release STL exports were byte-identical. Check the installed app after landing.
+- Project progress must leave static artwork and completed 3MF assemblies alone. After a restart, unfinished originals retry individually. A version change can retry a missing result using the local install version before the printer connects.
+
+## December 11 printer review
+
+- Bambu 1.1.117 and multi-printer 1.2.90 added status-only recognition on npm. Both fresh installs report the active H2D nozzle at 170 °C in the same simulated preparation packet and reconnect after a lost MQTT socket. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891).
+- A Linux CAD job now needs only its own output folder for scratch files (#756). Real bubblewrap and build123d tests covered a runtime under /tmp, restart, STEP, STL and rendering. The fix shipped in Bambu 1.1.118 and multi-printer 1.2.91. See #610 for the installed Mac pair.
+- The installed Mac companion updated its managed copies to Bambu 1.1.118 and multi-printer 1.2.91. All three profiles were retained. A replay of the saved two-colour job from #858 now returns a filament question on either route.
+- The installed Mac updated both managed MCPs again to Bambu 1.1.119 and multi-printer 1.2.92. A saved plate with the M624 mask now passes both inspectors (#711). Both packages proposed black PLA in A1 and honoured an explicit teal PETG choice in A3 using simulated printer reports and real Studio slices (#631). This does not establish why the hanger failed (#605).
+- The single-colour sheet shows the MCP’s reason, passes the selected identity through Estimate and Print and requests a fresh check before sending. Counterpart automatically updated the managed multi-printer server to 1.2.93 on December 12 at 01:52 UTC. All three profiles kept their names, IDs and paths. Ten local checks on the installed package cover fixed feeds, including a missing sensor, a failed read and a change of active spool ID. The design pass reads the installed MCP’s prompt list and topic names (#653).
+- The Mac's updater installed multi-printer 1.2.94 on Dec 11 at 19:39 Mountain time. Both managed copies match the published code, and the three profiles are unchanged. Setup now follows the service URL and port rules returned by the MCP (#711). Two printer services on one web host keep separate paths.
+- Preview and Print ask the selected destination for its spools, including when an older project knows it under an alias. Print Another asks the MCP to check the saved spool identity. A slot number alone cannot restore a choice (#631). No printer was sent a job.
+- Replaying five saved originals through each managed MCP produced 93 parts on ten plates. Each coupon file has its own 13 parts and label. All ten AR exports passed Apple’s USD checker on each route. A second start made no additional mesh requests (#845, #876, #882). Quick Look in a room still needs a device.
+- Linux now reads the companion’s active queue separately from history (#893). The regression test keeps 60 old jobs and displays the two running now.
+- The P1S is in transition. Leave its profile in place. The incoming H3C needs a separate status-only connection. The two MCPs own the model labels, serial lookup and available operations. See [#892](https://github.com/DMontgomery40/scan-to-make/issues/892) for software checks and the pending first real LAN report.
+- The companion can ask for installed features without waiting on a printer (#815). Regular progress reports no longer postpone a live capability retry. A short discovery timeout cannot discard a successful Settings probe or overwrite a newer install (#873). The companion checks the destination before asking for spools, plates or estimates (#892).
+- The handoff keeps a job accepted even if a progress observer throws. One companion admits one run per bundle, including while a printer question is open (#786). The companion and handoff tests use a local MCP fixture for a lost reply, a timeout, an upload refusal and a retry after checking the printer.
+- Settings can retry a failed version lookup without downloading software (#778). Add Printer distinguishes names the person chose from model suggestions so adding a second printer or changing its MCP keeps the name (#780, #781).
+- Mac photo rebuilds use a private checkpoint folder per attempt (#881). Both cancellation and a completed local rebuild left no checkpoints. Old system-wide photogrammetry folders are outside this cleanup.
+- The mobile job allows 90 minutes for both simulators. The 60-minute limit expired partway through iPad tests after the iPhone suite passed. Individual test deadlines are unchanged. Keep one simulator at a time per operations.md. See #671 for the timing follow-up.
+- The site check now requires the current release on both download pages. For #818 the hosted Linux job installs the Tauri headers before building the Rust tests. The local worker already has them.
+- On a Mac, run `scripts/test-companion-mac.sh` after the npm installs for the pinned Python capture dependencies in a disposable environment (#733).
+- An active scan declaration now binds uploads to the sending phone and prevents a late frame from replacing the next scan’s photos (#837). Check the retry after a disconnect on two phones.
+- Mac relaunch checks for an active send outside a project, a package swap or CAD setup. An idle reply holds new printer work, scan uploads and printer, CAD and Fusion setup from the Mac and paired phones for up to 20 seconds while the agent stops (#838).
+- Mac Local Network discovery starts after the move-to-Applications check and uses Counterpart’s Bonjour service. First pairing, the main window and Phones and iPads explain explicit policy denials (#883). The clean-Mac check in docs/distribution.md still needs a signed download.
+- No print or live error clear during this review. Keep the A1 mini clump and P2S reconnect reports open until verified on the affected firmware.
+
 ## Update (2026-11-17, 09:30Z): beta 8 is published
 
 - **Released:** [`v2.0-beta.8`](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.8), a pre-release from main `c77318a1`, carrying three trains: #870, #874 and #880 (scope and plan in #863).
@@ -21,7 +74,7 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
   - Mac first-run polish (#829, #851);
   - large text and the empty stage (#848, #842, #871);
   - a kind is sent only when chosen (#867).
-- **iPhone and iPad:** TestFlight 2.0 (8) is processed and in Counterpart Team. **Public distribution waits for David's password.** The fastlane session (`~/.config/scan-to-make/fastlane-spaceship/` on agents-173) means no 2FA until about mid-December. 2.0 (7) went to Counterpart Team by itself from the pre-fix `ebee345c`; 2.0 (8) supersedes it.
+- **iPhone and iPad:** TestFlight 2.0 (8) superseded (7). The request for help with distribution at the time of this entry is resolved. See the December 12 verification above.
 - **The bar it passed:**
   - a clean-Mac run of B: fresh install from Downloads, the bundled npm, first run, a diagnostics plant, beta 7 → 8 through Check for Updates with exactly one restart, A → B, a hand-replace, colours with no printer;
   - the Local Network recovery line, verified in two clones;
@@ -36,7 +89,7 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
   - an imported designer 3MF is titled "Scan, date".
 - **Not yet on a clean Mac:** adding a printer, pairing a phone, printing. David's P1S nozzle is broken (Nov 16).
 - **Found while publishing:** the front page's Download buttons had served beta 6 since beta 7 (#885); fixed in this publish, and the preflight now refuses old-beta links.
-- **The Fable rule** still applies: important calls get a Fable 5.2 advisor. Two were used for beta 8: the scope, and publishing with the Local Network known issue.
+- Two Fable 5.2 reviews covered beta 8 scope and the Local Network issue. Current model choices are in [operations](../operations.md).
 
 ## Update (2026-11-15, 21:00Z): beta 7 is published
 

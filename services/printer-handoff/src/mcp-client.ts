@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomUUID} from 'node:crypto';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -7,6 +8,10 @@ import {appOwnedPrinterProcess} from './node-runtime.js';
 import {timeoutsFor, type PrinterHandoffConfig} from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
 import {logSlicerRefusal, slicerReport} from './slicer-report.js';
+
+/** A stdio transport needs process details and timeouts only. Workers
+ * that only broker tools have no need to invent a printer identity. */
+export type McpConnectionConfig = Pick<PrinterHandoffConfig, 'process' | 'timeouts'>;
 
 export class PrinterMcpError extends Error {
   readonly code: string;
@@ -32,7 +37,7 @@ function fail(code: string, cause?: unknown, detail?: string, structured?: unkno
 }
 
 /** The server's user-facing failure, bounded and stripped of configured credentials. */
-function failureDetail(result: CallToolResult, config: PrinterHandoffConfig): string | undefined {
+function failureDetail(result: CallToolResult, config: McpConnectionConfig): string | undefined {
   let text = (result.content ?? []).filter(item => item.type === 'text').map(item => item.text).join(' ').slice(0, 4096);
   for (const [key, value] of Object.entries(config.process.env ?? {})) {
     if (/token|secret|password|access.?code|api.?key/i.test(key) && typeof value === 'string' && value.length >= 4)
@@ -114,9 +119,28 @@ export interface PrinterToolCallOptions {
   onProgress?: (progress: McpProgress) => void;
 }
 
+// The companion creates short-lived setup, CAD and inspection clients as
+// well as pooled sessions. A closing owner also covers a connection whose
+// process command is still resolving. Unrelated library callers stay independent.
+const owners = new AsyncLocalStorage<PrinterClientScope>();
+export class PrinterClientScope {
+  readonly #active = new Set<PrinterMcpClient>();
+  #closed = false;
+  run<T>(work: () => T): T { return owners.run(this, work); }
+  attach(client: PrinterMcpClient): void {
+    if (this.#closed) fail('session-closed');
+    this.#active.add(client);
+  }
+  detach(client: PrinterMcpClient): void { this.#active.delete(client); }
+  async close(): Promise<void> {
+    this.#closed = true;
+    await Promise.allSettled([...this.#active].map(client => client.close()));
+  }
+}
+
 /** One stdio MCP session against the operator-configured printer server. */
 export class PrinterMcpClient {
-  readonly #config: PrinterHandoffConfig;
+  readonly #config: McpConnectionConfig;
   readonly #relay?: ElicitationRelay;
   #client?: Client;
   #transport?: StdioClientTransport;
@@ -130,9 +154,12 @@ export class PrinterMcpClient {
   readonly #outstandingElicitations = new Set<string>();
   /** Each running call's progress listener, by the progressToken it sent. */
   readonly #progress = new Map<string, (params: {progress: number; total?: number; message?: string; _meta?: Record<string, unknown>}) => void>();
-  #closing = false;
+  readonly #owner = owners.getStore();
+  #closing?: Promise<void>;
+  #connecting?: Promise<PrinterToolCatalog>;
+  #generation = 0;
 
-  constructor(config: PrinterHandoffConfig, options: PrinterMcpClientOptions = {}) {
+  constructor(config: McpConnectionConfig | PrinterHandoffConfig, options: PrinterMcpClientOptions = {}) {
     this.#config = structuredClone(config);
     this.#relay = options.relay;
     this.#onStderr = options.onStderr;
@@ -146,10 +173,32 @@ export class PrinterMcpClient {
   clearElicitationContext(): void { this.#elicitationContext = {}; }
 
   async connect(signal?: AbortSignal): Promise<PrinterToolCatalog> {
-    if (this.#catalog) return this.#catalog;
     if (signal?.aborted) fail('cancelled');
+    if (this.#catalog) return this.#catalog;
+    if (!this.#connecting) {
+      const attempt = this.#connect(signal);
+      this.#connecting = attempt;
+      try { return await attempt; }
+      finally { if (this.#connecting === attempt) this.#connecting = undefined; }
+    }
+    // A joining caller owns its wait, never a second transport.
+    if (!signal) return this.#connecting;
+    const pending = this.#connecting;
+    let abort: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(new PrinterMcpError('cancelled'));
+      signal.addEventListener('abort', abort, {once: true});
+    });
+    try { return await Promise.race([pending, cancelled]); }
+    finally { signal.removeEventListener('abort', abort!); }
+  }
+
+  async #connect(signal?: AbortSignal): Promise<PrinterToolCatalog> {
     const timeouts = timeoutsFor(this.#config);
+    const generation = this.#generation;
+    if (this.#closing) await this.#closing;
     const processConfig = await appOwnedPrinterProcess(this.#config.process);
+    if (signal?.aborted || this.#generation !== generation) fail('cancelled');
     const transport = new StdioClientTransport({
       command: processConfig.command,
       args: [...(processConfig.args ?? [])],
@@ -157,6 +206,7 @@ export class PrinterMcpClient {
       env: {...processConfig.env},
       stderr: 'pipe',
     });
+    this.#owner?.attach(this);
     this.#transport = transport;
     transport.stderr?.on('data', (chunk: Buffer) => this.#onStderr?.(chunk.toString('utf8', 0, Math.min(chunk.length, 4096))));
     const client = new Client(
@@ -212,6 +262,7 @@ export class PrinterMcpClient {
         if (!cursor) break;
         if (page === MAX_PAGES - 1) fail('catalog-limit');
       }
+      if (this.#client !== client || controller.signal.aborted) fail('cancelled');
       const capabilities = client.getServerCapabilities();
       this.#catalog = freeze({server: {name: server.name, version: server.version}, tools,
         ...(capabilities ? {capabilities: structuredClone(capabilities)} : {})});
@@ -222,7 +273,7 @@ export class PrinterMcpClient {
       };
       return this.#catalog;
     } catch (error) {
-      await this.close().catch(() => undefined);
+      if (this.#client === client) await this.close().catch(() => undefined);
       if (error instanceof PrinterMcpError) throw error;
       return fail(signal?.aborted ? 'cancelled' : 'connection-failed', error);
     } finally {
@@ -399,9 +450,14 @@ export class PrinterMcpClient {
     return structuredClone(result);
   }
 
-  async close(): Promise<void> {
-    this.#closing = true;
-    try { await this.#close(); } finally { this.#closing = false; }
+  close(): Promise<void> {
+    this.#generation++;
+    this.#connecting = undefined;
+    this.#closing ??= this.#close().finally(() => {
+      this.#owner?.detach(this);
+      this.#closing = undefined;
+    });
+    return this.#closing;
   }
 
   async #close(): Promise<void> {
@@ -409,6 +465,7 @@ export class PrinterMcpClient {
     this.#client = undefined; this.#transport = undefined; this.#catalog = undefined;
     this.#elicitationContext = {};
     this.#progress.clear();
+    this.#validators.clear();
     // Cancel this session's unanswered prompts so no stale confirmation (or
     // its ref'd expiry timer) outlives the connection on abort/timeout.
     for (const id of [...this.#outstandingElicitations]) {

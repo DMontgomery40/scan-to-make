@@ -37,6 +37,22 @@ test('a pass reads both of the printer MCP\'s prompts, fdm_design and fdm_slicin
     design: 'Design the finished object the user wants, with the manufacturing plan as part of the design.',
     slicing: 'How this printer MCP slices. Its slicer is the fixture slicer.'});
   assert.deepEqual(await printerDesignGuidance(config({})), {});
+  assert.deepEqual(await printerDesignGuidance(config({HANDOFF_FIXTURE_PROMPTS:'legacy'})), {},
+    'an undeclared set of prompts cannot silently choose the pass rules');
+  const latest = await printerDesignGuidance(config({HANDOFF_FIXTURE_PROMPTS:'renamed'}));
+  assert.equal(latest.design, 'MAKE IT FIT');
+  assert.equal(latest.slicing, 'PLAN THE SLICE');
+  assert.equal(latest.cad, 'CHECK THE MODEL');
+  assert.equal(latest.onDemandTool, 'design_guidance');
+  for (const engine of ['code','fusion','blender']) {
+    const rules = systemRules({engine,kind:'fit',request:true},latest);
+    assert.equal(rules.includes('CHECK THE MODEL'), engine === 'code');
+    assert.match(rules, /design_guidance/);
+    assert.match(rules, /fit_today.*the box meets the lid/);
+    assert.match(rules, /bending_today.*the clip has to flex/);
+    assert.doesNotMatch(rules, /fdm_design|fdm_slicing|fdm_multicolor|cad_design/);
+    assert.equal(rules.split('PLAN THE SLICE').length, 2);
+  }
 });
 
 test('a pass doesn\'t start when the printer MCP serves no fdm_slicing: Update it in Settings → Printers', async () => {
@@ -120,7 +136,7 @@ test('a Fusion pass never touches Blender: no lock, no launch, no scene reset', 
       // The service's pass kind reaches the rules: a new design's sections, never a scan cleanup's.
       assert.ok(inv.args[inv.args.indexOf('--append-system-prompt') + 1].includes(RULE_SECTIONS.newDesign));
       assert.equal(inv.args[inv.args.indexOf('--append-system-prompt') + 1].includes(RULE_SECTIONS.captured), false);
-      assert.match(inv.args[inv.args.indexOf('--append-system-prompt') + 1], /its fdm_design prompt\):\nPlan the print as part of the design\.\n\nHow the printer MCP slices \(its fdm_slicing prompt\):\nIts slicer orients it\.$/); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; },
+      assert.match(inv.args[inv.args.indexOf('--append-system-prompt') + 1], /Manufacturing guidance from the printer MCP:\nPlan the print as part of the design\.\n\nHow the printer MCP slices:\nIts slicer orients it\.$/); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; },
   });
   assert.deepEqual(log, ['prepare', 'guidance', 'run']);
   assert.equal(result.engine, 'fusion');
@@ -459,7 +475,7 @@ test('the composed rules for a code pass: the MCP\'s cad_design prompt plus only
   const fit = systemRules({kind: 'fit', engine: 'code', request: true}, guidance);
   const copy = systemRules({kind: 'copy', engine: 'code'}, guidance);
   for (const [name, rules] of [['fit', fit], ['copy', copy]]) {
-    assert.match(rules, /cad_design/, name);
+    assert.match(rules, /The printer MCP's code design engine/, name);
     assert.ok(rules.includes('MCP CAD PROMPT'), `${name}: the MCP's own engine prompt is included as served`);
     assert.ok(rules.indexOf('MCP CAD PROMPT') < rules.indexOf('MCP DESIGN GUIDANCE'), `${name}: the engine prompt comes before the manufacturing guidance`);
     assert.doesNotMatch(rules, /Blender|blender_mcp|fusion_mcp|Fusion/, `${name}: no other engine is named`);
@@ -516,7 +532,7 @@ test('a code cleanup pass names the converted scan with its units and up axis, a
   const change = buildTouchupInvocation({pass, printer, claudePath: '/c', kind: 'fit', engine: 'code', instructions: 'A holder', note: 'Make it 1 mm taller', currentModel: true,
     design: {script: join(pass.dir, 'design', 'touched.py'), parameters: join(pass.dir, 'design', 'touched.parameters.json')}});
   assert.match(change.args.at(-1), new RegExp(`The current design is a code design: ${join(pass.dir, 'design', 'touched.py').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(its parameters: .*touched\\.parameters\\.json\\)`));
-  assert.match(change.args.at(-1), /cad_design prompt says for an edit/);
+  assert.match(change.args.at(-1), /code design guidance says for an edit/);
 });
 
 test('a code pass never touches Blender or Fusion: it converts the capture, reads cad_design, and a change starts from the saved design', async () => {

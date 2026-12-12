@@ -94,8 +94,11 @@ def _kill_child():
     except subprocess.TimeoutExpired:
         try:
             os.killpg(child.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        except ProcessLookupError:
+            pass  # Already exited. Still collect the exit status.
+        except PermissionError:
+            return
+        child.wait()
 
 
 def emit(obj):
@@ -153,6 +156,11 @@ def run_tool(name, argv, work, timeout_name):
         except FileNotFoundError as e:
             raise RunError("tool-missing", f"required tool is not installed: {argv[0]}") from e
         try:
+            # The signal handler can run after fork, before Popen returns
+            # the session to us. It could only set the flag in that window.
+            if _cancelled:
+                _kill_child()
+                raise Cancelled()
             code = _child.wait(timeout=stage_timeout(timeout_name))
         except subprocess.TimeoutExpired:
             _kill_child()

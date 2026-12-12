@@ -16,6 +16,83 @@ final class ModelPosterTests: XCTestCase {
         XCTAssertTrue(condition(), "The operation must start within two seconds")
     }
 
+    @MainActor func testOnlyNearBlackPlasticNeedsTheShadowFill() {
+        // RealityKit converts the base colour to its working colour space on assignment.
+        // Compare to a plain material with the same input, including the saturated blue.
+        var plain = PhysicallyBasedMaterial()
+        plain.baseColor = .init(tint: .black)
+        let dark = StageMaterial.plastic(.init(tint: .black))
+        XCTAssertGreaterThan(dark.emissiveIntensity, 0)
+        XCTAssertEqual(dark.baseColor.tint, plain.baseColor.tint)
+        for tint in [PhysicallyBasedMaterial.BaseColor(tint: .blue), .init(tint: .gray), .init(tint: .white)] {
+            plain.baseColor = tint
+            let ordinary = StageMaterial.plastic(tint)
+            XCTAssertEqual(ordinary.baseColor.tint, plain.baseColor.tint)
+            XCTAssertEqual(ordinary.emissiveColor.color, plain.emissiveColor.color)
+        }
+    }
+
+    @MainActor func testFirstViewShowsTheOpeningOfABoxAndKeepsItsFrontVisible() throws {
+        let model = Self.box()
+        let shot = ModelPoster.scene(model: model, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first)
+        let eye = simd_normalize(shot.camera.position(relativeTo: placed))
+        XCTAssertGreaterThan(eye.y, 0.3, "Look down into the open top, not up at the bottom")
+        XCTAssertGreaterThan(eye.z, 0.7, "The front of an upright sign should still be legible")
+        XCTAssertEqual(model.orientation.angle, 0)
+
+        for (size, axis) in [(SIMD3<Float>(1, 0.01, 1), SIMD3<Float>(0, 1, 0)),
+                             (SIMD3<Float>(0.01, 1, 1), SIMD3<Float>(1, 0, 0))] {
+            let face = try XCTUnwrap(ModelPoster.sheetPose(size)).act(axis)
+            XCTAssertGreaterThan(abs(simd_dot(eye, face)), 0.7, "A thin print should still face the camera")
+        }
+    }
+
+    @MainActor func testFlatTwoColourPrintTurnsAsOneWithoutMovingItsLettering() async throws {
+        // A 3MF gets a mesh part per colour, even on one thin print (#657).
+        func layer(_ height: Float, side: Float) -> PackedModelMesh {
+            PackedModelMesh(positions: [[2, height, 3], [2, height, 3 + side], [2 + side, height, 3]],
+                            normals: Array(repeating: [0, 1, 0], count: 3))
+        }
+        let mesh = await PackedModelMesh.resource([layer(0, side: 1), layer(0.02, side: 0.45)], materialIndices: [0, 1])
+        let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [
+            StageMaterial.plastic(.init(tint: .black)), StageMaterial.plastic(.init(tint: .yellow))
+        ])
+        let shot = ModelPoster.scene(model: model.clone(recursive: true), yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first as? ModelEntity)
+        XCTAssertEqual(placed.model?.mesh.lowLevelMesh?.parts.count, 2)
+        XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
+        let normal = placed.convert(direction: [0, 1, 0], to: shot.root)
+        XCTAssertGreaterThan(simd_normalize(normal).z, 0.7)
+        XCTAssertEqual(model.orientation.angle, 0)
+    }
+
+    @MainActor func testAnOffCentreThinPrintFacesTheCameraWithoutChangingSourceOrAssembly() async throws {
+        // Two triangles on a plane parallel to the plate, away from the origin.
+        let a: SIMD3<Float> = [2, 0, 3], b: SIMD3<Float> = [2, 0, 4]
+        let c: SIMD3<Float> = [3, 0, 4], d: SIMD3<Float> = [3, 0, 3]
+        let part = PackedModelMesh(positions: [a, b, c, a, c, d], normals: Array(repeating: [0, 1, 0], count: 6))
+        let mesh = await part.resource()
+        let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [StageMaterial.plastic(.init(tint: .black))])
+        let before = model.visualBounds(relativeTo: nil)
+        let shot = ModelPoster.scene(model: model, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first)
+        XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
+        let normal = placed.convert(direction: [0, 1, 0], to: shot.root)
+        XCTAssertGreaterThan(simd_normalize(normal).z, 0.70)
+        XCTAssertEqual(before.center, model.visualBounds(relativeTo: nil).center)
+        XCTAssertEqual(before.extents, model.visualBounds(relativeTo: nil).extents)
+        XCTAssertNil(model.parent)
+        let together = Entity()
+        together.addChild(model)
+        let assembly = ModelPoster.scene(model: together, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
+        XCTAssertEqual(assembly.pivot.children.first?.orientation.angle, 0)
+        XCTAssertNil(ModelPoster.sheetPose([1, 1, 1]))
+        XCTAssertNil(ModelPoster.sheetPose([1, 0.02, 0.02]))
+        XCTAssertNil(ModelPoster.sheetPose([1, 1, 0.02]))
+        XCTAssertNotNil(ModelPoster.sheetPose([0.02, 1, 1]))
+    }
+
     @MainActor func testEmptyEntityAndTransparentPixelsAreFailures() async {
         let cache = ModelEntityCache(limit: 1)
         let empty = await cache.load(key: "empty") { Entity() }
@@ -90,6 +167,8 @@ final class ModelPosterTests: XCTestCase {
 
     @MainActor func testAllTransparentRendererOutputIsNotCachedAsSuccess() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        ModelPoster.deferPending()
+        defer { ModelPoster.deferPending() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let trace = MediaTrace(url: folder.appendingPathComponent("media-trace.ndjson"))
@@ -99,6 +178,9 @@ final class ModelPosterTests: XCTestCase {
         let invisible = ModelEntity(mesh: .generateBox(size: 0.1), materials: [material])
         let results = await MediaTrace.$destination.withValue(trace) {
             await MediaTrace.$context.withValue(context) {
+                // A preceding opaque render must leave no pixels in a subsequent, fully transparent frame.
+                let first = await ModelPoster.image(key: UUID().uuidString, model: Self.box(), yaw: 0, pitch: 0, fit: 0.2)
+                XCTAssertNotNil(first)
                 let empty = await ModelPoster.image(key: "transparent-retry", model: invisible, yaw: 0, pitch: 0, fit: 0.2)
                 let repaired = await ModelPoster.image(key: "transparent-retry", model: Self.box(), yaw: 0, pitch: 0, fit: 0.2)
                 return (empty, repaired)
@@ -116,6 +198,59 @@ final class ModelPosterTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0["event"] == "poster.failed" })
         XCTAssertTrue(rows.contains { $0["event"] == "poster.ready" })
     }
+
+    @MainActor func testPriorReadbackRemainsImmutableAcrossConcurrentPosesAndDeferral() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { ModelPoster.deferPending(); try? FileManager.default.removeItem(at: folder) }
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        let key = UUID().uuidString
+        try await MediaTrace.$destination.withValue(trace) {
+            let model = Self.box()
+            let rendered = await ModelPoster.image(key: key, model: model, yaw: 0, pitch: 0, fit: 0.2)
+            let first = try XCTUnwrap(rendered)
+            let original = Array(try XCTUnwrap(first.dataProvider?.data) as Data)
+            let other = ModelEntity(mesh: .generateSphere(radius: 0.05), materials: [SimpleMaterial(color: .blue, isMetallic: false)])
+            let a = Task { await ModelPoster.image(key: key, model: model, yaw: 0.5, pitch: -0.25, fit: 0.2) }
+            let b = Task { await ModelPoster.image(key: key + "-blue", model: other, yaw: 0, pitch: 0, fit: 0.2) }
+            let next = await a.value, blue = await b.value
+            let second = try XCTUnwrap(next?.dataProvider?.data) as Data
+            let third = try XCTUnwrap(blue?.dataProvider?.data) as Data
+            XCTAssertNotEqual(second, third)
+            XCTAssertNotEqual(Data(original), second)
+            ModelPoster.deferPending()
+            XCTAssertTrue(first === ModelPoster.cached(key: key, yaw: 0, pitch: 0, fit: 0.2))
+            let current = try XCTUnwrap(first.dataProvider?.data) as Data
+            XCTAssertEqual(Data(original), current)
+        }
+    }
+
+    #if os(macOS)
+    @MainActor func testRendererIsLentOnlyUntilTheWindowHidesOrTheBurstEnds() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { ModelPoster.deferPending(); try? FileManager.default.removeItem(at: folder) }
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        ModelPoster.deferPending()
+        try await MediaTrace.$destination.withValue(trace) {
+            let key = UUID().uuidString, model = Self.box()
+            let first = await ModelPoster.image(key: key, model: model, yaw: 0, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(first)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            let next = await ModelPoster.image(key: key, model: model, yaw: 0.7, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(next)
+            XCTAssertTrue(try String(contentsOf: trace.url, encoding: .utf8).contains("poster.renderer-reused"))
+            ModelPoster.deferPending()
+            XCTAssertFalse(ModelPoster.hasIdleRenderer)
+            XCTAssertTrue(ModelPoster.cached(key: key, yaw: 0, pitch: 0, fit: 0.2) === first)
+            let reopened = await ModelPoster.image(key: key, model: model, yaw: 1, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(reopened)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            try await Task.sleep(for: .seconds(1))
+            await Self.waitUntil { !ModelPoster.hasIdleRenderer }
+        }
+    }
+    #endif
 
     @MainActor func testSceneDeferralOutsideTaskContextRetainsOperationCorrelation() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

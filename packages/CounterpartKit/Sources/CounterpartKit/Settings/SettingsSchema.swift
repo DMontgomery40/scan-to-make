@@ -62,7 +62,8 @@ public enum SettingsSchema {
 
     /// `ai.choice.kind`, and which of them a phone can choose (the others need a key in the Mac's Keychain).
     public static let aiKinds: [(kind: String, label: String, fromPhone: Bool)] = [
-        ("none", "Off", true), ("claude-code", "Claude Code (your login)", true), ("codex-cli", "Codex (your login)", true),
+        ("none", "Off", true), ("automatic", "Automatic", true), ("antigravity-cli", "Antigravity (your login)", true),
+        ("claude-code", "Claude Code (your login)", true), ("codex-cli", "Codex (your login)", true),
         ("api", "API key", false), ("endpoint", "Your own endpoint", false),
     ]
     public static func aiLabel(_ kind: String) -> String { aiKinds.first { $0.kind == kind }?.label ?? kind }
@@ -114,6 +115,33 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         /// What this selection controls; new model work uses the saved choice.
         public var scope: String?
         public var revision: String?
+        public struct Login: Codable, Equatable, Sendable {
+            public var kind: String
+            public var provider: String
+            public var label: String
+        }
+        public var automatic: Bool?
+        public var modelLabel: String?
+        public var logins: [Login]?
+        public var selection: String { automatic == true ? "automatic" : choice?.kind ?? "none" }
+
+        /// The computer decides the order, including when that changes after an update.
+        public var menu: [(kind: String, label: String)] {
+            var entries: [(kind: String, label: String)] = []
+            if let logins {
+                entries.append(("automatic", automatic == true ? "Automatic · \(modelLabel ?? "No login found")" : "Automatic"))
+                for login in logins where !entries.contains(where: { $0.kind == login.kind }) {
+                    entries.append((login.kind, "\(login.provider) · \(login.label)"))
+                }
+            } else {
+                for kind in ["claude-code", "codex-cli"] { entries.append((kind, SettingsSchema.aiLabel(kind))) }
+            }
+            if selection != "none", !entries.contains(where: { $0.kind == selection }) {
+                entries.append((selection, SettingsSchema.aiLabel(selection)))
+            }
+            entries.append(("none", "Off"))
+            return entries
+        }
         public var choice: Choice?
         public var check: Check?
     }
@@ -165,7 +193,7 @@ public enum SettingsPatch {
     }
     public static func macNotification(_ type: String, _ on: Bool) -> [String: Any] { ["notifications": ["mac": [type: on]]] }
     public static func general(_ key: String, _ on: Bool) -> [String: Any] { ["general": [key: on]] }
-    /// Only none, claude-code and codex-cli from a phone; the Mac refuses the others with a sentence.
+    /// Phones select Automatic, one of the advertised logins or Off. Keys stay on the computer.
     public static func ai(kind: String, expectedRevision: String?) -> [String: Any] {
         var ai: [String: Any] = ["choice": ["kind": kind]]
         if let expectedRevision { ai["expectedRevision"] = expectedRevision }

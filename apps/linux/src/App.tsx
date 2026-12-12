@@ -41,7 +41,7 @@ import { useWorkspace } from "./useWorkspace";
 import { useChangeQueue } from "./useChangeQueue";
 import type { HostStatus, Project } from "./types";
 import catalog from "../shared/catalog.json";
-import vernierImage from "../shared/vernier.png";
+const vernierImage = new URL("../shared/vernier.png", import.meta.url).href;
 export function App() {
   const [status, setStatus] = useState<HostStatus>();
   const [error, setError] = useState("");
@@ -174,18 +174,11 @@ export function App() {
           ))}
         </div>
         <div className="sidebar-foot">
-          {workspace.jobs
-            .filter(
-              (j) =>
-                !["completed", "failed", "cancelled"].includes(
-                  j.job.status ?? "",
-                ),
-            )
-            .map((j, i) => (
-              <p key={i}>
-                {j.projectName ?? j.kind} · {j.job.status}
-              </p>
-            ))}
+          {workspace.jobs.map(job => (
+            <p key={job.id}>
+              {job.projectName ?? (job.kind === "print" ? "Print handoff" : "Scan cleanup")} · {job.status}
+            </p>
+          ))}
           <p>
             <span
               className={`status-dot ${workspace.connected ? "connected" : ""}`}

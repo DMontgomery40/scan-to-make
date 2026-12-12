@@ -5,7 +5,6 @@ import math
 import os
 from pathlib import Path
 import random
-import shutil
 import struct
 import subprocess
 import sys
@@ -14,7 +13,8 @@ import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
-BLENDER = os.environ.get("BLENDER") or shutil.which("blender") or "/Applications/Blender.app/Contents/MacOS/Blender"
+BLENDER_VARIABLE = "CAPTURE_TEST_BLENDER" if sys.platform == "darwin" else "BLENDER"
+BLENDER = os.environ.get(BLENDER_VARIABLE)
 CUBE = [(-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1)]
 FACES = [(0,3,2,1),(4,5,6,7),(0,1,5,4),(1,2,6,5),(2,3,7,6),(3,0,4,7)]
 
@@ -81,7 +81,7 @@ def fan_box(size=(40,20,10), step=.4, centre=(4,1), fans=((2,1),), drop=()):
     return vertices, faces
 
 
-@unittest.skipUnless(Path(BLENDER).is_file(), "Blender absent; set BLENDER to Blender 5.0.1 to run real integration tests")
+@unittest.skipUnless(BLENDER, f"Set {BLENDER_VARIABLE} to Blender 5.0.1 to run legacy integration tests")
 class RepairTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

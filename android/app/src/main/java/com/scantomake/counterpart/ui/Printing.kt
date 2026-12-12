@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -114,6 +119,8 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     // Why the colours couldn't be read (the companion's own words, such as "Update bambu-printer-mcp…"); Try Again asks again.
     var mappingProblem by remember { mutableStateOf<String?>(null) }
     var mappingAttempt by remember { mutableStateOf(0) }
+    var feedAttempt by remember { mutableStateOf(0) }
+    var feedProblem by remember { mutableStateOf<String?>(null) }
     var estimate by remember { mutableStateOf<SliceEstimate?>(null) }
     var estimating by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
@@ -124,6 +131,9 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     var sliceRefusal by remember { mutableStateOf<String?>(null) }
     val uncertain = ProjectWords(project).actions.contains(ProjectAction.PrintChecked)
     val destination = catalog?.resolved(destinationId)
+    val monitoring = destination?.isMonitoring == true
+    val published = project.preservesPublishedFilaments
+    val canPrepare = destination != null && !monitoring
     // Nothing goes to a computer that isn't answering (X100): Print waits, and the sheet says why.
     val printAway = state.link.collectAsState().value == com.scantomake.counterpart.api.MacLink.NotAnswering
     val offersQuality = !project.slicedOriginal && destination?.capabilities?.quality == true
@@ -139,37 +149,45 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     val estimatePauses = if (offersPauses) PrintPauses.parse(pauseText, null) else emptyList()
     val partSpools = mapping?.spools(mappingSlots)
     val mixedFeeds = mapping?.mixesFeeds(mappingSlots) == true
-    val estimateChoice = PrintChoice(if (mapping != null) null else colour, selectedQuality, selectedStrength, copies = selectedCopies,
+    val singleSpool = colour.takeUnless { published || mapping != null }
+    val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion)
     // A multi-colour model slices only with a spool for every part, from one feed.
-    val readyToSlice = destinationId != null && !selectingPrinter && printerProblem == null && filaments != null && estimatePauses != null &&
+    val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams")
+    val feedNote = (colour as? PrintColour.Tray)?.filament?.suggestion ?: estimate?.spoolNote?.takeUnless { estimating }
+    val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
     val shownSlice = estimate?.shownSlice?.takeIf { !estimating }
 
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
+    LaunchedEffect(catalog?.defaultDestinationId) {
+        if (destinationId == null) destinationId = catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
+    }
     // "I checked" was about the plate it was ticked for.
     LaunchedEffect(project.selectedPlate?.id) { checked = false }
     // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-    LaunchedEffect(destinationId, project.selectedPlate?.id) {
-        filaments = null; colour = null; selectingPrinter = true; printerProblem = null
+    LaunchedEffect(destinationId, project.selectedPlate?.id, project.current?.model, canPrepare, feedAttempt) {
+        feedProblem = null; filaments = null; colour = null; selectingPrinter = canPrepare; printerProblem = null
+        if (!canPrepare) return@LaunchedEffect
         try {
             if (destinationId != null && destinationId != project.printerDestinationId) state.show(app.companion.selectPrinter(id, destinationId!!))
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { printerProblem = e.message ?: "The printer couldn't be selected." }
         finally { selectingPrinter = false }
-        if (printerProblem != null) return@LaunchedEffect
+        if (printerProblem != null || published) return@LaunchedEffect
         try {
-            val list = app.companion.filaments(id)
+            val list = app.companion.filaments(id).filter { it.destinationId == destination?.id }
             filaments = list
-            colour = list.firstOrNull { it.suggested == true }?.let { PrintColour.Auto }
+            colour = list.singleOrNull { it.suggested == true }?.let { PrintColour.Tray(it) }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { filaments = emptyList() }
+        catch (e: CompanionException) { feedProblem = e.message }
+        catch (_: Exception) { feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }
     }
     // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a failure
     // (the companion's own words, or the connection) with Try Again: a multi-colour model never prints its colours unseen.
-    LaunchedEffect(destinationId, mappingAttempt, selectingPrinter || printerProblem != null, project.selectedPlate?.id) {
+    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, project.selectedPlate?.id, project.current?.model) {
         mapping = null; mappingSlots = emptyMap(); mappingLoaded = false; mappingProblem = null
-        if (destinationId == null || selectingPrinter || printerProblem != null) return@LaunchedEffect
+        if (!canPrepare || destinationId == null || selectingPrinter || printerProblem != null) return@LaunchedEffect
         try {
             val loaded = app.companion.colourMapping(id)
             if (loaded.filaments.isNotEmpty()) { mapping = loaded; mappingSlots = loaded.proposedSlots }
@@ -197,7 +215,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             IconButton(onClick = close) { Icon(CIcons.Close, "Close") }
             Text("Print ${ProjectWords.title(project)}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1)
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) printOptions@{
             SectionTitle("Printer")
             if ((project.plates?.size ?: 0) > 1) PrintSheetPlates(project, busy = working || choosingPlate) { plate ->
                 choosingPlate = true; problem = null
@@ -211,14 +229,18 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             } else project.selectedPlate?.let { Text(it.name, fontWeight = FontWeight.SemiBold) }
             if (plateChanged) Text("The selected plate changed. Close this sheet and open Print again.", color = Palette.needsYou)
             catalog?.destinations?.forEach { d ->
-                val selected = d.id == (destinationId ?: catalog?.defaultDestinationId)
+                val selected = d.id == destination?.id
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.card)
-                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working) { destinationId = d.id }.padding(14.dp),
+                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && !d.isMonitoring) { destinationId = d.id }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(CIcons.Printer, null, tint = if (selected) Palette.filament else Palette.secondary); Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text("${d.modelName} · ${d.stateWords}", color = Palette.secondary, fontSize = 12.sp) }
+                    Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text(d.stateWords, color = Palette.secondary, fontSize = 12.sp) }
                 }
             } ?: Text("Reading your printers…", color = Palette.secondary)
+            if (monitoring) {
+                Text("This connection shows printer status only. Choose another printer to preview or print this model.", color = Palette.secondary)
+                return@printOptions
+            }
 
             if (project.slicedOriginal) Text("Uses the quality, strength, copies and pauses saved in this sliced file. Import an editable 3MF to change them.", color = Palette.secondary)
             if (offersQuality) {
@@ -263,21 +285,31 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                 parts.filaments.forEach { part ->
                     var open by remember(part.index) { mutableStateOf(false) }
                     val chosen = parts.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                    val partName = part.name ?: "Part ${part.index}"
+                    val spool = chosen?.title ?: "Choose a spool"
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // A faint ring, so a black part or spool still shows on the dark sheet (emulator check, #365).
                             Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(part.colour ?: "#808080")).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape))
-                            Text(part.name ?: "Part ${part.index}", Modifier.weight(1f), maxLines = 1)
-                            Box {
-                                Row(Modifier.clickable(enabled = !working) { open = true }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    chosen?.let { Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(it.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
-                                    Text("  " + (chosen?.title ?: "Choose a spool"), fontSize = 14.sp)
-                                }
-                                androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    parts.trays.forEach { tray ->
-                                        androidx.compose.material3.DropdownMenuItem(text = { Text(tray.title) },
-                                            onClick = { mappingSlots = mappingSlots + (part.index to tray.slot); open = false })
-                                    }
+                            Text(partName, Modifier.weight(1f))
+                        }
+                        // The part and its spool each get their own line. Both names can wrap.
+                        Box(Modifier.padding(start = 32.dp, top = 4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
+                                    .clickable(enabled = !working, role = Role.Button) { open = true }
+                                    .semantics { contentDescription = "Spool for $partName, $spool" }
+                                    .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                chosen?.let { Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(it.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
+                                Text(spool, Modifier.weight(1f), fontSize = 14.sp)
+                                Icon(CIcons.Chevron, null, Modifier.size(18.dp).rotate(90f), tint = Palette.secondary)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                parts.trays.forEach { tray ->
+                                    androidx.compose.material3.DropdownMenuItem(text = { Text(tray.title) },
+                                        onClick = { mappingSlots = mappingSlots + (part.index to tray.slot); open = false })
                                 }
                             }
                         }
@@ -292,19 +324,30 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                 Text(words, color = Palette.failed, fontSize = 13.sp)
                 Text("Try Again", color = Palette.filament, modifier = Modifier.clickable(enabled = !working) { mappingAttempt++ }.padding(vertical = 6.dp))
             }
-            if (parts == null) SectionTitle("Filament")
+            if (!published && parts == null) SectionTitle("Filament")
             val list = filaments
-            if (parts == null) when {
+            if (!published && parts == null) when {
+                feedProblem != null || (list != null && list.isEmpty() && spoolNeeded) -> {
+                    Text(feedProblem ?: "No loaded spools were reported.", color = Palette.needsYou)
+                    Text("Read Again", color = Palette.filament, modifier = Modifier.clickable(enabled = !working) { feedAttempt++ }.padding(8.dp))
+                }
                 list == null -> Text("Asking the printer what's loaded…", color = Palette.secondary)
-                list.isEmpty() -> Text("The printer's own setting is used.", color = Palette.secondary)
+                list.isEmpty() -> if (feedNote == null) Text("Check the loaded spool against the slicer’s preset before printing.", color = Palette.secondary)
                 else -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     list.forEach { f ->
-                        val selected = (colour as? PrintColour.Tray)?.filament?.slot == f.slot || (colour == PrintColour.Auto && f.suggested == true)
+                        val selected = (colour as? PrintColour.Tray)?.filament?.slot == f.slot
                         Column(Modifier.clickable(enabled = !working) { colour = PrintColour.Tray(f) }.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.size(36.dp).clip(CircleShape).background(hexColor(f.colour)).border(3.dp, if (selected) Palette.filament else Color.White.copy(alpha = 0.25f), CircleShape))
                             Text(f.slotLabel, fontSize = 11.sp); Text(if (f.label != null) f.name else f.material, fontSize = 11.sp, color = Palette.secondary)
                         }
                     }
+                }
+            }
+
+            if (!published && parts == null) {
+                if (spoolNeeded && !list.isNullOrEmpty()) Text("Choose a spool to see the preview.", color = Palette.secondary)
+                feedNote?.let {
+                    Text(it, color = Palette.secondary, fontSize = 13.sp)
                 }
             }
 
@@ -333,12 +376,12 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             sliceRefusal?.let { Text(it, color = Palette.failed) }
         }
         PrimaryButton(if (working) "Sending to the printer…" else "Print", Modifier.fillMaxWidth().padding(16.dp),
-            enabled = !working && !printAway && !choosingPlate && !selectingPrinter && printerProblem == null && destination != null && !plateChanged &&
+            enabled = readyToSlice && !working && !printAway && !choosingPlate && destination != null && !plateChanged &&
                 pauseLayers != null && sliceRefusal == null && shownSlice != null && (!uncertain || checked), icon = CIcons.Printer) {
             working = true; problem = null
             scope.launch {
                 try {
-                    state.show(app.companion.print(id, PrintChoice(if (mapping != null) null else colour, selectedQuality, selectedStrength, checked, selectedCopies,
+                    state.show(app.companion.print(id, PrintChoice(singleSpool, selectedQuality, selectedStrength, checked, selectedCopies,
                         pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate))
                     printing()
                 } catch (e: CompanionException) { problem = e.message } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }

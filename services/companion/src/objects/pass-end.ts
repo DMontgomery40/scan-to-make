@@ -54,6 +54,15 @@ export function passResume(pass: ObjectPass | undefined): {sessionId: string; pa
   return {sessionId: pass.sessionId, passDir: pass.dir, ...(pass.sessionCwd ? {sessionCwd: pass.sessionCwd} : {}), ...(pass.engine ? {engine: pass.engine} : {})};
 }
 
+/** The button already offers a retry. Only promise to continue when the session can be reused. */
+export const stopHint = (carriesOn: boolean) => carriesOn ? ' Trying again carries on from where it stopped.' : '';
+
+/** Older stops offered a checkpoint review that no client provides. Keep the stored record intact. */
+export function displayedStop(message: string | undefined, pass?: ObjectPass): string | undefined {
+  if (pass?.status !== 'capped' || !message?.startsWith('Stopped ')) return message;
+  return message.replace(/\s+(?:💡\s*)?Try again(?: or review the saved checkpoint)?\.$/, stopHint(!!passResume(pass)));
+}
+
 /**
  * Whether Retry belongs on this project: it failed because its last pass stopped, and that pass stopped at a limit or
  * can continue its session. `failedPass` names the pass whose ending is the project's failure; the store drops it

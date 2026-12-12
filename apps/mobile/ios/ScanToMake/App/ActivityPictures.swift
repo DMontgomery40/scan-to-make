@@ -1,32 +1,69 @@
 import Foundation
 import CounterpartKit
 
-/// Puts each live print's picture (the one Home and the project page show: a photo, else a scan frame, else a render)
-/// into the App Group, where the Live Activity's widget reads it (PRD §9.4). The widget can't reach the Mac.
-/// The notification service writes the Mac's copy of the same real-object-first picture when a print notification arrives, so an
-/// activity the Mac started or updated by push has it too.
+/// The widget reads the project's own picture from the App Group. Keep optional artwork off the
+/// activity update's critical path and limit concurrency, including after a cold launch with many projects.
 @MainActor final class ActivityPictures {
-    private var running: Set<String> = []
     private let store: PrintActivityThumbnails?
+    private var active = true
+    private var worker: Task<Void, Never>?
+    private var queued: [Project] = []
+    private var checked: [String: (source: String, at: ContinuousClock.Instant)] = [:]
+    private var current: (id: String, source: String)?
 
     init(store: PrintActivityThumbnails? = .shared()) { self.store = store }
+    isolated deinit { worker?.cancel() }
+
+    func setActive(_ value: Bool) {
+        active = value
+        if !value {
+            worker?.cancel()
+            worker = nil
+            current = nil
+            queued.removeAll()
+            checked.removeAll()
+        }
+    }
+
+    private static func source(_ project: Project) -> String? {
+        project.thumbnailPath.map { "\($0)#\(project.mediaVersionNumber)" }
+    }
 
     func refresh(_ projects: [Project], mac: MacConnection) async {
-        guard let store else { return }
-        for project in projects where !running.contains(project.id) {
-            guard let path = project.thumbnailPath else { continue }
-            // Download again only when the picture itself changed, not on every progress update.
-            let source = "\(path)#\(project.mediaVersionNumber)"
-            if store.entry(for: project.id)?.source == source { continue }
-            running.insert(project.id)
-            // Optional LAN I/O must not consume a background activity update's runtime. Each project
-            // refreshes independently; reconcile uses the cached picture (or the mark) immediately.
-            Task {
-                defer { running.remove(project.id) }
-                guard let url = try? await mac.download(project, path) else { return }
-                let id = project.id, version = project.updatedAtMs
-                await Task.detached(priority: .utility) { store.store(imageAt: url, projectId: id, version: version, source: source) }.value
+        guard let store, active else { return }
+        let ids = Set(projects.map(\.id))
+        checked = checked.filter { ids.contains($0.key) }
+        // Keep the newest plan. Live prints go first. The private cache can be purged, so recheck
+        // periodically and after every return to the foreground, even when the source didn't change.
+        queued = projects.filter { project in
+            guard let source = Self.source(project) else { return false }
+            if current?.id == project.id && current?.source == source { return false }
+            if let entry = checked[project.id], entry.source == source, entry.at.duration(to: .now) < .seconds(60) { return false }
+            return true
+        }.sorted { $0.state != .printing && $1.state == .printing }
+        guard worker == nil, !queued.isEmpty else { return }
+        worker = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled, let project = self?.queued.popLast() {
+                guard let path = project.thumbnailPath, let source = Self.source(project) else { continue }
+                let id = project.id
+                self?.current = (id, source)
+                let exists = await Task.detached(priority: .utility) {
+                    if store.entry(for: id)?.source == source, case .thumbnail = store.artwork(for: id) { return true }
+                    return false
+                }.value
+                guard !Task.isCancelled else { return }
+                if !exists, let url = try? await mac.download(project, path), !Task.isCancelled {
+                    _ = await Task.detached(priority: .utility) {
+                        store.store(imageAt: url, projectId: id, version: project.updatedAtMs, source: source)
+                    }.value
+                    guard !Task.isCancelled else { return }
+                }
+                guard !Task.isCancelled else { return }
+                // An offline Mac or a failed decode must not start a new transfer on every tick.
+                self?.checked[id] = (source, .now)
+                self?.current = nil
             }
+            if !Task.isCancelled { self?.worker = nil }
         }
     }
 }

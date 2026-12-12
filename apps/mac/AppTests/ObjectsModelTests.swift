@@ -1,4 +1,6 @@
 import XCTest
+import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 import CounterpartKit
 import RealityKit
@@ -19,6 +21,38 @@ private actor FakeObjects: ObjectsCompanion {
     func enableDiscovery() { discoveryAvailable = true }
     private var listedPrinters: [PrinterDestination] = []
     func setPrinters(_ value: [PrinterDestination]) { listedPrinters = value }
+
+    // The hosted Print sheet uses the real control client, against one-response local fixtures.
+    private(set) var previewReady = false
+    private var printPaths: (inventory:String, preview:String, send:String)?
+    func spoolReplies(inventory: String, preview: String, send: String) { printPaths = (inventory, preview, send) }
+    func colourMapping(_ id: String) async throws -> ColourMapping {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.inventory).colourMapping(id)
+    }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?) async throws -> Project {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.send).print(id, checked: checked, settings: settings,
+            filaments: filaments, modelVersion: modelVersion, expectedPlate: expectedPlate)
+    }
+    func filaments(_ id: String) async throws -> [PrinterFilament] {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.inventory).filaments(id)
+    }
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength,
+                  copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        defer { previewReady = true }
+        return try await SocketObjects(path: printPaths.preview).estimate(id, destinationId:destinationId, quality:quality, strength:strength,
+            copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers)
+    }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.send).print(id, checked:checked, settings:settings, expectedPlate:expectedPlate)
+    }
+    func selectPrinter(_ id: String, destinationId: String) async throws -> Project {
+        try change(id, "selectPrinter:\(destinationId)", ["printerDestinationId":destinationId])
+    }
     func printers() async throws -> PrinterCatalog {
         guard discoveryAvailable else { throw ControlClientError.unavailable }
         return .init(destinations: listedPrinters, defaultDestinationId: "current")
@@ -489,6 +523,82 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertNil(ObtainControl(options: options, form: bambu), "a field the MCP doesn't fetch shows no button")
         XCTAssertNil(ObtainControl(options: options, form: PrinterForm(folder: "/Users/someone/mcp-3D-printer-server")), "a found folder has its own .env")
         XCTAssertEqual(ControlClient.timeout(for: "printers.obtain"), 70)
+    }
+
+    func testCheckPrinterSoftwareAgainWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("caliper", "ready")])
+        let projects = ObjectsModel(companion: companion)
+        await projects.refresh()
+        XCTAssertFalse(projects.objects.isEmpty)
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        for retry in [false, true] {
+            let name = retry ? "update" : "offline"
+            let bytes = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-\(name).json"))
+            let socket = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any]))
+            let client = try ControlClient(socketPath: socket.path)
+            let state = try await client.printerSetupState(retry: retry)
+            let first = try XCTUnwrap(state.packages.first)
+            XCTAssertEqual(first.canCheck == true, !retry)
+            XCTAssertEqual(first.available != nil, retry)
+            let request = try XCTUnwrap(socket.request)
+            XCTAssertEqual(request["method"] as? String, "printers.mcps")
+            let params = request["params"] as? [String: Any]
+            XCTAssertEqual(params?["retry"] as? Bool, retry ? true : nil)
+        }
+    }
+
+    func testStatusOnlySetupSendsTheSelectedModelWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("caliper", "ready")])
+        let projects = ObjectsModel(companion: companion)
+        await projects.refresh()
+        XCTAssertFalse(projects.objects.isEmpty)
+
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let bytes = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/printer-setup-status.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let discover = try XCTUnwrap(fixture["discover"])
+        let discovery = try JSONDecoder().decode(PrinterDiscovery.self, from: JSONSerialization.data(withJSONObject: discover))
+        let candidate = try XCTUnwrap(discovery.found.first)
+        var form = PrinterForm()
+        form.backend = candidate.backend
+        form.printerType = candidate.printerType
+        form.host = try XCTUnwrap(candidate.host)
+        form.secret = "12345678"
+        XCTAssertTrue(form.setSerial("01PTEST", options: discovery.options, inferred: false))
+        XCTAssertEqual(form.model, "p1s")
+        XCTAssertTrue(form.setSerial(try XCTUnwrap(candidate.serial), options: discovery.options, inferred: true))
+        let label = discovery.options.models[form.backend]?.first { $0.value == form.model }?.label
+        XCTAssertEqual(label, "H3C (status only)")
+        XCTAssertEqual(PrinterReadiness.label("monitoring"), "Monitoring")
+        var capabilities = PrinterCapabilities()
+        capabilities.statusOnly = true
+        for state in ["offline", "busy", "unknown", "ready"] {
+            let destination = PrinterDestination(id: "monitor", name: "Studio", backend: candidate.backend, state: state, capabilities: capabilities)
+            XCTAssertTrue(destination.isMonitoring)
+            XCTAssertEqual(destination.displayState, state == "ready" ? "monitoring" : state)
+        }
+        for action in ["check", "add"] {
+            let socket = try OneRequestSocket(reply: XCTUnwrap(fixture[action] as? [String: Any]))
+            let client = try ControlClient(socketPath: socket.path)
+            if action == "check" {
+                let result = try await client.checkPrinter(form)
+                XCTAssertTrue(result.reached)
+                XCTAssertEqual(result.camera, "not-supported")
+            } else {
+                let added = try await client.addPrinter(form)
+                XCTAssertNotNil(added.destinationId)
+            }
+            let request = try XCTUnwrap(socket.request)
+            XCTAssertEqual(request["method"] as? String, "printers." + action)
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            let sent = try XCTUnwrap(params["printer"] as? [String: Any])
+            XCTAssertEqual(sent["model"] as? String, "h3c")
+            XCTAssertEqual(sent["serial"] as? String, candidate.serial)
+        }
     }
 
     /// Add printer…'s fields, its camera line and its Other Brand… come from the MCPs' own setup fields with projects present
@@ -994,6 +1104,25 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(calls.last, "confirmation:q:cancel")
     }
 
+    func testUnchangedReadsKeepFreshnessWithoutRepublishingTheWindow() async {
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.set([item("a","ready")])
+        var now = Date()
+        let model = ObjectsModel(companion: companion, now: { now })
+        await model.refresh()
+        var changes = 0
+        let subscription = model.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        now.addTimeInterval(31)
+        await model.refresh()
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(model.heardAt, now)
+        await companion.set([item("a","printing")])
+        await model.refresh()
+        XCTAssertEqual(changes, 1)
+    }
+
     func testReadsQuicklyOnlyWhileSomethingIsBusy() async {
         let companion = FakeObjects()
         await companion.set([item("a", "ready"), item("b", "printed")])
@@ -1180,6 +1309,210 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertLessThanOrEqual(zip(oldBytes, newBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1, "Only GPU channel rounding may differ; keep geometry, lighting and transparency")
     }
 
+    func testSingleSpoolCarriesItsIdentityFromPreviewToPrintWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("clip", "ready"), item("other", "ready")])
+        let model = ObjectsModel(companion:companion)
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/single-spool-print.json"))
+        let source = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any]))
+        let trays = try await ControlClient(socketPath:source.path).filaments(clip.id)
+        XCTAssertEqual(trays.first { $0.suggested == true }?.suggestion, "A1 · Black PLA is feeding the printer now.")
+        let teal = try XCTUnwrap(trays.first { $0.slot == 2 })
+        let preview = try OneRequestSocket(reply:["destinationId":"p1s","quality":"standard","strength":"standard","seconds":48,"spoolNote":"Printing from A3."])
+        let estimate = try await ControlClient(socketPath:preview.path).estimate(clip.id, destinationId:"p1s", quality:.standard, strength:.standard, colour:.tray(teal))
+        XCTAssertEqual(estimate.spoolNote, "Printing from A3.")
+        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        _ = try await ControlClient(socketPath:send.path).printObject(clip.id, checked:false, settings:PrintSettings(colour:.tray(teal)))
+        for socket in [preview,send] {
+            let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
+            let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
+            XCTAssertEqual(spool["slot"] as? Int, 2)
+            XCTAssertEqual(spool["filamentId"] as? String, "GFG01")
+            XCTAssertNil(parameters["colour"])
+        }
+    }
+
+    func testChooseModelWithProjectsPresent() async throws {
+        let projects = FakeObjects()
+        await projects.set([item("clip", "ready"), item("other", "ready")])
+        let objects = ObjectsModel(companion: projects)
+        await objects.refresh()
+        let companion = FakeCompanion()
+        let model = ModelAccessModel(companion: companion)
+        await model.refresh()
+        let picker = ModelLoginPicker(model: model, other: .constant(false))
+        let view = NSHostingView(rootView: VStack {
+            ForEach(objects.objects, id: \.id) { Text($0.id) }
+            picker
+        })
+        let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 540, height: 300),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.ignoresMouseEvents = true
+        panel.alphaValue = 0
+        panel.isReleasedWhenClosed = false
+        panel.contentView = view
+        panel.orderBack(nil)
+        defer { panel.contentView = nil; panel.close() }
+        XCTAssertEqual(objects.objects.count, 2)
+        XCTAssertEqual(model.loginMenu.map(\.label), ["Automatic", "Codex · GPT-6.3 Astra",
+            "Antigravity · Gemini 4 Neon", "Claude Code · Opus 5.5"])
+        // SwiftUI draws the picker directly. Exercise the same binding as Settings
+        // without opening a system menu or moving focus to the test window.
+        for (selection, label) in [("antigravity-cli", "Antigravity · Gemini 4 Neon"),
+                                   ("automatic", "Automatic · GPT-6.3 Astra")] {
+            picker.selection.wrappedValue = selection
+            for _ in 0..<50 where model.loginSelection != selection { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(picker.selection.wrappedValue, selection)
+            XCTAssertEqual(model.loginMenu.first { $0.kind == picker.selection.wrappedValue }?.label, label)
+            await Task.yield()
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(view.fittingSize.height, 0)
+        }
+        let submitted = await companion.submitted
+        XCTAssertEqual(submitted, [.antigravityCLI, .automatic])
+        XCTAssertEqual(model.loginMenu.first?.label, "Automatic · GPT-6.3 Astra")
+    }
+
+    func testMacPrintButtonSendsThePreviewedSpoolWithProjectsPresent() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/single-spool-print.json"))
+        var result = try XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any])
+        var trays = try XCTUnwrap(result["filaments"] as? [[String:Any]])
+        var foreign = trays[0]
+        foreign["destinationId"] = "another"
+        foreign["filamentId"] = "OTHER"
+        trays.insert(foreign, at: 0)
+        result["filaments"] = trays
+        try await checkPreviewAndPrint(result: result, multi: false)
+    }
+
+    func testMacPrintButtonSendsBothColoursInModelOrderWithProjectsPresent() async throws {
+        let result: [String: Any] = [
+            "filaments": [
+                ["index": 1, "name": "Base", "colour": "#C9A26B", "slot": 2, "verdict": "same-colour"],
+                ["index": 2, "name": "Letters and inscription", "colour": "#1A1A1A", "slot": 0, "verdict": "same-colour"]
+            ],
+            "trays": [
+                ["destinationId": "p1s", "slot": 0, "label": "A1", "feed": "ams", "filamentId": "GFA00", "name": "Matte Charcoal Black PLA Basic", "material": "PLA", "colour": "#1A1A1A"],
+                ["destinationId": "p1s", "slot": 2, "label": "A3", "feed": "ams", "filamentId": "GFA00", "name": "PLA Basic", "material": "PLA", "colour": "#C9A26B"]
+            ],
+            "modelVersion": "fixture-sign-v1"
+        ]
+        try await checkPreviewAndPrint(result: result, multi: true)
+    }
+
+    private func checkPreviewAndPrint(result: [String: Any], multi: Bool) async throws {
+        let companion = FakeObjects()
+        await companion.set([item("clip", "ready", [
+            "printerDestinationId":"p1s", "current": ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": []]
+        ]), item("other", "ready")])
+        await companion.enableDiscovery()
+        await companion.setCapabilities(.init(printSettings:true))
+        await companion.setPrinters([.init(id:"p1s", name:"Workshop", backend:"test", state:"ready", capabilities: .init(filaments:"ams"))])
+        let model = ObjectsModel(companion:companion)
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        let source = try OneRequestSocket(reply: result)
+        let digest = String(repeating:"a", count:64)
+        let preview = try OneRequestSocket(reply:["destinationId":"p1s","quality":"standard","strength":"standard","seconds":48,
+            "sliceSha256":digest, "preview":["sha256":digest, "views":[]]])
+        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send.path)
+        let host = NSHostingView(rootView: PrintSheet(opened:clip, model:model))
+        let window = NSPanel(contentRect:NSRect(x:-20000,y:-20000,width:720,height:800), styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
+        window.hidesOnDeactivate = false
+        // Host the real sheet without stealing focus or ever delivering an event to another window.
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        for _ in 0..<100 {
+            if await companion.previewReady { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let estimated = await companion.previewReady
+        XCTAssertTrue(estimated)
+        await Task.yield()
+        host.layoutSubtreeIfNeeded()
+        if multi {
+            // Wait for the preview and the measured height of the choices to settle.
+            // A working Print button alone didn't catch a clipped second spool.
+            func choices(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView,
+                   scroll.convert(scroll.bounds, to: host).midX > host.bounds.midX { return scroll }
+                for child in view.subviews {
+                    if let match = choices(in: child) { return match }
+                }
+                return nil
+            }
+            func bothVisible() -> Bool {
+                host.layoutSubtreeIfNeeded()
+                guard let scroll = choices(in: host), let rows = scroll.documentView else { return false }
+                return rows.frame.height > 0 && rows.frame.height <= scroll.contentSize.height + 1
+            }
+            for _ in 0..<40 {
+                if bothVisible() { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(bothVisible(), "Both spool choices should be visible without scrolling")
+        }
+        // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
+        let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
+        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
+            window.sendEvent(event)
+            await Task.yield()
+        }
+        for _ in 0..<60 {
+            if model.objects.first(where: { $0.id == clip.id })?.state == .printing { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .printing)
+        for socket in [preview,send] {
+            let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
+            if multi {
+                XCTAssertNil(parameters["filament"])
+                let spools = try XCTUnwrap(parameters["filaments"] as? [[String:Any]])
+                XCTAssertEqual(spools.compactMap { $0["slot"] as? Int }, [2, 0])
+                XCTAssertEqual(parameters["filamentsModelVersion"] as? String, "fixture-sign-v1")
+            } else {
+                let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
+                XCTAssertEqual(spool["slot"] as? Int, 0)
+                XCTAssertEqual(spool["filamentId"] as? String, "GFA00")
+            }
+            XCTAssertNil(parameters["colour"])
+            if socket === send { XCTAssertEqual(parameters["sliceSha256"] as? String, digest) }
+        }
+    }
+
+    func testPrintSheetOnlyPreparesAfterSwitchingFromABusyMonitorWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.set([item("clip", "ready", ["printerDestinationId":"monitor"]), item("other", "ready")])
+        let model = ObjectsModel(companion: companion)
+        var caps = PrinterCapabilities()
+        caps.statusOnly = true
+        let monitor = PrinterDestination(id:"monitor", name:"Workshop", backend:"test", state:"busy", capabilities:caps)
+        let office = PrinterDestination(id:"office", name:"Office", backend:"test", state:"ready")
+        await companion.setPrinters([monitor, office])
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        XCTAssertTrue(model.printer(for: clip)?.isMonitoring == true)
+        XCTAssertNil(model.printDestination(for: clip))
+        await model.selectPrinter(clip.id, destinationId:office.id)
+        let next = try XCTUnwrap(model.objects.first { $0.id == clip.id })
+        XCTAssertEqual(model.printDestination(for: next)?.id, office.id)
+        let calls = await companion.calls
+        XCTAssertEqual(calls.filter { $0.hasPrefix("selectPrinter:") }, ["selectPrinter:office"])
+    }
+
     func testSidebarPrinterAttentionAndPrintingRemainVisibleWithProjects() async throws {
         let companion = FakeObjects()
         await companion.enableDiscovery()
@@ -1341,6 +1674,36 @@ private func project(_ item: [String: Any]) throws -> Project {
                           "the file chooser offers .\(ext)")
         }
         XCTAssertNil(ObjectsModel.fileKind(URL(fileURLWithPath: "/a/b.obj")), "OBJ isn't one New Project takes")
+    }
+
+    /// A Finder event reaches a running window while the inbox is publishing. The subscriber must
+    /// get the new batch, in order, once, even when it drains the inbox immediately (#884).
+    func testOpeningModelsWithProjectsPresentDeliversTheWholeDraftOnce() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("existing", "ready")])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        XCTAssertEqual(model.objects.first?.id, "existing")
+        let first = URL(fileURLWithPath:"/tmp/first.3mf")
+        let second = URL(fileURLWithPath:"/tmp/second.3mf")
+        for launch in [false, true] {
+            let inbox = OpenedFiles()
+            let files = [first, second, first]
+            if launch { XCTAssertTrue(inbox.receive(files)) }
+            var received: [[URL]] = []
+            let subscription = inbox.arrivals.sink { waiting in
+                guard !waiting.isEmpty else { return }
+                received.append(inbox.take())
+            }
+            defer { subscription.cancel() }
+            if !launch { XCTAssertTrue(inbox.receive(files)) }
+            XCTAssertEqual(received, [[first, second]])
+            XCTAssertEqual(NewProjectDraft.from(try XCTUnwrap(received.first))?.files, [first, second])
+            XCTAssertTrue(inbox.waiting.isEmpty)
+            XCTAssertTrue(inbox.receive([second]))
+            XCTAssertEqual(received, [[first, second], [second]])
+            XCTAssertTrue(inbox.waiting.isEmpty)
+        }
     }
 
     /// H1, H2 (Nov 11): a file opened with Counterpart (Open With, a double-click, the Dock icon, `open -a`) or from

@@ -25,9 +25,11 @@ struct ProjectGalleryView: View {
     /// Entries whose stage picture didn't come either: then the stage's own line says both and its Try Again tries both.
     @State private var pictureFailed: Set<String> = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.projectBarEdge) private var barEdge
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var measured: [String: [Double]] = [:]
     @State private var showingPhotos = false
+    @State private var showingSize = false
     /// The part's AR file is being written (`ARModel.usdz`), or couldn't be.
     @State private var arPreparing = false
     @State private var arFailed = false
@@ -81,15 +83,24 @@ struct ProjectGalleryView: View {
         // #769: a pushed page's instance can draw without running its `.task`s (`BodyKick`): the downloads start from here too.
         let _ = traceURL()
         let _ = wants.on(wantKey) { [self] in want() }
-        VStack(spacing: 10) {
+        let corners = cornerTools
+        VStack(spacing: barEdge == nil ? 10 : 4) {
             stage
                 .frame(height: height)
                 .clipped()
-                .overlay(alignment: .bottom) { controls }
-            // #848: at accessibility sizes the size line is under the stage, not a two-line chip over the model.
-            if typeSize.isAccessibilitySize, let entry { sizeLine(entry, under: true) }
+                .modifier(DuoStage(project: project, entries: gallery.entries, selected: $selected,
+                                   measured: measured, instance: instance, poster: referencePoster))
+                .overlay(alignment: .bottom) {
+                    if barEdge == nil || corners { controls.padding(.bottom, corners ? 10 : 0) }
+                }
+            // On a short stage even one row across the bottom can obscure the part being edited.
+            if barEdge != nil && !corners { controls }
+            if typeSize.isAccessibilitySize, let entry { pictureControls(entry) }
             if let entry { unavailable(entry) }
-            if gallery.entries.count > 1 { labels }
+            if !typeSize.isAccessibilitySize && gallery.entries.count > 1 { labels }
+        }
+        .sheet(isPresented: $showingPhotos) {
+            if let entry { ScanPhotos(project: project, photos: entry.photos) }
         }
         .onChange(of: "\(effectiveModelURL?.path ?? "")#\(project.spoolColour ?? "")") { cancelAR(); arFailed = false }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelAR() } }
@@ -159,7 +170,7 @@ struct ProjectGalleryView: View {
                             unavailableLine: entry.kind == .plate ? "No picture of this plate came with the file." : "Your Mac couldn’t draw a picture of this.",
                             modelMissing: missing, modelFailed: problem != nil,
                             failedChanged: { failed in if failed { pictureFailed.insert(entry.id) } else { pictureFailed.remove(entry.id) } },
-                            controlsInset: Self.controlsHeight)
+                            controlsInset: barEdge == nil ? Self.controlsHeight : 0)
     }
 
     /// Why an entry's 3D model isn't drawn, from how its fetch actually ended (board X100: a refused part was called "too
@@ -212,32 +223,62 @@ struct ProjectGalleryView: View {
 
     // MARK: Stage
 
+    /// The main stage may show the last local file while waiting for a replacement. A comparison
+    /// must never suggest it is the new one. Require every file in this version before looking up
+    /// a cached pose, including both sides of an assembly. No fallback to a prior download.
+    private func referencePoster(_ entry: ProjectGallery.Entry) -> ModelStage.PosterKey? {
+        let paths: [String]
+        switch entry.drawing {
+        case .model where entry.kind == .scan:
+            guard case .file(let path) = scanModel else { return nil }
+            paths = [path]
+        case .model: paths = [ownMesh ?? "model.stl"]
+        case .assembly:
+            guard case .file(let scan) = togetherModel else { return nil }
+            paths = [ownMesh ?? "model.stl", scan]
+        case .parts(let parts): paths = parts.map(\.mesh)
+        case .picture: return nil
+        }
+        guard ProjectReference.isCurrent(paths, project: project, files: store.models) else { return nil }
+        return model(for: entry)?.posterKey
+    }
+
+    /// Both the stage and a reference to its cached still use the same pose, materials and files.
+    /// Only the visible entry installs drawing callbacks or starts any work.
+    private func model(for entry: ProjectGallery.Entry) -> ModelStage? {
+        switch entry.drawing {
+        case .model(let path):
+            let part = entry.kind == .part || entry.kind == .together || path == "model.stl"
+            return ModelStage(url: part ? effectiveModelURL : scanURL, tint: tint(entry.colour))
+        case .assembly(_, _, let seats):
+            // Both models or neither: a part with no scan at its seats would not be Together.
+            return ModelStage(url: togetherScanURL == nil ? nil : effectiveModelURL, tint: tint(entry.colour),
+                              object: togetherScanURL, seats: seats.map(\.matrix))
+        case .parts(let meshes):
+            let parts = stageParts(meshes)
+            return ModelStage(url: parts?.first?.url, parts: parts ?? [])
+        case .picture:
+            return nil
+        }
+    }
+
+    private func showing(_ model: ModelStage, entry: ProjectGallery.Entry) -> ModelStage {
+        var stage = model
+        stage.measured = { drawn(entry, $0) }
+        stage.placeholder = AnyView(still(entry))
+        stage.undrawable = { undrawable.insert(entry.id) }
+        stage.drawn = { undrawable.remove(entry.id) }
+        stage.traceOwner = instance
+        return stage
+    }
+
     @ViewBuilder private var stage: some View {
         if let entry {
-            switch entry.drawing {
-            case .model(let path):
-                ModelStage(url: entry.kind == .part || entry.kind == .together || path == "model.stl" ? effectiveModelURL : scanURL, tint: tint(entry.colour),
-                           measured: { drawn(entry, $0) },
-                           placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
-            case .assembly(_, _, let seats):
-                // Both models or neither: a part with no scan at its seats would not be Together.
-                ModelStage(url: togetherScanURL == nil ? nil : effectiveModelURL, tint: tint(entry.colour),
-                           object: togetherScanURL, seats: seats.map(\.matrix), measured: { drawn(entry, $0) }, placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
-            case .picture:
-                // Its own identity: a plate or picture switch starts a new stage, never one still holding the last entry's
-                // picture (review of #741, P1).
+            if let model = model(for: entry) {
+                showing(model, entry: entry).id(entry.id)
+            } else {
+                // A different picture gets a new stage, never one holding the last entry's picture (#741).
                 still(entry).id(entry.id)
-            case .parts(let meshes):
-                // #691: each part in its own colour; the Mac's picture until every part's mesh is here.
-                let parts = stageParts(meshes)
-                ModelStage(url: parts?.first?.url, parts: parts ?? [], measured: { drawn(entry, $0) },
-                           placeholder: AnyView(still(entry)), undrawable: { undrawable.insert(entry.id) },
-                           drawn: { undrawable.remove(entry.id) }, traceOwner: instance)
-                    .id(entry.id)
             }
         } else if let photo = project.photoPicture {
             // Photos sent, no scan model or result yet: the subject the Mac cut out, as the project's card shows it.
@@ -284,6 +325,18 @@ struct ProjectGalleryView: View {
     /// out above it (`StagePicture.controlsInset`).
     static let controlsHeight: CGFloat = 14 + 44
 
+    /// On the taller, idle accessibility stage, use the clear lower corners for symbols. Keeping
+    /// an entire row for just AR pushed Print off a short page. Explanations and errors get their
+    /// own room below, as do controls when the keyboard makes the stage shallow.
+    private var cornerTools: Bool {
+        guard barEdge != nil, typeSize.isAccessibilitySize, height >= 200, let entry,
+              !undrawable.contains(entry.id), let chip = arChip(entry) else { return false }
+        switch chip {
+        case .show, .prepare: return true
+        default: return false
+        }
+    }
+
     @ViewBuilder private var controls: some View {
         if let entry {
             GlassEffectContainer(spacing: 10) {
@@ -295,45 +348,137 @@ struct ProjectGalleryView: View {
                 }
                 // #848: at accessibility sizes each chip was two lines tall over the model: there they are their symbols,
                 // named as before for VoiceOver. A chip that says something went wrong keeps its words.
-                .labelStyle(typeSize.isAccessibilitySize ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon)).font(.caption.weight(.semibold))
+                .labelStyle(typeSize.isAccessibilitySize || barEdge != nil ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
+                .font(barEdge != nil && !typeSize.isAccessibilitySize ? .body : .caption.weight(.semibold))
+                .controlSize(barEdge != nil && !typeSize.isAccessibilitySize ? .large : .regular)
             }
-            .padding(14)
-            .sheet(isPresented: $showingPhotos) { ScanPhotos(project: project, photos: entry.photos) }
+            .padding(.horizontal, 14).padding(.vertical, barEdge != nil ? 0 : 14)
         }
     }
 
     /// The stage's controls in a row, or (`stacked`) one per line, leading, for accessibility text sizes (#844).
     @ViewBuilder private func controlRow(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
-        (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))) {
-            if let ar = arChip(entry) { arButton(ar) }
+        (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: barEdge != nil ? 6 : 10))) {
+            if let ar = arChip(entry), !(typeSize.isAccessibilitySize && ar.hasMessage) {
+                arButton(ar).buttonBorderShape(barEdge != nil && ar.isSymbol ? .circle : .automatic)
+            }
+            if barEdge != nil && typeSize.isAccessibilitySize && !stacked { Spacer(minLength: 0) }
             if entry.kind == .scan, !entry.photos.isEmpty {
                 Button { showingPhotos = true } label: { Label(entry.photos.count == 1 ? "1 photo" : "\(entry.photos.count) photos", systemImage: "photo.on.rectangle") }
-                    .stageButton().accessibilityIdentifier("gallery-photos")
+                    .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).accessibilityIdentifier("gallery-photos")
             }
             if entry.kind == .part, let locate, project.canLocate {
                 Button(action: locate) { Label("See it together", systemImage: "cube.transparent") }
-                    .stageButton().disabled(working).accessibilityIdentifier("gallery-locate")
+                    .stageButton().buttonBorderShape(barEdge != nil ? .circle : .automatic).disabled(working).accessibilityIdentifier("gallery-locate")
                     .accessibilityHint("Your Mac works out where the scanned object sits in this part, without changing it")
             }
-            if !stacked { Spacer(minLength: 0) }
-            if !typeSize.isAccessibilitySize { sizeLine(entry, under: false, stacked: stacked) }
+            if !stacked && !(barEdge != nil && typeSize.isAccessibilitySize) { Spacer(minLength: 0) }
+            if !typeSize.isAccessibilitySize { sizeChip(entry, stacked: stacked) }
         }
     }
 
-    /// The size of what is shown: a chip on the stage, or at accessibility sizes a line under it (#848).
-    @ViewBuilder private func sizeLine(_ entry: ProjectGallery.Entry, under: Bool, stacked: Bool = false) -> some View {
+    @ViewBuilder private func sizeChip(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
         if let size = entry.sizeText(measured[entry.id]) {
-            if under {
-                Text(size).font(.footnote.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.horizontal, 16)
-                    .accessibilityLabel("\(entry.measures) size \(size)").accessibilityIdentifier("gallery-size")
-            } else {
-                // In a column a long size goes on to a second line rather than past the stage's edge (#844).
-                Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? 2 : 1).minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: stacked)
-                    .padding(.horizontal, 12).padding(.vertical, 8).stageChip()
-                    .accessibilityLabel("\(entry.measures) size \(size)").accessibilityIdentifier("gallery-size")
+            Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? nil : 1)
+                .minimumScaleFactor(barEdge == nil ? 0.8 : 1)
+                .fixedSize(horizontal: barEdge != nil && !stacked, vertical: stacked)
+                .padding(.horizontal, 12).padding(.vertical, 8).stageChip()
+                .accessibilityLabel(size).accessibilityIdentifier("gallery-size")
+        }
+    }
+
+    /// A full-size selector instead of a strip of partly visible buttons. No range of sizes
+    /// can split a measurement between two lines. The ruler always names the selected view.
+    @ViewBuilder private func pictureControls(_ entry: ProjectGallery.Entry) -> some View {
+        let choices = gallery.entries
+        let axes = Format.dimensions(measured[entry.id] ?? entry.sizeMm)
+        // Put an AR message below the model. When there is no view picker it
+        // takes that spot beside the ruler, so retrying doesn't displace Print.
+        let message = arChip(entry).flatMap { $0.hasMessage ? $0 : nil }
+        let compactRuler = choices.count > 1 || message != nil
+        if compactRuler || axes != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                if choices.count > 1, let message { arMessage(message) }
+                HStack(spacing: 12) {
+                    if choices.count > 1 {
+                        Menu {
+                            ForEach(choices) { item in
+                                Button {
+                                    selected = item.id
+                                    showingSize = false
+                                } label: {
+                                    if item.id == entry.id { Label(item.label, systemImage: "checkmark") }
+                                    else { Text(item.label) }
+                                }
+                                .accessibilityIdentifier("gallery-\(item.id)")
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                // Keep named plates and numbered scans distinct. The menu and VoiceOver
+                                // always give the complete name, including on the narrowest displays.
+                                ViewThatFits(in: .horizontal) {
+                                    Text(entry.label).fixedSize()
+                                    Text(entry.kind == .part ? entry.measures : entry.label)
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20))
+                        .accessibilityLabel("View").accessibilityValue(entry.label)
+                        .accessibilityIdentifier("gallery-views")
+                    } else if let message {
+                        arMessage(message)
+                    }
+                    if let size = entry.sizeText(measured[entry.id]) {
+                        Button {
+                            showingSize.toggle()
+                        } label: {
+                            if compactRuler {
+                                Image(systemName: "ruler").frame(minWidth: 44, minHeight: 44)
+                            } else {
+                                Label("Size", systemImage: "ruler").frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(compactRuler ? .circle : .roundedRectangle(radius: 20))
+                        .fixedSize(horizontal: compactRuler, vertical: true)
+                        .accessibilityLabel(showingSize ? "Hide dimensions" : "Show dimensions")
+                        .accessibilityValue(size)
+                        .accessibilityIdentifier("gallery-size")
+                    }
+                }
+                .font(.footnote.weight(.semibold))
+                if showingSize, let axes {
+                    ForEach(Array(zip(["X", "Y", "Z"], axes)), id: \.0) { axis, value in
+                        LabeledContent(axis) {
+                            Text("\(value) mm").monospacedDigit().foregroundStyle(.primary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("gallery-size-\(axis)")
+                    }
+                    .font(.callout)
+                }
             }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private func arMessage(_ chip: ARChip) -> some View {
+        arButton(chip)
+            .font(.footnote.weight(.semibold))
+            .buttonBorderShape(.roundedRectangle(radius: 20))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var retryARLabel: some View {
+        if typeSize.isAccessibilitySize {
+            Text("Retry AR").frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityLabel("AR didn’t open. Try Again")
+        } else {
+            Label("AR didn’t open. Try Again", systemImage: "arkit")
         }
     }
 
@@ -344,7 +489,23 @@ struct ProjectGalleryView: View {
     /// design's merged mesh); the scan is Object Capture's own USDZ. Together, a plate and a designer's 3MF picture have no
     /// AR file the phone can make, so they offer none. While the model comes the chip is there and says so; when it didn't
     /// come, the chip waits, dimmed, for the stage's Try Again (#606, David: "ar is gone").
-    enum ARChip: Equatable { case show(URL), prepare(URL), preparing, failed(URL), failedScan(URL), needsMac, coming, didntCome(String) }
+    enum ARChip: Equatable {
+        case show(URL), prepare(URL), preparing, failed(URL), failedScan(URL), needsMac, coming, didntCome(String)
+
+        var hasMessage: Bool {
+            switch self {
+            case .failed, .failedScan, .needsMac: true
+            case .show, .prepare, .preparing, .coming, .didntCome: false
+            }
+        }
+
+        var isSymbol: Bool {
+            switch self {
+            case .show, .prepare, .didntCome: true
+            default: false
+            }
+        }
+    }
 
     /// The chip while the model a chip needs isn't on this phone yet: coming, or didn't come (the stage's Try Again asks again).
     private func waiting(for path: String) -> ARChip? {
@@ -403,13 +564,20 @@ struct ProjectGalleryView: View {
                 .stageButton().accessibilityValue("ready")
                 .accessibilityHint("Places it at true size in your room").accessibilityIdentifier("gallery-ar")
         case .preparing:
-            Button {} label: { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Preparing AR…") } }
-                .stageButton().disabled(true).accessibilityValue("preparing").accessibilityIdentifier("gallery-ar")
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    if !typeSize.isAccessibilitySize { Text("Preparing AR…") }
+                }
+                .frame(minWidth: 28, minHeight: 28)
+            }
+            .stageButton().disabled(true).accessibilityLabel("Preparing AR…")
+            .accessibilityValue("preparing").accessibilityIdentifier("gallery-ar")
         case .failed(let stl):
-            Button { prepareAR(stl) } label: { Label("AR didn’t open. Try Again", systemImage: "arkit") }
+            Button { prepareAR(stl) } label: { retryARLabel }
                 .labelStyle(.titleAndIcon).stageButton().accessibilityValue("failed").accessibilityIdentifier("gallery-ar")
         case .failedScan(let url):
-            Button { arFailed = !ARModel.show(url) } label: { Label("AR didn’t open. Try Again", systemImage: "arkit") }
+            Button { arFailed = !ARModel.show(url) } label: { retryARLabel }
                 .labelStyle(.titleAndIcon).stageButton().accessibilityValue("failed").accessibilityIdentifier("gallery-ar")
         case .coming:
             Button {} label: { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("AR") } }
@@ -461,27 +629,25 @@ struct ProjectGalleryView: View {
     private var labels: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
-                HStack(spacing: 8) {
+                HStack(spacing: barEdge != nil ? 6 : 8) {
                     ForEach(gallery.entries) { item in
                         let chosen = item.id == entry?.id
                         Button { withAnimation(.snappy) { selected = item.id } } label: {
-                            // #844: at accessibility sizes one label ("What you scanned") was wider than the phone, so it
-                            // could never be seen whole even by scrolling: there each label has a width and two lines.
-                            Text(item.label).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                                .multilineTextAlignment(.center).minimumScaleFactor(0.8)
-                                .frame(width: typeSize.isAccessibilitySize ? 240 : nil)
-                                .padding(.horizontal, 14).padding(.vertical, 8)
+                            Text(item.label).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                .padding(.horizontal, barEdge != nil ? 9 : 14).padding(.vertical, 8)
                                 .foregroundStyle(chosen ? Color.black : Color.primary)
                                 .background(chosen ? Color.white : Color.white.opacity(0.10), in: .capsule)
+                                .frame(minHeight: barEdge != nil ? 44 : nil).contentShape(.rect)
                         }
                         .buttonStyle(.plain).id(item.id)
                         .accessibilityAddTraits(chosen ? .isSelected : [])
                         .accessibilityIdentifier("gallery-\(item.id)")
                     }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, barEdge != nil ? 14 : 20)
             }
             .scrollIndicators(.hidden)
+            .clipped()
             .onChange(of: selected) { _, id in withAnimation { reader.scrollTo(id, anchor: .center) } }
         }
         .accessibilityElement(children: .contain)

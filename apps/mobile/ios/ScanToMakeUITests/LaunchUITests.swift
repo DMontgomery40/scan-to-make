@@ -185,9 +185,16 @@ final class ProjectScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 20))
         app.buttons["More"].tap()
         let settings = app.buttons["Project Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        guard settings.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Project Settings must be reachable in More")
+        }
         settings.tap()
-        XCTAssertTrue(app.textFields["project-settings-name"].waitForExistence(timeout: 10))
+        // iOS can expose the menu before it accepts a tap. Only repeat a missed menu selection
+        // if the same menu is still open. Never repeat a settings change.
+        if !settings.waitForNonExistence(timeout: 2), settings.isHittable, app.buttons["Rename Project"].exists {
+            settings.tap()
+        }
+        XCTAssertTrue(app.textFields["project-settings-name"].waitForExistence(timeout: 8))
     }
 
     func testAWorkingProjectSaysSo() {
@@ -344,11 +351,12 @@ final class PrintScreensUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["copies"].exists, "bambu-printer-mcp makes copies: the stepper is offered")
     }
 
-    func testAPrinterWithoutAnAMSUsesTheLoadedFilament() {
+    func testAPrinterWithoutASensorShowsThePresetReminderAndSlicerWarning() {
         let app = launch("print-noams")
         XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.descendants(matching: .any)["copies"].exists, "an MCP that would slice one copy isn't offered Copies")
-        XCTAssertTrue(app.staticTexts["Uses the loaded filament: PLA Galaxy Black"].exists)
+        XCTAssertTrue(app.staticTexts["Check the loaded spool against the preset."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Review the overhang."].exists)
     }
 
     func testAPrinterThatDoesntSayAsksWhatsLoaded() {
@@ -588,7 +596,7 @@ final class LayoutParityUITests: XCTestCase {
 
     /// #848: at the largest text size the pinned bottom bar (the ask field over a two-line Print Another) took a third of
     /// the screen, and the stage's chips ("Explore in 3D", "AR", the size) were each two lines over the model. There the
-    /// bar scrolls with the page, the chips are their symbols (named as before), and the size is a line under the stage.
+    /// bar scrolls with the page, the chips are their symbols (named as before), and dimensions open below the stage.
     func testAtTheLargestTextSizeTheBarScrollsAndTheStageChipsStayOffTheModel() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -622,6 +630,107 @@ final class LayoutParityUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         XCTAssertGreaterThan(abs(print.frame.minY - before), 20, "the bar scrolls with the page: \(before) → \(print.frame.minY)")
+    }
+
+    /// #844: the lower half of Print Another could scroll offscreen even when it was hittable.
+    func testLargeTextShowsTheEntireReprintActionAndKeepsARErrorsOffTheModel() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.boxSTL().write(to: folder.appendingPathComponent("mic.stl"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage",
+                               "-CounterpartOpen", "counterpart://project/6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a06",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let stage = app.descendants(matching: .any)["model-stage"]
+        let print = app.buttons["print"]
+        let ar = app.buttons["gallery-ar"]
+        guard stage.waitForExistence(timeout: 30), print.waitForExistence(timeout: 10),
+              ar.waitForExistence(timeout: 20) else { return XCTFail(app.debugDescription) }
+        XCTAssertEqual(print.label, "Print Another")
+        let scroll = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        let page = app.windows.firstMatch.frame.intersection(scroll.frame)
+        XCTAssertTrue(print.isHittable && page.contains(print.frame), "\(print.frame) in \(page)")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            ar.exists && ar.value as? String == "ready" && ar.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 20), .completed)
+        ar.tap()
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if ar.exists && ar.value as? String == "failed" { return ar.isHittable }
+            return !print.isHittable && (!ar.exists || !ar.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 40), .completed, "AR must open or offer a visible retry")
+        if ar.exists && ar.value as? String == "failed" {
+            XCTAssertEqual(ar.label, "AR didn’t open. Try Again")
+            XCTAssertTrue(ar.isHittable)
+            XCTAssertGreaterThanOrEqual(ar.frame.minY, stage.frame.maxY - 1)
+            XCTAssertTrue(page.contains(ar.frame))
+            let ruler = app.buttons["gallery-size"]
+            XCTAssertTrue(ruler.isHittable)
+            XCTAssertLessThanOrEqual(ar.frame.maxX, ruler.frame.minX)
+            XCTAssertEqual(ar.frame.midY, ruler.frame.midY, accuracy: 2)
+            XCTAssertTrue(print.isHittable && page.contains(print.frame), "A retry must leave Print in view")
+        }
+    }
+
+    /// #848: the DAD project had a clipped view strip, a wall of dimensions and Print on page four.
+    func testAtTheLargestTextSizeTheSignKeepsAllViewsDimensionsAndPrintReachable() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["dad-part-1.stl", "dad-part-2.stl"] {
+            try Self.boxSTL().write(to: folder.appendingPathComponent(name))
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "parts-sign",
+                               "-CounterpartOpen", "counterpart://project/6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let views = app.buttons["gallery-views"]
+        let size = app.buttons["gallery-size"]
+        let print = app.buttons["print"]
+        guard views.waitForExistence(timeout: 20), size.waitForExistence(timeout: 20),
+              print.waitForExistence(timeout: 10) else { return XCTFail(app.debugDescription) }
+        let screen = app.windows.firstMatch.frame
+        // The bottom safe area belongs to the app bar, even when it looks empty. A clipped
+        // button can still be hittable and entirely inside the window (#848).
+        let scroll = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        XCTAssertTrue(scroll.exists)
+        let page = screen.intersection(scroll.frame)
+        for button in [views, size, print] {
+            XCTAssertTrue(button.isHittable && page.contains(button.frame), "First screen: \(button.identifier) \(button.frame) in \(page)")
+        }
+        XCTAssertFalse(views.frame.intersects(size.frame))
+        if regular {
+            let newProject = app.buttons["new-project"]
+            XCTAssertTrue(newProject.waitForExistence(timeout: 5) && newProject.isHittable)
+            XCTAssertEqual(newProject.label, "New Project")
+            XCTAssertLessThan(newProject.frame.height, 128, "Give the sidebar rows room to scroll past New")
+        }
+        XCTAssertEqual(views.value as? String, "Your copy")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "848 sign at largest"; shot.lifetime = .keepAlways; add(shot)
+        size.tap()
+        for axis in ["X", "Y", "Z"] {
+            let value = app.descendants(matching: .any)["gallery-size-\(axis)"]
+            XCTAssertTrue(value.waitForExistence(timeout: 5))
+            XCTAssertLessThanOrEqual(value.frame.maxX, screen.maxX)
+        }
+        size.tap()
+        views.tap()
+        let together = app.buttons["gallery-together"]
+        XCTAssertTrue(together.waitForExistence(timeout: 5), app.debugDescription)
+        together.tap()
+        XCTAssertEqual(views.value as? String, "Together")
+        views.tap()
+        let part = app.buttons["gallery-result"]
+        XCTAssertTrue(part.waitForExistence(timeout: 5))
+        part.tap()
+        XCTAssertEqual(views.value as? String, "Your copy")
+        print.tap()
+        XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Print ")).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
     }
 
     /// Scrolls the project page until `element` is on screen, dragging from the page's lower edge. `app.swipeUp()` drags
@@ -1366,19 +1475,12 @@ final class LayoutParityUITests: XCTestCase {
         let fitShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         fitShot.name = "new-fit-chosen"; fitShot.lifetime = .keepAlways
         add(fitShot)
+        // #822: put iPadOS in hardware-keyboard mode before the text field
+        // gets focus. Switching keyboards mid-word can leave XCTest waiting
+        // for a predictive-text animation while the sheet is resizing.
+        if regular { app.typeKey("4", modifierFlags: []) }
         describe.tap()
-        // The keyboard this test means (X86), set here rather than left to whatever ran before: on the iPad, a hardware
-        // keyboard, as on an iPad with its keyboard attached, where the number pad floats beside the focused field. A key
-        // pressed on it puts the simulator in that mode (in the gate an earlier test's ⌘N did it, and this test passed alone
-        // and failed there), so the iPad types the last letter on it. Not an arrow: with the simulator already in that mode
-        // an arrow moves the iPad's keyboard focus and the app never settled. The iPhone keeps the on-screen keyboard: no
-        // iPhone test presses a hardware key.
-        if regular {
-            describe.typeText("A wall holder for i")
-            describe.typeKey("t", modifierFlags: [])
-        } else {
-            describe.typeText("A wall holder for it")
-        }
+        describe.typeText("A wall holder for shelf 42")
         let keyboardShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         keyboardShot.name = "new-fit-keyboard-up"; keyboardShot.lifetime = .keepAlways
         add(keyboardShot)
@@ -1575,10 +1677,65 @@ final class LayoutParityUITests: XCTestCase {
         if print.exists { XCTAssertTrue(print.isEnabled) }
     }
 
-    // A fold, an unfold and an iPad resize with a project or the print sheet open are unit tests of the navigation
-    // value now (CounterpartKit `ProjectsNavigationTests`): XCTest has no hinge API and could not drive them here.
-    // The hinge itself is looked at on the iPhone Duo simulator with `agent-device fold open|closed`, and
-    // `scantomake://fixture-width/<compact|regular>` (with `-CounterpartLayoutTesting YES`) still resizes a fixture run.
+    private func iPadWindow() throws -> (XCUIApplication, URL, URL) {
+        try XCTSkipUnless(regular, "Requires the iPad's side-by-side split")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartLayoutTesting", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 20))
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let window = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("window-") })
+        XCTAssertEqual(try String(contentsOf: window, encoding: .utf8), "regular")
+        return (app, folder, window)
+    }
+
+    /// #618: exercise the actual split and its presented sheet. The navigation value alone
+    /// can't tell us whether UIKit dismissed the sheet or SwiftUI recreated the detail.
+    func testAProjectAndItsPrintSheetSurviveAResizeOnTheRealView() throws {
+        let (app, folder, window) = try iPadWindow()
+        func resize(_ width: String) throws {
+            try width.write(to: folder.appendingPathComponent("fixture-action"), atomically: true, encoding: .utf8)
+            let changed = NSPredicate { _, _ in (try? String(contentsOf: window, encoding: .utf8)) == width }
+            let observed = XCTNSPredicateExpectation(predicate: changed, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, "Window did not become \(width)")
+        }
+        let row = app.descendants(matching: .any)["sidebar-project-6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let printAction = app.buttons["print"]
+        XCTAssertTrue(printAction.waitForExistence(timeout: 10))
+        try resize("compact")
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+        XCTAssertFalse(app.buttons["new-project"].isHittable)
+        printAction.tap()
+        let send = app.buttons["print-now"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        for width in ["regular", "compact"] {
+            try resize(width)
+            XCTAssertTrue(send.isHittable, "Print must still be open at \(width) width")
+        }
+        app.buttons["Close"].tap()
+        XCTAssertTrue(printAction.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+        try resize("regular")
+        XCTAssertTrue(app.buttons["new-project"].isHittable)
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+    }
+
+    func testAProjectLinkReusesTheRunningIPadWindow() throws {
+        let (app, folder, window) = try iPadWindow()
+        // XCUIApplication.open relaunches the target. Ask the foreground app to open
+        // its custom scheme through UIKit, so the running window receives the event.
+        try "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01".write(
+            to: folder.appendingPathComponent("fixture-action"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(app.buttons["project-title"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons["project-title"].firstMatch.label, "Mic mount")
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(files.filter { $0.hasPrefix("window-") }, [window.lastPathComponent])
+    }
 
     /// David's iPad, Nov 10: every row under Needs you began "Needs you · " and was cut off before the question. The
     /// row shows the Mac's own detail for it, whole, and never its section's heading again.
@@ -1684,10 +1841,11 @@ final class LayoutParityUITests: XCTestCase {
                                                        ["gallery-ar", "gallery-photos", "gallery-locate", "gallery-model-retry", "gallery-stage-retry"]))
         let ids = (0..<entries.count).map { entries.element(boundBy: $0).identifier }
         XCTAssertTrue(ids.contains("gallery-result"), "\(ids)")
+        XCTAssertTrue(ids.contains("gallery-scan-0"), "Missing scan in \(ids)")
         for id in ids {
             app.buttons[id].tap()
             RunLoop.current.run(until: Date().addingTimeInterval(1))
-            if id == "gallery-scan" { XCTAssertTrue(ar.waitForExistence(timeout: 10), "the scan demand starts too, even when the gallery opens before scene activation") }
+            if id.hasPrefix("gallery-scan-") { XCTAssertTrue(ar.waitForExistence(timeout: 10), "the scan demand starts too, even when the gallery opens before scene activation") }
             XCTAssertLessThanOrEqual(app.buttons.matching(identifier: "gallery-ar").count, 1, "one AR control on \(id)")
             XCTAssertLessThanOrEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "in your space")).count, 0)
             if id == "gallery-together" || id.hasPrefix("gallery-plate-") { XCTAssertFalse(ar.exists, "no AR on \(id)") }
@@ -1742,15 +1900,31 @@ final class LayoutParityUITests: XCTestCase {
     func testADragOnTheStageTurnsThePartInThreeD() throws { try checkDragTurnsThePart(posterFails: false) }
     func testADragOnTheStageTurnsThePartInThreeDWhenItsStillFails() throws { try checkDragTurnsThePart(posterFails: true) }
 
-    private func checkDragTurnsThePart(posterFails: Bool) throws {
+    func testFailedLiveLoadReturnsToTheStillAndRetriesImmediately() throws {
+        try checkDragTurnsThePart(posterFails: false, firstLiveFails: true)
+    }
+
+    func testDragStillWorksWhenTheMetalSurfaceIsUnavailable() throws {
+        try checkDragTurnsThePart(posterFails: false, fallback: true)
+    }
+
+    /// #769, #895. Explore starts a turn even if a cold mesh takes longer than the idle allowance.
+    func testExploreKeepsTheFirstFrameAfterASlowLoad() throws {
+        try checkDragTurnsThePart(posterFails: false, cold: true)
+    }
+
+    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false, fallback: Bool = false, cold: Bool = false) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try Self.boxSTL().write(to: folder.appendingPathComponent("mic.stl"))
         let app = XCUIApplication()
-        // The stage stays live 30 s after a touch here (3 s for a person), so the test reads it after XCUITest's drag returns.
+        // Give XCUITest time to observe the first frame, then verify a second visit after idle.
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage", "-CounterpartScreen", "printed",
-                               "-CounterpartStageIdle", "30"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+                               "-CounterpartStageIdle", cold ? "2" : (posterFails || firstLiveFails ? "30" : "8")] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+        if fallback { app.launchArguments += ["-CounterpartFailMetal", "YES"] }
+        if firstLiveFails { app.launchArguments += ["-CounterpartFailFirstLive", "YES"] }
+        if cold { app.launchArguments += ["-CounterpartColdTurn", "YES"] }
         app.launch()
         let result = app.buttons["gallery-result"]
         XCTAssertTrue(result.waitForExistence(timeout: 20))
@@ -1761,16 +1935,51 @@ final class LayoutParityUITests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value IN %@", ["still", "failed"]), object: stage)
         XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 40), .completed, "the model loaded: \(String(describing: stage.value))")
         XCTAssertEqual(stage.value as? String, "still", "a model that loaded is never called failed because its off-screen still failed")
+        func checkExplore() {
+            let more = app.buttons["More"].firstMatch
+            let explore = app.buttons["Explore in 3D"].firstMatch
+            guard more.exists, explore.waitForExistence(timeout: 5) else { return XCTFail("Missing More or Explore in 3D") }
+            let ask = app.descendants(matching: .any)["ask-for-changes"].firstMatch
+            let changes = app.buttons["needs-changes"].firstMatch
+            XCTAssertTrue(explore.isHittable)
+            XCTAssertGreaterThanOrEqual(explore.frame.minY, more.frame.maxY - 1,
+                                        "Explore \(explore.frame) clears More \(more.frame), stage \(stage.frame)")
+            XCTAssertLessThanOrEqual(changes.frame.maxY, ask.frame.minY + 1)
+        }
+        if !posterFails && !firstLiveFails { checkExplore() }
         let area = stage.frame
         XCTAssertGreaterThan(area.height, 100, "\(area)")
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let from = origin.withOffset(CGVector(dx: area.midX - area.width * 0.2, dy: area.midY - area.height * 0.1))
         let to = origin.withOffset(CGVector(dx: area.midX + area.width * 0.2, dy: area.midY))
-        from.press(forDuration: 0.05, thenDragTo: to)
+        if cold { app.buttons["Explore in 3D"].firstMatch.tap() }
+        else { from.press(forDuration: 0.05, thenDragTo: to) }
+        if firstLiveFails {
+            let retry = app.buttons["Try 3D Again"].firstMatch
+            XCTAssertTrue(retry.waitForExistence(timeout: 8), "Keep the still and offer retry before the 30-second idle timeout")
+            XCTAssertEqual(stage.value as? String, "failed")
+            guard retry.exists else { return }
+            retry.tap()
+        }
         let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
-        XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 40), .completed, "a drag opens the model in 3D: \(String(describing: stage.value))")
+        guard XCTWaiter().wait(for: [live], timeout: cold ? 12 : 40) == .completed else {
+            return XCTFail("Turning the model must reach a visible frame: \(String(describing: stage.value))")
+        }
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = posterFails ? "stage-live-still-failed" : "stage-live"; shot.lifetime = .keepAlways; add(shot)
+        if !posterFails && !firstLiveFails {
+            let still = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "still"), object: stage)
+            XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 15), .completed, "idle releases the live renderer")
+            let resting = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            resting.name = fallback ? "fallback-at-rest" : "turned-at-rest"
+            resting.lifetime = .keepAlways
+            add(resting)
+            checkExplore()
+            if cold { return }
+            to.press(forDuration: 0.05, thenDragTo: from)
+            let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
+            XCTAssertEqual(XCTWaiter().wait(for: [reopened], timeout: 30), .completed, "the new scene draws a fresh frame")
+        }
     }
 
     // MARK: #844: nothing on a project page is wider than the screen
@@ -1836,7 +2045,7 @@ final class LayoutParityUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 30), "\(page.name): \(app.debugDescription)")
             if let tap = page.tap {
-                let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", tap)).firstMatch
+                let entry = app.buttons["gallery-views"]
                 if entry.waitForExistence(timeout: 10) {
                     // At these sizes a page with "Did it fit?" opens scrolled to that card (#527 S5), the labels above it.
                     let scroll = app.scrollViews.firstMatch
@@ -1845,9 +2054,19 @@ final class LayoutParityUITests: XCTestCase {
                             .press(forDuration: 0.05, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
                     }
                     entry.tap()
-                } else { failures.append("\(page.name): no \(tap) to tap") }
+                    let scan = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", tap)).firstMatch
+                    if scan.waitForExistence(timeout: 5) { scan.tap() }
+                    else { failures.append("\(page.name): no \(tap) to tap") }
+                } else { failures.append("\(page.name): no view selector") }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(3))
+            if page.name == "the printed part's stage" {
+                let works = app.buttons["it-works"], change = app.buttons["needs-changes"]
+                XCTAssertTrue(works.exists && change.exists)
+                XCTAssertGreaterThanOrEqual(change.frame.minY, works.frame.maxY, "Full-size answers need their own rows")
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "848 fit answers"; shot.lifetime = .keepAlways; add(shot)
+            }
             for screen in ["first screen", "scrolled"] {
                 let past = try overflowing(app)
                 if !past.isEmpty {
@@ -1900,6 +2119,33 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value IN %@", ["still", "live"]), object: stage)], timeout: 60), .completed,
                        "Together is the part drawn, not a scan that never comes")
         let both = XCTAttachment(screenshot: app.screenshot()); both.name = "691 together \(regular ? "iPad" : "iPhone")"; both.lifetime = .keepAlways; add(both)
+
+        // Exercise the real sheet without sending, including a long part name on a narrow phone.
+        let send = app.buttons["print"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        send.tap()
+        let preview = app.buttons["print-now"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        let base = app.buttons["Spool for Base"]
+        let letters = app.buttons["Spool for Letters and inscription"]
+        guard base.waitForExistence(timeout: 20) else { return XCTFail("The sign’s colour mapping was unavailable") }
+        XCTAssertTrue(letters.exists)
+        XCTAssertEqual(base.value as? String, "A3 · PLA Basic")
+        XCTAssertEqual(letters.value as? String, "A1 · Matte Charcoal Black PLA Basic")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: preview)], timeout: 20), .completed)
+        for _ in 0..<3 where !letters.isHittable { app.swipeUp() }
+        XCTAssertTrue(letters.isHittable)
+        let choices = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        choices.name = "858 color choices \(regular ? "iPad" : "iPhone")"
+        choices.lifetime = .keepAlways
+        add(choices)
+        letters.tap()
+        let other = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "A3 · PLA Basic")).firstMatch
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "A3 · PLA Basic"), object: letters)
+        XCTAssertEqual(XCTWaiter().wait(for: [switched], timeout: 5), .completed)
+        XCTAssertEqual(base.value as? String, "A3 · PLA Basic")
     }
 
     static func boxSTL() -> Data {
@@ -2096,13 +2342,76 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added")).firstMatch.waitForExistence(timeout: 10))
     }
 
-    private func openAddPrinter() throws -> XCUIApplication {
+    func testSuggestedSpoolExplainsWhyUntilAnotherIsSelectedWithProjectsPresent() {
+        let app = launch(screen:"print-one")
+        let note = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Black PLA is feeding the printer now.")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout:20))
+        let teal = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "A3,")).firstMatch
+        XCTAssertTrue(teal.waitForExistence(timeout:5))
+        if !teal.isHittable { app.swipeUp() }
+        teal.tap()
+        XCTAssertTrue(teal.isSelected)
+        XCTAssertFalse(note.exists)
+        let received = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Printing from A3.")).firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout:10), "The companion received the chosen spool’s full identity and returned its preview.")
+    }
+
+    func testFilamentReadFailureWaitsForRetryBeforeSlicing() {
+        let app = launch(set:"retry-spools", screen:"print-one")
+        let retry = app.buttons["Read Again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout:20))
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        let onScreen = app.descendants(matching:.any)
+        XCTAssertFalse(onScreen.matching(NSPredicate(format:"label CONTAINS %@", "Slicing")).firstMatch.exists)
+        XCTAssertFalse(onScreen.matching(NSPredicate(format:"label CONTAINS %@", "Couldn't slice")).firstMatch.exists)
+        if !retry.isHittable { app.swipeUp() }
+        retry.tap()
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"isEnabled == true"), object:app.buttons["print-now"])
+        XCTAssertEqual(XCTWaiter().wait(for:[ready], timeout:15), .completed)
+    }
+
+    func testBusyMonitorSkipsPrintOptionsAndLetsMeChooseAnotherPrinter() {
+        let app = launch(set: "monitoring-printer", screen: "print-one")
+        let notice = app.descendants(matching: .any)["print-status-only"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        XCTAssertFalse(app.staticTexts["Color"].exists)
+        XCTAssertFalse(app.buttons["Quality and strength"].exists)
+        let other = app.buttons["print-destination-mcp-garage"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 15))
+        XCTAssertFalse(notice.exists)
+    }
+
+    func testAddStatusOnlyPrinterWithProjects() throws {
+        let app = try openAddPrinter(fixture: "printer-setup-status.json")
+        let found = app.buttons["add-printer-found-ssdp:32XTEST"]
+        XCTAssertTrue(found.waitForExistence(timeout: 10))
+        found.tap()
+        let serial = app.textFields["add-printer-serial"]
+        XCTAssertTrue(serial.waitForExistence(timeout: 5))
+        XCTAssertEqual(serial.value as? String, "32XTEST")
+        let picker = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value == %@", "H3C (status only)", "H3C (status only)")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5), app.debugDescription)
+        let code = app.secureTextFields["add-printer-secret"]
+        code.tap()
+        code.typeText("12345678\n")
+        let check = app.buttons["add-printer-check"]
+        reveal(check, in: app.collectionViews["add-printer-form"])
+        check.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Connected")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["add-printer-add"].tap()
+        XCTAssertTrue(app.staticTexts["Added."].waitForExistence(timeout: 10))
+    }
+
+    private func openAddPrinter(fixture: String = "printer-setup-phone.json") throws -> XCUIApplication {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
-        try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/printer-setup-phone.json"),
+        try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/" + fixture),
                                          to: folder.appendingPathComponent("printer-setup-phone.json"))
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "all"]
@@ -2255,6 +2564,28 @@ final class LayoutParityUITests: XCTestCase {
 
     /// iPad build 202611052142 (Nov 5): the round New button sat on top of a sidebar row. The list is longer than
     /// the screen (larger text), so some row always reaches the bottom edge, at rest and scrolled to the end.
+    /// #896. The fixture updates only after receiving the revision and the selected provider.
+    func testChooseNeonAndReturnToAutomaticWithProjectsPresent() {
+        let app = launch(screen: "settings")
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
+        let picker = app.descendants(matching: .any)["ai-provider"]
+        for _ in 0..<12 where !(picker.exists && picker.isHittable) { app.swipeUp() }
+        XCTAssertTrue(picker.isHittable)
+        func choose(_ label: String) {
+            picker.tap()
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+        choose("Gemini 4 Neon")
+        let policy = app.staticTexts["ai-credit-policy"]
+        XCTAssertTrue(policy.waitForExistence(timeout: 5))
+        XCTAssertTrue(policy.label.contains("Credit overages are off"))
+        choose("Automatic")
+        XCTAssertTrue(policy.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(picker.value as? String, "Automatic · GPT-6.3 Astra", picker.debugDescription)
+    }
+
     /// PRD §8.9, §6.1: the code design engine's row is in Settings with projects present, on the iPhone and the iPad,
     /// and Set Up asks the computer to set it up and shows its progress.
     func testTheCodeDesignEngineRowIsInSettingsAndSetUpShowsProgress() {
@@ -2338,7 +2669,18 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "on, as the companion sends it")
         XCTAssertTrue(words.isHittable)
         XCTAssertEqual(words.label, "Counterpart updates its printer software by itself when nothing is printing or being designed, and tells you afterwards.", "one sentence")
-        XCTAssertLessThan(toggle.frame.minY, app.descendants(matching: .any)["mcp-package-mcp-3d-printer-server"].frame.minY, "above the MCP copies it updates")
+        // The row below the switch starts loading on appearance. The switch and
+        // its footer can be on screen before the list has created that row.
+        let package = app.descendants(matching: .any)["mcp-package-mcp-3d-printer-server"]
+        for _ in 0..<4 where !package.exists {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        guard package.waitForExistence(timeout: 5), toggle.exists else {
+            return XCTFail("The update switch and the software it controls must appear together")
+        }
+        XCTAssertLessThan(toggle.frame.minY, package.frame.minY, "above the MCP copies it updates")
         if let folder = ProcessInfo.processInfo.environment["STM_SHOTS"], !folder.isEmpty {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(regular ? "ipad.png" : "iphone.png"))
@@ -2358,6 +2700,16 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Counterpart’s copy")).count, 0, "no jargon on the usual path")
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "mcp-move-")).count, 0)
         try shoot(app, "current")
+    }
+
+    func testPrinterSoftwareCanCheckAgainWithProjects() throws {
+        let app = try printerSoftware("offline")
+        let check = app.buttons["mcp-check-bambu-printer-mcp"]
+        XCTAssertTrue(check.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["mcp-update-bambu-printer-mcp"].exists)
+        check.tap()
+        XCTAssertTrue(app.buttons["mcp-update-bambu-printer-mcp"].waitForExistence(timeout: 8))
+        XCTAssertFalse(check.exists)
     }
 
     func testPrinterSoftwareOffersOneUpdateWhenANewerVersionIsOutWithProjects() throws {
@@ -2389,6 +2741,10 @@ final class LayoutParityUITests: XCTestCase {
         for _ in 0..<5 { root.deleteLastPathComponent() }
         try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-\(name).json"),
                                          to: folder.appendingPathComponent("mcp-printer-software.json"))
+        if name == "offline" {
+            try FileManager.default.copyItem(at: root.appendingPathComponent("packages/contracts/fixtures/mcp-printer-software-update.json"),
+                                             to: folder.appendingPathComponent("mcp-printer-software-retry.json"))
+        }
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "all", "-CounterpartScreen", "settings"]
         app.launch()
@@ -2893,6 +3249,10 @@ final class OnDeviceLibraryUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 20), .completed,
                        "the stage loaded the model that came \(delay) s after the push: \(String(describing: stage.value))")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "769-model-after-open-\(delay)"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertTrue(explore.isHittable)
+        explore.tap()
+        let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
+        XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 20), .completed, "Explore must draw on the pushed page")
     }
 
     /// Back to Home and into Mic mount again (iPhone), or to another project and back by the sidebar (iPad). The iPad finds

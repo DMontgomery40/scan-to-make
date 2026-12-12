@@ -97,6 +97,8 @@ public struct PrinterCandidate: Decodable, Sendable, Equatable, Identifiable {
     /// `folder`, `ssdp` or `bonjour`.
     public let source: String
     public let name: String
+    /// The companion omits this for generated labels. A typed name always wins.
+    public let suggestedName: String?
     public let backend: String
     public let printerType: String
     public let model: String?

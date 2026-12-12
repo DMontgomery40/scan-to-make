@@ -79,6 +79,8 @@ data class Project(
     val isArchived: Boolean get() = settings?.archived ?: (archived == true || projectStatus == ProjectStatus.Archived)
     val openAsk: Ask? get() = ask?.takeIf { it.status != "answered" }
     val selectedPlate: ProjectPlate? get() = plates?.firstOrNull { it.selected }
+    /** A 3MF carries its own filament assignments. Only a per-part mapping may change them. */
+    val preservesPublishedFilaments: Boolean get() = current?.model?.endsWith(".3mf", ignoreCase = true) == true
     val slicedOriginal: Boolean get() = selectedPlate?.sliced ?: (raw["publishedSelection"].obj?.get("sliced").bool == true)
     val completedPlateCount: Int get() = plates?.count { it.completedAtMs != null } ?: 0
     /** Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate
@@ -362,6 +364,7 @@ data class PrinterDestination(
     val capabilities: Capabilities? = null, val mcpId: String? = null, val mcps: List<McpChoice>? = null,
     /** Other catalog ids that now stand for this same printer, as the Mac resolves them. Absent on older Macs. */
     val aliases: List<String>? = null,
+    val mcpLabel: String? = null,
 ) {
     @Serializable data class McpChoice(val backend: String, val destinationId: String)
     @Serializable
@@ -369,21 +372,20 @@ data class PrinterDestination(
         val progress: Boolean = false, val layers: Boolean = false, val camera: String = "none", val filaments: String = "none",
         val pause: Boolean = false, val resume: Boolean = false, val cancel: Boolean = false, val quality: Boolean = false,
         val strength: Boolean = false, val copies: Boolean? = null, val materialChoice: Boolean? = null, val update: Update? = null,
-        val layerPauses: Boolean? = null, val server: Server? = null,
+        val layerPauses: Boolean? = null, val server: Server? = null, val statusOnly: Boolean = false,
     ) {
         @Serializable data class Update(val message: String = "", val latestVersion: String? = null)
         @Serializable data class Server(val name: String, val version: String)
     }
 
-    val isBambu: Boolean get() = backend == "bambu-printer-mcp"
-    val via: String get() = if (isBambu) "bambu-printer-mcp" else "mcp-3D-printer-server"
-    val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: isBambu
+    val isMonitoring: Boolean get() = state == "monitoring" || capabilities?.statusOnly == true
+    val via: String get() = mcpLabel?.takeIf { it.isNotBlank() } ?: backend
+    val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: false
     val canPause: Boolean get() = capabilities?.pause ?: false
     val canResume: Boolean get() = capabilities?.resume ?: false
     val canCancel: Boolean get() = capabilities?.cancel ?: false
-    val modelName: String get() = model ?: if (isBambu) "Bambu Lab printer" else "3D printer"
-    val stateWords: String get() = when (state) {
-        "ready" -> "Ready"; "busy" -> "Busy"; "offline" -> "Offline"; "printing" -> "Printing"; else -> "Not checked yet"
+    val stateWords: String get() = if (isMonitoring && state == "ready") "Monitoring" else when (state) {
+        "monitoring" -> "Monitoring"; "ready" -> "Ready"; "busy" -> "Busy"; "offline" -> "Offline"; "printing" -> "Printing"; else -> "Not checked yet"
     }
 }
 
@@ -408,8 +410,8 @@ data class PrinterFilament(val slot: Int, val colour: String = "#888888", val ma
                            /** Where the spool sits, in the printer MCP's own words. */
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
-                           val feed: String? = null) {
-    val isExternal: Boolean get() = slot >= 254
+                           val feed: String? = null, val suggestion: String? = null) {
+    val isExternal: Boolean get() = feed == "external"
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
     /** The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic") once it sends a label. */
@@ -461,7 +463,7 @@ data class SliceEstimate(val destinationId: String = "", val quality: String = "
                          // The sliced file this estimate made, and the printer MCP's pictures of that exact file (Nov 5).
                          val sliceSha256: String? = null, val preview: SlicePreview? = null,
                          // The installed printer MCP can't say whether this 3MF prints with its own settings: update it.
-                         val ownSettingsUpdate: String? = null) {
+                         val ownSettingsUpdate: String? = null, val spoolNote: String? = null) {
     /** The slice Print may send: only one whose pictures are of that exact file. */
     val shownSlice: String? get() = sliceSha256?.takeIf { sha -> preview?.sha256 == sha && preview.views.isNotEmpty() }
 }

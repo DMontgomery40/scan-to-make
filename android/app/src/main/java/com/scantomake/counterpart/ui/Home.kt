@@ -97,7 +97,7 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
     val printing = catalog?.destinations.orEmpty().filter { printer ->
         projects.any { p -> phase(p) == ProjectPhase.Printing && (p.print?.destinationId ?: p.print?.destination?.id ?: p.printerDestinationId) == printer.id }
     }
-    val ready = catalog?.destinations.orEmpty().count { it.state == "ready" }
+    val ready = catalog?.destinations.orEmpty().count { it.state == "ready" && !it.isMonitoring }
     val subtitle = connection + when {
         // The listed name (the person's, else what the MCP calls it), as the Mac says it: `model` is a config code (#766).
         printing.size == 1 -> " · ${printing[0].name} printing"
@@ -244,7 +244,11 @@ private fun ProjectCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
         }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(w.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(w.size ?: Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 12.sp, maxLines = 1)
+            if (w.earlierPrintLine != null) {
+                Text(w.earlierPrintLine, color = Palette.secondary, fontSize = 13.sp)
+            } else {
+                Text(w.size ?: Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 12.sp, maxLines = 1)
+            }
         }
     }
 }

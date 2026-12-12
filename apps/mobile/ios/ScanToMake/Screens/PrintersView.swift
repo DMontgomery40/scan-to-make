@@ -91,13 +91,18 @@ struct PrinterRow: View {
 }
 
 enum PrinterWords {
+    static func readiness(_ printer: PrinterDestination) -> String {
+        printer.isReady == nil ? "Checking…" : PrinterReadiness.label(printer.displayState)
+    }
+
     /// "Ready", "Ready · PLA Galaxy Black loaded", "Printing Cable clip", "Offline", or not read yet.
     @MainActor static func state(_ printer: PrinterDestination, store: ProjectsStore) -> String {
-        switch printer.state {
+        switch printer.displayState {
         case "ready":
             let spools = store.spools[printer.id] ?? []
             if spools.count == 1, let loaded = spools.first { return "Ready · \(loaded.spoolName) loaded" }
             return "Ready"
+        case "monitoring": return "Monitoring"
         case "busy": return store.printing(on: printer.id).map { "Printing " + ProjectWords.title($0) } ?? "Busy"
         case "offline": return "Offline"
         default: return printer.state == nil ? "Configured on your Mac" : "Checking…"
@@ -111,6 +116,7 @@ enum PrinterWords {
 struct PrinterDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.powerBudget) private var budget
     let store: ProjectsStore
     /// The printer's id when the page opened; a Printer MCP change can give it another (`moved`).
     let openedAs: String
@@ -133,13 +139,12 @@ struct PrinterDetailView: View {
                     MCPCopiesView(store: store, printerId: printer.id)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            StatusDot(text: job != nil ? "Printing" : printer.isOffline ? "Offline" : printer.isReady == true ? "Ready" : "Busy",
-                                      tint: printer.isOffline ? .secondary : job != nil || printer.isReady == true ? .okGreen : .orange)
+                            StatusDot(text: job != nil ? "Printing" : PrinterWords.readiness(printer),
+                                      tint: printer.isOffline || printer.isMonitoring ? .secondary : job != nil || printer.isReady == true ? .okGreen : .orange)
                             Spacer()
                             Text([printer.via, printer.capabilities?.server?.version].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
                         }
                         Text(printer.name).font(.largeTitle.bold())
-                        Text(printer.modelName).foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 20)
 
@@ -193,9 +198,9 @@ struct PrinterDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $fullScreen) { CameraFullScreen(feed: feed, printer: printer?.name ?? "Printer") }
         // Keyed on whether the Mac says it has a camera, so the photos start once the printers have loaded.
-        .task(id: "\(id)#\(printer?.hasCamera == true)#\(scenePhase)#\(fullScreen)") {
+        .task(id: "\(id)#\(printer?.hasCamera == true)#\(scenePhase)#\(fullScreen)#\(budget)") {
             guard scenePhase == .active, printer?.hasCamera == true else { return }
-            await feed.run(app.companion, printer: id, every: fullScreen ? 3 : 10)
+            await feed.run(app.companion, printer: id, every: fullScreen ? 3 : 10, budget: budget)
         }
     }
 

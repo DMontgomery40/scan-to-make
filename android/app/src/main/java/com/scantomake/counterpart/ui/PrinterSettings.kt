@@ -179,6 +179,8 @@ fun AutoUpdateMcpsSwitch() {
 
 @Composable
 fun McpCopiesPanel(printerId: String, state: AppState) {
+    val checkScope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
     val packages by state.mcpCopies.collectAsState()
     val readProblem by state.mcpCopiesProblem.collectAsState()
     val capabilities by state.capabilities.collectAsState()
@@ -231,6 +233,15 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
                 row.version?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
             }
             row.status?.let { Text(it, fontSize = 12.sp, color = if (row.update != null) Palette.filament else Palette.secondary) }
+            if (pkg.canCheck == true && row.status == null && !running(pkg.appMcpId))
+                SecondaryButton(if (checking) "Checking…" else "Check for updates",
+                    Modifier.fillMaxWidth().semantics { contentDescription = "Check for updates to ${row.name}" },
+                    enabled = !checking && busy == null) {
+                    checking = true
+                    checkScope.launch {
+                        try { state.loadMcpCopies(retry = true) } finally { checking = false }
+                    }
+                }
             // While it updates, its progress (below) stands in place of the button.
             if (row.update != null && capabilities.contains("mcpUpdates") && !running(pkg.appMcpId))
                 SecondaryButton("Update", Modifier.fillMaxWidth().semantics { contentDescription = "Update ${row.name}" },

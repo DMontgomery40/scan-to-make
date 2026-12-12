@@ -1,7 +1,7 @@
 #!/bin/bash
 # Archive, export and inspect a production IPA locally. Does not upload or install it.
 set -euo pipefail
-"$(dirname "$0")/../../../scripts/trunk_guard.sh" 'the TestFlight IPA' >/dev/null
+head=$("$(dirname "$0")/../../../scripts/trunk_guard.sh" 'the TestFlight IPA')
 : "${BUILD_NUMBER:?Set an unused App Store Connect build number}"
 : "${RELEASE_DIR:?Set an absolute output directory outside the source checkout}"
 case "$RELEASE_DIR" in /*) ;; *) echo 'RELEASE_DIR must be absolute.' >&2; exit 1 ;; esac
@@ -42,3 +42,4 @@ trap 'rm -rf "$inspection"' EXIT
 python3 "$repo/scripts/verify_apple_distribution.py" "$inspection/Payload/ScanToMake.app" \
   --platform ios --build "$BUILD_NUMBER"
 echo "Verified IPA: ${ipas[0]} (not uploaded; production service delivery still requires device acceptance)"
+bash "$repo/apps/mobile/scripts/device-checks.sh" "$BUILD_NUMBER" "$head" > "$RELEASE_DIR/device-checks.md"

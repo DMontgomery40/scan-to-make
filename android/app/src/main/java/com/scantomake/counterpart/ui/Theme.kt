@@ -212,7 +212,7 @@ fun ProjectImage(project: Project, name: String?, modifier: Modifier = Modifier,
         if (kept != null) bitmap = withContext(Dispatchers.IO) { ImageCache.decode(kept.first, maxSide) }
         if (kept?.second == project.mediaVersion && bitmap != null) { ImageCache.put(key, bitmap!!); return@LaunchedEffect }
         withContext(Dispatchers.IO) {
-            try { ImageCache.decode(companion.download(project, name), maxSide)?.also { ImageCache.put(key, it) } } catch (_: Exception) { null }
+            try { ImageCache.decode(companion.download(project, name, grid = maxSide <= 384), maxSide)?.also { ImageCache.put(key, it) } } catch (_: Exception) { null }
         }?.let { bitmap = it }
     }
     Box(modifier.stage(), contentAlignment = Alignment.Center) {

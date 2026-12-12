@@ -1,9 +1,9 @@
-import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
+import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, printerStatus, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { mcpUpdateNotice, mcpPhase, type McpPhase } from "./domain";
-import { call, host, storeCredential, openLink, exportDiagnostics } from "./bridge";
+import { call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware } from "./bridge";
 import type { ObtainStep } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { Action, Modal } from "./ui";
@@ -12,6 +12,7 @@ import type {
   HostStatus,
   McpPackage,
   ModelChoice,
+  LoginKind,
   ModelRecord,
   Printer,
   Route,
@@ -253,6 +254,22 @@ function General() {
   );
 }
 function Models() {
+  return (
+    <>
+      <ModelAccess />
+      <hr />
+      <h3>Design engine</h3>
+      <CodeEngine />
+      <p>
+        Without the code design engine, Blender is launched by your printer MCP
+        when a pass needs it. Autodesk Fusion is unavailable on Linux.
+      </p>
+      <Blender />
+    </>
+  );
+}
+
+export function ModelAccess() {
   const [record, setRecord] = useState<ModelRecord>();
   const [kind, setKind] = useState("none");
   const [provider, setProvider] = useState<"anthropic" | "openai">("openai");
@@ -262,7 +279,8 @@ function Models() {
   const [error, setError] = useState("");
   const load = (r: ModelRecord) => {
     setRecord(r);
-    setKind(r.choice.kind);
+    setKind(r.automatic ? "automatic" : r.choice.kind);
+    setError("");
     if (r.choice.kind === "api") {
       setProvider(r.choice.provider);
       setModel(r.choice.model);
@@ -280,19 +298,31 @@ function Models() {
   useEffect(() => {
     if (record?.check?.state !== "checking") return;
     let live = true;
-    const timer = setInterval(() => {
-      void call<ModelRecord>("modelAccess.get").then(
-        (r) => {
-          if (live) setRecord(r);
-        },
-        () => {},
-      );
-    }, 1500);
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const next = await call<ModelRecord>("modelAccess.get");
+        if (!live) return;
+        if (next.revision !== record.revision) {
+          load(next);
+          setSecret("");
+          return;
+        }
+        setRecord(next);
+        if (next.check?.state === "checking" && ++attempts < 36)
+          timer = setTimeout(refresh, Math.min(attempts + 1, 5) * 1000);
+      } catch (error) {
+        if (live) setError(String(error));
+      }
+    };
+    timer = setTimeout(refresh, 1000);
     return () => {
       live = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
-  }, [record?.check?.state]);
+  }, [record?.check?.state, record?.revision]);
+  const savedKind = record?.automatic ? "automatic" : record?.choice.kind;
   return (
     <>
       <h3>Your model access</h3>
@@ -310,9 +340,22 @@ function Models() {
             setSecret("");
           }}
         >
+          {record?.logins ? (
+            <>
+              <option value="automatic">
+                {record.automatic ? 'Automatic · ' + (record.modelLabel ?? "No login found") : "Automatic"}
+              </option>
+              {record.logins.map(({ kind, provider, label }) => (
+                <option key={kind} value={kind}>{provider} · {label}</option>
+              ))}
+            </>
+          ) : (
+            <>
+              <option value="claude-code">Claude Code</option>
+              <option value="codex-cli">Codex CLI</option>
+            </>
+          )}
           <option value="none">Off</option>
-          <option value="claude-code">Claude Code</option>
-          <option value="codex-cli">Codex CLI</option>
           <option value="api">API provider</option>
           <option value="endpoint">OpenAI-compatible endpoint</option>
         </select>
@@ -373,8 +416,10 @@ function Models() {
         </>
       )}
       <p className="muted">
-        Claude Code and Codex use your existing login on this computer. OpenCode
-        CLI is not a selectable worker in the shared protocol yet.
+        {record?.logins && "Automatic uses the first available login in the order shown. Pick one to keep using it. "}
+        Test connection sends a small request.
+        {(kind === "antigravity-cli" || (kind === "automatic" && record?.automatic && record.choice.kind === "antigravity-cli")) &&
+          " Antigravity uses your plan quota. Credit overages are off."}
       </p>
       <div className="actions">
         <Action
@@ -383,7 +428,7 @@ function Models() {
           onError={setError}
           run={async () => {
             if (!record) return;
-            let choice: ModelChoice;
+            let choice: ModelChoice | {kind: "automatic"};
             if (kind === "api")
               choice = {
                 kind: "api",
@@ -398,7 +443,7 @@ function Models() {
                 model: model.trim(),
               };
             else
-              choice = { kind: kind as "none" | "claude-code" | "codex-cli" };
+              choice = { kind: kind as "none" | "automatic" | LoginKind };
             if (choice.kind === "api" || choice.kind === "endpoint") {
               if (!choice.model)
                 throw new Error("Enter the provider’s model identifier.");
@@ -432,10 +477,10 @@ function Models() {
             load(saved);
           }}
         >
-          Save choice
+          {kind === "automatic" && record?.automatic && record.choice.kind === "none" ? "Check for logins" : "Save choice"}
         </Action>
         <Action
-          disabled={!record}
+          disabled={!record || kind !== savedKind || record.choice.kind === "none" || record.check?.state === "checking"}
           onError={setError}
           run={async () => {
             if (record)
@@ -464,14 +509,6 @@ function Models() {
           {error}
         </p>
       )}
-      <hr />
-      <h3>Design engine</h3>
-      <CodeEngine />
-      <p>
-        Without the code design engine, Blender is launched by your printer MCP
-        when a pass needs it. Autodesk Fusion is unavailable on Linux.
-      </p>
-      <Blender />
     </>
   );
 }
@@ -703,10 +740,8 @@ function Printers({
   useEffect(() => {
     void call<{ settings: CompanionSettings }>("settings.get").then((r) => setSettings(r.settings), () => {});
   }, []);
-  const refresh = async () => {
-    const r = await call<{ packages: McpPackage[]; options: SetupOptions }>(
-      "printers.mcps",
-    );
+  const refresh = async (retry = false) => {
+    const r = await readPrinterSoftware(retry);
     setPackages(r.packages);
     setOptions(r.options);
     await onRefresh();
@@ -765,9 +800,14 @@ function Printers({
             <strong id={`mcp-${pkg.package}`}>{row.name}</strong>
             {row.version && <span className="muted">{row.version}</span>}
           </div>
-          {(row.status || row.update) && (
+          {(row.status || row.update || row.check) && (
             <div className="row">
               {row.status && <span>{row.status}</span>}
+              {row.check && (
+                <Action label={`Check for updates to ${row.name}`} run={() => refresh(true)}>
+                  {row.check}
+                </Action>
+              )}
               {row.update && (
                 <Action
                   label={`Update ${row.name}`}
@@ -889,10 +929,10 @@ function PrinterRow({
     <section className="printer-row">
       <h3>
         {p.name} <span className="status-dot" />
-        {p.state ?? "Checking"}
+        {printerStatus(p)}
       </h3>
       <p>
-        {p.model?.toUpperCase()} · {p.address} · {p.backend}
+        {[p.address, p.backend].filter(Boolean).join(" · ")}
       </p>
       {p.mcps && p.mcps.length > 1 && (
         <label className="field">
@@ -1018,6 +1058,7 @@ function PrinterRow({
 interface Candidate {
   id: string;
   name: string;
+  suggestedName?: string;
   host?: string;
   port?: string;
   serial?: string;
@@ -1142,6 +1183,7 @@ function AddPrinter({
                   port: p.port ?? "",
                   serial: p.serial ?? "",
                   model: p.model ?? "",
+                  ...(p.suggestedName ? { name: p.suggestedName } : {}),
                 }, options));
                 setModelInferred(!!p.model);
               }}

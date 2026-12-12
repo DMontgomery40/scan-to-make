@@ -3,6 +3,30 @@ import Foundation
 @testable import HandheldKit
 
 extension ThreeMFTests {
+    func testZeroAndBoundarySizedPartsDrainWithoutReadingPastTheLimit() throws {
+        for bytes in [0, 65_535, 65_536, 65_537, 131_072] {
+            let name = "3D/part.model"
+            let content = String(repeating: "x", count: bytes)
+            let url = try package("boundary-\(bytes)", [name: content])
+            let archive = try ZipEntries(url)
+            XCTAssertEqual(archive.sizes[name], bytes)
+            XCTAssertEqual(try archive.data(name), Data(content.utf8))
+        }
+    }
+
+    func testManyQuickUnzipExitsPreserveBytesAndALaterFailedExitIsReported() throws {
+        let files = Dictionary(uniqueKeysWithValues: (0..<32).map { ("3D/\($0).model", "member \($0)") })
+        let url = try package("quick-exits", files)
+        let archive = try ZipEntries(url)
+        for (path, contents) in files {
+            XCTAssertEqual(try archive.data(path), Data(contents.utf8))
+        }
+        try FileManager.default.removeItem(at: url)
+        XCTAssertThrowsError(try archive.data("3D/0.model")) {
+            XCTAssertTrue(String(describing: $0).contains("unzip"))
+        }
+    }
+
     func testPartNamesAreLiteralEvenWithUnzipPatternCharacters() throws {
         for (n, name) in ["3D/part[1]*?.model", "-part.model", "3D/back\\slash.model"].enumerated() {
             let url = try package("literal-\(n)", [name: model(box(1, "literal"), build: "<item objectid=\"1\"/>"),

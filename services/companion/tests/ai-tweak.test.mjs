@@ -56,7 +56,7 @@ if('${name}'==='claude'){
 }else{
  console.log(JSON.stringify({type:'thread.started',thread_id:'thread-1'}));
  const sessions=path.join(process.env.CODEX_HOME,'sessions','2026');fs.mkdirSync(sessions,{recursive:true});
- fs.writeFileSync(path.join(sessions,'rollout-x-thread-1.jsonl'),[{type:'turn_context',payload:{model:'gpt-6-astra',effort:'xhigh'}},{type:'response_item',payload:{type:'message',role:'developer',content:[{text:'You are Codex'}]}},{type:'response_item',payload:{type:'message',role:'user',content:[{text:'<environment_context>x'}]}},{type:'response_item',payload:{type:'message',role:'user',content:[{text:prompt}]}}].map(e=>JSON.stringify(e)).join('\\n')+'\\n');
+ fs.writeFileSync(path.join(sessions,'rollout-x-thread-1.jsonl'),[{type:'turn_context',payload:{model:'gpt-6.3-astra',effort:'xhigh'}},{type:'response_item',payload:{type:'message',role:'developer',content:[{text:'You are Codex'}]}},{type:'response_item',payload:{type:'message',role:'user',content:[{text:'<environment_context>x'}]}},{type:'response_item',payload:{type:'message',role:'user',content:[{text:prompt}]}}].map(e=>JSON.stringify(e)).join('\\n')+'\\n');
 }
 const write=(file,text)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,text);};
 if(action==='new-folder'){
@@ -129,14 +129,14 @@ test('api access passes only the named key; codex-cli gets a fresh CODEX_HOME ho
  assert.deepEqual(r.codexHome,['auth.json','config.toml']);assert.equal(r.auth,'{"tokens":"user"}');
  // A private HOME keeps ~/.agents/skills and shell profiles out; the sign-in was still read from the real one.
  assert.notEqual(r.env.HOME,f.home);assert.ok(r.env.HOME.startsWith(tmpdir()));
- assert.match(r.config,/^model = "gpt-6-astra"\nmodel_reasoning_effort = "xhigh"\n/);
+ assert.match(r.config,/^model = "gpt-6.3-astra"\nmodel_reasoning_effort = "xhigh"\n/);
  assert.match(r.config,/\[features\]\napps = false\nplugins = false\nremote_plugin = false\nplugin_discovery_prefetch = false\nmemories = false/);
  assert.doesNotMatch(r.config,/mcp_servers|should-not-be-read/);
  for(const name of ['ANTHROPIC_API_KEY','OPENAI_API_KEY','CODEX_API_KEY','MY_KEY'])assert.equal(r.env[name],undefined,name);
  // In-place edit: the backup copy is ignored, the edited mesh.obj is the result, and the change is reported.
  assert.equal(a.outcome,'changed');assert.equal(a.result.sourcePath,'mesh.obj');assert.deepEqual(a.inputsModified,['mesh.obj']);assert.deepEqual(a.alternates,[]);
  assert.match(await readFile(join(out,a.result.dir,'mesh.obj'),'utf8'),/v 2 2 2/);
- assert.equal(a.seal.model,'gpt-6-astra');assert.equal(a.seal.userMessagesArePrompt,true);assert.equal(a.finalMessage,'done');
+ assert.equal(a.seal.model,'gpt-6.3-astra');assert.equal(a.seal.userMessagesArePrompt,true);assert.equal(a.finalMessage,'done');
  assert.deepEqual(a.auth,{refreshed:false,writtenBack:false,conflict:false});
  assert.equal(await readFile(join(f.home,'.codex','auth.json'),'utf8'),'{"tokens":"user"}');
  const endpoint=join(f.root,'c');

@@ -5,10 +5,12 @@ import {join} from 'node:path';
 import {request as httpRequest} from 'node:http';
 import {RemoteAuthStore} from '../dist/remote-auth.js';
 import {startCompanionServer} from '../dist/server.js';
-import {sizeFixture} from './fixtures/model-size.mjs';
+import {createModelSizeRunner} from '../dist/model-size-runner.js';
+import {fakeSizeRunner,sizeFixture} from './fixtures/model-size.mjs';
 const forwarded=JSON.parse(await readFile(new URL('./fixtures/tailscale-serve-v1.94.2.json',import.meta.url),'utf8')).expected;
 test('paired size API persists choices, enforces scopes/preconditions, and serves the immutable artifact',async t=>{
- const f=await sizeFixture(t),remoteAuth=await RemoteAuthStore.create(join(f.root,'auth'),{host:'companion.example-tail.ts.net',allowedLogins:['alice@example.test']});
+ let run=createModelSizeRunner(()=>undefined);
+ const f=await sizeFixture(t,(...args)=>run(...args)),remoteAuth=await RemoteAuthStore.create(join(f.root,'auth'),{host:'companion.example-tail.ts.net',allowedLogins:['alice@example.test']});
  const pair=async scopes=>{const invite=await remoteAuth.createPairing('alice@example.test',scopes);return remoteAuth.exchange('alice@example.test',{code:invite.code,deviceName:'Test'});};
  const phone=await pair(['projects:read','captures:read','captures:import']),reader=await pair(['captures:read']);
  const server=await startCompanionServer({port:0,remoteAuth,capture:{storage:f.storage,captures:f.captures,scanProcessing:f.store,modelSize:f.sizes}});t.after(()=>server.close());
@@ -36,6 +38,11 @@ test('paired size API persists choices, enforces scopes/preconditions, and serve
  ])assert.equal((await wire(path,method,body,device,headers)).status,expected);
  const refused=await wire(url,'POST',{...f.request,dimensionsMm:{length:100,width:45.2,height:21.7}});
  assert.equal(refused.status,422);assert.equal(JSON.parse(refused.bytes).error.message,"Your scan is too far from Apple's size to fix safely. Scan again, or keep the scanned size.");
+ const unavailable=await wire(url,'POST',f.request);
+ assert.equal(unavailable.status,422);
+ assert.match(JSON.parse(unavailable.bytes).error.message,/Download .*Settings .*Printers/);
+ assert.equal(JSON.parse((await wire(url)).bytes).size.revision,0);
+ run=fakeSizeRunner;
  const saved=await wire(url,'POST',f.request);assert.equal(saved.status,200,saved.bytes.toString());const {size}=JSON.parse(saved.bytes);
  assert.equal(size.revision,1);assert.deepEqual(JSON.parse((await wire(url)).bytes).size,size);
  assert.equal((await wire(url,'POST',f.request)).status,409);

@@ -7,7 +7,7 @@ import simd
 /// tell what the project was. The 3MF standard alone draws it: objects, components in other parts, transforms, units
 /// and the colours the materials extension gives.
 final class ThreeMFTests: XCTestCase {
-    private var folder: URL!
+    var folder: URL!
 
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("threemf-\(UUID().uuidString)")
@@ -75,24 +75,25 @@ final class ThreeMFTests: XCTestCase {
         XCTAssertGreaterThan(try drawnPixels(image), 1500, "the objects are drawn, not an empty stage")
     }
 
+    func boxSTL(_ size: SIMD3<Float>, at origin: SIMD3<Float>) -> Data {
+        let c: [SIMD3<Float>] = (0..<8).map { i in origin + SIMD3(Float(i & 1), Float((i >> 1) & 1), Float((i >> 2) & 1)) * size }
+        let faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+        let triangles = faces.flatMap { f in [[c[f[0]], c[f[1]], c[f[2]]], [c[f[0]], c[f[2]], c[f[3]]]] }
+        var data = Data(count: 80)
+        withUnsafeBytes(of: UInt32(triangles.count).littleEndian) { data.append(contentsOf: $0) }
+        for t in triangles {
+            for v in [SIMD3<Float>(0, 0, 0)] + t { for x in [v.x, v.y, v.z] { withUnsafeBytes(of: x.bitPattern.littleEndian) { data.append(contentsOf: $0) } } }
+            data.append(contentsOf: [0, 0])
+        }
+        return data
+    }
+
     /// #691: a design drawn part by part, each STL in its own colour where it sits: the bar in red under the letters in
     /// blue, both on the picture, neither one colour for the whole.
     func testAMultiPartDesignIsDrawnEachPartInItsOwnColour() throws {
-        func stl(_ size: SIMD3<Float>, at origin: SIMD3<Float>) -> Data {
-            let c: [SIMD3<Float>] = (0..<8).map { i in origin + SIMD3(Float(i & 1), Float((i >> 1) & 1), Float((i >> 2) & 1)) * size }
-            let faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
-            let triangles = faces.flatMap { f in [[c[f[0]], c[f[1]], c[f[2]]], [c[f[0]], c[f[2]], c[f[3]]]] }
-            var data = Data(count: 80)
-            withUnsafeBytes(of: UInt32(triangles.count).littleEndian) { data.append(contentsOf: $0) }
-            for t in triangles {
-                for v in [SIMD3<Float>(0, 0, 0)] + t { for x in [v.x, v.y, v.z] { withUnsafeBytes(of: x.bitPattern.littleEndian) { data.append(contentsOf: $0) } } }
-                data.append(contentsOf: [0, 0])
-            }
-            return data
-        }
         let bar = folder.appendingPathComponent("part-1.stl"), letters = folder.appendingPathComponent("part-2.stl")
-        try stl([150, 20, 10], at: [0, 0, 0]).write(to: bar)
-        try stl([120, 10, 50], at: [15, 5, 10]).write(to: letters)
+        try boxSTL([150, 20, 10], at: [0, 0, 0]).write(to: bar)
+        try boxSTL([120, 10, 50], at: [15, 5, 10]).write(to: letters)
         var spec = PictureSpec(); spec.zUp = true; spec.pixels = 256
         spec.parts = [(bar, NSColor(srgbRed: 0.9, green: 0.1, blue: 0.1, alpha: 1)), (letters, NSColor(srgbRed: 0.1, green: 0.2, blue: 0.95, alpha: 1))]
         let output = folder.appendingPathComponent("parts.png")
@@ -149,6 +150,19 @@ final class ThreeMFTests: XCTestCase {
         // it), the whole moved by (100, 50) mm.
         XCTAssertEqual(low, SIMD3(100, 50, 0)); XCTAssertEqual(high, SIMD3(130, 60, 10))
         XCTAssertEqual(read.meshes[0].colours.first ?? nil, SIMD4(1, 0, 0, 1), "the object's default colour")
+    }
+
+    func testALateTriangleOverridePreservesDefaultColoursOnBothSides() throws {
+        let shape = box(1, "painted", extra: #"pid="9" pindex="0""#)
+            .replacingOccurrences(of: #"<triangle v1="1" v2="2" v3="6"/>"#, with: #"<triangle v1="1" v2="2" v3="6" p1="1"/>"#)
+        let part = model(##"<basematerials id="9"><base displaycolor="#FF0000"/><base displaycolor="#0000FF"/></basematerials>"## + shape,
+                         build: #"<item objectid="1"/>"#)
+        let url = try package("late", ["3D/3dmodel.model": part])
+        let mesh = try XCTUnwrap(ThreeMF.read(url).meshes.first)
+        XCTAssertEqual(mesh.colours.count, 12)
+        for (index, colour) in mesh.colours.enumerated() {
+            XCTAssertEqual(colour, index == 6 ? SIMD4(0, 0, 1, 1) : SIMD4(1, 0, 0, 1))
+        }
     }
 
     func testATriangleColourGroupAndABrokenFileAreHandled() throws {

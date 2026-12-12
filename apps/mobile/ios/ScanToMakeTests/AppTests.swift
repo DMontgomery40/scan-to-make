@@ -7,6 +7,53 @@ import CounterpartKit
 
 /// App-level checks that need the app target: links, routes and the pairing screen's starting state.
 @MainActor final class AppTests: XCTestCase {
+    func testClosingATurnCancelsItsJobsAndDropsTheFallbackScene() async {
+        weak var releasedTurn: PivotHolder?
+        weak var releasedModel: Entity?
+        let render: Task<Void, Never>
+        do {
+            let turn = PivotHolder()
+            releasedTurn = turn
+            turn.touched(idle: .seconds(3))
+            turn.awaitFirstFrame { _ in XCTFail("A presented frame cancels the load timeout") }
+            turn.presented { _ in XCTFail("A fallback cancels the old frame's timer") }
+            XCTAssertTrue(turn.drawn)
+            turn.awaitFirstFrame { _ in XCTFail("A closed turn must not change the new session") }
+            XCTAssertFalse(turn.drawn, "Keep the poster until the fallback draws")
+            turn.model = Entity()
+            releasedModel = turn.model
+            render = Task { for await _ in turn.changes.stream { } }
+            turn.drawing = render
+            await Task.yield()
+            turn.stop()
+            XCTAssertTrue(render.isCancelled)
+            XCTAssertNil(releasedModel)
+        }
+        await render.value
+        XCTAssertNil(releasedTurn)
+    }
+
+    func testOnlyTheSettledAnswerCanScrollTheStageUnderTheToolbar() {
+        let first = ProjectView.AnswerFit(stage: 300)
+        let final = ProjectView.AnswerFit(stage: ProjectView.stageFloor, cardFirst: true)
+        let stale = ProjectView.AnswerPlacement(key: "printed", fit: first, bottom: 750)
+        XCTAssertFalse(stale.requiresScroll(key: "printed", fit: final, viewport: 700))
+        var room = ProjectView.AnswerRoom(viewport: 700, request: 30)
+        XCTAssertTrue(room.measure(stale))
+        XCTAssertEqual(room.belowStage, 450)
+        let late = ProjectView.AnswerPlacement(key: "printed", fit: first, bottom: 794)
+        XCTAssertTrue(room.measure(late))
+        XCTAssertEqual(room.belowStage, 494)
+        XCTAssertFalse(room.measure(stale))
+        let settled = ProjectView.AnswerPlacement(key: "printed", fit: final, bottom: 624)
+        XCTAssertFalse(room.measure(settled))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: final, viewport: 700))
+        XCTAssertTrue(settled.requiresScroll(key: "printed", fit: final, viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: .init(stage: final.stage), viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "failed", fit: final, viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: final, viewport: 0))
+    }
+
     func testDemandQueuedWhileInactiveStartsWhenTheSceneActivates() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".usdz")
         try Data([1]).write(to: file)
@@ -223,19 +270,66 @@ import CounterpartKit
 
     /// Review F4 on #525: while the stage's picture loads it shows the project's list picture when this phone has it.
     func testTheStageFindsTheListsPictureAtAnySize() {
+        let memory = ImageMemory()
         let project = Project(id: "p", createdAtMs: 1, updatedAtMs: 2, state: .ready)
-        XCTAssertNil(ImageMemory.shared.anySize(project, "pictures/part-0123456789abcdef.png"))
+        XCTAssertNil(memory.anySize(project, "pictures/part-0123456789abcdef.png"))
         let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 4)) }
-        ImageMemory.shared.store(image, ImageMemory.key(project, "pictures/part-0123456789abcdef.png", 300))
-        XCTAssertTrue(ImageMemory.shared.anySize(project, "pictures/part-0123456789abcdef.png") === image)
-        XCTAssertNil(ImageMemory.shared.anySize(project, nil))
+        memory.store(image, ImageMemory.key(project, "pictures/part-0123456789abcdef.png", 300))
+        XCTAssertTrue(memory.anySize(project, "pictures/part-0123456789abcdef.png") === image)
+        XCTAssertNil(memory.anySize(project, nil))
         // #720: a Mac picture is named by what it draws, so a newer project version finds it decoded already.
         let later = Project(id: "p", createdAtMs: 9_000, updatedAtMs: 9_001, state: .ready)
         XCTAssertNotEqual(later.mediaVersion, project.mediaVersion)
-        XCTAssertTrue(ImageMemory.shared.anySize(later, "pictures/part-0123456789abcdef.png") === image)
+        XCTAssertTrue(memory.anySize(later, "pictures/part-0123456789abcdef.png") === image)
         // A render is per version: the last one decoded stands in while the newer version's comes.
-        ImageMemory.shared.store(image, ImageMemory.key(project, "renders/front.png", 300), project: "p", path: "renders/front.png")
-        XCTAssertTrue(ImageMemory.shared.anySize(later, "renders/front.png") === image)
+        memory.store(image, ImageMemory.key(project, "renders/front.png", 300), project: "p", path: "renders/front.png")
+        XCTAssertTrue(memory.anySize(later, "renders/front.png") === image)
+    }
+
+    func testClearingImageMemoryReleasesBothLookups() {
+        let memory = ImageMemory()
+        let project = Project(id: "pressure", createdAtMs: 1, updatedAtMs: 2, state: .ready)
+        let path = "renders/front.png", key = ImageMemory.key(project, "renders/front.png", 300)
+        weak var weakImage: UIImage?
+        autoreleasepool {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { $0.fill(CGRect(x: 0, y: 0, width: 24, height: 24)) }
+            weakImage = image
+            memory.store(image, key, project: project.id, path: path)
+            XCTAssertTrue(memory.anySize(project, path) === image)
+        }
+        memory.clear()
+        XCTAssertNil(memory.image(key))
+        XCTAssertNil(memory.anySize(project, path))
+        XCTAssertNil(weakImage)
+    }
+
+    func testTurnTargetsTheVisiblePixelsAndRespondsToPowerAndHeat() {
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 224, scale: 3), 672)
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 273.3, scale: 2), 547)
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 380, scale: 3), 1024)
+        XCTAssertEqual(PowerBudget.reduced.turnPixels(shortEdge: 380, scale: 3), 900)
+        XCTAssertEqual(PowerBudget.hot.turnPixels(shortEdge: 380, scale: 3), 600)
+        XCTAssertEqual(PowerBudget.hot.turnPixels(shortEdge: 138, scale: 3), 414)
+    }
+
+    func testCameraCadenceRespondsToPowerAndHeat() {
+        XCTAssertTrue(PowerBudget.normal.wantsOutline(last: 1, now: 1.26))
+        XCTAssertTrue(PowerBudget.reduced.wantsOutline(last: nil, now: 1))
+        XCTAssertFalse(PowerBudget.reduced.wantsOutline(last: 1, now: 1.26))
+        XCTAssertTrue(PowerBudget.reduced.wantsOutline(last: 1, now: 2))
+        XCTAssertFalse(PowerBudget.hot.wantsOutline(last: nil, now: 2))
+        XCTAssertEqual(PowerBudget.normal.stageIdle(3), 3)
+        XCTAssertEqual(PowerBudget.reduced.stageIdle(3), 2)
+        XCTAssertEqual(PowerBudget.hot.stageIdle(3), 1)
+        XCTAssertEqual(PowerBudget.budget(thermal: .nominal, lowPower: false), .normal)
+        XCTAssertEqual(PowerBudget.budget(thermal: .fair, lowPower: true), .reduced)
+        for state in [ProcessInfo.ThermalState.serious, .critical] {
+            let hot = PowerBudget.budget(thermal: state, lowPower: false)
+            XCTAssertEqual(hot, .hot)
+            XCTAssertEqual(hot.cameraInterval(3, fullScreen: true), 15)
+            XCTAssertEqual(hot.cameraInterval(10, fullScreen: false), 30)
+            XCTAssertEqual(hot.pictureLimit, 600)
+        }
     }
 
     func testAnEstimateShowsOnlyForItsOwnSettings() throws {
@@ -295,15 +389,28 @@ import CounterpartKit
                                          justPaired: false, notificationsUndecided: nil, askedNotifications: false), .welcome)
     }
 
-    /// Print Another starts on the tray this phone last printed with, on that printer only.
-    func testPrintAnotherRemembersTheTrayPerPrinter() {
-        let id = UUID().uuidString.lowercased()
-        XCTAssertNil(LastTray.slot(id, destinationId: "current"))
-        LastTray.save(id, destinationId: "current", slot: 2)
-        XCTAssertEqual(LastTray.slot(id, destinationId: "current"), 2)
-        XCTAssertNil(LastTray.slot(id, destinationId: "mcp-garage"), "another printer's trays are its own")
-        LastTray.save(id, destinationId: "current", slot: 254)
-        XCTAssertEqual(LastTray.slot(id, destinationId: "current"), 254)
+    func testPrintAnotherUsesOnlyTheRecheckedSpoolForThisPrinter() {
+        let replacement = PrinterFilament(slot: 2, colour: "#BB0000", material: "ABS", name: "Red", filamentId: "new", destinationId: "current")
+        let checked = PrinterFilament(slot: 255, colour: "#77EDD7", material: "PETG", name: "Teal", filamentId: "GFG01", destinationId: "current", suggested: true)
+        XCTAssertNil(PrintSheet.suggestedSlot([replacement], for: "current"))
+        XCTAssertEqual(PrintSheet.suggestedSlot([replacement, checked], for: "current"), 255)
+        XCTAssertNil(PrintSheet.suggestedSlot([checked], for: "garage"))
+        XCTAssertNil(PrintSheet.suggestedSlot([checked, checked], for: "current"))
+    }
+
+    func testOpeningTheSameDraftCannotResubmitAnActiveOrStartedSend() async throws {
+        let store = AppModel(store: Fixtures.store()).projects
+        var draft = Project(id: "another-draft", createdAtMs: 1, updatedAtMs: 2, state: .new)
+        store.replace(draft, ticket: store.startRequest())
+        store.sending.insert(draft.id)
+        let active = try await store.sendFromProject(draft.id)
+        XCTAssertNil(active)
+        XCTAssertTrue(store.sending.contains(draft.id), "Another page still owns the send")
+        store.sending.remove(draft.id)
+        draft.state = .touchingUp
+        store.replace(draft, ticket: store.startRequest())
+        let started = try await store.sendFromProject(draft.id)
+        XCTAssertEqual(started?.state, .touchingUp, "A delayed tap must not upload the same draft again")
     }
 
     func testRequestedSendSurvivesANewerDraftRefreshButNotAPairingReset() throws {
@@ -736,7 +843,9 @@ import CounterpartKit
         mac.refuseAI = false
         await model.chooseAI("codex-cli")
         XCTAssertNil(model.problem)
-        XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "an accepted choice is tested")
+        XCTAssertFalse(mac.requests.contains("POST /v1/settings/ai/test"), "choosing a login spends no model quota")
+        await model.testAI()
+        XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "only an explicit Test sends a request")
     }
 }
 
@@ -759,11 +868,14 @@ private actor ResyncMac: HTTPTransport {
 /// A Mac that serves settings, can stop answering, and can refuse an AI choice.
 /// A Mac that answers every file with a few bytes and records what was asked for (review of #741).
 private final class FileMac: HTTPTransport, @unchecked Sendable {
+    private let delay: Duration
+    init(delay: Duration = .zero) { self.delay = delay }
     private let lock = NSLock()
     private var _paths: [String] = []
     var paths: [String] { lock.withLock { _paths } }
     func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         lock.withLock { _paths.append(request.url?.path ?? "") }
+        if delay > .zero { try? await Task.sleep(for: delay) } // A transport can return bytes after cancellation.
         return HTTPReply(status: 200, body: Data("file".utf8))
     }
 }
@@ -946,6 +1058,57 @@ private actor HeldDownload {
         return data
     }
 
+    /// #895. Check every visit, including objects created before the last cache hit.
+    func testLeavingTheStageReleasesImagesModelsAndScenes() async throws {
+        final class Witness {
+            weak var app: AppModel?
+            weak var photo: UIImage?
+            weak var entity: AnyObject?
+            weak var renderer: ModelPoster.TurnRenderer?
+            var released: Bool { app == nil && photo == nil && entity == nil && renderer == nil }
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).stl")
+        try Self.boxSTL().write(to: file)
+        defer {
+            ModelStage.releaseCachedModels()
+            try? FileManager.default.removeItem(at: file)
+        }
+        let images = ImageMemory()
+        func visit(_ n: Int) async throws -> Witness {
+            let app = AppModel(store: MemoryStore())
+            let loaded = await ModelStage.load(file, tint: n.isMultiple(of: 2) ? .red : .blue, twoTone: false)
+            let entity = try XCTUnwrap(loaded)
+            let scene = ModelPoster.scene(model: entity, yaw: 0.5, pitch: 0.2, fit: 0.2)
+            XCTAssertGreaterThan(scene.pivot.visualBounds(relativeTo: nil).extents.x, 0)
+            scene.root.children.removeAll()
+            let photo = UIGraphicsImageRenderer(size: .init(width: 150, height: 150)).image { _ in
+                UIColor.blue.setFill()
+                UIRectFill(.init(x: 0, y: 0, width: 150, height: 150))
+            }
+            images.store(photo, "trial-\(n)", project: "test", path: "grid/\(n).jpg")
+            let witness = Witness()
+            let renderer = ModelPoster.TurnRenderer(model: entity, yaw: 0.5, pitch: 0.2, fit: 0.2)
+            witness.renderer = renderer
+            witness.app = app
+            witness.entity = entity
+            witness.photo = photo
+            return witness
+        }
+        var visits: [Witness] = []
+        for n in 0..<12 { visits.append(try await visit(n)) }
+        ModelStage.releaseCachedModels()
+        images.clear()
+        for _ in 0..<100 where !visits.allSatisfy(\.released) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for (n, witness) in visits.enumerated() {
+            XCTAssertNil(witness.app, "Retained AppModel from visit \(n)")
+            XCTAssertNil(witness.photo, "Retained grid image from visit \(n)")
+            XCTAssertNil(witness.entity, "Retained RealityKit model from visit \(n)")
+            XCTAssertNil(witness.renderer, "Retained turn renderer from visit \(n)")
+        }
+    }
+
     /// #691 (#866 at 08415f69): parts arrive after the project is ready, in a `project.updated`. The same page then wants
     /// the part meshes (so they download and the stage redraws without leaving it); before, the stage wanted only the
     /// merged mesh and never asked for them. A one-part 3MF records no parts and keeps its merged mesh.
@@ -980,9 +1143,11 @@ private actor HeldDownload {
         let parts = [StagePart(url: bar, tint: wood), StagePart(url: letters, tint: nil)]
         let loaded = await ModelStage.load(bar, tint: nil, twoTone: false, parts: parts)
         let drawn = try XCTUnwrap(loaded)
-        let models = drawn.children.flatMap { [$0] + Array($0.children) }.compactMap { $0 as? ModelEntity }
-        XCTAssertEqual(models.count, 2, "one mesh per part")
-        let colours = models.compactMap { ($0.model?.materials.first as? PhysicallyBasedMaterial)?.baseColor.tint }
+        let component = try XCTUnwrap((drawn as? ModelEntity)?.model)
+        let mesh = try XCTUnwrap(component.mesh.lowLevelMesh)
+        XCTAssertEqual(mesh.parts.map(\.materialIndex), [0, 1], "two colours in one shared resource")
+        XCTAssertEqual(mesh.parts.map(\.indexOffset), [0, 36 * MemoryLayout<UInt32>.stride])
+        let colours = component.materials.compactMap { ($0 as? PhysicallyBasedMaterial)?.baseColor.tint }
         XCTAssertEqual(colours.count, 2)
         // The material keeps its colour through RealityKit's colour space: compared by component, not by identity.
         func near(_ a: UIColor, _ b: UIColor) -> Bool {
@@ -995,9 +1160,16 @@ private actor HeldDownload {
         let extents = drawn.visualBounds(relativeTo: nil).extents
         XCTAssertEqual(extents.y, 0.040, accuracy: 0.0005, "both, in one frame: the taller part's 40 mm")
 
+        let scan = folder.appendingPathComponent("seat.usdz")
+        let seat = [1.0, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        let missing = await ModelStage.load(bar, tint: nil, twoTone: false, object: scan, seats: [seat], parts: parts)
+        XCTAssertNil(missing, "Never cache a part under the Together key while its scan is missing")
         let written = await ARModel.usdz(fromParts: [bar, letters], tints: ["#B0855D", nil])
         let made = try XCTUnwrap(written)
         XCTAssertTrue(PartUSDZ.isUSDZ(made))
+        try FileManager.default.copyItem(at: made, to: scan)
+        let retry = await ModelStage.load(bar, tint: nil, twoTone: false, object: scan, seats: [seat], parts: parts)
+        XCTAssertEqual(retry?.children.count, 2, "Retry includes both part and scan")
         XCTAssertEqual(made, ARModel.target(forParts: [bar, letters], tints: ["#B0855D", nil]))
         XCTAssertNotEqual(made, ARModel.target(forParts: [bar, letters], tints: ["#B0855D", "#111111"]), "a new colour writes a new file")
         let entity = try await Entity(contentsOf: made)
@@ -1155,6 +1327,7 @@ private actor HeldDownload {
         waiter.cancel()
         do { _ = try await waiter.value; XCTFail("a cancelled caller gets no result") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertLessThan(ContinuousClock.now - cancelledAt, .seconds(2))
+        XCTAssertTrue(slow.isCancelled)
     }
 
     // MARK: A scan stopped after it kept photos (#791)
@@ -1954,5 +2127,112 @@ private final class StrandedMac: HTTPTransport, @unchecked Sendable {
         if line == "GET /v1/objects" { return json(["objects": [object]]) }
         if line.hasSuffix("/start") { return json(["object": object.merging(["state": "touching-up"]) { $1 }]) }
         return json(["object": object])
+    }
+}
+
+extension AppTests {
+    func testLibraryTransfersEndWithTheirOwner() async throws {
+        let mac = FileMac(delay: .milliseconds(600))
+        weak var reference: LibraryFiller?
+        var directory: URL?
+        defer { if let directory { try? FileManager.default.removeItem(at: directory) } }
+        do {
+            let (loader, _, base) = filler(mac)
+            directory = base
+            reference = loader
+            loader.fill([try keptProject()], fromMac: true)
+            for _ in 0..<50 where mac.paths.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertFalse(mac.paths.isEmpty)
+            withExtendedLifetime(loader) {}
+        }
+        for _ in 0..<10 where reference != nil { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertNil(reference, "An active transfer must not own the filler")
+    }
+
+    func testALateDownloadCannotLandInAnotherMacsLibrary() async throws {
+        let mac = FileMac(delay: .milliseconds(200))
+        let (loader, library, base) = filler(mac)
+        defer { try? FileManager.default.removeItem(at: base) }
+        loader.fill([try keptProject()], fromMac: true)
+        for _ in 0..<50 where mac.paths.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(mac.paths.isEmpty)
+        library.use(mac: "next")
+        for _ in 0..<50 where loader.isFilling { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(library.entries.isEmpty, "A file requested under the former pairing must be discarded")
+    }
+
+    func testPrintProgressDoesNotRefetchTheLibrary() async throws {
+        let keep = OnDeviceLibrary.Keep.chosen
+        OnDeviceLibrary.Keep.chosen = .pictures
+        defer { OnDeviceLibrary.Keep.chosen = keep }
+        let mac = FileMac()
+        let (loader, library, base) = filler(mac)
+        defer { try? FileManager.default.removeItem(at: base) }
+        var projects = try (0..<80).map { _ in try keptProject(UUID().uuidString.lowercased()) }
+        for project in projects {
+            let file = base.appending(path: "incoming")
+            try Data("file".utf8).write(to: file)
+            try library.commit(file, project: project.id, name: try XCTUnwrap(project.picture), version: 1000, file: "part.png")
+        }
+        loader.fill(projects, fromMac: true)
+        let duration = ContinuousClock().measure {
+            for _ in 0..<100 {
+                projects[0].updatedAtMs += 1
+                loader.fill(projects, fromMac: true)
+            }
+        }
+        print("Library fill, 100 progress updates across 80 projects: \(duration)")
+        XCTAssertTrue(loader.pending.isEmpty)
+        XCTAssertEqual(library.entries.count, projects.count)
+        loader.fill(Array(projects.dropFirst()), fromMac: true)
+        XCTAssertEqual(library.entries.count, 79)
+        XCTAssertTrue(mac.paths.isEmpty)
+    }
+}
+
+extension AppTests {
+    func testClosingTheModelStoreReleasesItsTransferAndObservers() async throws {
+        weak var last: AppModel?
+        do {
+            let app = AppModel(store: MemoryStore())
+            last = app
+            withExtendedLifetime(app) {}
+        }
+        weak var reference: ModelFiles?
+        let started = expectation(description: "started")
+        let cancelled = expectation(description: "cancelled")
+        do {
+            let store = ModelFiles { _, _ in
+                started.fulfill()
+                do { try await Task.sleep(for: .seconds(20)) } catch { cancelled.fulfill(); throw error }
+                return URL(fileURLWithPath: "/unused")
+            }
+            reference = store
+            store.want(Project(id: "xyz", createdAtMs: 1, updatedAtMs: 1, state: .ready), "model.stl")
+            await fulfillment(of: [started], timeout: 3)
+            withExtendedLifetime(store) {}
+        }
+        await fulfillment(of: [cancelled], timeout: 3)
+        XCTAssertNil(reference)
+        XCTAssertNil(last)
+    }
+
+    func testMemoryPressureDropsOldModelRecordsAndKeepsOnlyDemand() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data([1]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ModelFiles { _, _ in file }
+        let one = Project(id: "one", createdAtMs: 1, updatedAtMs: 1, state: .ready)
+        let two = Project(id: "two", createdAtMs: 1, updatedAtMs: 1, state: .ready)
+        for project in [one, two] { store.want(project, "model.stl") }
+        for _ in 0..<100 where store.file(one, "model.stl") == nil || store.file(two, "model.stl") == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        store.releaseDemand("one")
+        store.trim()
+        XCTAssertNil(store.traceContext(one, "model.stl"))
+        XCTAssertNil(store.fetch(one, "model.stl"))
+        XCTAssertEqual(store.file(two, "model.stl"), file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
 }

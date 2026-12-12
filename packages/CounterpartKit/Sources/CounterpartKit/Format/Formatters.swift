@@ -4,12 +4,17 @@ import Foundation
 public enum Format {
     /// Model dimensions retain tenths: a designed 0.6 mm part must not be described as 1 mm.
     public static func size(_ millimetres: [Double]?) -> String? {
+        dimensions(millimetres)?.joined(separator: " × ").appending(" mm")
+    }
+
+    /// Use the same precision when each axis has its own row at large text sizes.
+    public static func dimensions(_ millimetres: [Double]?) -> [String]? {
         guard let millimetres, millimetres.count == 3, millimetres.allSatisfy({ $0.isFinite && $0 >= 0 }) else { return nil }
         return millimetres.map {
             if $0 > 0 && $0 < 0.05 { return "<0.1" }
             let value = String(format: "%.1f", $0)
             return value.hasSuffix(".0") ? String(value.dropLast(2)) : value
-        }.joined(separator: " × ") + " mm"
+        }
     }
 
     /// A print or work duration: "45 s", "38 min", "1 h 12 m", "3 h".

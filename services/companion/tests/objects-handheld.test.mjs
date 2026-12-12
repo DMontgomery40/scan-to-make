@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -436,9 +436,11 @@ test('a scan taken off before its touch-up starts is forgotten with its frames, 
 });
 
 test("a forget takes off only the walk-around it names: never another phone's, an undeclared capture, or one with a model (review of #819)", async () => {
-  const {service, object} = await setup();
-  // F4: the iPhone removes its run after an iPad on the same project declared its own. The iPad's scan stays.
+  let now = 1_000_000;
+  const {service, object} = await setup({deps: {now: () => now}});
+  // F4: the iPhone removes its expired run after an iPad declared its own. The iPad's scan stays.
   await service.declareCapture(object.id, {...objectCaptureManifest(APPLE), run: RUN_A});
+  now += 10 * 60_000;
   await service.declareCapture(object.id, {...objectCaptureManifest(APPLE), run: RUN_B});
   await service.addCapturePhoto(object.id, APPLE[0], Buffer.from('ipad'));
   await assert.rejects(service.forgetCapture(object.id, {run: RUN_A, images: APPLE}), {name: 'InvalidStateError', message: /A different scan is waiting/});
@@ -1057,4 +1059,136 @@ test('diagnostic storage failure cannot redirect a write or leak helper text int
   await assert.rejects(macReconstructRunner(f.binary)(f.input), {message: RECONSTRUCTION_FAILED});
   assert.deepEqual(await readdir(outside), ['last-failure.log']);
   assert.equal(await readFile(join(outside, 'last-failure.log'), 'utf8'), 'must stay unchanged');
+});
+
+test('a second phone cannot declare over an arriving scan or reuse same-named frames after expiry (#837)', async () => {
+  let now = 1_000_000;
+  const {service, object, builds} = await setup({deps: {now: () => now}});
+  const id = object.id, frame = join(service.dir(id), 'capture', APPLE[0]);
+  const a = {...objectCaptureManifest([...APPLE, '0003.heic']), run: RUN_A};
+  const b = {...objectCaptureManifest(APPLE), run: RUN_B};
+  await service.declareCapture(id, a, 'first');
+  await assert.rejects(service.declareCapture(id, b, 'second'), /different scan/);
+  now += 8 * 60_000;
+  await service.addCapturePhoto(id, APPLE[0], Buffer.from('from phone A'), 'first');
+  now += 9 * 60_000;
+  await assert.rejects(service.declareCapture(id, b, 'second'), /different scan/);
+  await assert.rejects(service.declareCapture(id, {...a, run: RUN_B}, 'second'), /different scan/);
+  assert.equal(await readFile(frame, 'utf8'), 'from phone A');
+  now += 60_000;
+  const replacement = await service.declareCapture(id, b, 'second');
+  assert.equal(replacement.captureDeclared.run, RUN_B);
+  assert.deepEqual(replacement.capture ?? [], []);
+  await assert.rejects(service.addCapturePhoto(id, APPLE[0], Buffer.from('late from A'), 'first'), InvalidStateError);
+  await assert.rejects(stat(frame), {code: 'ENOENT'});
+  await service.addCapturePhoto(id, APPLE[1], Buffer.from('from phone B'), 'second');
+  await assert.rejects(service.start(id, b, 'second'), InvalidStateError);
+  assert.equal(builds.length, 0);
+  await service.declareCapture(id, b, 'second');
+  await service.addCapturePhoto(id, APPLE[0], Buffer.from('from phone B'), 'second');
+  await service.start(id, b, 'second');
+  await service.settled(id);
+  assert.equal(builds.length, 1);
+  assert.equal(await readFile(frame, 'utf8'), 'from phone B');
+});
+
+test('a declaration from before the lease gets one renewal when a second phone arrives (#837)', async () => {
+  let now = 1_000_000;
+  const {service, object, store} = await setup({deps: {now: () => now}});
+  await service.declareCapture(object.id, objectCaptureManifest(APPLE));
+  await service.addCapturePhoto(object.id, APPLE[0], Buffer.from('old'));
+  await store.update(object.id, o => ({...o, captureDeclared: {source: 'object-capture', images: APPLE}}));
+  const next = {...objectCaptureManifest(APPLE), run: RUN_B};
+  await assert.rejects(service.declareCapture(object.id, next), /different scan/);
+  assert.equal((await service.get(object.id)).captureDeclared.atMs, now);
+  now += 10 * 60_000;
+  assert.deepEqual((await service.declareCapture(object.id, next)).capture ?? [], []);
+});
+
+test('an incoming scan holds relaunch and an admitted relaunch asks the phone to retry (#838)', async () => {
+  const {PrintGate} = await import('../dist/printing/print-gate.js');
+  let now = 100;
+  const printGate = new PrintGate(() => now);
+  const {service, object} = await setup({deps: {printGate}});
+  const begin = Promise.withResolvers(), finish = Promise.withResolvers();
+  const reading = service.receive(object.id, () => { begin.resolve(); return finish.promise; });
+  await begin.promise;
+  assert.equal(service.receivingAny(), true);
+  finish.resolve();
+  await reading;
+  assert.equal(service.receivingAny(), false);
+  assert.equal(printGate.prepareRestart(), true);
+  let received = 0;
+  await assert.rejects(service.receive(object.id, async () => ++received), /restarting/);
+  assert.equal(received, 0);
+  assert.equal(service.receivingAny(), false);
+  now += 20_000;
+  await service.receive(object.id, async () => ++received);
+  assert.equal(received, 1);
+});
+
+test("the Mac helper's checkpoints disappear on success, error, retry and cancellation (#881)", async t => {
+  const {root, binary, input} = await diagnosticFixture(t, `
+    const fs = require("node:fs");
+    const folder = process.env.COUNTERPART_REBUILD_PREFIX + "-" + process.pid;
+    if (!process.env.COUNTERPART_REBUILD_PREFIX) process.exit(9);
+    fs.mkdirSync(folder);
+    fs.writeFileSync(folder + "/one", "checkpoint");
+    const source = process.argv.includes("--feature") ? "retry" : process.argv[2];
+    fs.appendFileSync(__dirname + "/calls", folder + "\\n");
+    if (source === "cancel") {
+      console.log(JSON.stringify({progress:0.2}));
+      setInterval(() => {}, 1000);
+    } else if (source === "fail" || process.argv.includes("terminal")) {
+      process.exitCode = 1;
+    } else {
+      console.log(JSON.stringify({done:"model.usdz"}));
+    }
+  `);
+  const rebuild = macReconstructRunner(binary, root);
+  const checkpoints = async () => (await readdir(root)).filter(name => name.startsWith("counterpart-rebuild-"));
+  assert.equal((await rebuild(input)).status, "done");
+  assert.deepEqual(await checkpoints(), []);
+  const failed = {...input, objectCapture:true, photosDir:"fail"};
+  assert.equal((await rebuild(failed)).status, "done");
+  assert.deepEqual(await checkpoints(), []);
+  await assert.rejects(rebuild({...input, photosDir:"terminal"}), /couldn't build a model/);
+  assert.deepEqual(await checkpoints(), []);
+  await assert.rejects(rebuild({...failed, signal:AbortSignal.abort()}), {name:"AbortError"});
+  const controller = new AbortController();
+  const cancel = setTimeout(() => controller.abort(), 10_000);
+  t.after(() => clearTimeout(cancel));
+  await assert.rejects(rebuild({...input, objectCapture:true, photosDir:"cancel", signal:controller.signal,
+    onProgress:() => controller.abort()}), {name:"AbortError"});
+  assert.deepEqual(await checkpoints(), []);
+  const calls = (await readFile(join(root,"calls"),"utf8")).trim().split("\n");
+  assert.equal(calls.length, 5);
+  assert.equal(new Set(calls).size, calls.length);
+});
+
+test("rebuild startup removes only old checkpoints with a dead owner (#881)", async t => {
+  const {root, binary, input} = await diagnosticFixture(t, 'console.log(JSON.stringify({done:"model.usdz"}))');
+  const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const base = 'counterpart-rebuild-70e2a179-f991-4c70-8f8a-84fb3bf76b30-';
+  const dead = base + '2147483647', live = base + process.pid, unrelated = 'com.apple.coreoc.Photogrammetry';
+  for (const name of [dead, live, unrelated, 'counterpart-rebuild-unrecognized']) {
+    const dir = join(root, name);
+    await mkdir(dir);
+    await utimes(dir, old, old);
+  }
+  const recent = base + '2147483646';
+  await mkdir(join(root, recent));
+  const link = join(root, base + '2147483645');
+  await symlink(join(root, unrelated), link);
+  await macReconstructRunner(binary, root)(input);
+  const entries = await readdir(root);
+  assert.ok(!entries.includes(dead));
+  for (const kept of [live, recent, unrelated, 'counterpart-rebuild-unrecognized']) assert.ok(entries.includes(kept), kept);
+  assert.ok((await stat(link)).isDirectory());
+});
+
+test("a missing Mac builder refuses without waiting for output or leaving a checkpoint (#881)", {timeout: 5000}, async t => {
+  const {root, input} = await diagnosticFixture(t, "process.exit(1)");
+  await assert.rejects(macReconstructRunner(join(root, "missing-helper"), root)(input), /model builder is missing/);
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith("counterpart-rebuild-")), []);
 });

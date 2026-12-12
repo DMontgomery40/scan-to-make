@@ -5,7 +5,13 @@ install the companion, its independent cleanup workers, or the printer MCPs.
 The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, and
 `com.scantomake.widgets`; the Mac remains `com.scantomake.mac`, team `X7F5F9LR24`.
 
-## Current release — checked November 7, 2026
+## Distribution verified December 12, 2026
+
+- App Store Connect lists Counterpart 3D 2.0 (8) as valid and in external beta testing. Both Counterpart Team and Counterpart Public Beta include it. The public group has the [TestFlight link](https://testflight.apple.com/join/S4tExVzp) enabled, and the build has automatic notifications enabled. Check the group’s build relationship before requesting any action from the account owner.
+- [Beta 8](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.8) carries Mac 2.0 (202611170622), Android version code 5 and the Linux packages. The Mac development install and the public update feed serve different builds.
+- Neither the distribution state nor the absence of new App Store Connect feedback proves that a phone received a production push. Track the device check in #798.
+
+## November 7, 2026 release record
 
 - **App Store Connect:** Counterpart 3D, Apple ID **6830483457**, bundle `com.scantomake`.
   The internal group is Counterpart Team; the external group is **Counterpart Public Beta**.
@@ -129,6 +135,14 @@ creates the ZIP/appcast. It does not upload them. The profile setting applies on
 to the app target, not AgentKit. Verify a downloaded copy on a clean Mac, including
 the Local Network permission prompt, companion startup, cleanup workers, printer
 MCP discovery, update path and same-account phone pairing before sharing the link.
+
+On a clean Mac, open the quarantined download first. The move-to-Applications notice must
+appear without a Local Network request. Move the app to Applications and open it on a LAN.
+Choose **Don’t Allow**. Check for an explanation below the first pairing code, in the main
+window and in Settings → Phones and iPads. Use **Open Settings…**, enable Counterpart in Privacy & Security →
+Local Network, and switch back. The notice should disappear without relaunching. Check
+discovery again. On a second clean profile, allow access at the first prompt and check that
+an offline printer alone never triggers the permission notice.
 
 ## Keep the shipped archives
 

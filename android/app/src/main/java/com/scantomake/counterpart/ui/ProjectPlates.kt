@@ -41,7 +41,7 @@ fun ProjectPlates(project: Project, busy: Boolean, select: (ProjectPlate) -> Uni
                     ProjectImage(project, plate.thumbnail?.let { "renders/${it.substringAfterLast('/')}" },
                         Modifier.fillMaxWidth().height(94.dp).clip(RoundedCornerShape(12.dp)), ContentScale.Fit)
                     Text(plate.name, fontWeight = FontWeight.SemiBold)
-                    if (plates.map { it.fileIndex }.distinct().size > 1) Text(plate.fileName, fontSize = 12.sp, color = Palette.secondary)
+                    if (plates.map { it.fileIndex }.distinct().size > 1 && !plate.name.startsWith(plate.fileName + " · ")) Text(plate.fileName, fontSize = 12.sp, color = Palette.secondary)
                     Text(plate.statusText, fontSize = 12.sp, color = Palette.secondary)
                     SecondaryButton(if (plate.selected) "Selected" else "Select", Modifier.fillMaxWidth(),
                         enabled = !busy && project.canSelectPlate && !plate.selected) { select(plate) }
@@ -71,7 +71,7 @@ fun PrintSheetPlates(project: Project, busy: Boolean, select: (ProjectPlate) -> 
                 .testTag("print-sheet-plate-${plate.fileIndex}-${plate.plateIndex}")
                 .padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Text(plate.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(if (manyFiles) "${plate.fileName} · ${plate.statusText}" else plate.statusText, color = Palette.secondary, fontSize = 12.sp)
+                Text(if (manyFiles && !plate.name.startsWith(plate.fileName + " · ")) "${plate.fileName} · ${plate.statusText}" else plate.statusText, color = Palette.secondary, fontSize = 12.sp)
             }
         }
     }

@@ -323,6 +323,70 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertNil(metadata.passes[0].activity)
     }
 
+    func testUpdateUnderstandsAnOlderCompanionAndProtectsWorkWithoutAProject() async throws {
+        for busy in [nil, false, true] as [Bool?] {
+            let server = try UnixFixture { request in
+                XCTAssertEqual(request["method"] as? String, "objects.list")
+                var result: [String: Any] = ["objects": []]
+                if let busy { result["updateBusy"] = busy }
+                return [try reply(request, result: result)]
+            }
+            let state = try await ControlClient(socketPath: server.path).workBeforeUpdate()
+            XCTAssertEqual(state.busy, busy)
+            XCTAssertTrue(state.projects.isEmpty)
+        }
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "app.prepareUpdate")
+            return [try reply(request, result: ["ready": false])]
+        }
+        let ready = try await ControlClient(socketPath: server.path).prepareUpdate()
+        XCTAssertFalse(ready)
+    }
+
+    func testUpdateCanSeeWorkWithoutTurningAMissingProjectStoreIntoAnEmptyList() async throws {
+        func offline() throws -> UnixFixture {
+            try UnixFixture { request in
+                [try reply(request, result: ["objects": [], "objectsAvailable": false, "updateBusy": true])]
+            }
+        }
+        let delta = try offline()
+        do {
+            _ = try await ControlClient(socketPath: delta.path).objectsAndExtras()
+            XCTFail("A window and the event relay need the same setup notice as a full read")
+        } catch let error as ControlRemoteError { XCTAssertEqual(error.code, "unavailable") }
+        let state = try offline()
+        let work = try await ControlClient(socketPath: state.path).workBeforeUpdate()
+        XCTAssertEqual(work.busy, true)
+        let list = try offline()
+        do {
+            _ = try await ControlClient(socketPath: list.path).objects()
+            XCTFail("The project list should still need setup")
+        } catch let error as ControlRemoteError { XCTAssertEqual(error.code, "unavailable") }
+    }
+
+    func testProjectListDeltasRespectOrderDeletionAndMetadataWithoutARecencyBump() throws {
+        func decode(_ json: [String: Any], _ prior: ProjectList? = nil) throws -> ProjectList {
+            let reply = try JSONDecoder().decode(ProjectList.Reply.self, from: JSONSerialization.data(withJSONObject: json))
+            return try ProjectList(reply, against: prior)
+        }
+        let other = ready.merging(["id":"other", "settings":["archived":true]]) { $1 }
+        let first = try decode(["objects":[ready, other], "snapshot":"first"])
+        XCTAssertEqual(first.extras["other"]?.archived, true)
+        let changed = ready.merging(["id":"other", "picture":"pictures/part-new.png"]) { $1 }
+        let next = try decode(["objects":[changed], "order":["other",id], "base":"first", "snapshot":"second"], first)
+        XCTAssertEqual(next.projects.map(\.id), ["other",id])
+        XCTAssertEqual(next.projects.first?.picture, "pictures/part-new.png")
+        XCTAssertNil(next.extras["other"])
+        let deleted = try decode(["objects":[], "order":[id], "base":"second", "snapshot":"third"], next)
+        XCTAssertEqual(deleted.projects.map(\.id), [id])
+        XCTAssertThrowsError(try decode(["objects":[], "order":[id], "base":"first", "snapshot":"bad"], next))
+        XCTAssertThrowsError(try decode(["objects":[], "order":["lost"], "base":"second", "snapshot":"bad"], next))
+        XCTAssertThrowsError(try decode(["objects":[other, other], "order":["other"], "base":"second", "snapshot":"bad"], next))
+        let full = try decode(["objects":[other]], deleted)
+        XCTAssertNil(full.snapshot)
+        XCTAssertEqual(full.projects.map(\.id), ["other"])
+    }
+
     func testListSendsNoParamsAndReadsEveryObject() async throws {
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.list")

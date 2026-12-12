@@ -4,6 +4,9 @@ import struct CounterpartKit.Project
 import ControlKit
 #endif
 
+/// A positive busy answer has no deadline, unlike a missing or unreadable reply.
+struct CompanionWorkInProgress: Error {}
+
 /// #828: when an app update may replace Counterpart.app. Checking for an update is always allowed; installing one stops
 /// the companion agent, which runs from inside the app (62dccb41, Oct 31: "Until MAC-4 exposes busy/idle state, require
 /// the service to be stopped"). So the install waits while stopping it would cut work short.
@@ -71,6 +74,9 @@ enum UpdateGate {
             case .success(let projects):
                 unansweredSince = nil
                 return projects.contains(where: interrupts) ? .wait : .install
+            case .failure(is CompanionWorkInProgress):
+                unansweredSince = nil
+                return .wait
             case .failure(let error):
                 // #850: a companion that says it has no projects (`unavailable`, beta 6 with no printer) has none to protect.
                 let noProjects = (error as? ControlRemoteError)?.code == "unavailable"

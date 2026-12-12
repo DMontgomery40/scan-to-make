@@ -7,11 +7,21 @@ import SwiftUI
 public struct DraftDesignNote: View {
     let draft: Project.DesignDraft
     @State private var expanded = false
-    public init(draft: Project.DesignDraft) { self.draft = draft }
+    /// Some layouts already name the draft's status directly above this line. The complete line
+    /// remains its accessible name, including when a person navigates straight to the explanation.
+    let followsCapsule: Bool
+    public init(draft: Project.DesignDraft, followsCapsule: Bool = false) {
+        self.draft = draft
+        self.followsCapsule = followsCapsule
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(Project.DesignDraft.line, systemImage: "exclamationmark.triangle")
+            Label(followsCapsule ? "The design engine couldn't check everything." : Project.DesignDraft.line,
+                  systemImage: "exclamationmark.triangle")
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityLabel(Project.DesignDraft.line)
                 .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
                 .accessibilityIdentifier("draft-design-line")
             if !draft.reasons.isEmpty {
@@ -25,7 +35,7 @@ public struct DraftDesignNote: View {
                         .accessibilityIdentifier("draft-design-reason")
                     }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(followsCapsule ? Color.primary : Color.secondary)
                 if draft.collapses {
                     Button(expanded ? "Show Fewer" : "Show All \(draft.reasons.count)") { withAnimation { expanded.toggle() } }
                         .font(.footnote.weight(.semibold))

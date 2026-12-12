@@ -22,6 +22,7 @@ struct PrintSheet: View {
     @State private var mapping: ColourMapping?
     @State private var mappingSlots: [Int: Int] = [:]
     @State private var mappingState = Loading.idle
+    @State private var coloursHeight: CGFloat = 80
     @State private var quality = PrintSettings.Quality.standard
     @State private var strength = PrintSettings.Strength.standard
     /// The person chose Quality / Strength in this sheet; until then each starts at a designer's file's own settings.
@@ -38,13 +39,17 @@ struct PrintSheet: View {
     /// `refused`: Bambu Studio refused this slice (its words); Print is held for it.
     enum Loading: Equatable { case idle, loading, done, failed(String), refused(String) }
 
-    /// The last print's colour, chosen again when its printer and spool are (Print Another, PRD §5.4).
+    /// The saved material for a fixed feed. The MCP verifies selectable spools on every open.
     private let lastColour: PrintSettings.Colour?
 
     init(opened: Project, model: ObjectsModel) {
         self.opened = opened
         _model = ObservedObject(wrappedValue: model)
-        let last = PrintSettings(saved: opened.printSheetStart(destinationId: opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId))
+        let saved = opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
+        let previous = opened.print?.destinationId ?? opened.print?.destination?.id
+        let resolved = model.printerCatalog?.resolved(saved)?.id
+        let samePrinter = resolved != nil && resolved == model.printerCatalog?.resolved(previous)?.id
+        let last = PrintSettings(saved: opened.printSheetStart(destinationId: samePrinter ? previous : saved))
         _quality = State(initialValue: last.quality)
         _strength = State(initialValue: last.strength)
         _copies = State(initialValue: last.copies ?? 1)
@@ -58,8 +63,14 @@ struct PrintSheet: View {
     private var published: Bool { object.preservesPublishedFilaments }
     private var slicedOriginal: Bool { object.publishedSelection?.sliced == true }
     private var printer: PrinterDestination? { model.printer(for: object) }
+    private var monitoring: Bool { printer?.isMonitoring == true }
+    private var canPrepare: Bool { model.printDestination(for: object) != nil }
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
-    private var settled: Bool { filamentState != .loading && !(published && mappingState == .loading) }
+    private var settled: Bool { published ? mappingState == .done : filamentState == .done }
+    private var needsSpool: Bool {
+        !published && chosen == nil && (!filaments.isEmpty || printer?.capabilities?.filaments == "ams")
+    }
+    private var spoolNote: String? { chosen?.suggestion ?? (estimateState == .done ? estimate?.spoolNote : nil) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
     private var words: ObjectWords { object.words }
     private var uncertain: Bool { object.printNeedsCheck }
@@ -83,42 +94,13 @@ struct PrintSheet: View {
                 .font(.headline).fixedSize()
             }
             printers
-            HStack(alignment: .top, spacing: 16) {
-                // What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
-                // design render or a thumbnail the file carried along.
-                whatWillPrint.frame(width: 300)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Colors").font(.headline)
-                    if published { multiColours } else { colours }
-                    if slicedOriginal { Text("Uses the quality, strength and copies saved in this sliced file. Share an editable 3MF to change them.").font(.callout) } else {
-                    Text("Quality").font(.headline)
-                    Picker("Quality", selection: Binding(get: { quality }, set: { quality = $0; qualityPicked = true })) {
-                        Text("Draft").tag(PrintSettings.Quality.draft)
-                        Text("Standard").tag(PrintSettings.Quality.standard)
-                        Text("Fine").tag(PrintSettings.Quality.fine)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().disabled(!offersQuality)
-                    Text("Strength").font(.headline)
-                    Picker("Strength", selection: Binding(get: { strength }, set: { strength = $0; strengthPicked = true })) {
-                        Text("Standard").tag(PrintSettings.Strength.standard)
-                        Text("Strong").tag(PrintSettings.Strength.strong)
-                        Text("Max").tag(PrintSettings.Strength.max)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().disabled(!offersStrength)
-                    if let words = object.designerSettingsWords(quality: quality.rawValue, strength: strength.rawValue) {
-                        Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if estimateState == .done, let update = estimate?.ownSettingsUpdate {
-                        Text(update).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    if offersCopies { copiesRow }
-                    if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
-                    }
-                    if offersPauses { pauseRows }
-                    estimateLine
-                }
+            if monitoring {
+                Label("This connection shows printer status only. Choose another printer to preview or print this model.", systemImage: "info.circle")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                printOptions
             }
-            if uncertain {
+            if canPrepare && uncertain {
                 // Why Print waits (Nov 2–3 review: the toggle blocked Print and nothing said why).
                 Label { Text(object.uncertainPrintWords).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
@@ -126,7 +108,7 @@ struct PrintSheet: View {
             }
             // Bambu Studio's own warning on this slice, word for word (KAN-224). Print stays on: the run asks
             // "Print anyway" with the same words before the printer is asked anything.
-            if estimateState == .done, let warning = estimate?.slicerWarning, !warning.isEmpty {
+            if !monitoring, estimateState == .done, let warning = estimate?.slicerWarning, !warning.isEmpty {
                 Label { Text(warning).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
             }
@@ -141,13 +123,14 @@ struct PrintSheet: View {
                 Button("Print on \(printer?.name ?? "Printer")") { send() }
                     .buttonStyle(.glassProminent).controlSize(.large)
                     .disabled(!canPrint)
+                    .accessibilityIdentifier("print-now")
             }
         }
         .padding(24)
         .frame(width: 720)
         .tint(.filament)
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-        .task(id: "\(printer?.id ?? "")|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)") { await loadFilaments() }
+        .task(id: "\(monitoring)|\(printer?.id ?? "")|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)") { await loadFilaments() }
         // "I checked the printer" was about the plate it was ticked for.
         .onChange(of: object.selectedPlate?.id) { checked = false }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
@@ -157,7 +140,45 @@ struct PrintSheet: View {
         }
         // The model's version too: a correction rewrites the same current/model.stl, and a refusal of the old one
         // must not hold Print for the new one. The chosen spools too: they change what the estimate slices.
-        .task(id: "\(settled)|\(printer?.id ?? "")|\(quality)|\(strength)|\(copiesPicked ? copies : 0)|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)|\(mappingSignature)|\(String(describing: colour))|\(offersPauses ? Array(Set(pauses)).sorted() : [])") { await loadEstimate() }
+        .task(id: "\(monitoring)|\(settled)|\(printer?.id ?? "")|\(quality)|\(strength)|\(copiesPicked ? copies : 0)|\(object.current?.model ?? "")|\(object.selectedPlate?.id ?? "")|\(modelVersion)|\(mappingSignature)|\(String(describing: colour))|\(offersPauses ? Array(Set(pauses)).sorted() : [])") { await loadEstimate() }
+    }
+
+    private var printOptions: some View {
+        HStack(alignment: .top, spacing: 16) {
+            // What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
+            // design render or a thumbnail the file carried along.
+            whatWillPrint.frame(width: 300)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Colors").font(.headline)
+                if published { multiColours } else { colours }
+                if slicedOriginal { Text("Uses the quality, strength and copies saved in this sliced file. Share an editable 3MF to change them.").font(.callout) } else {
+                Text("Quality").font(.headline)
+                Picker("Quality", selection: Binding(get: { quality }, set: { quality = $0; qualityPicked = true })) {
+                    Text("Draft").tag(PrintSettings.Quality.draft)
+                    Text("Standard").tag(PrintSettings.Quality.standard)
+                    Text("Fine").tag(PrintSettings.Quality.fine)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(!offersQuality)
+                Text("Strength").font(.headline)
+                Picker("Strength", selection: Binding(get: { strength }, set: { strength = $0; strengthPicked = true })) {
+                    Text("Standard").tag(PrintSettings.Strength.standard)
+                    Text("Strong").tag(PrintSettings.Strength.strong)
+                    Text("Max").tag(PrintSettings.Strength.max)
+                }
+                .pickerStyle(.segmented).labelsHidden().disabled(!offersStrength)
+                if let words = object.designerSettingsWords(quality: quality.rawValue, strength: strength.rawValue) {
+                    Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if estimateState == .done, let update = estimate?.ownSettingsUpdate {
+                    Text(update).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if offersCopies { copiesRow }
+                if !offersCopies, object.settings?.printDefaults?.copies != nil { Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary) }
+                }
+                if offersPauses { pauseRows }
+                estimateLine
+            }
+        }
     }
 
     // MARK: Printers
@@ -174,7 +195,7 @@ struct PrintSheet: View {
                                     spools: destination.id == printer?.id ? filaments : [])
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.working.contains(object.id))
+                    .disabled(model.working.contains(object.id) || destination.isMonitoring)
                     .accessibilityAddTraits(destination.id == printer?.id ? .isSelected : [])
                 }
             }
@@ -199,8 +220,19 @@ struct PrintSheet: View {
                 Button("Try Again") { Task { await loadFilaments() } }
             }
         default:
-            if filaments.isEmpty {
-                Text({ if case .material(let material)? = colour { return "Uses \(material), saved in Project Settings. Load it on the printer before printing." }; return "Uses the loaded filament. Change it on the printer if you need to." }()).foregroundStyle(.secondary)
+            if filaments.isEmpty && needsSpool {
+                HStack {
+                    Text("No loaded spools were reported.").foregroundStyle(.secondary)
+                    Button("Read Again") { Task { await loadFilaments() } }
+                }
+            } else if filaments.isEmpty {
+                if let spoolNote {
+                    Text(spoolNote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if case .material(let material)? = colour {
+                    Text("Uses \(material), saved in Project Settings. Load it on the printer before printing.").foregroundStyle(.secondary)
+                } else {
+                    Text("Check the loaded spool against the slicer’s preset before printing.").foregroundStyle(.secondary)
+                }
             } else {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.5)).frame(width: 18, height: 18)
@@ -218,6 +250,9 @@ struct PrintSheet: View {
                         }
                     }
                     .menuStyle(.borderlessButton).fixedSize()
+                }
+                if let note = spoolNote {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             }
         }
@@ -279,6 +314,47 @@ struct PrintSheet: View {
     /// The chosen spools in filament order, when every colour has one: what Print sends.
     private var chosenSpoolPerColour: [PrinterFilament]? { mapping?.spools(slots: mappingSlots) }
 
+    private func colourChoice(_ filament: ModelColourFilament, mapping: ColourMapping) -> some View {
+        let part = HStack(spacing: 10) {
+            SpoolDot(hex: filament.colour ?? "#808080", size: 18)
+            Text(filament.name ?? "Part \(filament.index)").fixedSize(horizontal: false, vertical: true)
+        }
+        let menu = Menu {
+            ForEach(mapping.trays) { tray in
+                Button { mappingSlots[filament.index] = tray.slot } label: {
+                    Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.name(tray))" : Self.name(tray))
+                }
+                // Mixed AMS/external choices stay selectable (else no row could be the
+                // first to switch source); the note below and Print say what's wrong.
+                .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
+            }
+        } label: {
+            Text(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+        }
+        .menuStyle(.borderlessButton)
+        .accessibilityLabel("Spool for \(filament.name ?? "part \(filament.index)")")
+        .accessibilityValue(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+        .disabled(mapping.trays.isEmpty)
+        let spool = HStack(spacing: 6) {
+            if let tray = chosenTray(filament) { SpoolDot(hex: tray.colour, size: 18) }
+            menu
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                part
+                Image(systemName: "arrow.right").foregroundStyle(.secondary)
+                spool
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                part
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.turn.down.right").frame(width: 18).foregroundStyle(.secondary)
+                    spool
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var multiColours: some View {
         switch mappingState {
         case .loading:
@@ -291,44 +367,28 @@ struct PrintSheet: View {
         default:
             if let mapping, !mapping.filaments.isEmpty {
                 ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(mapping.filaments) { filament in
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 10) {
-                                SpoolDot(hex: filament.colour ?? "#808080", size: 18)
-                                Text(filament.name ?? "Part \(filament.index)").frame(minWidth: 60, alignment: .leading).lineLimit(1)
-                                Image(systemName: "arrow.right").foregroundStyle(.secondary)
-                                if let tray = chosenTray(filament) { SpoolDot(hex: tray.colour, size: 18) }
-                                Menu {
-                                    ForEach(mapping.trays) { tray in
-                                        Button { mappingSlots[filament.index] = tray.slot } label: {
-                                            Text(mappingSlots[filament.index] == tray.slot ? "✓ \(Self.name(tray))" : Self.name(tray))
-                                        }
-                                        // Mixed AMS/external choices stay selectable (else no row could be the
-                                        // first to switch source); the note below and Print say what's wrong.
-                                        .disabled(slicedOriginal && filament.material != nil && tray.material.caseInsensitiveCompare(filament.material!) != .orderedSame)
-                                    }
-                                } label: {
-                                    Text(chosenTray(filament).map(Self.name) ?? "Choose a spool")
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(mapping.filaments) { filament in
+                            VStack(alignment: .leading, spacing: 2) {
+                                colourChoice(filament, mapping: mapping)
+                                if let note = mappingNote(filament) {
+                                    Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
                                 }
-                                .menuStyle(.borderlessButton).fixedSize()
-                                .disabled(mapping.trays.isEmpty)
-                            }
-                            if let note = mappingNote(filament) {
-                                Text(note).font(.caption).foregroundStyle(.secondary).padding(.leading, 28)
                             }
                         }
+                        if mapping.trays.isEmpty {
+                            Text("No filament is loaded. Load a spool, then reopen this sheet.").foregroundStyle(.secondary)
+                        }
+                        if mixedFeedSources {
+                            Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    if mapping.trays.isEmpty {
-                        Text("No filament is loaded. Load a spool, then reopen this sheet.").foregroundStyle(.secondary)
-                    }
-                    if mixedFeedSources {
-                        Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { coloursHeight = $0 }
                 }
-                }
-                .frame(maxHeight: 176)
+                // A max height alone can collapse to a single row as the preview arrives.
+                // Show the choices at their natural height and scroll only longer lists.
+                .frame(height: min(176, coloursHeight))
             } else {
                 Text("Keeps the model’s filament assignments. The printer service confirms the loaded spools.").font(.callout)
             }
@@ -423,6 +483,9 @@ struct PrintSheet: View {
                     }
                 }
                 Text("Drawn from the sliced file this button sends.").font(.caption2).foregroundStyle(.tertiary)
+            } else if settled && (needsSpool || !mappingReady) {
+                Text("Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 120)
             } else if estimateState == .loading {
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Slicing it to show you…") }.font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 200)
@@ -447,16 +510,16 @@ struct PrintSheet: View {
     private var refused: Bool { if case .refused = estimateState { return true } else { return false } }
 
     /// A multi-part model whose colours are known prints only once every colour has a spool.
-    /// While the mapping loads Print waits; when it can't be read, the companion's own matching applies.
+    /// Wait for a complete mapping before requesting a preview.
     private var mappingReady: Bool {
         guard published else { return true }
-        if mappingState == .loading { return false }
+        if mappingState != .done { return false }
         guard let mapping, !mapping.filaments.isEmpty else { return true }
         return chosenSpoolPerColour != nil && !mixedFeedSources
     }
 
     private var canPrint: Bool {
-        printer != nil && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
+        canPrepare && settled && !needsSpool && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
             && (words.actions.contains(.print) || words.actions.contains(.printChecked))
             && (settingsServed || chosen != nil || (filamentState == .done && filaments.isEmpty))
             && !(offersPauses && (layerCount.map { count in pauses.contains { $0 > count } } ?? false))
@@ -465,13 +528,15 @@ struct PrintSheet: View {
     private var colour: PrintSettings.Colour? {
         if published { return nil }
         guard let chosen else {
-            if case .material? = lastColour, (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) == printer?.id { return lastColour }
+            let saved = opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
+            if case .material? = lastColour, let id = printer?.id, model.printerCatalog?.resolved(saved)?.id == id { return lastColour }
             return nil
         }
-        return chosen.external ? .external : .amsSlot(chosen.slot)
+        return .tray(chosen)
     }
 
     private func send() {
+        guard canPrint else { return }
         let settings = PrintSettings(quality: offersQuality ? quality : .standard, strength: offersStrength ? strength : .standard, colour: colour,
                                      copies: slicedOriginal ? 1 : offersCopies && copiesPicked ? copies : (object.settings?.printDefaults?.copies != nil ? 1 : nil),
                                      pauseBeforeLayers: offersPauses ? Array(Set(pauses)).sorted() : [], sliceSha256: shownSlice)
@@ -484,30 +549,30 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
-        filamentState = .loading; slot = nil
-        if published { mappingState = .loading; mapping = nil; mappingSlots = [:] }
+        guard canPrepare else { filaments = []; mapping = nil; mappingSlots = [:]; slot = nil; return }
+        filamentState = .loading; slot = nil; filaments = []
+        if published {
+            mappingState = .loading; mapping = nil; mappingSlots = [:]
+            await loadMapping()
+            return
+        }
         do {
             let list = try await model.filaments(object.id)
             guard !Task.isCancelled else { return }
-            filaments = list
-            let suggested = list.first { $0.suggested == true }
-            if let last = PrintSettings.lastSlot(lastColour, lastPrinter: opened.settings?.printDefaults != nil ? (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) : (opened.print?.destinationId ?? opened.print?.destination?.id), printer: printer?.id, in: list) {
-                slot = last
-            } else {
-                slot = suggested?.slot ?? (list.count == 1 ? list[0].slot : nil)
-            }
+            let destination = printer?.id
+            filaments = list.filter { $0.destinationId == destination }
+            slot = PrintSettings.suggestedSlot(filaments, for: destination)
             filamentState = .done
-            if published { await loadMapping() }
         } catch {
             guard !Task.isCancelled else { return }
             filaments = []
             filamentState = .failed((error as? ControlRemoteError)?.message.nilIfEmpty ?? "Couldn’t read the printer’s filament.")
-            if published { mappingState = filamentState }
         }
     }
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen.
     private func loadMapping() async {
+        guard canPrepare else { return }
         do {
             let loaded = try await model.colourMapping(object.id)
             guard !Task.isCancelled else { return }
@@ -523,13 +588,13 @@ struct PrintSheet: View {
     }
 
     private func loadEstimate() async {
-        guard settingsServed, object.modelURL != nil else { estimateState = .idle; return }
+        // An unreadable inventory or incomplete mapping waits for the person's choice, not a slice.
+        estimate = nil
+        guard canPrepare, settingsServed, object.modelURL != nil, settled, !needsSpool, mappingReady else {
+            estimateState = .idle
+            return
+        }
         estimateState = .loading
-        // One slice for what the sheet settles on (Nov 6: opening Print started four slices of one plate, one per
-        // setting as it loaded). The printer, its spools and a multi-colour model's mapping each change the slice, so
-        // wait for them (`settled` is in this task's id, so it starts again when they arrive). A quick run of changes
-        // then slices once.
-        guard settled else { return }
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         do {
@@ -563,9 +628,9 @@ struct PrinterCard: View {
                 Image(systemName: printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer")
                 Text(printer.name).font(.headline).lineLimit(1)
                 Spacer()
-                ReadyDot(state: printer.state)
+                ReadyDot(state: printer.displayState)
             }
-            Text(printer.state == "offline" ? "Offline" : printer.mcpName).font(.caption2).foregroundStyle(.secondary)
+            Text(printer.state == "offline" ? "Offline" : printer.isMonitoring ? "Monitoring" : printer.mcpName).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: 3) { ForEach(spools.prefix(4)) { SpoolDot(hex: $0.colour, size: 11) } }.frame(height: 11)
         }
         .padding(12).frame(width: 200, alignment: .leading)

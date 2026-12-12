@@ -228,8 +228,40 @@ struct GeneralSettings: View {
 
 // MARK: Phones and iPads
 
+/// Shared by pairing, the main window and Phones and iPads. Keep the path visible
+/// even on macOS versions that only open the parent privacy pane.
+struct LocalNetworkNotice: View {
+    var compact = false
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: "network.slash").foregroundStyle(.secondary).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Local Network access is off").fontWeight(.medium)
+                Text("To reach phones and printers, turn on Counterpart in Privacy & Security → Local Network.")
+                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                if compact { settingsButton.padding(.top,5) }
+            }
+            if !compact {
+                Spacer(minLength: 0)
+                settingsButton
+            }
+        }
+    }
+
+    private var settingsButton: some View {
+        Button("Open Settings…") {
+            let pane = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension"
+            if !NSWorkspace.shared.open(URL(string: pane + "?privacy-localnetwork")!) {
+                NSWorkspace.shared.open(URL(string: pane)!)
+            }
+        }
+        .accessibilityLabel("Open Local Network in System Settings")
+    }
+}
+
 struct DevicesSettings: View {
     @ObservedObject var mac: MacStatusModel
+    @ObservedObject private var localNetwork = AppModels.localNetwork
     @Environment(\.openWindow) private var openWindow
     @State private var removing: DeviceGroup?
     @State private var removingOlder: DeviceGroup?
@@ -238,6 +270,7 @@ struct DevicesSettings: View {
 
     var body: some View {
         Form {
+            if localNetwork.denied { Section { LocalNetworkNotice() } }
             Section {
                 if mac.groups.isEmpty {
                     Text(mac.connection == .notRunning ? "Your phones show here while Counterpart is running." : "No phone is connected yet.")
@@ -371,12 +404,12 @@ struct PrintersSettings: View {
                         HStack(spacing:12) {
                             Image(systemName:printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer").font(.title3).frame(width:26)
                             VStack(alignment:.leading, spacing:2) {
-                                Text([printer.name, printer.model].compactMap { $0 }.joined(separator:" · ")).font(.body.weight(.medium))
+                                Text(printer.name).font(.body.weight(.medium))
                                 Text([printer.mcpName, printer.address].compactMap { $0 }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            ReadyDot(state:printer.state)
-                            Text(Self.readiness(printer.state)).font(.caption).foregroundStyle(.secondary)
+                            ReadyDot(state:printer.displayState)
+                            Text(PrinterReadiness.label(printer.displayState)).font(.caption).foregroundStyle(.secondary)
                         }
                         // Any MCP with counterpart_print_route; the picker shows nothing for one without it.
                         PrintRoutePicker(destinationId:printer.id).padding(.leading, 38)
@@ -414,7 +447,7 @@ struct PrintersSettings: View {
                                   update:objects.capabilities?.mcpUpdates == true ? { updateAppCopy(package) } : nil,
                                   move: objects.capabilities?.mcpUpdates == true ? { id in
                                       Task { await updates.update(id, fresh:true, socket:ModelAccessModel.socketPath(for:Installation(bundle:.main))); await setup.refresh() }
-                                  } : nil)
+                                  } : nil, checkForUpdates:{ await setup.refresh(retry:true) })
                 }
                 if let problem = setup.problem {
                     HStack {
@@ -451,10 +484,6 @@ struct PrintersSettings: View {
     private var unusedPackages: [PrinterMcpPackage] {
         let used = Set(PrinterMCP.list(printers).compactMap { $0.package.map(PrinterMCP.packageKey) })
         return setup.packages.filter { !used.contains($0.package) }
-    }
-
-    static func readiness(_ state: String?) -> String {
-        switch state { case "ready": return "Ready"; case "busy": return "Busy"; case "offline": return "Offline"; default: return "Not checked yet" }
     }
 
     /// The companion updates it its own way (PRD §8.10) and the events carry the progress. Only offered by a
@@ -632,16 +661,17 @@ struct AISettings: View {
     var body: some View {
         Form {
             Section("AI model jobs") {
-                Picker("AI provider", selection:Binding(get:{ provider }, set:{ pick($0) })) {
-                    Text("Claude · your subscription").tag("claude")
-                    Text("Codex · your subscription").tag("codex")
-                    if choice.isAPIKey || choice.isEndpoint { Text(choice.displayName + " · your key").tag("other") }
-                    Text("Other…").tag("pick-other")
-                    Divider()
-                    Text("Off").tag("none")
-                }
-                .disabled(model.saving || model.unavailable)
+                ModelLoginPicker(model: model, other: $other)
                 LabeledContent("Status") { status }
+                if model.preference == .automatic {
+                    Text("Automatic uses the first signed-in option in the list when Counterpart starts.").font(.caption).foregroundStyle(.secondary)
+                    if choice == .none {
+                        Button("Check for logins") { Task { await model.choose(.automatic) } }.disabled(model.saving)
+                    }
+                }
+                if choice == .antigravityCLI {
+                    Text("Uses your Antigravity plan quota. Credit overages are off.").font(.caption).foregroundStyle(.secondary)
+                }
                 LabeledContent("Last test") {
                     HStack(spacing:10) {
                         Text(lastTest).foregroundStyle(.secondary)
@@ -650,7 +680,7 @@ struct AISettings: View {
                     }
                 }
                 if let problem = model.problem { Text(problem).font(.caption).foregroundStyle(.red) }
-                Text("Choose the AI for your model jobs. New scan cleanup, designs and corrections use this choice. Jobs already running keep their provider.").font(.caption).foregroundStyle(.secondary)
+                Text("New designs, corrections and scan cleanups use this choice. Running jobs keep their provider. Test sends a small request.").font(.caption).foregroundStyle(.secondary)
             }
             // PRD §8.9: the printer MCP's code design engine, first, because it designs and cleans up when it's set up.
             CodeEngineSettingsSection { [objects] action in try await objects.codeEngine(action) }
@@ -725,25 +755,6 @@ struct AISettings: View {
                 HStack { Spacer(); Button("Done") { other = false }.keyboardShortcut(.defaultAction) }
             }
             .padding(24).frame(width:520, height:560)
-        }
-    }
-
-    private var provider: String {
-        switch choice {
-        case .claudeCode: return "claude"
-        case .codexCLI: return "codex"
-        case .none: return "none"
-        default: return "other"
-        }
-    }
-
-    private func pick(_ tag: String) {
-        switch tag {
-        case "claude": testStarted = Date(); Task { await model.choose(.claudeCode) }
-        case "codex": testStarted = Date(); Task { await model.choose(.codexCLI) }
-        case "none": Task { await model.choose(.none) }
-        case "pick-other": other = true
-        default: break
         }
     }
 
@@ -995,7 +1006,7 @@ struct MenuBarPopover: View {
             if let printers = objects.printerCatalog?.destinations, !printers.isEmpty {
                 HStack(spacing:12) {
                     ForEach(printers) { printer in
-                        HStack(spacing:5) { ReadyDot(state:printer.state, size:6); Text(printer.name).font(.caption).lineLimit(1) }
+                        HStack(spacing:5) { ReadyDot(state:printer.displayState, size:6); Text(printer.name).font(.caption).lineLimit(1) }
                     }
                 }
             }

@@ -316,11 +316,11 @@ private struct PrintTab: View {
                         .frame(width: 34, height: 34).glassEffect(.regular, in: .rect(cornerRadius: 9))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(printer.name).font(.headline)
-                        Text([printer.mcpName, printer.state.map(Self.readiness)].compactMap { $0 }.joined(separator: " · "))
+                        Text([printer.mcpName, printer.displayState.map { PrinterReadiness.label($0).lowercased() }].compactMap { $0 }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    ReadyDot(state: printer.state, size: 8)
+                    ReadyDot(state: printer.displayState, size: 8)
                 }
             } else {
                 Text(model.missingPrinterText).font(.callout).foregroundStyle(.secondary)
@@ -366,10 +366,6 @@ private struct PrintTab: View {
                     .disabled(model.printer(for: object) == nil || model.working.contains(object.id))
             }
         }
-    }
-
-    static func readiness(_ state: String) -> String {
-        switch state { case "ready": return "ready"; case "busy": return "busy"; case "offline": return "offline"; default: return "not checked yet" }
     }
 }
 

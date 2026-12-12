@@ -5,7 +5,7 @@ import Foundation
 /// connection), so the owner shows `unheard` and offers Update again rather than waiting forever. One clock for the
 /// Mac, iPhone and iPad; Android (`AppState`) and Linux (`domain.ts`) keep the same limits and sentence.
 @MainActor public final class MCPUpdateWaits {
-    public static let unheard = "Counterpart didn’t say whether this updated. Try Update again."
+    nonisolated public static let unheard = "Counterpart didn’t say whether this updated. Try Update again."
     /// Where an install's update is.
     public enum Phase: Sendable { case waiting, started }
     /// A wait for Counterpart's own work: the companion waits up to 60 s for it (IN_FLIGHT_WAIT_MS), then admits the

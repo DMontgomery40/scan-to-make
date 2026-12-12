@@ -1,6 +1,19 @@
 import XCTest
 import Network
+import os
 @testable import CounterpartKit
+
+private final class ObservedPairing: SecureStore {
+    private let memory = MemoryStore()
+    let reads = OSAllocatedUnfairLock(initialState: 0)
+    func read(_ account: String) throws -> Data? {
+        if account == "current" { reads.withLock { $0 += 1 } }
+        return try memory.read(account)
+    }
+    func write(_ account: String, _ data: Data) throws { try memory.write(account, data) }
+    func add(_ account: String, _ data: Data) throws -> Bool { try memory.add(account, data) }
+    func delete(_ account: String) throws { try memory.delete(account) }
+}
 
 private final class CameraTransport: HTTPTransport, @unchecked Sendable {
     var reply = HTTPReply(status: 200, body: Data(), headers: ["Content-Type": "application/x-ndjson", "X-Camera-Protocol": "1"])
@@ -31,8 +44,8 @@ final class CameraStreamTests: XCTestCase {
     private func wire(_ extra: [String: Any] = [:]) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["v": 1, "seq": 0, "capturedAt": "2026-11-02T12:00:00.000Z", "base64": Data([0xff, 0xd8, 0xff, 0xd9]).base64EncodedString()].merging(extra) { $1 })
     }
-    private func client(_ transport: CameraTransport) throws -> CompanionClient {
-        let store = PairingStore(store: MemoryStore(), defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    private func client(_ transport: CameraTransport, storage: SecureStore = MemoryStore()) throws -> CompanionClient {
+        let store = PairingStore(store: storage, defaults: UserDefaults(suiteName: UUID().uuidString)!)
         try store.save(v2Record(), notify: false)
         return CompanionClient(pairing: PairingClient(store: store, transport: transport), transport: transport)
     }
@@ -61,6 +74,42 @@ final class CameraStreamTests: XCTestCase {
         let large = Data([0xff, 0xd8, 0xff]) + Data(repeating: 0, count: 41_997)
         XCTAssertEqual(try full.decode(wire(["base64": large.base64EncodedString()]))?.jpeg.count, 42_000)
     }
+    func testBothCameraTimestampFormsAndAnInvalidHour() throws {
+        var decoder = CameraFrameDecoder(fullScreen: false)
+        let first = try XCTUnwrap(decoder.decode(wire(["capturedAt": "2026-11-02T12:00:00Z"])))
+        let next = try XCTUnwrap(decoder.decode(wire(["seq": 1, "capturedAt": "2026-11-02T07:00:00.125-05:00"])))
+        XCTAssertEqual(try XCTUnwrap(next.capturedAt).timeIntervalSince(XCTUnwrap(first.capturedAt)), 0.125, accuracy: 0.0001)
+        XCTAssertThrowsError(try decoder.decode(wire(["seq": 2, "capturedAt": "2026-11-02T156:00:00Z"])))
+    }
+
+    func testOnePairingReadPerFrameStillRejectsExpiryOrLostPermission() async throws {
+        var restricted = v2Record()
+        restricted.fields["scopes"] = .array([.string("generation:health"), .string("projects:read")])
+        for (replacement, code) in [(restricted, "scope-denied"), (v2Record(expiresAt: 1_700_000_000_000), "pairing-required")] {
+            let storage = ObservedPairing()
+            let transport = CameraTransport()
+            transport.records = [try wire(), try wire(["seq": 1])]
+            let client = try client(transport, storage: storage)
+            var countAtFirstLine: Int?
+            transport.beforeLine = {
+                let reads = storage.reads.withLock { $0 }
+                if let first = countAtFirstLine {
+                    XCTAssertEqual(reads - first, 1)
+                    try client.pairing.store.save(replacement, notify: false)
+                } else { countAtFirstLine = reads }
+            }
+            var delivered = 0
+            do {
+                for try await _ in client.cameraFrames(printer: "mcp-1") {
+                    delivered += 1
+                    if delivered > 1 { XCTFail("unauthorized frame"); break }
+                }
+                XCTFail("expected the changed permissions to end the stream")
+            } catch let error as CompanionError { XCTAssertEqual(error.code, code) }
+            XCTAssertEqual(delivered, 1)
+        }
+    }
+
     func testStreamYieldsBeforeResponseEndsAndCancellationStopsTheProducer() async throws {
         let transport = CameraTransport(); transport.records = [try wire()]
         let stopped = expectation(description: "transport released")

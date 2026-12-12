@@ -136,13 +136,15 @@ test('a selected colour and profile reach slicing and its AMS slot reaches print
   const store = new HandoffBundleStore(join(f.root, 'selected-filament'));
   const manifest = await store.create({stl, prompt:'', backend:'bambu-printer-mcp',
     selection:{...selection, useAms:true, amsSlots:[1], autoMatchAms:false}});
-  await f.runner.runBundle(store, manifest.id, {slicer:{loadFilaments:'/profiles/pla.json', filamentColours:'#FEC600'}});
+  const runner = new PrinterHandoffRunner({...f.config, selection: {...selection, amsMapping:[3,2]}}, {relay:f.relay});
+  await runner.runBundle(store, manifest.id, {slicer:{loadFilaments:'/profiles/pla.json', filamentColours:'#FEC600'}});
   const calls = await f.calls();
   const slice = calls.find(call => call.tool === 'slice_stl');
   const print = calls.find(call => call.tool === 'print_3mf');
   assert.equal(slice.arguments.load_filaments, '/profiles/pla.json');
   assert.equal(slice.arguments.filament_colours, '#FEC600');
   assert.deepEqual(print.arguments.ams_slots, [1]);
+  assert.equal(print.arguments.ams_mapping, undefined, 'a saved per-part mapping must not override the selected spool');
   assert.equal(print.arguments.auto_match_ams, false);
 });
 
@@ -1027,4 +1029,90 @@ test('large plate pictures still list, and the print path checks the plate witho
   await f.runner.estimate({stlPath: path, selection: {plateIndex: 3}}).catch(() => undefined);
   const lists = (await f.calls()).filter(call => call.tool === 'list_3mf_plates');
   assert.deepEqual(lists.map(call => call.arguments.include_thumbnails), [true, false]);
+});
+
+for (const [mode, backend, tool, choice] of [
+  ['bambu', 'bambu-printer-mcp', 'print_3mf', selection],
+  ['generic-gcode', 'mcp-3d-printer-server', 'upload_gcode', {printerType: 'klipper', material: 'PLA'}],
+]) test('a failing observer after ' + tool + ' cannot mark the job failed or allow a second send', async t => {
+  const f = await setup(t, {mode, backend});
+  const store = new HandoffBundleStore(join(f.root, 'accepted'));
+  const bundle = await store.create({stl, prompt: '', backend, selection: choice});
+  const runner = new PrinterHandoffRunner(f.config, {relay: f.relay, onStep(step) {
+    if (step === 'print') throw new Error('observer stopped');
+  }});
+  await assert.rejects(runner.runBundle(store, bundle.id), DispatchedPrintError);
+  assert.equal((await store.read(bundle.id)).status, 'printed');
+  await assert.rejects(f.runner.runBundle(store, bundle.id), {code: 'already-printed'});
+  assert.equal((await f.calls()).filter(call => call.tool === tool).length, 1);
+});
+
+test('two callers cannot send the same bundle while the first call is waiting for approval', async t => {
+  const f = await setup(t);
+  const directory = join(f.root, 'simultaneous');
+  const store = new HandoffBundleStore(directory);
+  const bundle = await store.create({stl, prompt: '', backend: 'bambu-printer-mcp', selection});
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  const first = f.runner.runBundle(store, bundle.id, {beforePrint: async () => { paused.resolve(); await resume.promise; }});
+  await Promise.race([first, paused.promise]);
+  const another = new PrinterHandoffRunner(f.config, {relay: f.relay});
+  try {
+    assert.deepEqual(PrinterHandoffRunner.activeBundles(new HandoffBundleStore(directory)), [bundle.id]);
+    assert.deepEqual(PrinterHandoffRunner.activeBundles(new HandoffBundleStore(join(f.root, 'other'))), []);
+    await assert.rejects(another.runBundle(new HandoffBundleStore(directory), bundle.id), {code: 'dispatch-uncertain'});
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  assert.deepEqual(PrinterHandoffRunner.activeBundles(store), []);
+  assert.equal((await f.calls()).filter(call => call.tool === 'print_3mf').length, 1);
+  assert.equal((await store.read(bundle.id)).status, 'printed');
+});
+
+test('a status-only connection explains why it cannot print before any file or slicer work (#892)', async t => {
+  const f = await setup(t, {mode: 'monitor'});
+  await assert.rejects(f.runner.estimate({stlPath: f.stlPath}), error =>
+    error.code === 'printer-status-only' && /preview or print/i.test(error.detail));
+  await assert.rejects(f.runner.run({stlPath: f.stlPath}), error =>
+    error.code === 'printer-status-only' && /status only/i.test(error.detail));
+  assert.deepEqual((await f.calls()).filter(entry => entry.tool), []);
+  assert.equal(f.seen.length, 0);
+});
+
+test('companion shutdown closes temporary MCPs, refuses a late connect and leaves other owners alone', async t => {
+  const {PrinterClientScope} = await import('../dist/index.js');
+  const {config} = await setup(t);
+  const owner = new PrinterClientScope();
+  const other = new PrinterMcpClient(config);
+  t.after(() => other.close());
+  await other.connect();
+  const clients = await owner.run(async () => {
+    const client = new PrinterMcpClient(config);
+    await client.connect();
+    return [client, new PrinterMcpClient(config)];
+  });
+  assert.ok(clients[0].connected);
+  await owner.close();
+  assert.ok(!clients[0].connected);
+  assert.ok(other.connected);
+  for (const client of clients) await assert.rejects(client.connect(), {code:'session-closed'});
+});
+
+test('concurrent connection requests own one MCP, and a cancelled waiter leaves it running', async t => {
+  const {config} = await setup(t);
+  let stderr = '';
+  const client = new PrinterMcpClient(config, {onStderr: chunk => { stderr += chunk; }});
+  t.after(() => client.close());
+  const joining = new AbortController();
+  const first = client.connect();
+  const second = client.connect();
+  const cancelled = assert.rejects(client.connect(joining.signal), {code: 'cancelled'});
+  joining.abort();
+  await cancelled;
+  assert.strictEqual(await second, await first);
+  assert.equal(stderr.split('fixture stderr ready').length - 1, 1);
+  await client.close();
+  assert.equal(client.connected, false);
+  await client.connect();
+  assert.equal(stderr.split('fixture stderr ready').length - 1, 2);
 });

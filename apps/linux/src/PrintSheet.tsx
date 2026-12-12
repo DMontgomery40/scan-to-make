@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
 import {
   canSelectPlate,
+  isMonitoring, printerStatus, printDestination,
+  resolvedPrinter,
   chosenSpools,
   mixesFeeds,
   partNote,
@@ -62,7 +64,7 @@ export function PrintSheet({
     }
   };
   const initial = startingChoices(project);
-  const [destination, setDestination] = useState(
+  const [requestedDestination, setDestination] = useState(
     project.printerDestinationId ?? "",
   );
   const [quality, setQuality] = useState(initial.quality ?? "standard");
@@ -81,6 +83,9 @@ export function PrintSheet({
     initial.pauseBeforeLayers?.join(", ") ?? "",
   );
   const [filaments, setFilaments] = useState<Filament[]>([]);
+  const [loadedFor, setLoadedFor] = useState<string>();
+  const [feedProblem, setFeedProblem] = useState("");
+  const [feedAttempt, setFeedAttempt] = useState(0);
   // A multi-colour model: each part's spool, as the printer MCP proposes it (`objects.colourMapping`).
   const [mapping, setMapping] = useState<ColourMapping>();
   const [mappingSlots, setMappingSlots] = useState<Record<number, number>>({});
@@ -95,8 +100,14 @@ export function PrintSheet({
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
   const sequence = useRef(0);
-  const printer = printers.find((p) => p.id === destination);
+  const printer = resolvedPrinter(printers, requestedDestination);
+  // A saved project may still name an alternate route to this printer.
+  const destination = printer?.id ?? requestedDestination;
+  const monitoring = isMonitoring(printer);
+  const canPrepare = !!printDestination(printers, destination);
   const caps = printer?.capabilities;
+  // A 3MF keeps its own filament assignments even when it has no editable colour mapping.
+  const published = frozenModel?.toLowerCase().endsWith(".3mf") === true;
   const plate = project.plates?.find((p) => p.id === frozen);
   const stale =
     freezePlate(project) !== frozen || project.current?.model !== frozenModel;
@@ -108,7 +119,7 @@ export function PrintSheet({
     setMappingSlots({});
     setMappingLoaded(false);
     setMappingProblem("");
-    if (destination)
+    if (destination && canPrepare)
       void call<ColourMapping>("objects.colourMapping", { id: project.id }).then(
         (r) => {
           if (live && r.filaments.length) {
@@ -126,13 +137,15 @@ export function PrintSheet({
       live = false;
     };
     // The plate too: each plate of a 3MF has its own colours.
-  }, [project.id, destination, mappingAttempt, frozen]);
+  }, [project.id, destination, canPrepare, mappingAttempt, frozen, frozenModel]);
   useEffect(() => {
     let live = true;
     setFilaments([]);
+    setLoadedFor(undefined);
+    setFeedProblem("");
     setSlot("");
     setEstimate(undefined);
-    if (destination)
+    if (destination && canPrepare && !published)
       void call<{ filaments: Filament[] }>("objects.filaments", {
         id: project.id,
       }).then(
@@ -142,18 +155,19 @@ export function PrintSheet({
               (f) => f.destinationId === destination,
             );
             setFilaments(matching);
-            const suggested = matching.find((f) => f.suggested);
-            if (suggested) setSlot(String(suggested.slot));
+            setLoadedFor(destination);
+            const suggested = matching.filter((f) => f.suggested);
+            if (suggested.length === 1) setSlot(String(suggested[0].slot));
           }
         },
         (e) => {
-          if (live) setError(String(e));
+          if (live) setFeedProblem(String(e));
         },
       );
     return () => {
       live = false;
     };
-  }, [project.id, destination]);
+  }, [project.id, destination, canPrepare, feedAttempt, frozen, frozenModel]);
   const changePrinter = async (id: string) => {
     setChanging(true);
     setError("");
@@ -179,6 +193,7 @@ export function PrintSheet({
     pausesProblem = e instanceof Error ? e.message : String(e);
   }
   const offers = (choice: string) => !plate?.sliced && caps?.[choice] === true;
+  const selectedSpool = filaments.find((f) => f.destinationId === destination && String(f.slot) === slot);
   const choices = offeredChoices(
     {
       destinationId: destination,
@@ -187,7 +202,7 @@ export function PrintSheet({
       copies,
       ...(mapping
         ? { spools: chosenSpools(mapping, mappingSlots), modelVersion: mapping.modelVersion }
-        : { filament: filaments.find((f) => String(f.slot) === slot), material: material || undefined }),
+        : published ? {} : { filament: selectedSpool, material: material || undefined }),
       pauseBeforeLayers,
     },
     {
@@ -200,6 +215,9 @@ export function PrintSheet({
   const currentKey = useRef(key);
   currentKey.current = key;
   const shown = shownSlice(estimate);
+  const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
+    (loadedFor === destination && !filaments.length && caps?.filaments === "single"
+      ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
   const ensureCurrent = async () => {
     const { object } = await call<{ object: Project }>("objects.get", {
       id: project.id,
@@ -211,7 +229,7 @@ export function PrintSheet({
       throw new Error(
         "This project already has an active print. Review its status first.",
       );
-    if (object.printerDestinationId !== destination)
+    if ((resolvedPrinter(printers, object.printerDestinationId)?.id ?? object.printerDestinationId) !== destination)
       throw new Error("The printer changed on another device. Reopen Print.");
     return object;
   };
@@ -240,12 +258,14 @@ export function PrintSheet({
     }
   };
   const ready =
+    canPrepare &&
     !!destination &&
     !changing &&
     !choosingPlate &&
     !stale &&
     !(offers("layerPauses") && pausesProblem) &&
     mappingLoaded &&
+    (published || !!mapping || (loadedFor === destination && (selectedSpool != null || (!filaments.length && caps?.filaments !== "ams")))) &&
     // A multi-colour model prints only with a spool for every part, from one feed.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
@@ -282,7 +302,9 @@ export function PrintSheet({
               design render or a thumbnail the file carried along. */}
           <section className="what-will-print" aria-label="What will print">
             <h3>What will print</h3>
-            {shown && estimate?.preview ? (
+            {monitoring ? (
+              <p>This connection shows printer status only. Choose another printer to preview or print this model.</p>
+            ) : shown && estimate?.preview ? (
               <>
                 {estimate.preview.views.map((view) => (
                   <figure key={view.name}>
@@ -320,7 +342,7 @@ export function PrintSheet({
                 {project.plates!.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
-                    {new Set(project.plates!.map((x) => x.fileIndex)).size > 1
+                    {new Set(project.plates!.map((x) => x.fileIndex)).size > 1 && p.fileName && !p.name?.startsWith(p.fileName + " · ")
                       ? ` · ${p.fileName}`
                       : ""}
                   </option>
@@ -332,7 +354,7 @@ export function PrintSheet({
           )}
           {plate && (
             <small>
-              {plate.fileName} · {plateStatusText(plate)}
+              {plate.fileName && !plate.name?.startsWith(plate.fileName + " · ") && plate.fileName + " · "}{plateStatusText(plate)}
             </small>
           )}
           <p>
@@ -342,6 +364,7 @@ export function PrintSheet({
                 ? "Slicing with the settings you chose…"
                 : "Choose a printer and settings to slice this plate."}
           </p>
+          {estimate?.slicerWarning && <p className="notice">{estimate.slicerWarning}</p>}
           {estimate?.warnings?.map((w) => (
             <p className="notice" key={w}>
               {w}
@@ -361,12 +384,13 @@ export function PrintSheet({
                 <option value="">Add a printer in Settings</option>
               )}
               {printers.map((p) => (
-                <option value={p.id} key={p.id}>
-                  {p.name} · {p.state ?? "Checking"}
+                <option value={p.id} key={p.id} disabled={isMonitoring(p)}>
+                  {p.name} · {printerStatus(p)}
                 </option>
               ))}
             </select>
           </label>
+          {!monitoring && <>
           <div className="two-columns">
             <label className="field">
               Quality
@@ -415,7 +439,7 @@ export function PrintSheet({
             />
           </label>
           {mapping && (
-            <fieldset className="field">
+            <fieldset className="field part-colours">
               <legend>Colours</legend>
               {mapping.filaments.map((part) => (
                 <label className="field" key={part.index}>
@@ -445,11 +469,17 @@ export function PrintSheet({
               )}
             </fieldset>
           )}
-          {!mapping && (<>
-          <label className="field">
+          {!mapping && !published && (<>
+          {(feedProblem || (loadedFor === destination && !filaments.length && caps?.filaments === "ams")) && (
+            <div className="notice">
+              <p>{feedProblem || "No loaded spools were reported."}</p>
+              <button type="button" onClick={() => setFeedAttempt(n => n + 1)}>Read Again</button>
+            </div>
+          )}
+          {!!filaments.length && <label className="field">
             Loaded filament
             <select value={slot} onChange={(e) => setSlot(e.target.value)}>
-              <option value="">Use printer profile</option>
+              <option value="">Choose a spool</option>
               {filaments.map((f) => (
                 <option key={f.slot} value={f.slot}>
                   {/* The printer MCP's words: "A2 · Sunflower Yellow PLA Basic". */}
@@ -457,17 +487,10 @@ export function PrintSheet({
                 </option>
               ))}
             </select>
-          </label>
-          {slot && (
-            <div
-              className="swatch"
-              style={{
-                backgroundColor: filaments.find((f) => String(f.slot) === slot)
-                  ?.colour,
-              }}
-            />
-          )}
-          {caps?.materialChoice === true && !filaments.length && (
+          </label>}
+          {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
+          {spoolNote && <p className="hint">{spoolNote}</p>}
+          {caps?.materialChoice === true && loadedFor === destination && !feedProblem && caps.filaments !== "ams" && !filaments.length && (
             <label className="field">
               What’s loaded?
               <select
@@ -506,6 +529,7 @@ export function PrintSheet({
           >
             Slice again
           </Action>
+          </>}
         </div>
       </div>
       {stale && (
@@ -527,7 +551,7 @@ export function PrintSheet({
           {error}
         </p>
       )}
-      {printNeedsCheck(project) && (
+      {canPrepare && printNeedsCheck(project) && (
         <label className="notice">
           <input
             type="checkbox"

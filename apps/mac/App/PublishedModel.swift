@@ -1,5 +1,7 @@
 import Foundation
+import LinkPresentation
 import UserNotifications
+import CounterpartKit
 #if canImport(ControlKit)
 import ControlKit
 #endif
@@ -19,9 +21,19 @@ import ControlKit
     private var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true) }
 
     /// The projects waiting for a file now. Watching starts with the first and stops with the last.
+    func follow(_ extras: [String: PublishedExtras], projects: [Project]) {
+        // Only an open file question needs its project's title. Constructing
+        // every project's complete status here dominated unchanged lists.
+        let titles = projects.compactMap { project -> (String,String)? in
+            guard extras[project.id]?.fileAsk != nil else { return nil }
+            return (project.id, ProjectWords.title(project))
+        }
+        follow(extras, titles: Dictionary(uniqueKeysWithValues: titles))
+    }
+
     func follow(_ extras: [String: PublishedExtras], titles: [String: String]) {
         asks = extras.compactMapValues(\.fileAsk)
-        if asks.isEmpty { stop(); candidates = [:]; return }
+        if asks.isEmpty { stop(); if !candidates.isEmpty { candidates = [:] }; return }
         start()
         scan(titles: titles)
     }
@@ -72,7 +84,7 @@ import ControlKit
                 notify(file, projectId: projectId, title: titles[projectId])
             }
         }
-        candidates = found
+        if candidates != found { candidates = found }
     }
 
     struct DownloadedFile: Equatable { let url: URL; let created: Date; let modified: Date; let size: Int }
@@ -130,5 +142,46 @@ enum ModelLink {
     /// The person's own words, with the link taken out.
     static func words(in text: String, without url: URL) -> String {
         text.replacingOccurrences(of: url.absoluteString, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// A sheet can change links or disappear before the metadata arrives. Invalidate
+/// the request before cancelling it, since cancellation also calls the completion.
+@MainActor final class ModelLinkPreview {
+    typealias Receive = @MainActor (LPLinkMetadata?) -> Void
+    typealias Fetch = (URL, @escaping Receive) -> () -> Void
+    private let fetch: Fetch
+    private var cancel: (() -> Void)?
+    private var generation = 0
+    private(set) var address: URL?
+
+    init(fetch: @escaping Fetch = { url, receive in
+        let provider = LPMetadataProvider()
+        provider.startFetchingMetadata(for: url) { metadata, _ in
+            DispatchQueue.main.async { receive(metadata) }
+        }
+        return { provider.cancel() }
+    }) {
+        self.fetch = fetch
+    }
+
+    func load(_ url: URL, show: @escaping (LPLinkMetadata) -> Void) {
+        guard address != url else { return }
+        stop()
+        address = url
+        let current = generation
+        cancel = fetch(url) { [weak self] metadata in
+            guard let self, self.generation == current else { return }
+            self.cancel = nil
+            if let metadata { show(metadata) }
+        }
+    }
+
+    func stop() {
+        generation += 1
+        address = nil
+        let pending = cancel
+        cancel = nil
+        pending?()
     }
 }

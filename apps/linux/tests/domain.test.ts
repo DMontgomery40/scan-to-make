@@ -28,7 +28,7 @@ import {
   AFTER_PRINTING,
   didItFitQuestion,
   projectGroups,
-  printerSummary,
+  isMonitoring, printDestination, printerStatus, printerSummary,
   ReadOrder,
   estimateRequest,
   freezePlate,
@@ -62,7 +62,7 @@ import {
   autoUpdatePatch,
   autoUpdateSwitch,
 } from "../src/domain.ts";
-import type { Project, ReconstructionReview } from "../src/types.ts";
+import type { Project, ReconstructionReview, SetupOptions } from "../src/types.ts";
 import type { CodeEngineView } from "../src/domain.ts";
 import {
   buildRegionAnswer,
@@ -1374,6 +1374,85 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 });
 
 // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
+// Exercise the real React controls. Only Tauri IPC and the native dialog are replaced.
+async function withDesktop(
+  answer: (method: string, params: Record<string, unknown>) => unknown,
+  exercise: (page: HTMLElement, show: (element: import("react").ReactElement) => Promise<void>) => Promise<void>,
+) {
+  const { parseHTML } = await import("linkedom");
+  const { act } = await import("react");
+  const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
+  const { window } = parseHTML("<!doctype html><html><body><main></main></body></html>");
+  const undo: (() => void)[] = [];
+  const install = (key: string, value: unknown) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    undo.push(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+  };
+  install("window", window);
+  install("document", window.document);
+  install("IS_REACT_ACT_ENVIRONMENT", true);
+  const dialog = Object.getPrototypeOf(window.document.createElement("dialog"));
+  dialog.showModal = function () { this.setAttribute("open", ""); };
+  dialog.close = function () { this.removeAttribute("open"); };
+  const page = window.document.querySelector("main")!;
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(page);
+  mockIPC(async (command, args) => {
+    if (command === "host_action") return { configured: true, running: true };
+    if (command === "load_change_queue") return [];
+    if (command === "save_change_queue") return;
+    assert.equal(command, "control");
+    const { method, params } = args as {method: string; params: Record<string, unknown>};
+    if (method === "events.wait") return new Promise(() => {});
+    if (method === "confirmations.list") return {items: []};
+    if (method === "settings.get") return {settings: {}};
+    if (method === "status.get") return {capabilities: {}};
+    return answer(method, params);
+  });
+  try {
+    await exercise(page, async element => { await act(async () => { root.render(element); }); });
+  } finally {
+    await act(async () => { root.unmount(); });
+    clearMocks();
+    delete dialog.showModal;
+    delete dialog.close;
+    for (const restore of undo.reverse()) restore();
+  }
+}
+
+test("#778: with a saved project, retry an unanswered version lookup in Settings without installing", async () => {
+  const { act } = await import("react");
+  const { App } = await import("../src/App.tsx");
+  const requests: unknown[] = [];
+  await withDesktop((method, params) => {
+    if (method === "objects.list") return { objects: [project] };
+    if (method === "objects.printers") return { destinations: [] };
+    if (method === "jobs.active") return {items: []};
+    requests.push({method, params});
+    const name = params.retry ? "update" : "offline";
+    return JSON.parse(readFileSync(new URL(
+      `../../../packages/contracts/fixtures/mcp-printer-software-${name}.json`, import.meta.url), "utf8"));
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    const button = (label: string) => Array.from(page.querySelectorAll("button"))
+      .find(el => el.textContent?.trim().includes(label));
+    await act(async () => { button("Settings")!.click(); });
+    assert.match(page.textContent!, /Printer software/);
+    await act(async () => { button("Check for updates")!.click(); });
+    assert.equal(button("Check for updates"), undefined);
+    assert.match(page.textContent!, /1\.1\.95 available/);
+    assert.deepEqual(requests, [
+      { method: "printers.mcps", params: {} },
+      { method: "printers.mcps", params: { retry: true } },
+    ]);
+  });
+});
+
 test("#775: two profiles of one printer are one 'Used by'; nothing newer is up to date with no Update", async () => {
   const { readFile } = await import("node:fs/promises");
   const { printerSoftwareRow } = await import("../src/domain.ts");
@@ -1620,4 +1699,272 @@ test("parts that land after the project is ready are drawn again when their even
   const after = withDesignRevision(asProject({ ...first, id }), revisions);
   assert.equal(after.designRevision, 2);
   assert.ok("parts" in gallery(after)[0]!.drawing, "after the event's read: part by part");
+});
+
+test("status-only setup preserves the MCP choice without counting a ready printer with projects present (#892)", () => {
+  const { discover } = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/printer-setup-status.json", import.meta.url), "utf8"));
+  const options: SetupOptions = discover.options;
+  const { backend, printerType, serial, host, name } = discover.found[0];
+  const earlier = typeSerial({ backend, printerType, host }, "01PTEST", options, false);
+  assert.equal(earlier.form.model, "p1s");
+  const { form } = typeSerial(earlier.form, serial, options, earlier.inferred);
+  const choices = options.models?.[backend] ?? [];
+  assert.equal(choices.find(choice => choice.value === form.model)?.label, "H3C (status only)");
+  assert.deepEqual(keepFields(form, options), { backend, printerType, host, serial, model: "h3c" });
+  const monitor = { id: "printer1", name, backend, state: "monitoring" };
+  assert.equal(isMonitoring(monitor), true);
+  assert.equal(printerStatus(monitor), "Monitoring");
+  for (const state of ["busy", "offline", "unknown", "ready"]) {
+    const reported = {...monitor, state, capabilities: {statusOnly: true}};
+    assert.equal(isMonitoring(reported), true);
+    assert.equal(printerStatus(reported), state === "ready" ? "Monitoring" : state);
+    assert.equal(printerSummary([reported], [project]).status, "0 printers ready");
+  }
+  assert.equal(isMonitoring({...monitor, state: "ready"}), false);
+  assert.equal(printerSummary([monitor], [project]).status, "0 printers ready");
+});
+
+test("#892: a busy monitor with a saved project has no spool or preview request until another printer is selected", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const monitor = { id: "workshop", name: "Workshop", backend: "test", state: "busy", aliases: ["old"], capabilities: { statusOnly: true } };
+  const office = { id: "office", name: "Office", backend: "test", state: "ready" };
+  const printers = [monitor, office];
+  assert.equal(printDestination(printers, undefined), undefined);
+  assert.equal(printDestination(printers, "old"), undefined);
+  assert.equal(printDestination(printers, "office")?.id, office.id);
+  let saved = {...project, printerDestinationId: "old"};
+  const requests: string[] = [];
+  await withDesktop((method, params) => {
+    requests.push(method);
+    assert.equal(params.id, project.id);
+    if (method === "objects.selectPrinter") {
+      assert.equal(params.destinationId, office.id);
+      saved = {...saved, printerDestinationId: office.id};
+    }
+    if (method === "objects.colourMapping" || method === "objects.filaments") return { filaments: [] };
+    if (method === "objects.estimate") return { destinationId: office.id, warnings: ["Office sample preview"] };
+    return {object: saved};
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, {project: saved, printers, apply() {}, onClose() {}}));
+    assert.match(page.textContent!, /shows printer status only/);
+    const choice = page.querySelector("select")!;
+    const option = choice.querySelector<HTMLOptionElement>('option[value="office"]')!;
+    assert.equal(option.hasAttribute("disabled"), false);
+    assert.ok(choice.querySelector('option[value="workshop"][disabled]'));
+    assert.deepEqual(requests, []);
+    await act(async () => {
+      option.selected = true;
+      choice.dispatchEvent(new window.Event("change", {bubbles: true}));
+    });
+    assert.doesNotMatch(page.textContent!, /shows printer status only/);
+    assert.match(page.textContent!, /Print on Office/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+    assert.match(page.textContent!, /Office sample preview/);
+    assert.equal(requests[0], "objects.selectPrinter");
+    assert.deepEqual(requests.slice(1).sort(), [
+      "objects.colourMapping", "objects.estimate", "objects.filaments", "objects.get", "objects.get",
+    ]);
+  });
+});
+
+test("#893: the sidebar shows current jobs without requesting finished work", async () => {
+  const { App } = await import("../src/App.tsx");
+  const requests: string[] = [];
+  await withDesktop(method => {
+    if (method === "objects.list") return {objects:[project]};
+    if (method === "objects.printers") return {destinations:[]};
+    requests.push(method);
+    if (method === "jobs.active") return {items:[
+      {kind:"cleanup", id:"waiting", projectName:"Office clip", status:"queued"},
+      {kind:"print", id:"sending", projectName:null, status:"running"},
+    ]};
+    return {items:[{kind:"print", projectName:"Old print", job:{status:"printed"}}]};
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    assert.doesNotMatch(page.textContent!, /Old print/);
+    assert.match(page.textContent!, /Office clip · queued/);
+    assert.match(page.textContent!, /Print handoff · running/);
+    assert.deepEqual(requests, ["jobs.active"]);
+  });
+});
+
+test("#631: the print sheet explains the proposed spool and re-slices with the chosen spool identity", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const inventory = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/single-spool-print.json", import.meta.url), "utf8"));
+  const saved = {...project, printerDestinationId:"previous-profile"};
+  const printers = [{id:"p1s", aliases:["previous-profile"], name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
+  const seen: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return inventory;
+    if (method === "objects.colourMapping") return {filaments:[], trays:[]};
+    if (method === "objects.estimate") {
+      assert.equal(params.destinationId, "p1s");
+      seen.push((params.filament as {filamentId?:string} | undefined)?.filamentId);
+      return {destinationId:"p1s",slicerWarning:"Review the overhang.",spoolNote:"The preview uses the selected spool."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    assert.match(page.textContent!,/Black PLA is feeding the printer now/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    const option = [...page.querySelectorAll<HTMLOptionElement>("option")].find(el => el.textContent?.includes("Teal PETG"))!;
+    await act(async () => {
+      option.selected = true;
+      option.closest("select")!.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.doesNotMatch(page.textContent!,/Black PLA is feeding the printer now/);
+    assert.deepEqual(seen,["GFA00","GFG01"]);
+    assert.match(page.textContent!,/The preview uses the selected spool/);
+    assert.match(page.textContent!,/Review the overhang/);
+  });
+});
+
+test("#858: show both part names and send the same ordered choices as the preview", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = { ...project, printerDestinationId: "studio", current: {model:"current/model.3mf", renders:[]} };
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
+  const modelVersion = "fixture-sign-v1";
+  const digest = "a".repeat(64);
+  const trays = [
+    {destinationId:"studio", filamentId:"GFA00", slot:0, colour:"#1A1A1A", label:"A1", name:"Matte Charcoal Black PLA Basic", material:"PLA", feed:"ams"},
+    {destinationId:"studio", filamentId:"GFA00", slot:2, colour:"#C9A26B", label:"A3", name:"PLA Basic", material:"PLA", feed:"ams"},
+  ];
+  const requests: Array<[string, Record<string, unknown>]> = [];
+  await withDesktop((method, params) => {
+    if (method === "objects.colourMapping") return {modelVersion, trays, filaments:[
+      {index:1, name:"Base", colour:"#C9A26B", slot:2, verdict:"same-colour"},
+      {index:2, name:"Letters and inscription", colour:"#1A1A1A", slot:0, verdict:"same-colour"},
+    ]};
+    if (method === "objects.estimate" || method === "objects.print") requests.push([method, params]);
+    if (method === "objects.estimate") return {
+      destinationId:"studio", sliceSha256:digest,
+      preview:{sha256:digest, views:[{name:"top", label:"Top", png:"", width:1, height:1}]}
+    };
+    return {object:saved};
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, {project:saved, printers, apply(){}, onClose(){}}));
+    const base = page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Base"]');
+    const letters = page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters and inscription"]');
+    assert.ok(base && letters);
+    assert.match(letters.closest("label")!.textContent!, /Letters and inscription/);
+    assert.match(letters.textContent!, /A1 · Matte Charcoal Black PLA Basic/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 680)); });
+    const send = [...page.querySelectorAll("button")].find(el => el.textContent === "Print on Studio");
+    assert.ok(send && !send.disabled);
+    await act(async () => { send.click(); });
+    assert.deepEqual(requests.map(([method]) => method), ["objects.estimate", "objects.print"]);
+    for (const [, params] of requests) {
+      assert.deepEqual(params.filaments, [trays[1], trays[0]]);
+      assert.equal(params.filamentsModelVersion, modelVersion);
+      assert.equal(params.filament, undefined);
+    }
+    assert.equal(requests[1][1].sliceSha256, digest);
+  });
+});
+
+test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's preset reminder", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = {...project, printerDestinationId:"studio"};
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"single"}}];
+  let read = 0;
+  let estimates = 0;
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") {
+      if (++read === 1) throw new Error("The inventory could not be read.");
+      return {filaments:[]};
+    }
+    if (method === "objects.colourMapping") return {filaments:[], trays:[]};
+    if (method === "objects.estimate") {
+      ++estimates;
+      assert.equal(params.filament,undefined);
+      return {destinationId:"studio",spoolNote:"Check the loaded spool against the preset."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.equal(estimates,0);
+    assert.match(page.textContent!,/inventory could not be read/);
+    const retry = [...page.querySelectorAll("button")].find(el => el.textContent === "Read Again");
+    assert.ok(retry);
+    await act(async () => { retry.click(); });
+    assert.match(page.textContent!,/Check the loaded spool/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.equal(estimates,1);
+    assert.match(page.textContent!,/Check the loaded spool against the preset/);
+  });
+});
+
+test("#896: a project is open while a login is pinned and restored to the companion's automatic choice", async () => {
+  const { act } = await import("react");
+  const { ModelAccess } = await import("../src/Settings.tsx");
+  const logins = [
+    {kind: "codex-cli", provider: "Codex", label: "GPT-6.3 Astra"},
+    {kind: "antigravity-cli", provider: "Antigravity", label: "Gemini 4 Neon"},
+    {kind: "claude-code", provider: "Claude Code", label: "Opus 5.5"},
+  ];
+  const choices: string[] = [];
+  let revision = "r1";
+  const methods: string[] = [];
+  await withDesktop((method, params) => {
+    methods.push(method);
+    if (method === "modelAccess.set") {
+      assert.equal(params.expectedRevision, revision);
+      choices.push((params.choice as {kind: string}).kind);
+      revision = "r" + (choices.length + 1);
+    }
+    const automatic = (choices.at(-1) ?? "automatic") === "automatic";
+    if (!choices.length) return {revision, automatic, logins, choice: {kind:"none"}};
+    return {revision, automatic, logins, choice: {kind: automatic ? "codex-cli" : choices.at(-1)}, modelLabel: automatic ? logins[0].label : logins[1].label};
+  }, async (page, show) => {
+    await show(createElement("div", null, createElement("h1", null, project.title), createElement(ModelAccess)));
+    assert.match(page.textContent!, /Automatic · No login found/);
+    await act(async () => { Array.from(page.querySelectorAll("button")).find(b => b.textContent === "Check for logins")!.click(); });
+    const select = page.querySelector("select")!;
+    assert.deepEqual(Array.from(select.querySelectorAll("option")).slice(0, 4).map(o => o.textContent),
+      ["Automatic · GPT-6.3 Astra", "Codex · GPT-6.3 Astra", "Antigravity · Gemini 4 Neon", "Claude Code · Opus 5.5"]);
+    for (const kind of ["antigravity-cli", "automatic"]) {
+      await act(async () => {
+        select.querySelector<HTMLOptionElement>('option[value="' + kind + '"]')!.selected = true;
+        select.dispatchEvent(new window.Event("change", {bubbles: true}));
+      });
+      await act(async () => { Array.from(page.querySelectorAll("button")).find(b => b.textContent === "Save choice")!.click(); });
+      if (kind === "antigravity-cli") assert.match(page.textContent!, /Credit overages are off/);
+      else assert.match(page.textContent!, /Automatic · GPT-6.3 Astra/);
+    }
+    assert.deepEqual(choices, ["automatic", "antigravity-cli", "automatic"]);
+    assert.deepEqual(methods, ["modelAccess.get", "modelAccess.set", "modelAccess.set", "modelAccess.set"]);
+  });
+});
+
+test("#631: a 3MF without editable mappings previews without requesting or overriding its spool", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = {...project, current:{model:"current/part.3MF",renders:[]}, printerDestinationId:"studio"};
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams",materialChoice:true}}];
+  const calls: string[] = [];
+  const estimates: unknown[] = [];
+  await withDesktop((method,params) => {
+    calls.push(method);
+    if (method === "objects.colourMapping") return {filaments:[],trays:[]};
+    if (method === "objects.estimate") {
+      estimates.push([params.filament,params.colour,params.filaments,params.material]);
+      return {destinationId:"studio",slicerWarning:"Review this plate."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.ok(calls.includes("objects.colourMapping"));
+    assert.ok(!calls.includes("objects.filaments"));
+    assert.deepEqual(estimates,[[undefined,undefined,undefined,undefined]]);
+    assert.doesNotMatch(page.textContent!, /loaded spool|Loaded filament|Choose a spool|What.s loaded/i);
+    assert.match(page.textContent!, /Review this plate/);
+  });
 });

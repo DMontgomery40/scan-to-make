@@ -47,6 +47,7 @@ func fail(_ message: String) -> Never { emit(["error": message]); removeTemporar
 
 let usage = """
 usage: mac-reconstruct <images-folder> <output.usdz> [reduced|medium|full|raw] [--feature normal|high] [--honor-box] [--backdrop auto|off|samples]
+       mac-reconstruct thumbnail < photo > preview.jpg
        mac-reconstruct backdrop <images-folder> [--save-masks <dir>]
        mac-reconstruct stl <model.usdz> <output.stl> [--render <overview.png>] [--remove-support]
        mac-reconstruct samples <images-folder> <output.usdz> [reduced|medium|full|raw] [--masks <dir> | --no-masks] [--save-masks <dir> [--masks-only]]
@@ -54,6 +55,14 @@ usage: mac-reconstruct <images-folder> <output.usdz> [reduced|medium|full|raw] [
 
 """
 var args = Array(CommandLine.arguments.dropFirst())
+// One listed scan frame through its already-open descriptor. No user-supplied
+// paths, temporary files or metadata survive on the way back to the grid.
+if args == ["thumbnail"] {
+    guard let data = try? FileHandle.standardInput.read(upToCount: 25 * 1024 * 1024 + 1),
+          let jpeg = scanThumbnail(data) else { exit(1) }
+    try FileHandle.standardOutput.write(contentsOf: jpeg)
+    exit(0)
+}
 // mac-reconstruct picture <output.png> [--model <file> [--z-up] [--tint RRGGBB]] [--object <scan.usdz> --seat m00,…,m33 …]
 //                         [--photo <file>] [--pixels N]
 //     A project's picture (PRD §5.1): the object alone on the apps' stage. A project STL (--z-up) in its spool's colour
@@ -200,6 +209,21 @@ if samplesMode {
     configuration.ignoreBoundingBox = !honorBox
 }
 
+/// Core Object Capture ignores TMPDIR for its default session cache. Name this
+/// session's checkpoint explicitly. If the helper is killed the companion can
+/// remove exactly this directory after the process closes.
+func sessionConfiguration(_ base: PhotogrammetrySession.Configuration) throws -> PhotogrammetrySession.Configuration {
+    let process = ProcessInfo.processInfo
+    let prefix = process.environment["COUNTERPART_REBUILD_PREFIX"]
+        ?? FileManager.default.temporaryDirectory.appendingPathComponent("counterpart-rebuild-\(UUID().uuidString.lowercased())").path
+    let folder = URL(fileURLWithPath: "\(prefix)-\(process.processIdentifier)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    temporaryFolders.append(folder)
+    var result = base
+    result.checkpointDirectory = folder
+    return result
+}
+
 let started = Date()
 
 /// Object masks for handheld photos, written as PNGs next to nothing else, so a run can be checked afterwards.
@@ -271,7 +295,7 @@ do {
                 return nil
             }
         }
-        session = try PhotogrammetrySession(input: samples, configuration: configuration)
+        session = try PhotogrammetrySession(input: samples, configuration: sessionConfiguration(configuration))
     } else {
         // Apple: "If your source images contain depth data, RealityKit uses it to calculate the real-world size of
         // the scanned object." Say how many do, so the size's source is on record.
@@ -315,7 +339,7 @@ do {
               "featureSensitivity": featureOption ?? "high",
               "ignoreBoundingBox": configuration.ignoreBoundingBox])
         if keyedPhotos.isEmpty && backdropOption != "samples" {
-            session = try PhotogrammetrySession(input: input, configuration: configuration)
+            session = try PhotogrammetrySession(input: input, configuration: sessionConfiguration(configuration))
         } else {
             let samples = AnySequence<PhotogrammetrySample> {
                 var iterator = files.makeIterator()
@@ -335,7 +359,7 @@ do {
                     return nil
                 }
             }
-            session = try PhotogrammetrySession(input: samples, configuration: configuration)
+            session = try PhotogrammetrySession(input: samples, configuration: sessionConfiguration(configuration))
         }
     }
     try session.process(requests: [.modelFile(url: output, detail: detail)])
@@ -364,6 +388,7 @@ do {
             break
         }
     }
+    fail("Reconstruction ended before processing completed.")
 } catch {
     fail(String(describing: error))
 }

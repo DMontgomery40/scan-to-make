@@ -615,6 +615,15 @@ main > .model-view {
   margin: 14px 0;
   font-size: 13px;
 }
+/* Keep long part and spool names inside the resizable Print sheet. */
+.part-colours,
+.part-colours select {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.part-colours select {
+  width: 100%;
+}
 .field small {
   font-size: 11px;
   line-height: 1.5;

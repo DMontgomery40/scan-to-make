@@ -8,6 +8,7 @@ import com.scantomake.counterpart.pairing.PairingRecord
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -77,6 +78,10 @@ class PinnedTransport : HttpTransport {
     private val base: OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false)
         .followSslRedirects(false)
+        // The companion closes idle HTTP/1.1 connections after five seconds.
+        // Keep connections warm for a burst of pictures, then retire them first.
+        // In particular a stale socket must never cause a print to be replayed.
+        .connectionPool(ConnectionPool(5, 3, TimeUnit.SECONDS))
         .retryOnConnectionFailure(false)
         .build()
     private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()

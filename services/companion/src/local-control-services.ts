@@ -8,7 +8,7 @@ import {z} from 'zod';
 import {CaptureBindingSchema} from '@scan-to-make/contracts/capture';
 import {ScanProcessingJobSchema, type ScanProcessingJob} from '@scan-to-make/contracts/scan-processing';
 import {SavedProjectSync} from '@scan-to-make/project';
-import type {HandoffManifest} from '@scan-to-make/printer-handoff';
+import {PrinterHandoffRunner, type HandoffManifest} from '@scan-to-make/printer-handoff';
 import type {CaptureServices} from './capture-http.js';
 import type {PrintHandoffServices} from './print-handoff-http.js';
 import {readBoundedCaptureFile} from './capture-import.js';
@@ -32,6 +32,8 @@ interface JobItem {
 export interface ControlServices {
   /** The objects list the Mac app shows (spec §5.6), the same one the phone sees. */
   objects?: ObjectService;
+  /** Local Mac relaunch only. A read of the project list never reserves the agent. */
+  appUpdate?: {busy(): boolean; prepare(): boolean; restarting(): boolean};
   printerCheck?: ReturnType<typeof createPrinterCheck>;
   /** Whether a printer is listed, from the printer catalog (review R4: also without objects). */
   printerListed?: () => boolean;
@@ -91,6 +93,10 @@ async function contained(root: string, path: string, directory = false) {
 }
 
 export function createControlDispatcher(services: ControlServices) {
+  // Only the most recent ordered list of hashes is retained. Never pin a
+  // project or its history beyond the store's bounded snapshot cache.
+  const fingerprints = new WeakMap<object, string>();
+  let lastList: {snapshot:string; hashes:Map<string,string>} | undefined;
   const {auth,capture,printHandoff} = services;
   const projects = capture ? new SavedProjectSync(capture.storage) : undefined;
   async function captureRows(projectId?: string) {
@@ -109,6 +115,17 @@ export function createControlDispatcher(services: ControlServices) {
       rows.push({folder,captureId:entry.name,binding,project:project.project,mtime:(await lstat(join(folder,'binding.json'))).mtimeMs});
     }
     return rows.sort((a,b) => b.mtime-a.mtime || a.captureId.localeCompare(b.captureId));
+  }
+  async function activeJobs() {
+    const queued = capture?.scanProcessing?.activeJobs() ?? [];
+    const cleanup = await Promise.all(queued.map(async ({id, projectId, status}) => {
+      // A project may have been removed while its last operation winds down.
+      const saved = await projects?.get(projectId).catch(() => undefined);
+      return {kind:'cleanup', id, status, projectName:saved?.project.brief.object ?? null};
+    }));
+    const sending = printHandoff ? PrinterHandoffRunner.activeBundles(printHandoff.store)
+      .map(id => ({kind:'print', id, status:'running', projectName:null})) : [];
+    return {items:[...cleanup, ...sending]};
   }
   async function jobIndex(params: JobParameters) {
     const items: JobItem[] = [];
@@ -170,10 +187,16 @@ export function createControlDispatcher(services: ControlServices) {
     if (!row || params.door !== 'finder') throw new ControlFailure('unavailable');
     return {action:'reveal',fileURL:await contained(services.captureDirectory!,row.folder,true),projectRevision:row.project.revision};
   }
+  const admitSetup = () => {
+    if (services.appUpdate?.restarting()) throw new ControlFailure('conflict', 'Counterpart is restarting. Try again in a moment.');
+  };
   return async (method: ControlMethod, raw: unknown): Promise<unknown> => {
     if (!parameters[method].safeParse(raw).success) throw new ControlFailure('invalid-request');
     try {
       switch (method) {
+        case 'app.prepareUpdate':
+          if (!services.appUpdate) throw new ControlFailure('unavailable');
+          return {ready: !services.appUpdate.busy() && services.appUpdate.prepare()};
         case 'printer.check': {
           // #827: with no printer listed there is only the placeholder MCP to ask; say what's missing instead.
           // Review R4: from the printer catalog, so a companion without objects says it too.
@@ -215,7 +238,8 @@ export function createControlDispatcher(services: ControlServices) {
           const {PrinterSetupError} = await import('./printing/setup.js');
           const {McpUpdateError} = await import('./printing/mcp-updates.js');
           try {
-            if (method === 'printers.mcps') return await setup.mcps();
+            if (method === 'printers.mcps') return await setup.mcps(parameters[method].parse(raw));
+            admitSetup();
             if (method === 'printers.discover') return await setup.discover();
             if (method === 'printers.check') return {check: await setup.check(parameters[method].parse(raw).printer)};
             if (method === 'printers.obtain') return await setup.obtain(parameters[method].parse(raw));
@@ -276,6 +300,7 @@ export function createControlDispatcher(services: ControlServices) {
           return await auth.createPairing(login,undefined,services.pairingLink?.());
         }
         case 'fusion.setup': {
+          admitSetup();
           if (!services.fusionSetup) throw new ControlFailure('unavailable');
           return await services.fusionSetup(parameters[method].parse(raw).install);
         }
@@ -290,6 +315,7 @@ export function createControlDispatcher(services: ControlServices) {
           return await services.diagnostics();
         }
         case 'cad.status': case 'cad.setup': {
+          if (method === 'cad.setup') admitSetup();
           if (!services.cadSettings) throw new ControlFailure('unavailable');
           parameters[method].parse(raw);
           if (method === 'cad.status') return {cad: await services.cadSettings.view()};
@@ -326,6 +352,7 @@ export function createControlDispatcher(services: ControlServices) {
           if (!(await services.nearby.answer(id,allow))) throw new ControlFailure('not-found');
           return {answered:true};
         }
+        case 'jobs.active': parameters[method].parse(raw); return await activeJobs();
         case 'jobs.list': return await jobIndex(parameters[method].parse(raw));
         case 'confirmations.list': return {items:printHandoff?.relay.pending() ?? []};
         case 'confirmations.answer': {
@@ -353,18 +380,50 @@ export function createControlDispatcher(services: ControlServices) {
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
+          if (!objects && method === 'objects.list' && services.appUpdate) {
+            parameters[method].parse(raw);
+            return {objects: [], objectsAvailable: false, updateBusy: services.appUpdate.busy()};
+          }
           if (!objects) throw new ControlFailure('unavailable');
           try {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.
             // A new project whose first files are arriving from the phone says so (`progress`), so the Mac shows it as
             // sending; one with no files and nothing arriving is a draft still on the phone.
-            const local = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(objects.named(o)), directory: objects.dir(o.id),
+            const projectRow = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(o), directory: objects.dir(o.id),
               ...(o.state === 'new' && !o.progress && objects.receiving(o.id) ? {progress: RECEIVING} : {})});
+            const local = (o: Awaited<ReturnType<typeof objects.get>>) => projectRow(objects.named(o));
             if (method === 'objects.addStarter') return {object: local(await objects.addStarter(parameters[method].parse(raw).starterId))};
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
             if (method === 'objects.makeFromScan') { const {id, ...made} = parameters[method].parse(raw); return {object: local(await objects.makeFromScan(id, made))}; }
             if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
-            if (method === 'objects.list') return {objects: (await objects.list()).map(local)};
+            if (method === 'objects.list') {
+              const {since} = parameters[method].parse(raw);
+              const previous = since && since === lastList?.snapshot ? lastList : undefined;
+              const list = await objects.list({incremental: !!previous});
+              const hashes = new Map<string,string>(), changes: ReturnType<typeof local>[] = [];
+              for (const o of list) {
+                // list() has already applied fresh file, monitor, estimate and
+                // printer state. Receiving is the one additional dynamic field.
+                const stable = Object.isFrozen(o) && !(o.state === 'new' && !o.progress && objects.receiving(o.id));
+                let hash = stable ? fingerprints.get(o) : undefined;
+                let row;
+                if (!hash) {
+                  row = projectRow(o);
+                  hash = createHash('sha256').update(JSON.stringify(row)).digest('hex');
+                  if (stable) fingerprints.set(o, hash);
+                }
+                if (previous?.hashes.get(o.id) !== hash) changes.push(row ?? projectRow(o));
+                hashes.set(o.id,hash);
+              }
+              // The token covers order and every field, including changes
+              // which deliberately leave updatedAtMs alone. A stale token,
+              // restart or ordinary client always receives a full response.
+              const snapshot = createHash('sha256').update([...hashes.values()].join('')).digest('hex');
+              lastList = {snapshot,hashes};
+              return {objects:changes, ...(list.length || previous ? {snapshot} : {}),
+                ...(previous ? {base:since, order:[...hashes.keys()]} : {}),
+                ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
+            }
             if (method === 'objects.printers') return objects.printers();
             if (method === 'objects.filaments') return {filaments: await objects.filaments(parameters[method].parse(raw).id)};
             if (method === 'objects.colourMapping') return objects.colourMapping(parameters[method].parse(raw).id);

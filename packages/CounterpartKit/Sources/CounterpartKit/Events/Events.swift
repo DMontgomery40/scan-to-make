@@ -136,42 +136,86 @@ public struct EventStream: Sendable {
     let healthy: @Sendable () async -> Bool
     public init(feed: EventFeed, healthy: @escaping @Sendable () async -> Bool = { false }) { self.feed = feed; self.healthy = healthy }
 
-    public var updates: AsyncThrowingStream<EventUpdate, Error> {
-        let feed = feed, healthy = healthy
-        return AsyncThrowingStream { continuation in
-            let task = Task {
-                var cursor: Int?
-                var failures = 0
-                while !Task.isCancelled {
-                    do {
-                        let page = try await feed.page(after: cursor ?? 0, wait: cursor == nil ? 0 : 25, limit: cursor == nil ? 0 : 100)
-                        let recovered = failures > 0
-                        failures = 0
-                        if recovered || (cursor != nil && page.needsResync) { continuation.yield(.resync) }
-                        if cursor != nil { for event in page.events { continuation.yield(.event(event)) } }
-                        cursor = page.next
-                    } catch let error as CompanionError where error.isUnsupported || error.needsPairing {
-                        continuation.finish(throwing: error); return
-                    } catch is CancellationError {
-                        break
-                    } catch {
-                        // Our own task stopping ends the stream; a poll cancelled underneath us is just retried.
-                        if Task.isCancelled { break }
-                        if await healthy() {
-                            if failures > 0 { continuation.yield(.resync) }
-                            failures = 0
-                            try? await Task.sleep(for: .seconds(1))
-                            continue
+    /// Only request the next page once the reader has consumed this one. There is no producer task to
+    /// retain the connection after a screen goes away or queue an unlimited backlog on a slow link.
+    public var updates: AsyncThrowingStream<EventUpdate, Error> { stream(projectsOnly: false) }
+
+    /// For a reader that uses project events solely to reload the latest snapshot. One read per changed
+    /// project per page is enough. Keep deletions, the relative order and all other events intact.
+    public var projectUpdates: AsyncThrowingStream<EventUpdate, Error> { stream(projectsOnly: true) }
+
+    private func stream(projectsOnly: Bool) -> AsyncThrowingStream<EventUpdate, Error> {
+        let cursor = Cursor(source: self, projectsOnly: projectsOnly)
+        return AsyncThrowingStream(unfolding: { try await cursor.next() })
+    }
+
+    private actor Cursor {
+        let source: EventStream
+        let projectsOnly: Bool
+        var position: Int?
+        var pending: ArraySlice<EventUpdate> = []
+        var failures = 0
+        var earlyEnds = 0
+
+        init(source: EventStream, projectsOnly: Bool) {
+            self.source = source
+            self.projectsOnly = projectsOnly
+        }
+
+        func next() async throws -> EventUpdate? {
+            while !Task.isCancelled {
+                if let update = pending.popFirst() { return update }
+                let started = ContinuousClock.now
+                do {
+                    let page = try await source.feed.page(after: position ?? 0, wait: position == nil ? 0 : 25,
+                                                         limit: position == nil ? 0 : 100)
+                    guard !Task.isCancelled else { return nil }
+                    let before = position
+                    position = page.next
+                    let resync = failures > 0 || (before != nil && page.needsResync)
+                    failures = 0
+                    if before != nil {
+                        if projectsOnly {
+                            var seen = Set<String>()
+                            let changes = page.events.reversed().filter { event in
+                                guard let project = event.projectId else { return true }
+                                return seen.insert(project).inserted
+                            }
+                            pending = changes.reversed().map(EventUpdate.event)[...]
+                        } else {
+                            pending = page.events.map(EventUpdate.event)[...]
                         }
-                        failures += 1
-                        // While the Mac is away: 1, 2, 5, 15, then 30 s between tries. Then reload once it answers.
-                        try? await Task.sleep(for: .seconds([1, 2, 5, 15, 30][min(failures - 1, 4)]))
-                        if failures == 1 { continuation.yield(.resync) }
                     }
+                    if !resync, before == position, pending.isEmpty, started.duration(to: .now) < .seconds(1) {
+                        // Some proxies return an empty page immediately instead of holding the long poll.
+                        await backOff()
+                    } else {
+                        earlyEnds = 0
+                    }
+                    if resync { return .resync }
+                } catch let error as CompanionError where error.isUnsupported || error.needsPairing {
+                    throw error
+                } catch is CancellationError {
+                    return nil
+                } catch {
+                    guard !Task.isCancelled else { return nil }
+                    let recovered = await source.healthy()
+                    guard !Task.isCancelled else { return nil }
+                    let reload = recovered ? failures > 0 : failures == 0
+                    failures = recovered ? 0 : failures + 1
+                    if started.duration(to: .now) >= .seconds(20) { earlyEnds = 0 }
+                    await backOff()
+                    if reload && !Task.isCancelled { return .resync }
                 }
-                continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            return nil
+        }
+
+        private func backOff() async {
+            let delays = [1, 2, 5, 15, 30]
+            let seconds = delays[earlyEnds]
+            earlyEnds = min(earlyEnds + 1, delays.count - 1)
+            try? await Task.sleep(for: .seconds(seconds))
         }
     }
 }

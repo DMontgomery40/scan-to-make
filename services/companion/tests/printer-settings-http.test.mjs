@@ -170,6 +170,10 @@ test('an MCP preference mutation excludes print admissions through both aliases 
 test('paired clients can read every MCP copy, including hidden profiles, without update permission', async t => {
   const f = await fixture(t);
   const response = await f.call('/v1/printers/mcps', 'GET', undefined, f.readOnly);
+  const retry = '/v1/printers/mcps?retry=1';
+  assert.equal((await f.call(retry, 'GET', undefined, f.readOnly)).status, 200);
+  assert.equal((await f.call(retry, 'GET', undefined, f.printOnly)).status, 403);
+  assert.equal((await f.call(retry, 'POST', {}, f.readOnly)).status, 405);
   assert.equal(response.status, 200);
   const generic = response.body.packages.find(item => item.package === 'mcp-3d-printer-server');
   assert.equal(generic.uses.length, 1);
@@ -276,4 +280,18 @@ test('phone Add printer needs printing and settings, refuses what the Mac would 
   assert.equal(refused.status, 503);
   const words = 'Download mcp-3D-printer-server first, then add the printer.';
   assert.deepEqual(refused.body.error, {code: 'unavailable', message: words, sentence: words}, 'the phone shows the setup\'s own sentence');
+});
+
+test('a Mac restart hold also covers the paired phone’s setup calls (#838)', async t => {
+  const f = await fixture(t);
+  assert.equal(f.gate.prepareRestart(), true);
+  const printer = {backend: 'bambu-printer-mcp', printerType: 'bambu', host: '192.0.2.4', serial: '01P00A451601106', model: 'p1s', secret: '12345678'};
+  const obtain = {backend: 'mcp-3d-printer-server', printerType: 'octoprint', host: 'octopi.local', port: '80', field: 'secret'};
+  for (const [method, input] of [['check', {printer}], ['add', {printer}], ['obtain', obtain], ['discover', {}]]) {
+    const reply = await f.call('/v1/printers/setup/' + method, 'POST', input);
+    assert.equal(reply.status, 409, method);
+    assert.match(reply.body.error.message, /restarting/);
+  }
+  assert.equal(f.setup.working(), false);
+  assert.equal((await f.call('/v1/printers/mcps')).status, 200, 'the installed list is still readable');
 });

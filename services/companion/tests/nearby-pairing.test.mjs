@@ -21,7 +21,8 @@ const fixture=t=>lanFixture(t,{prefix:'nearby-',keyArgs:['-newkey','ec','-pkeyop
 /** One HTTPS request as the phone makes it: no name check, and S taken from this handshake's certificate. */
 function call(f, path, body, {method = 'POST', signal} = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({host: '127.0.0.1', port: f.port, path, method, signal, ca: f.cert, servername: '', checkServerIdentity: () => undefined,
+    // Each simulated phone needs its own handshake. A resumed TLS session may omit the peer certificate.
+    const req = request({agent: false, host: '127.0.0.1', port: f.port, path, method, signal, ca: f.cert, servername: '', checkServerIdentity: () => undefined,
       headers: {host: `127.0.0.1:${f.port}`, ...(body === undefined ? {} : {'content-type': 'application/json'})}}, res => {
       const leaf = new X509Certificate(res.socket.getPeerCertificate(true).raw);
       const S = sha(leaf.publicKey.export({type: 'spki', format: 'der'}));
@@ -307,4 +308,27 @@ test('instance names fit one DNS label without splitting a character', () => {
   assert.equal(instanceName(long), 'é'.repeat(31));
   assert.ok(Buffer.byteLength(instanceName('🖨'.repeat(20))) <= 63);
   assert.equal(instanceName('🖨'.repeat(20)), '🖨'.repeat(15));
+});
+
+for (const failure of ['start','stop']) test('a Bonjour ' + failure + ' failure releases the LAN port and drains the companion', async t => {
+  const f = await fixture(t);
+  let drains = 0;
+  const options = {
+    objects: {close: async () => { drains++; }},
+    nearby: {name:'Test Mac', advertise() {
+      if (failure === 'start') throw new Error('no Bonjour');
+      return {close: async () => { throw new Error('no Bonjour'); }};
+    }},
+  };
+  if (failure === 'start') await assert.rejects(f.serve(options), /no Bonjour/);
+  else {
+    const running = await f.serve(options);
+    await assert.rejects(running.close(), /no Bonjour/);
+    await assert.rejects(running.close(), /no Bonjour/);
+  }
+  assert.equal(drains, 1);
+  const port = f.port;
+  const replacement = await f.serve();
+  t.after(() => replacement.close());
+  assert.equal(f.port, port);
 });

@@ -5,7 +5,7 @@
 #   apps/mobile/scripts/install-iphone.sh            # David's iPhone, build number = UTC yyyymmddhhmm
 #   STM_IPHONE_DEVICE=<udid> BUILD_NUMBER=<n> RELEASE_DIR=/abs/out apps/mobile/scripts/install-iphone.sh
 #
-# Receipts (source.json, build.log, install.json) go to RELEASE_DIR, outside the checkout.
+# Receipts (source.json, build.log, install.json, device-checks.md) go to RELEASE_DIR, outside the checkout.
 # It does not launch the app. A connected Continuity display can black out camera/LiDAR frames:
 # see docs/status/camera-incident-2026-11-02.md.
 set -euo pipefail
@@ -33,4 +33,5 @@ app="$out/DerivedData/Build/Products/Release-iphoneos/ScanToMake.app"
   { echo "Built app is not build $build." >&2; exit 1; }
 xcrun devicectl device install app --device "$device" "$app" --timeout 120 \
   --json-output "$out/install.json" --log-output "$out/install.log"
-echo "Installed build $build from ${head:0:12} on $device. Receipts: $out"
+bash "$repo/apps/mobile/scripts/device-checks.sh" "$build" "$head" > "$out/device-checks.md"
+echo "Installed build $build from ${head:0:12} on $device. Device checks pending in $out/device-checks.md"

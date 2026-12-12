@@ -17,6 +17,15 @@ if distribution:
 
 
 class AppleDistributionTests(unittest.TestCase):
+    def test_device_checks_identify_the_build_and_leave_each_action_pending(self):
+        scripts = SCRIPT.parents[1] / 'apps/mobile/scripts'
+        receipt = subprocess.check_output(['bash', str(scripts / 'device-checks.sh'), '9', 'abc123'], text=True)
+        self.assertIn('build 9 (abc123)', receipt)
+        self.assertNotIn('[x]', receipt.lower())
+        pending = [line for line in receipt.splitlines() if line.startswith('- [ ] ')]
+        for check in ('zoom', 'AR', 'Print', 'Send', 'Ask for changes', 'Make something else', 'Open With'):
+            self.assertTrue(any(check in action for action in pending), check)
+
     def setUp(self):
         self.assertIsNotNone(distribution, 'The distribution artifact validator is missing')
         self.info = {'CFBundleIdentifier': 'com.scantomake', 'CFBundleVersion': '42',

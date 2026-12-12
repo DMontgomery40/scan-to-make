@@ -11,7 +11,7 @@ import {readBoundedCaptureFile} from './capture-import.js';
 const contextSchema=z.strictObject({projectId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),captureId:z.uuid(),projectRevision:z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),expectedProjectETag:z.string().regex(/^"[a-f0-9]{64}"$/).optional()});
 export type ModelSizeContext=z.infer<typeof contextSchema>;
 export class ModelSizeFailure extends Error {
- constructor(readonly status:number,readonly code:string){super(code);}
+ constructor(readonly status:number,readonly code:string,message=code){super(message);}
 }
 const sha=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
 const durable=async(path:string,bytes:string|Buffer)=>{await writeFile(path,bytes,{flag:'wx',mode:0o600});const f=await open(path,'r');try{await f.sync();}finally{await f.close();}};

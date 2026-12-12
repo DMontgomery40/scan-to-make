@@ -223,6 +223,9 @@ test('locate leaves a failure and its Retry, and the next request still resumes 
   const after = await f.service.settled(f.object.id);
   assert.equal(after.state, 'failed');
   assert.equal(after.failure, failure);
+  const words = 'Stopped after 120 tool calls. Trying again carries on from where it stopped.';
+  assert.equal(publicObject(after).failure, words);
+  assert.equal((await f.service.passActivity(f.object.id, after.passes.length - 2)).at(-1).text, words);
   assert.equal(publicObject(after).canRetryCleanup, true, 'Retry still belongs to the stopped design pass');
   assert.equal(after.passes.at(-1).trigger, 'locate');
   await f.service.correct(f.object.id, 'Try again with fewer steps');

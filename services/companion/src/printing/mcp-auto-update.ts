@@ -234,11 +234,15 @@ export interface IdleSources {
   /** A project printing there, or the printer's own report says it prints (the check Complete Settings and Remove use). */
   printing?(destinationId: string): Promise<boolean>;
 }
-export async function companionBusy(sources: IdleSources): Promise<string | undefined> {
+/** Work that stopping the companion would interrupt. A printer already running its own job can keep printing. */
+export function localWork(sources: Omit<IdleSources, 'printers' | 'printing'>): string | undefined {
   if (sources.gate.busy()) return 'Counterpart is sending, slicing or designing';
   if (sources.updates.busy()) return 'an MCP update is running';
-  const setting = settingUp(sources);
-  if (setting) return setting;
+  return settingUp(sources);
+}
+export async function companionBusy(sources: IdleSources): Promise<string | undefined> {
+  const work = localWork(sources);
+  if (work) return work;
   // The cheap checks first: a printer's report is read only when nothing else is working.
   for (const printer of sources.printers()) {
     // A check that fails can't say the printer is idle.

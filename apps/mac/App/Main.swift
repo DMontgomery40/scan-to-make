@@ -54,6 +54,7 @@ import ControlKit
         return ObjectsModel(companion:SocketObjects(path:ModelAccessModel.socketPath(for:Installation(bundle:.main))))
     }()
     static let modelAccess = ModelAccessModel(installation:Installation(bundle:.main))
+    static let localNetwork = LocalNetworkAccess()
 }
 
 /// Asks for a window from places that can't reach SwiftUI's `openWindow` (the app delegate, Dock reopen).
@@ -180,7 +181,7 @@ struct CounterpartCommands: Commands {
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updates = Updates.shared
-    private let localNetwork = LocalNetworkAccess()
+    private let localNetwork = AppModels.localNetwork
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         DockIcon.apply()
@@ -201,7 +202,9 @@ struct CounterpartCommands: Commands {
             TranslocationNotice.show()
             return
         }
-        localNetwork.observeNetwork { [weak self] in self?.permissionProbeForeground() ?? false }
+        // A path change can arrive while another app has focus. Only the user's
+        // open commands request activation. Discovery can wait for that moment.
+        localNetwork.observeNetwork { NSApp.isActive }
         NotificationCenter.default.addObserver(self, selector:#selector(windowBecameKey(_:)), name:NSWindow.didBecomeKeyNotification, object:nil)
         #if DEBUG
         // Design QA on a real project (`--design-project`) only looks: the installed app keeps the event cursor, the
@@ -277,17 +280,11 @@ struct CounterpartCommands: Commands {
         EventRelay.shared.cloud.fetchCommands()
     }
 
-    /// The first Local Network request needs the app in front; a menu bar window can be key without that.
-    private func permissionProbeForeground() -> Bool {
-        if !localNetwork.hasAttempted, !NSApp.isActive, NSApp.keyWindow?.isVisible == true,
-           !NetworkAddresses.current().lan.isEmpty { NSApp.activate() }
-        return NSApp.isActive
-    }
     @objc private func windowBecameKey(_ notification: Notification) {
-        localNetwork.requestIfNeeded(isForeground:permissionProbeForeground(), hasLAN:!NetworkAddresses.current().lan.isEmpty)
+        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty)
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty)
+        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty, returning:true)
     }
 }
 
@@ -366,7 +363,21 @@ struct CounterpartCommands: Commands {
     nonisolated static func projects(timeout: TimeInterval = 10) async -> Result<[Project], Error> {
         do {
             let path = ModelAccessModel.socketPath(for:Installation(bundle:.main))
-            return .success(try await ControlClient(socketPath:path, timeout:timeout).objects())
+            let client = try ControlClient(socketPath:path, timeout:timeout)
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            let work = try await client.workBeforeUpdate()
+            if let busy = work.busy {
+                if busy { return .failure(CompanionWorkInProgress()) }
+                if !work.projects.contains(where: UpdateGate.interrupts) {
+                    // Both requests share one deadline. A cancelled or expired read must not reserve an install.
+                    try Task.checkCancellation()
+                    let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                    guard remaining > 0 else { return .failure(ControlClientError.timedOut) }
+                    let reservation = try ControlClient(socketPath:path, timeout:remaining)
+                    guard try await reservation.prepareUpdate() else { return .failure(CompanionWorkInProgress()) }
+                }
+            }
+            return .success(work.projects)
         } catch { return .failure(error) }
     }
 

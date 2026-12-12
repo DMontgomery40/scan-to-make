@@ -63,7 +63,7 @@ public final class OnDeviceLibrary: @unchecked Sendable {
             if name.hasPrefix("current/parts/"), name.lowercased().hasSuffix(".stl") { return .model }
             // A sealed design's own mesh (#769): `versions/<id>/touched.stl`, or the `model.stl` sealed beside its 3MF.
             if name.hasPrefix("versions/"), !name.contains("/renders/"), !name.contains("/pictures/"), name.lowercased().hasSuffix(".stl") || name.lowercased().hasSuffix(".3mf") { return .model }
-            if name.hasPrefix("scan/") || name.hasPrefix("capture/") || name.hasPrefix("photos/") { return .scan }
+            if name.hasPrefix("scan/") || name.hasPrefix("grid/capture/") || name.hasPrefix("capture/") || name.hasPrefix("photos/") { return .scan }
             return .picture
         }
 
@@ -101,6 +101,9 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// The folder holding every Mac's library; each Mac's is a folder named by a hash of its identity.
     public let base: URL
     private var mac: String?
+    // Invalidate outstanding writes even if the person clears and pairs the very same Mac again.
+    private var generation: UInt64 = 0
+    var transferGeneration: UInt64 { lock.withLock { generation } }
     private var index = Index()
 
     public init(base: URL) { self.base = base }
@@ -126,6 +129,7 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     public func use(mac identity: String) {
         lock.withLock {
             guard mac != identity else { return }
+            generation &+= 1
             mac = identity
             let keep = folder(identity)
             for other in (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] where other.standardizedFileURL != keep.standardizedFileURL {
@@ -139,6 +143,7 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// Unpaired: everything kept for any Mac goes.
     public func unpair() {
         lock.withLock {
+            generation &+= 1
             mac = nil
             index = Index()
             try? FileManager.default.removeItem(at: base)
@@ -150,6 +155,7 @@ public final class OnDeviceLibrary: @unchecked Sendable {
         lock.withLock {
             guard let mac else { return }
             let root = folder(mac)
+            generation &+= 1
             try? FileManager.default.removeItem(at: root)
             index = Index()
             prepare(root)
@@ -206,8 +212,9 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// The Mac said the bytes are unchanged (304): the kept file is this version's too. Its name on disk stays, so what
     /// was drawn from it (mesh, still) is reused as it is.
     @discardableResult
-    public func revalidated(project: String, name: String, version: Int64, file: String) -> URL? {
+    public func revalidated(project: String, name: String, version: Int64, file: String, generation expected: UInt64? = nil) -> URL? {
         lock.withLock {
+            guard expected == nil || expected == generation else { return nil }
             let key = Self.key(project, name)
             guard let mac, var entry = index.entries[key], entry.variant == file else { return nil }
             let url = folder(mac).appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
@@ -226,8 +233,9 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// Moves a fully arrived file into the library and returns where it is. The older version of the same file is removed
     /// only now, after the new one is in place; other files of the project (another version's model, a picture) stay.
     @discardableResult
-    public func commit(_ arrived: URL, project: String, name: String, version: Int64, file: String, etag: String? = nil) throws -> URL {
+    public func commit(_ arrived: URL, project: String, name: String, version: Int64, file: String, etag: String? = nil, generation expected: UInt64? = nil) throws -> URL {
         try lock.withLock {
+            guard expected == nil || (expected == generation && !Task.isCancelled) else { throw CancellationError() }
             guard let mac else { throw CocoaError(.fileNoSuchFile) }
             let root = folder(mac)
             prepare(root)
@@ -254,8 +262,9 @@ public final class OnDeviceLibrary: @unchecked Sendable {
         }
     }
 
-    public func markTooLarge(project: String, name: String, version: Int64, file: String) {
+    public func markTooLarge(project: String, name: String, version: Int64, file: String, generation expected: UInt64? = nil) {
         lock.withLock {
+            guard expected == nil || expected == generation else { return }
             index.tooLarge.insert("\(Self.key(project, name))#\(version)#\(file)")
             if let mac { save(folder(mac)) }
         }
@@ -303,8 +312,10 @@ public final class OnDeviceLibrary: @unchecked Sendable {
                 total -= entry.bytes
                 removed.append(entry)
             }
-            for entry in index.entries.values.sorted(by: order) where !keep.keeps(entry.kind) { remove(entry) }
-            for entry in index.entries.values.sorted(by: order) where total > limit { remove(entry) }
+            for entry in index.entries.values.filter({ !keep.keeps($0.kind) }).sorted(by: order) { remove(entry) }
+            if total > limit {
+                for entry in index.entries.values.sorted(by: order) where total > limit { remove(entry) }
+            }
             if !removed.isEmpty { save(root) }
             return removed
         }
@@ -410,7 +421,7 @@ public enum LibraryPlan {
             for name in names where !name.isEmpty && seen.insert(name).inserted {
                 pictures.append(Want(project: project, name: name, kind: .picture, bytes: nil))
             }
-            if (opened.contains(project.id) || recent.contains(project.id)), project.current?.model != nil || project.current != nil {
+            if (opened.contains(project.id) || recent.contains(project.id)), project.current != nil {
                 models.append(Want(project: project, name: "model.stl", kind: .model, bytes: nil))
             }
             if opened.contains(project.id), case .file(let path) = project.scanModel(limit: Double(CompanionClient.scanLimit)) {

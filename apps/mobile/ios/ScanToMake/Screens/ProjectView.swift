@@ -54,6 +54,7 @@ struct ProjectView: View {
     @State private var askWorking = false
     @State private var askProblem: String?
     @State private var askText = ""
+    @Environment(\.projectBarEdge) private var barEdge
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The size card's fields as they stand (`AskSizesFields` reports them), for the card's other answers.
@@ -65,9 +66,10 @@ struct ProjectView: View {
     @State private var confirming: IdentifiedProject?
     /// What the page measured, for sizing the stage when a card has to be answered (board X80).
     @State private var answerRoom = AnswerRoom()
-    /// The answer card's bottom in the page's content (`pageSpace`), as it sits now.
-    @State private var cardBottom: CGFloat?
+    @State private var answerPlacement: AnswerPlacement?
     @FocusState private var writing: Bool
+    /// Keep the insertion point with the note when the split editor becomes a compact page.
+    @State private var noteSelection: TextSelection?
     private var object: Project? { store.project(id) }
     /// The Mac isn't answering: the page shows what this phone already had and says so, and Print and Send wait (X100).
     private var away: Bool { store.away }
@@ -164,7 +166,7 @@ struct ProjectView: View {
     }
 
     private func finishSending(_ object: Project) async throws -> Project? {
-        try await store.mac.sendProject(object.id, photos: MacConnection.pendingPhotos(object.id))
+        try await store.sendFromProject(object.id)
     }
 
     private func scan(_ object: Project, handheld: Bool) async throws -> Project? {
@@ -222,9 +224,38 @@ struct ProjectView: View {
 
     // MARK: Page
 
+    private func projectTitle(_ words: ProjectWords) -> some View {
+        let editing = barEdge != nil && writing && !typeSize.isAccessibilitySize
+        return Button { projectName = words.title; renaming = true } label: {
+            Text(words.title)
+                .font(typeSize.isAccessibilitySize || editing ? .headline : barEdge != nil ? .title2.bold() : .largeTitle.bold())
+                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: editing ? 44 : nil).contentShape(.rect)
+        }
+        .buttonStyle(.plain).disabled(working || away || !store.projectRename)
+        .accessibilityIdentifier("project-title")
+        .accessibilityLabel(words.title).accessibilityHint("Rename project")
+    }
+
     @ViewBuilder private func page(_ object: Project) -> some View {
         let words = store.words(object)
+        let key = answerKey(words)
         let fit = answerFit(words)
+        let needsAnswer = words.phase == .failed || words.actions.contains(.itWorks)
+        let mustScroll = needsAnswer && answerPlacement?.requiresScroll(key: key, fit: fit, viewport: answerRoom.viewport) == true
+        let design = object.showingDesign(viewingDesign)
+        let shownWords = viewingDesign == nil ? words : ProjectWords(design)
+        // The Duo's short windows should open on the work that needs an answer. Keep the form itself
+        // in the same structural position across resizes, including a change back to horizontal bars.
+        let sizesFirst = barEdge != nil && words.phase == .needsYou && object.printConfirmation == nil &&
+            store.recovering(object.id) == nil && sizesForm(object) != nil
+        let draftFirst = barEdge != nil && Project.DesignDraft.capsule(design, phase: shownWords.phase) != nil
+        let stageAfter = sizesFirst || (draftFirst && typeSize.isAccessibilitySize)
+        let editing = barEdge != nil && writing && !typeSize.isAccessibilitySize
+        let model = hero(design, shownWords, stage: fit.stage)
+            .id(viewingDesign ?? "newest")
+        let leadWithPrint = typeSize.isAccessibilitySize && showsBar(object, words) &&
+            words.page.printInBar && words.page.printIsMain && !earlierShown
         // #769: an instance of this page can draw without running its `.task`s again; the model's download and its trace
         // start from `body` too, once per key.
         let _ = modelDemand.on(demandKey(object)) { [self] in demandModel(object) }
@@ -234,11 +265,19 @@ struct ProjectView: View {
         VStack(spacing: 0) {
         ScrollViewReader { reader in
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                hero(object.showingDesign(viewingDesign), viewingDesign == nil ? words : ProjectWords(object.showingDesign(viewingDesign)), stage: fit.stage)
-                    .id(viewingDesign ?? "newest")
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+            VStack(alignment: .leading, spacing: barEdge != nil ? 10 : 18) {
+                if !stageAfter { model }
+                // At large sizes the next action belongs to the model, before its history, request
+                // and secondary controls. Keep it in the scroll so the keyboard never traps the page.
+                if typeSize.isAccessibilitySize {
+                    projectTitle(words).padding(.horizontal, 20)
+                    if leadWithPrint && !writing && !draftFirst {
+                        printAction(object, words, stacked: true).padding(.horizontal, 20)
+                    }
+                }
+                VStack(alignment: .leading, spacing: editing ? 24 : 6) {
+                    (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())) {
+                        if editing { projectTitle(words); Spacer(minLength: 4) }
                         // The status is one tap away: the capsule opens the same choices as ••• → Status.
                         // An earlier design on the stage shows its own state; the project's status menu waits for the newest (#616).
                         if viewingDesign != nil {
@@ -249,34 +288,35 @@ struct ProjectView: View {
                             Menu { statusChoices(object, words, inline: true) } label: {
                                 HStack(spacing: 4) { StatusCapsule(phase: words.phase, text: Project.DesignDraft.capsule(object, phase: words.phase),
                                               symbol: Project.DesignDraft.capsule(object, phase: words.phase) == nil ? nil : Project.DesignDraft.symbol); Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary) }
+                                    .frame(minHeight: editing ? 44 : nil).contentShape(.rect)
                             }
                             .disabled(away)
-                        .accessibilityIdentifier("status-menu")
-                            .accessibilityLabel("Status, \(words.phase.label)")
+                            .accessibilityIdentifier("status-menu")
+                            .accessibilityLabel("Status, \(Project.DesignDraft.capsule(object, phase: words.phase) ?? words.phase.label)")
                             .accessibilityHint("Changes the project's status")
                         } else {
                             StatusCapsule(phase: words.phase, text: Project.DesignDraft.capsule(object, phase: words.phase),
                                               symbol: Project.DesignDraft.capsule(object, phase: words.phase) == nil ? nil : Project.DesignDraft.symbol)
                         }
-                        Spacer()
-                        Text(Format.when(object.updatedAt)).font(.caption).foregroundStyle(.secondary)
+                        if !editing {
+                            if !typeSize.isAccessibilitySize { Spacer() }
+                            Text(Format.when(object.updatedAt)).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    Button { projectName = words.title; renaming = true } label: {
-                        Text(words.title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .buttonStyle(.plain).disabled(working || away || !store.projectRename)
-                    .accessibilityIdentifier("project-title")
-                    .accessibilityLabel(words.title).accessibilityHint("Rename project")
+                    if !typeSize.isAccessibilitySize && !editing { projectTitle(words) }
                     if let credit = object.credit?.object, let raw = credit["url"]?.string, let url = URL(string: raw), ["http", "https"].contains(url.scheme ?? "") {
                         Link("by \(credit["designer"]?.string ?? "the designer") on \(credit["site"]?.string ?? url.host ?? "the model page")", destination: url)
                             .font(.subheadline)
                         if let licence = credit["licence"]?.string { Text(licence).font(.caption).foregroundStyle(.secondary) }
                     }
-                    if !fit.cardFirst { requestText(object, words) }
+                    if !fit.cardFirst && !sizesFirst && !draftFirst { requestText(object, words) }
                 }
                 .padding(.horizontal, 20)
 
-                draftNote(object)
+                draftNote(design, followsCapsule: draftFirst)
+                if draftFirst && leadWithPrint && !writing {
+                    printAction(object, words, stacked: true).padding(.horizontal, 20)
+                }
 
                 if (object.plates?.count ?? 0) > 1 {
                     ProjectPlatesView(project: object, busy: working || away, thumbnail: { plate in
@@ -355,26 +395,20 @@ struct ProjectView: View {
                 stateCard(object, words).padding(.horizontal, 16)
                     .disabled(earlierShown || (away && !(words.phase == .preparing || words.phase == .printing || object.printConfirmation != nil)))
                     .id(Self.answerCard)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.pageSpace)).maxY.rounded() } action: { bottom in
-                        // Where the card ends below the stage, in the order the card sits now under the title. Measured once
-                        // per state and text size (review S5): a line or row that appears later as things load does not
-                        // resize the stage under the person. Where it ends now is kept every time: a row that loads after the
-                        // measurement (the picture tabs, Make Something Else) can push it under the bar, and the page then
-                        // scrolls to it (`cardBelow`). The page space is the scroll's content, so scrolling doesn't move it.
-                        cardBottom = bottom
-                        let key = answerKey(store.words(object))
-                        guard answerRoom.belowStage == nil || answerRoom.measuredFor != key else { return }
-                        let now = answerFit(store.words(object))
-                        answerRoom.belowStage = bottom - now.stage + (now.cardFirst ? answerRoom.request : 0)
-                        answerRoom.measuredFor = key
-                        Self.lastRoom[key] = answerRoom
+                    .onGeometryChange(for: AnswerPlacement.self) {
+                        AnswerPlacement(key: key, fit: fit, bottom: $0.frame(in: .named(Self.pageSpace)).maxY.rounded())
+                    } action: { placement in
+                        answerPlacement = placement
+                        _ = answerRoom.measure(placement)
                     }
-                if fit.cardFirst { requestText(object, words).padding(.horizontal, 20) }
+                if stageAfter { model }
+                if fit.cardFirst || sizesFirst || draftFirst { requestText(object, words).padding(.horizontal, 20) }
                 // #848: at accessibility sizes a pinned bar (the field over a two-line Print Another) took a third of the
                 // screen and left a sliver of page between it and the stage. There it scrolls with the page, after the card.
                 if typeSize.isAccessibilitySize, showsBar(object, words) {
-                    bottomBar(object, words).disabled(earlierShown)
+                    bottomBar(object, words, separatePrint: leadWithPrint).disabled(earlierShown)
                 }
+                if typeSize.isAccessibilitySize || barEdge != nil { scanLineage(design) }
 
                 if let viewingDesign, let version = object.versions?.first(where: { $0.id == viewingDesign }) {
                     HStack {
@@ -397,7 +431,7 @@ struct ProjectView: View {
                 Picker("Section", selection: $section) {
                     ForEach(ProjectSection.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
+                .projectSectionPicker(largeText: typeSize.isAccessibilitySize)
                 .padding(.horizontal, 16)
 
                 Group {
@@ -409,63 +443,63 @@ struct ProjectView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .padding(.top, stageAfter ? 6 : 0)
             .coordinateSpace(.named(Self.pageSpace))
             // At large text sizes even the shortest stage can leave the card under the bar: the page opens scrolled to it.
-            .onChange(of: fit.cardBelow, initial: true) { _, below in
+            .onChange(of: mustScroll, initial: true) { _, below in
                 if below { withAnimation { reader.scrollTo(Self.answerCard, anchor: .bottom) } }
             }
             }
             // The bar is below the scroll now, not over it: only a little room after the last line.
-            .padding(.bottom, 24)
+            .padding(.bottom, barEdge != nil ? 6 : 24)
             .frame(maxWidth: 820)
             .frame(maxWidth: .infinity)
         }
         .background(Color.black)
         // The page's height between the bars, where the content's top sits at rest.
         .onScrollGeometryChange(for: CGFloat.self) { ($0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom).rounded() } action: { _, height in
-            // Not while the keyboard is up: the stage doesn't follow the keyboard in and out (review S5).
-            if !writing || answerRoom.viewport == 0 { answerRoom.viewport = height }
+            // A docked keyboard can take over half the Duo's height, leaving only part of the
+            // object on screen. Other phones keep the original stable answer layout (review S5).
+            if barEdge != nil || !writing || answerRoom.viewport == 0 { answerRoom.viewport = height }
+        }
+        // The card, viewport and request can report in any order. Save a complete
+        // measurement for the next page, and never its keyboard-reduced height.
+        .onChange(of: answerRoom) { _, room in
+            if !writing, room.viewport > 0, room.measuredFor == key { Self.lastRoom[key] = room }
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .scrollDismissesKeyboard(.interactively)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if writing { ToolbarItem(placement: .confirmationAction) { Button("Done") { writing = false } } }
+            if writing {
+                if barEdge != nil {
+                    ToolbarItem(placement: .topBarPinnedTrailing) {
+                        Button("Done", systemImage: "keyboard.chevron.compact.down") { writing = false }
+                    }
+                    .visibilityPriority(.high)
+                } else {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { writing = false } }
+                }
+            }
             // The page's model file is the newest design's: while an earlier design is on the stage it isn't offered, so
             // Share never sends a different model from the one shown (train 11-12b review; the Mac blocks the same way).
             if let modelURL = viewingDesign == nil ? modelURL(object) : nil {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: modelURL, preview: SharePreview("\(words.title).\(object.preservesPublishedFilaments ? "3mf" : "stl")")) { Image(systemName: "square.and.arrow.up") }
+                    ShareLink(item: modelURL, preview: SharePreview("\(words.title).\(object.preservesPublishedFilaments ? "3mf" : "stl")")) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
             } else if let scanURL {
                 ToolbarItem(placement: .topBarTrailing) {
-                    ShareLink(item: scanURL, preview: SharePreview("\(words.title).usdz")) { Image(systemName: "square.and.arrow.up") }
+                    ShareLink(item: scanURL, preview: SharePreview("\(words.title).usdz")) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if store.macCapabilities.contains("projectPreferences") {
-                        Button("Project Settings", systemImage: "slider.horizontal.3") { showingSettings = true }.disabled(away)
-                    }
-                    if store.projectRename {
-                        Button("Rename Project", systemImage: "pencil") { projectName = words.title; renaming = true }.disabled(away)
-                    }
-                    if store.projectSettings {
-                        statusChoices(object, words, disabled: away || earlierShown)
-                        Divider()
-                    }
-                    if object.canMakeFromScan {
-                        Button(ScanLineage.action, systemImage: "plus.square.on.square") { makeFromScan(object.id) }.disabled(away)
-                            .accessibilityIdentifier("more-make-from-scan")
-                        Divider()
-                    }
-                    if let modelURL = viewingDesign == nil ? modelURL(object) : nil { ShareLink(object.preservesPublishedFilaments ? "Share 3MF" : "Share STL", item: modelURL) }
-                    // Only the AR file of the model and colour on the stage now (review of #770), the AR chip's own test.
-                    if let arURL = ProjectGalleryView.arUSDZ(arFile, store: store, project: object.showingDesign(viewingDesign)) { ShareLink("Share USDZ", item: arURL) } else if let scanURL { ShareLink("Share Your Scan (USDZ)", item: scanURL) }
-                    Divider()
-                    Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away)
-                } label: { Image(systemName: "ellipsis") }
-                .accessibilityLabel("More")
+            if barEdge != nil {
+                // The system folds lower-priority items into this same menu on a short vertical bar.
+                ToolbarOverflowMenu { projectCommands(object, words) }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu { projectCommands(object, words) } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("More")
+                }
             }
         }
             // At accessibility sizes the bar is in the page instead (#848).
@@ -535,12 +569,35 @@ struct ProjectView: View {
 
     // MARK: Answering a card
 
+    @ViewBuilder private func projectCommands(_ object: Project, _ words: ProjectWords) -> some View {
+        if store.macCapabilities.contains("projectPreferences") {
+            Button("Project Settings", systemImage: "slider.horizontal.3") { showingSettings = true }.disabled(away)
+        }
+        if store.projectRename {
+            Button("Rename Project", systemImage: "pencil") { projectName = words.title; renaming = true }.disabled(away)
+        }
+        if store.projectSettings {
+            statusChoices(object, words, disabled: away || earlierShown)
+            Divider()
+        }
+        if object.canMakeFromScan {
+            Button(ScanLineage.action, systemImage: "plus.square.on.square") { makeFromScan(object.id) }.disabled(away)
+                .accessibilityIdentifier("more-make-from-scan")
+            Divider()
+        }
+        if let modelURL = viewingDesign == nil ? modelURL(object) : nil { ShareLink(object.preservesPublishedFilaments ? "Share 3MF" : "Share STL", item: modelURL) }
+        // Only the AR file of the model and colour on the stage now (review of #770), the AR chip's own test.
+        if let arURL = ProjectGalleryView.arUSDZ(arFile, store: store, project: object.showingDesign(viewingDesign)) { ShareLink("Share USDZ", item: arURL) } else if let scanURL { ShareLink("Share Your Scan (USDZ)", item: scanURL) }
+        Divider()
+        Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away)
+    }
+
     /// The request under the title: what the person asked for, in their own words.
     /// #788: the design on the stage is a draft: one plain line and the printer MCP's reasons as given, never as a
     /// finished design. Print and Ask for changes stay where they are.
-    @ViewBuilder private func draftNote(_ object: Project) -> some View {
-        if let draft = object.showingDesign(viewingDesign).current?.draft {
-            DraftDesignNote(draft: draft).padding(.horizontal, 20)
+    @ViewBuilder private func draftNote(_ design: Project, followsCapsule: Bool) -> some View {
+        if let draft = design.current?.draft {
+            DraftDesignNote(draft: draft, followsCapsule: followsCapsule).padding(.horizontal, 20)
         }
     }
 
@@ -580,28 +637,64 @@ struct ProjectView: View {
         var request: CGFloat = 0
         /// The state and text size `belowStage` was measured for.
         var measuredFor: String?
+
+        // Content coordinates stay put when the user scrolls. A row arriving
+        // below the picture can still push the answers out. Make room once
+        // for that extra height, without bouncing when a row disappears.
+        @MainActor mutating func measure(_ placement: AnswerPlacement) -> Bool {
+            let needed = placement.bottom - placement.fit.stage + (placement.fit.cardFirst ? request : 0)
+            if measuredFor == placement.key, let belowStage {
+                guard needed > belowStage + 1, placement.bottom > viewport else { return false }
+            }
+            belowStage = needed
+            measuredFor = placement.key
+            return true
+        }
     }
 
-    private func answerKey(_ words: ProjectWords) -> String { "\(words.phase)#\(typeSize)#\(String(describing: widthClass))" }
+    private func answerKey(_ words: ProjectWords) -> String { "\(words.phase)#\(typeSize)#\(String(describing: widthClass))#\(barEdge != nil)" }
 
-    private func answerFit(_ words: ProjectWords) -> (stage: CGFloat, cardFirst: Bool, cardBelow: Bool) {
-        guard words.phase == .failed || words.actions.contains(.itWorks) else { return (Self.fullStage, false, false) }
+    struct AnswerFit: Equatable {
+        var stage: CGFloat
+        var cardFirst = false
+    }
+
+    struct AnswerPlacement: Equatable {
+        let key: String
+        let fit: AnswerFit
+        let bottom: CGFloat
+
+        // #901: the first measurement is often for a taller picture or another card order.
+        // Scrolling on that frame hides Explore in 3D even though the next layout fits.
+        @MainActor func requiresScroll(key: String, fit: AnswerFit, viewport: CGFloat) -> Bool {
+            self.key == key && self.fit == fit && fit.stage <= ProjectView.stageFloor && viewport > 0 && bottom > viewport
+        }
+    }
+
+    private func answerFit(_ words: ProjectWords) -> AnswerFit {
+        var fit = cardFit(words)
+        if barEdge != nil { fit.stage = DuoPage.stageHeight(viewport: answerRoom.viewport, limit: fit.stage) }
+        return fit
+    }
+
+    private func cardFit(_ words: ProjectWords) -> AnswerFit {
+        guard words.phase == .failed || words.actions.contains(.itWorks) else {
+            let compact = typeSize.isAccessibilitySize && widthClass == .compact
+            return AnswerFit(stage: compact ? 280 : Self.fullStage)
+        }
         #if DEBUG
         // `-CounterpartStageHeight <points>`: a fixed stage, for choosing `recognisable` from real pictures.
         let forced = CGFloat(UserDefaults.standard.double(forKey: "CounterpartStageHeight"))
-        if forced > 0 { return (forced, false, false) }
+        if forced > 0 { return AnswerFit(stage: forced) }
         #endif
-        let room0 = answerRoom.belowStage == nil ? Self.lastRoom[answerKey(words)] : answerRoom
-        guard let room0, let below = room0.belowStage, room0.viewport > 0 else { return (300, false, false) }
-        let room = room0.viewport - Self.answerMargin - below
-        // The card as it sits now, after anything that loaded since the measurement: under the bar, the page scrolls to it.
-        let under = (cardBottom ?? 0) > room0.viewport - Self.answerMargin
-        // The card moves above the request before the stage would drop below a recognisable picture (review S5).
-        if room >= Self.recognisable || room0.request == 0 {
-            return (min(Self.fullStage, max(Self.stageFloor, room)), false, room < Self.stageFloor || under)
-        }
-        let moved = room + room0.request
-        return (min(Self.fullStage, max(Self.stageFloor, moved)), true, moved < Self.stageFloor || under)
+        let key = answerKey(words)
+        let room = answerRoom.measuredFor == key ? answerRoom : Self.lastRoom[key]
+        guard let room, let below = room.belowStage, room.viewport > 0 else { return AnswerFit(stage: 300) }
+        let available = room.viewport - Self.answerMargin - below
+        // Put the answer above the request before shrinking a recognisable picture.
+        let first = available < Self.recognisable && room.request > 0
+        let height = available + (first ? room.request : 0)
+        return AnswerFit(stage: min(Self.fullStage, max(Self.stageFloor, height)), cardFirst: first)
     }
 
     // MARK: Hero
@@ -616,12 +709,13 @@ struct ProjectView: View {
             VStack(spacing: 6) {
                 if object.canMakeFromScan {
                     Button { makeFromScan(object.id) } label: {
-                        Label(ScanLineage.action, systemImage: "plus.square.on.square").font(.subheadline.weight(.semibold))
+                        Label(typeSize.isAccessibilitySize ? "Reuse scan" : ScanLineage.action, systemImage: "plus.square.on.square").font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(minHeight: 32)
                     }
                     .buttonStyle(.glass)
                     .disabled(working || away)
                     .accessibilityHint("A case, a holder or another copy, from this scan. No new scan; this project stays as it is.")
+                    .accessibilityLabel(ScanLineage.action)
                     .accessibilityIdentifier("make-from-scan")
                     if away {
                         Text(store.awayLine(object.id)).font(.footnote).foregroundStyle(.secondary)
@@ -677,7 +771,7 @@ struct ProjectView: View {
                 _ = scanKick.claim(scanKey); scanURL = object.current == nil ? store.mac.localScan(object.id) : nil
             }
             .ignoresSafeArea(edges: .top)
-            scanLineage(object)
+            if !typeSize.isAccessibilitySize && barEdge == nil { scanLineage(object) }
         }
     }
 
@@ -791,17 +885,24 @@ struct ProjectView: View {
         }
     }
 
+    @ViewBuilder private func questionPhoto(_ object: Project) -> some View {
+        // No picture at all (a described project asked without one): nothing, rather than an empty box whose caption
+        // would name a picture that isn't there.
+        if !["file", "choice"].contains(object.openAsk?.type ?? ""),
+           let path = object.openAsk.flatMap({ $0.photo != nil ? "asks/\($0.id).jpg" : nil }) ?? object.thumbnailPath {
+            let ask = object.openAsk
+            AskPhoto(project: object, path: path, region: ask?.photo != nil ? ask?.region : nil, caption: AskPicture.caption(ask))
+        }
+    }
+
     private func askCard(_ object: Project) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Your Mac has a question", systemImage: "questionmark.bubble.fill").font(.headline).foregroundStyle(.orange)
-            Text(ProjectWords.question(object))
-            // No picture at all (a described project asked without one): nothing, rather than an empty box whose caption
-            // would name a picture that isn't there.
-            if !["file", "choice"].contains(object.openAsk?.type ?? ""),
-               let path = object.openAsk.flatMap({ $0.photo != nil ? "asks/\($0.id).jpg" : nil }) ?? object.thumbnailPath {
-                let ask = object.openAsk
-                AskPhoto(project: object, path: path, region: ask?.photo != nil ? ask?.region : nil, caption: AskPicture.caption(ask))
+        let numbersFirst = barEdge != nil && sizesForm(object) != nil
+        return VStack(alignment: .leading, spacing: numbersFirst ? 8 : 12) {
+            if !numbersFirst {
+                Label("Your Mac has a question", systemImage: "questionmark.bubble.fill").font(.headline).foregroundStyle(.orange)
             }
+            Text(ProjectWords.question(object)).fixedSize(horizontal: false, vertical: true)
+            if !numbersFirst { questionPhoto(object) }
             // A size question: its numbers, prefilled, with Confirm as the one obvious action. Words and a caliper
             // photo stay below for whatever the numbers don't say.
             let answerable = object.openAsk?.answerable ?? true
@@ -813,6 +914,8 @@ struct ProjectView: View {
                 Text("Update Counterpart on this \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone") to answer this kind of question here.")
                     .font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ask-update")
             }
+            // Keep the photo large, with its region and full-screen zoom. Only its place changes.
+            if numbersFirst { questionPhoto(object) }
             // The photos it asks for may already be on this phone: a scan stopped before it was sent (#825). Sending it is a
             // tap; so is taking it off. The way out, too, when the phone's own send of it was refused.
             let kept = MacConnection.asksForScan(object) ? store.stoppedScans[object.id] : nil
@@ -822,7 +925,7 @@ struct ProjectView: View {
             // The Mac takes a typed answer when it says so (KAN-214 #204, `answers` includes "text").
             if answerable, object.openAsk?.answers.contains("text") == true {
                 HStack(spacing: 8) {
-                    TextField(object.openAsk?.kind == "sizes" ? "Anything the numbers don't say…" : "Or answer in words…", text: $askText, axis: .vertical)
+                    TextField(numbersFirst ? "Add a note" : object.openAsk?.kind == "sizes" ? "Anything the numbers don't say…" : "Or answer in words…", text: $askText, axis: .vertical)
                         .lineLimit(1...4).padding(10).glassEffect(.regular, in: .rect(cornerRadius: 16))
                         .accessibilityIdentifier("ask-text")
                     Button { answerInWords(object) } label: { Image(systemName: "arrow.up").fontWeight(.semibold).frame(width: 36, height: 36) }
@@ -1074,12 +1177,48 @@ struct ProjectView: View {
         object.canAskForChanges || (words.phase != .needsYou && !(words.phase == .failed && object.current == nil))
     }
 
-    @ViewBuilder private func bottomBar(_ object: Project, _ words: ProjectWords) -> some View {
+    @ViewBuilder private func printAction(_ object: Project, _ words: ProjectWords, stacked: Bool) -> some View {
+        // The page's main action never truncates ("Print Ano…", lead review Nov 10): it keeps its whole
+        // label and the ask field gives way.
+        // On a phone's width a plain Print Another was as large as the card's own answer and read as
+        // the first thing to press (captures, Nov 10). There, when Print is not the page's main
+        // action, it is the printer symbol alone, named for VoiceOver by what it would print.
+        let quiet = widthClass == .compact && !words.page.printIsMain
+        let name = words.page.printWords ?? "Print"
+        Button { openPrint(object.id) } label: {
+            if quiet {
+                Image(systemName: "printer.fill").frame(width: 36, height: 36)
+            } else if stacked {
+                // On a narrow screen, keep the action name together before spending a second line on the icon.
+                ViewThatFits(in: .horizontal) {
+                    Label(name, systemImage: "printer.fill").fixedSize()
+                    Text(name).fixedSize()
+                    Text(name).font(.callout).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(1)
+                    .fixedSize().padding(.horizontal, 8).frame(height: 36)
+            }
+        }
+        .mainAction(words.page.printIsMain)
+        .disabled(away)
+        .buttonBorderShape(quiet ? .circle : (stacked ? .roundedRectangle(radius: 22) : .capsule))
+        .controlSize(stacked ? .regular : .large)
+        .fixedSize(horizontal: !stacked, vertical: true)
+        .layoutPriority(1)
+        .keyboardShortcut("p", modifiers: .command)
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("print")
+    }
+
+    @ViewBuilder private func bottomBar(_ object: Project, _ words: ProjectWords, separatePrint: Bool = false) -> some View {
         // While the Mac works, a change waits and goes in when this pass finishes.
         let canCorrect = object.canAskForChanges
         // Print is in the bar only where the page's one decision puts it there, and filled only when it leads
         // (`PageActions`): never beside a card that already offers it.
-        let canPrint = words.page.printInBar
+        let canPrint = words.page.printInBar && !separatePrint
         if canCorrect || canPrint {
             // #844: at accessibility sizes Print Another's whole name beside the field was wider than the phone, and the
             // bar took the page with it (614 pt on a 402 pt iPhone). There the field and Print each take a row.
@@ -1087,9 +1226,10 @@ struct ProjectView: View {
             GlassEffectContainer(spacing: 10) {
                 (stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                     if canCorrect {
-                        HStack {
+                        HStack(spacing: barEdge != nil ? 2 : 8) {
                             // A narrow field (beside Print Another) gets a placeholder that fits whole, never cut words.
-                            TextField(fieldPlaceholder(pending: store.corrections.pending(object.id) != nil), text: $note, axis: .vertical)
+                            TextField(fieldPlaceholder(pending: store.corrections.pending(object.id) != nil),
+                                      text: $note, selection: $noteSelection, axis: .vertical)
                                 .lineLimit(1...4)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
                                 .accessibilityLabel("Ask for changes")
@@ -1101,49 +1241,31 @@ struct ProjectView: View {
                             Menu {
                                 Button("Take Photo", systemImage: "camera") { attach(object, camera: true) }
                                 Button("Choose Photos", systemImage: "photo.on.rectangle") { attach(object, camera: false) }
-                            } label: { Image(systemName: "camera.fill").foregroundStyle(.secondary) }
+                            } label: {
+                                Image(systemName: "camera.fill").foregroundStyle(.secondary)
+                                    .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
+                                    .contentShape(.rect)
+                            }
                             .disabled(working || away)
                             .accessibilityLabel("Add photos")
                             .accessibilityIdentifier("attach-photos")
                             // Dictation is the keyboard's own; nothing here that doesn't do something.
                             if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button { sendNote(object) } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                                Button { sendNote(object) } label: {
+                                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                                        .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
+                                        .contentShape(.rect)
+                                }
                                     .disabled(working || away)
                                     .accessibilityLabel("Send changes")
                             }
                         }
-                        .padding(.horizontal, 16).frame(minHeight: 50)
+                        .padding(.leading, 16).padding(.trailing, barEdge != nil ? 4 : 16).frame(minHeight: 50)
                         .frame(maxWidth: stacked ? .infinity : nil)
                         .glassEffect(.regular.interactive(), in: .capsule)
                     }
                     if canPrint && !writing {
-                        // The page's main action never truncates ("Print Ano…", lead review Nov 10): it keeps its whole
-                        // label and the ask field gives way.
-                        // On a phone's width a plain Print Another was as large as the card's own answer and read as
-                        // the first thing to press (captures, Nov 10). There, when Print is not the page's main
-                        // action, it is the printer symbol alone, named for VoiceOver by what it would print.
-                        let quiet = widthClass == .compact && !words.page.printIsMain
-                        let name = words.page.printWords ?? "Print"
-                        Button { openPrint(object.id) } label: {
-                            if quiet {
-                                Image(systemName: "printer.fill").frame(width: 36, height: 36)
-                            } else {
-                                // Its own row at accessibility sizes: the whole name, on two lines if it must, never cut.
-                                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(stacked ? 3 : 1)
-                                    .fixedSize(horizontal: !stacked, vertical: true).padding(.horizontal, 8)
-                                    .frame(height: stacked ? nil : 36).frame(minHeight: stacked ? 36 : nil)
-                                    .frame(maxWidth: stacked ? .infinity : nil)
-                            }
-                        }
-                        .mainAction(words.page.printIsMain)
-                        .disabled(away)
-                        .buttonBorderShape(quiet ? .circle : .capsule)
-                        .controlSize(.large)
-                        .fixedSize(horizontal: !stacked, vertical: true)
-                        .layoutPriority(1)
-                        .keyboardShortcut("p", modifiers: .command)
-                        .accessibilityLabel(name)
-                        .accessibilityIdentifier("print")
+                        printAction(object, words, stacked: stacked)
                     }
                 }
             }
@@ -1637,7 +1759,7 @@ enum ARModel {
                 once.install(continuation)
                 let timer = Task {
                     do { try await Task.sleep(for: deadline) } catch { return }
-                    if once.finish(.failure(Deadline())) { work.cancel() }
+                    once.finish(.failure(Deadline())) { work.cancel() }
                 }
                 Task {
                     let result: Result<T, Error>
@@ -1659,14 +1781,16 @@ enum ARModel {
             lock.lock()
             if let result { lock.unlock(); continuation.resume(with: result) } else { self.continuation = continuation; lock.unlock() }
         }
-        @discardableResult func finish(_ value: Result<T, Error>) -> Bool {
+        func finish(_ value: Result<T, Error>, beforeResuming: () -> Void = {}) {
             lock.lock()
-            guard result == nil else { lock.unlock(); return false }
+            guard result == nil else { lock.unlock(); return }
             result = value
             let continuation = continuation; self.continuation = nil
             lock.unlock()
+            // Claim the timeout before cancelling. Cancellation handlers may reenter and must run
+            // outside the lock, but the caller must already see cancellation when it gets Deadline.
+            beforeResuming()
             continuation?.resume(with: value)
-            return true
         }
     }
 
@@ -1767,6 +1891,7 @@ private struct PhoneProjectSettings: View {
 
 /// "Did it fit?" after a finished print (PRD §5.4), on the project page and the finished Printing screen alike.
 struct DidItFitCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let project: Project
     let macName: String?
     let working: Bool
@@ -1779,16 +1904,19 @@ struct DidItFitCard: View {
             Text("Try it where it goes. Your answer stays with the project on \(macName ?? "your Mac").")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     Button(action: itWorks) {
-                        Label("It Works", systemImage: "checkmark").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity).frame(height: 36)
+                        Label("It Works", systemImage: "checkmark").font(.subheadline.weight(.semibold))
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.glassProminent).tint(.okGreen)
                     .accessibilityIdentifier("it-works")
                     Button(action: needsChanges) {
-                        Label("Needs Changes", systemImage: "pencil").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity).frame(height: 36)
+                        Label("Needs Changes", systemImage: "pencil").font(.subheadline.weight(.semibold))
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("needs-changes")
@@ -1813,6 +1941,7 @@ extension View {
 /// A size question's fields (PRD §5.4): one row per size the Mac asked about, in its words, prefilled with its
 /// number, and one button. The rules for what is sent are `AskSizesForm`'s (CounterpartKit).
 struct AskSizesFields: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State var form: AskSizesForm
     let working: Bool
     /// The fields as they stand, so the card's other answers (words, a caliper photo) carry the same numbers.
@@ -1822,12 +1951,15 @@ struct AskSizesFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach($form.fields) { $field in
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+                layout {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(field.label.prefix(1).uppercased() + field.label.dropFirst()).font(.subheadline.weight(.medium))
                             .fixedSize(horizontal: false, vertical: true)
                         // Where the number came from (#622): a published one names its product and source, so it can run to two lines.
-                        Text(AskSizesForm.source(field)).font(.caption).foregroundStyle(.secondary)
+                        Text(AskSizesForm.source(field)).font(.caption).foregroundStyle(Color(uiColor: .secondaryLabel))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1841,7 +1973,8 @@ struct AskSizesFields: View {
             }
             Button { if let answer = form.answer { send(answer) } } label: {
                 Label(form.unchanged ? "Confirm These Sizes" : "Send These Sizes", systemImage: "checkmark")
-                    .fontWeight(.semibold).frame(maxWidth: .infinity).frame(height: 30)
+                    .fontWeight(.semibold).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, minHeight: 30)
             }
             .buttonStyle(.glassProminent).controlSize(.large)
             .disabled(working || form.answer == nil)
@@ -1858,6 +1991,8 @@ struct AskSizesFields: View {
 /// One size's number. Tapping it selects the whole number, so typing replaces the Mac's figure instead of landing
 /// in front of it.
 private struct AskSizeNumber: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.projectBarEdge) private var barEdge
     @Binding var text: String
     let label: String
     let id: String
@@ -1869,12 +2004,27 @@ private struct AskSizeNumber: View {
             .focused($focused)
             .keyboardType(.decimalPad).multilineTextAlignment(.trailing)
             .font(.title3.monospacedDigit().weight(.semibold))
-            .frame(width: 84)
+            .frame(minWidth: 84, maxWidth: typeSize.isAccessibilitySize ? .infinity : 84)
             .accessibilityLabel("\(label), millimetres")
             .accessibilityIdentifier("ask-size-\(id)")
             .onChange(of: focused) { _, now in
                 if now, !text.isEmpty { selection = TextSelection(range: text.startIndex..<text.endIndex) }
             }
+            .toolbar {
+                if barEdge != nil && focused {
+                    ToolbarItem(placement: .topBarPinnedTrailing) {
+                        Button("Done", systemImage: "keyboard.chevron.compact.down") { focused = false }
+                    }
+                    .visibilityPriority(.high)
+                }
+            }
     }
 }
 
+
+private extension View {
+    @ViewBuilder func projectSectionPicker(largeText: Bool) -> some View {
+        if largeText { pickerStyle(.menu).buttonStyle(.glass) }
+        else { pickerStyle(.segmented) }
+    }
+}

@@ -25,6 +25,7 @@ pub enum Choice {
     None,
     ClaudeCode,
     CodexCli,
+    AntigravityCli,
     Api { provider: Provider, model: String, reference: String },
     Endpoint { url: String, model: String, reference: Option<String> },
 }
@@ -130,7 +131,7 @@ impl Choice {
         let object = value.as_object().ok_or(InvalidChoice)?;
         let kind = object.get("kind").and_then(Value::as_str).ok_or(InvalidChoice)?;
         let allowed: &[&str] = match kind {
-            "none" | "claude-code" | "codex-cli" => &["kind"],
+            "none" | "claude-code" | "codex-cli" | "antigravity-cli" => &["kind"],
             "api" => &["kind", "provider", "model", "keychainRef"],
             "endpoint" => &["kind", "url", "model", "keychainRef"],
             _ => return Err(InvalidChoice),
@@ -142,6 +143,7 @@ impl Choice {
             "none" => Choice::None,
             "claude-code" => Choice::ClaudeCode,
             "codex-cli" => Choice::CodexCli,
+            "antigravity-cli" => Choice::AntigravityCli,
             "api" => Choice::Api {
                 provider: match string_field(object, "provider")?.as_str() {
                     "anthropic" => Provider::Anthropic,
@@ -217,6 +219,7 @@ impl Choice {
             Choice::None => "none",
             Choice::ClaudeCode => "claude-code",
             Choice::CodexCli => "codex-cli",
+            Choice::AntigravityCli => "antigravity-cli",
             Choice::Api { .. } => "api",
             Choice::Endpoint { .. } => "endpoint",
         };
@@ -249,6 +252,7 @@ impl Choice {
             Choice::None => set("SCAN_TO_MAKE_AI_ACCESS", "none"),
             Choice::ClaudeCode => set("SCAN_TO_MAKE_AI_ACCESS", "claude-code"),
             Choice::CodexCli => set("SCAN_TO_MAKE_AI_ACCESS", "codex-cli"),
+            Choice::AntigravityCli => set("SCAN_TO_MAKE_AI_ACCESS", "antigravity-cli"),
             Choice::Api { provider, model, .. } => {
                 set("SCAN_TO_MAKE_AI_ACCESS", "api");
                 set("SCAN_TO_MAKE_AI_PROVIDER", provider.as_str());

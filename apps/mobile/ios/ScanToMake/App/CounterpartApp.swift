@@ -2,11 +2,57 @@ import SwiftUI
 import UserNotifications
 import CounterpartKit
 
+/// Keep the person’s requests. Adapt speculative downloads, camera cadence and live rendering.
+enum PowerBudget: Equatable, Sendable {
+    case normal, reduced, hot
+    static func budget(thermal: ProcessInfo.ThermalState, lowPower: Bool) -> Self {
+        if thermal == .serious || thermal == .critical { return .hot }
+        return lowPower ? .reduced : .normal
+    }
+    static var current: Self {
+        let process = ProcessInfo.processInfo
+        return budget(thermal: process.thermalState, lowPower: process.isLowPowerModeEnabled)
+    }
+    func stageIdle(_ regular: Double) -> Double {
+        switch self {
+        case .normal: regular
+        case .reduced: min(regular, 2)
+        case .hot: min(regular, 1)
+        }
+    }
+    var pictureLimit: Int { switch self { case .normal: .max; case .reduced: 900; case .hot: 600 } }
+    /// The model is projected into a square and aspect-fitted into the visible stage.
+    func turnPixels(shortEdge: CGFloat, scale: CGFloat) -> Int {
+        let cap = min(1024, pictureLimit)
+        guard shortEdge > 0, scale > 0 else { return cap }
+        return Int(min(CGFloat(cap), (shortEdge * scale).rounded(.up)))
+    }
+    func wantsOutline(last: TimeInterval?, now: TimeInterval) -> Bool {
+        switch self {
+        case .normal: true
+        case .reduced: last.map { now - $0 >= 1 } ?? true
+        case .hot: false
+        }
+    }
+    func cameraInterval(_ regular: Double, fullScreen: Bool) -> Double {
+        switch self {
+        case .normal: regular
+        case .reduced: max(regular, fullScreen ? 6 : 20)
+        case .hot: max(regular, fullScreen ? 15 : 30)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var powerBudget: PowerBudget = .normal
+}
+
 /// Counterpart for iPhone and iPad: a SwiftUI app, no other runtime (PRD §3).
 @main
 struct CounterpartApp: App {
     @UIApplicationDelegateAdaptor(MobileNotifications.self) private var notifications
     @State private var app = AppModel()
+    @State private var budget = PowerBudget.current
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -14,30 +60,65 @@ struct CounterpartApp: App {
             RootView()
                 .environment(app)
                 .tint(.filament)
+                .environment(\.powerBudget, budget)
+                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+                    budget = .current
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                    budget = .current
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    ImageMemory.shared.clear()
+                    app.projects.models.trim()
+                    ModelStage.releaseCachedModels()
+                }
                 .onOpenURL { app.open($0) }
-                .task(id: app.pairingKey) {
+                .task(id: "\(app.pairingKey)#\(scenePhase == .active)") {
                     notifications.attach(app)
+                    guard scenePhase == .active else { return }
+                    // Discover push-started activities before any network check can suspend.
                     app.activities.attach(app)
                     await app.keepFresh()
+                    guard !Task.isCancelled else { return }
                     await app.refreshCloud()
+                    guard !Task.isCancelled else { return }
                     await app.activities.reconcile(app.projects.projects.compactMap { PrintActivitySnapshot($0) }, mayStart: true)
                 }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        // Discover push-started activities immediately, before an iCloud or LAN
-                        // refresh can suspend. Existing observers alone may miss a suspended start.
-                        app.activities.attach(app)
-                        Task { await app.keepFresh(); await app.refreshCloud(); await app.activities.publish() }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase == .active { budget = .current }
+                    if phase == .background {
+                        app.projects.models.trim()
+                        ImageMemory.shared.clear()
+                        ModelStage.releaseCachedModels()
+                    }
+                    app.activities.setActive(phase != .background)
+                }
+                .onChange(of: scenePhase == .active && budget == .normal, initial: true) { _, allowed in
+                    app.library.setActive(allowed)
+                    app.activities.allowArtwork(allowed)
+                }
+                .onChange(of: budget) { _, pressure in
+                    if pressure == .hot {
+                        app.projects.models.trim()
+                        ImageMemory.shared.clear()
+                        ModelStage.releaseCachedModels()
                     }
                 }
-                .onChange(of: app.projects.projects) { _, projects in
-                    Task { await app.activities.reconcile(projects.compactMap { PrintActivitySnapshot($0) }, mayStart: true) }
+                .onChange(of: app.pairingKey) { _, _ in
+                    ImageMemory.shared.clear()
+                    app.projects.models.trim()
+                    ModelStage.releaseCachedModels()
                 }
-                .onChange(of: app.projects.settingsChanges) { _, _ in Task { await app.refreshCloud() } }
-                // The phone's library fills from every list, saved or fresh (docs/design/overhaul/on-device-library.md).
-                .onChange(of: app.projects.projects, initial: true) { _, projects in
-                    // Only the Mac's whole list says a project is gone; one project read alone (a launch into its page) does not.
+                .onChange(of: app.projects.projects) { _, projects in
                     app.library.fill(projects, fromMac: app.projects.listedFromMac && app.projects.reachable == true)
+                    if scenePhase == .active { app.activities.projectsChanged(projects) }
+                }
+                .onChange(of: app.projects.listedFromMac && app.projects.reachable == true, initial: true) { _, authoritative in
+                    // A complete list can affirm the same projects the phone restored from disk.
+                    app.library.fill(app.projects.projects, fromMac: authoritative)
+                }
+                .onChange(of: app.projects.settingsChanges) { _, _ in
+                    if scenePhase == .active { Task { await app.refreshCloud() } }
                 }
         }
     }
@@ -99,6 +180,7 @@ struct RootView: View {
         .onChange(of: app.needsMac) { wasUnpaired, unpaired in if wasUnpaired && !unpaired { justPaired = true } }
         .task { notificationsUndecided = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined }
         #if DEBUG
+        .modifier(FixtureWindowChecks())
         .onChange(of: app.debugFirstRun, initial: true) { _, step in
             switch step {
             case "welcome": debugWelcome = true
@@ -109,3 +191,46 @@ struct RootView: View {
         #endif
     }
 }
+
+#if DEBUG
+/// The iPad tests change the split width behind an open sheet without relaunching.
+/// Each window records its identity and size class so a link that opens another
+/// window instead of reusing this one is visible to the test.
+private struct FixtureWindowChecks: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var window = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: width, initial: true) { _, size in
+                guard AppModel.layoutTesting, let folder = Fixtures.folder, let size else { return }
+                let record = folder.appendingPathComponent("window-\(ProcessInfo.processInfo.processIdentifier)-\(window)")
+                try? (size == .compact ? "compact" : "regular").write(to: record, atomically: true, encoding: .utf8)
+            }
+            .task {
+                guard AppModel.layoutTesting, let folder = Fixtures.folder else { return }
+                let fd = Darwin.open(folder.path, O_EVTONLY)
+                guard fd >= 0 else { return }
+                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+                let (events, changes) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                source.setCancelHandler { Darwin.close(fd) }
+                source.setEventHandler { changes.yield(()) }
+                source.activate()
+                defer { source.cancel() }
+                changes.yield(())
+                let command = folder.appendingPathComponent("fixture-action")
+                for await _ in events {
+                    guard let action = try? String(contentsOf: command, encoding: .utf8) else { continue }
+                    try? FileManager.default.removeItem(at: command)
+                    if let project = UUID(uuidString: action),
+                       let url = URL(string: "counterpart://project/\(project.uuidString.lowercased())") {
+                        _ = await UIApplication.shared.open(url)
+                        continue
+                    }
+                    guard action == "compact" || action == "regular" else { continue }
+                    AppModel.setFixtureWidth(action == "compact" ? .compact : .regular)
+                }
+            }
+    }
+}
+#endif

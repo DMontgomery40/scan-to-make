@@ -1,6 +1,6 @@
 /** A printer MCP operation cannot start while its install is being updated. */
 export class PrinterUpdatingError extends Error {
-  constructor() { super("The printer's software is updating. Try again in a minute."); this.name = 'PrinterUpdatingError'; }
+  constructor(message = "The printer's software is updating. Try again in a minute.") { super(message); this.name = 'PrinterUpdatingError'; }
 }
 
 /**
@@ -10,11 +10,25 @@ export class PrinterUpdatingError extends Error {
  * sharing its install before checking for prints, so neither kind of work can slip in under it.
  */
 export class PrintGate {
+  #restartUntil = 0;
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  /** Reserve the gap between the Mac's last idle check and stopping the agent.
+   * A failed or cancelled restart releases itself without a second request. */
+  prepareRestart(): boolean {
+    if (this.busy()) return false;
+    this.#restartUntil = this.now() + 20_000;
+    return true;
+  }
+
+  restarting(): boolean { return this.now() < this.#restartUntil; }
+
   readonly #holds = new Map<string, number>();
   readonly #updating = new Set<string>();
 
   /** MCP work is starting for this destination. Throws when its install is updating. */
   hold(destinationId: string): () => void {
+    if (this.restarting()) throw new PrinterUpdatingError('Counterpart is restarting. Try again in a moment.');
     if (this.#updating.has(destinationId)) throw new PrinterUpdatingError();
     this.#holds.set(destinationId, (this.#holds.get(destinationId) ?? 0) + 1);
     let released = false;
@@ -34,7 +48,7 @@ export class PrintGate {
 
   /** Marks these printers as updating, unless admitted MCP work holds one now. */
   beginUpdate(destinationIds: string[]): boolean {
-    if (destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
+    if (this.restarting() || destinationIds.some(id => this.held(id) || this.#updating.has(id))) return false;
     for (const id of destinationIds) this.#updating.add(id);
     return true;
   }

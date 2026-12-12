@@ -16,7 +16,9 @@ import {createHash} from 'node:crypto';
 import type {HandoffBundleStore} from './bundle.js';
 import {PrinterMcpError, toolResultJson, toolResultText, type McpProgress, type PrinterToolCatalog} from './mcp-client.js';
 import {PrinterSession} from './session.js';
-import {packageLabel, readPrinterInfo} from './counterpart.js';
+import {packageLabel, readPrinterInfo, routeArgs, statusOnlyPrinter} from './counterpart.js';
+
+export const STATUS_ONLY_MESSAGE = 'This connection shows printer status only. Choose another printer to preview or print this model.';
 
 export type PrintStep = 'discover' | 'lay_flat' | 'slice_stl' | 'inspect' | 'print';
 export type PrintPhase = 'connecting' | 'orienting' | 'slicing' | 'inspecting' | 'slice-ready' | 'checking-printer' | 'requesting-print' | 'accepted';
@@ -88,6 +90,8 @@ export interface ProcessAndPrintInput {
 
 /** `counterpart_propose_filaments` arguments (docs/protocols/mcp-contract.md). */
 export interface FilamentProposalInput {
+  /** One unsliced model. A preference can be overridden. An explicit material or spool cannot. */
+  single?: {preferredMaterial?: string; material?: string; feed?: 'ams' | 'external'; slot?: number};
   filaments: {index: number; name?: string; colour?: string; material?: string}[];
   painted?: {index: number; colour?: string; material?: string; prints?: boolean}[];
   chosen?: {index: number; slot: number; colour?: string; material?: string; filamentId?: string}[];
@@ -195,7 +199,20 @@ function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlic
   return slicer;
 }
 
+type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
+    presliced?: PrintRunInput['presliced']; expectedSha256?: string};
+
 export class PrinterHandoffRunner {
+  static readonly #runningBundles = new Set<string>();
+
+  /** Only this companion's in-flight calls count. A persisted state cannot tell
+   * us that a worker is still alive after an app restart. */
+  static activeBundles(store: HandoffBundleStore): string[] {
+    return [...this.#runningBundles].flatMap(key => {
+      const id = basename(key);
+      return store.directory(id) === key ? [id] : [];
+    });
+  }
   readonly #config: PrinterHandoffConfig;
   readonly #relay?: ElicitationRelay;
   readonly #onStep?: (step: PrintStep) => void;
@@ -297,17 +314,17 @@ export class PrinterHandoffRunner {
    * Undefined when the MCP doesn't offer it: the design is then drawn as today (its merged mesh, neutral). An answer
    * this version can't read fails `parts-unreadable`. Counterpart reads no 3MF geometry itself.
    */
-  async modelParts(input: {modelPath: string; outputDir: string; signal?: AbortSignal}): Promise<{parts: McpModelPart[]; skipped: string[]} | undefined> {
+  async modelParts(input: {modelPath: string; outputDir: string; signal?: AbortSignal}): Promise<{parts: McpModelPart[]; skipped: string[]; server: string} | undefined> {
     return this.#use(async (session, shared) => {
       const options = {...(input.signal ? {signal: input.signal} : {}), failFast: shared};
-      await session.connect(options);
+      const {server} = await session.connect(options);
       if (!session.hasTool(PART_MESHES_TOOL)) return undefined;
       const result = await call(session, PART_MESHES_TOOL, {three_mf_path: input.modelPath, out_dir: input.outputDir}, options);
       const read = modelPartsFrom(result.structuredContent, input.outputDir);
       // Every mesh really inside the folder the MCP made in outputDir: a symlink never reaches the project (#874 P2-3).
       const parts = read && await confinedParts(read.parts, read.folder, input.outputDir);
       if (!read || !parts) throw new PrinterMcpError('parts-unreadable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to show this design's parts in their colours.`);
-      return {parts, skipped: read.skipped};
+      return {parts, skipped: read.skipped, server: server.version};
     });
   }
 
@@ -316,16 +333,25 @@ export class PrinterHandoffRunner {
     return this.#use(session => session.connect(signal ? {signal} : {}));
   }
 
+  /** Inventory, spool checks and dispatch must all use the same destination. */
+  #filamentArgs(session: PrinterSession, name: 'get_printer_filaments' | 'counterpart_propose_filaments', input?: FilamentProposalInput) {
+    const unavailable = name === 'get_printer_filaments' ? 'filament-inventory-unavailable' : 'filament-proposal-unavailable';
+    if (!session.hasTool(name)) fail(unavailable);
+    const args = {...defined(routeArgs(this.#config)), ...input};
+    const advertised = session.getTool(name).inputSchema.properties ?? {};
+    // filtered() must never discard a destination override or a choice on an older server.
+    if (Object.keys(args).some(key => !Object.hasOwn(advertised, key))) fail(unavailable);
+    const selection = this.#config.selection;
+    return {...args, bambu_model: selection?.model,
+      nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm)};
+  }
+
   /** Read the printer's live material inventory without starting or uploading a print. */
   async filaments(signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      if (!session.hasTool('get_printer_filaments')) fail('filament-inventory-unavailable');
-      const selection = this.#config.selection;
-      return resultValue(await call(session, 'get_printer_filaments', {
-        bambu_model: selection?.model,
-        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
-      }, {...(signal ? {signal} : {}), failFast: shared}));
+      const args = this.#filamentArgs(session, 'get_printer_filaments');
+      return resultValue(await call(session, 'get_printer_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
     });
   }
 
@@ -337,13 +363,8 @@ export class PrinterHandoffRunner {
   async proposeFilaments(input: FilamentProposalInput, signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      if (!session.hasTool('counterpart_propose_filaments')) fail('filament-proposal-unavailable');
-      const selection = this.#config.selection;
-      return resultValue(await call(session, 'counterpart_propose_filaments', {
-        ...input,
-        bambu_model: selection?.model,
-        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
-      }, {...(signal ? {signal} : {}), failFast: shared}));
+      const args = this.#filamentArgs(session, 'counterpart_propose_filaments', input);
+      return resultValue(await call(session, 'counterpart_propose_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
     });
   }
 
@@ -431,8 +452,12 @@ export class PrinterHandoffRunner {
     return this.#use((session, shared) => this.#run(session, shared, input));
   }
 
-  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput): Promise<PrintRunResult> {
+  async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void): Promise<PrintRunResult> {
     const selection: PrinterSelection = {...this.#config.selection, ...input.selection};
+    // A bundle round trip drops undefined values. Keep the job's explicit route exclusive
+    // even if the printer config still has the other kind of mapping from a previous print.
+    if (input.selection?.amsSlots && !input.selection.amsMapping) delete selection.amsMapping;
+    if (input.selection?.amsMapping && !input.selection.amsSlots) delete selection.amsSlots;
     const threeMf = extname(input.stlPath).toLowerCase() === '.3mf';
     const slicer = runSlicer(this.#config.slicer, input.slicer, threeMf);
     // A chosen spool's profile (load_filaments) replaces the configured filament alias: MCPs refuse the two when they differ.
@@ -453,6 +478,10 @@ export class PrinterHandoffRunner {
     await progress('connecting');
     const catalog = await session.connect(signal ? {signal} : {});
     step('discover');
+    const info = await readPrinterInfo(session, {configuredOnly: true, ...(signal ? {signal} : {})}).catch(() => undefined);
+    if (statusOnlyPrinter(info)) {
+      throw new PrinterMcpError('printer-status-only', undefined, STATUS_ONLY_MESSAGE);
+    }
     // The file's plates as the MCP lists them (list_3mf_plates): the chosen one must be there, and whether it is
     // already sliced decides what may still change.
     const plate = threeMf ? (await listPlates(session, input.stlPath, this.#config.backend, local)).plates.find(item => item.index === (selection.plateIndex ?? 0)) : undefined;
@@ -475,7 +504,6 @@ export class PrinterHandoffRunner {
     }
     // What this MCP's slice can apply (supports, copies, orient): the MCP says, the app never knows slicers (PRD §8.0).
     // An MCP without it (older than bambu-printer-mcp 1.1.58 / mcp-3d-printer-server 1.2.32) gets none of them.
-    const info = await readPrinterInfo(session, {...(signal ? {signal} : {})}).catch(() => undefined);
     const slicing = info?.capabilities.slicing;
     // A chosen quality or strength the MCP can't apply is refused, never silently printed at preset values.
     {
@@ -618,6 +646,7 @@ export class PrinterHandoffRunner {
         layer_inspect: printOptions.layerInspect,
         timelapse: printOptions.timelapse,
       }, {signal, beforeDispatch: input.beforePrint, elicitationContext: printContext, onProgress: mcpProgress('requesting-print')});
+      accepted?.();
       printed = resultValue(result);
     } else {
       if (!info.capabilities.gcode) fail('expected-sliced-3mf');
@@ -630,6 +659,7 @@ export class PrinterHandoffRunner {
         host: selection.host,
         port: selection.port,
       }, {signal, beforeDispatch: input.beforePrint, elicitationContext: printContext, onProgress: mcpProgress('requesting-print')});
+      accepted?.();
       printed = resultValue(result);
     }
     step('print');
@@ -641,8 +671,17 @@ export class PrinterHandoffRunner {
    * Runs a stored handoff bundle and records the sliced output back into it.
    * The bundle backend must match this runner's configured backend.
    */
-  async runBundle(store: HandoffBundleStore, id: string, options: {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
-    presliced?: PrintRunInput['presliced']; expectedSha256?: string} = {}) {
+  async runBundle(store: HandoffBundleStore, id: string, options: BundleRunOptions = {}) {
+    // Two phone/desktop requests can reach different runners in this companion
+    // before either writes "uncertain". Check and claim before the first await.
+    const key = store.directory(id);
+    if (PrinterHandoffRunner.#runningBundles.has(key)) fail('dispatch-uncertain');
+    PrinterHandoffRunner.#runningBundles.add(key);
+    try { return await this.#runBundle(store, id, options); }
+    finally { PrinterHandoffRunner.#runningBundles.delete(key); }
+  }
+
+  async #runBundle(store: HandoffBundleStore, id: string, options: BundleRunOptions) {
     const manifest = await store.read(id);
     if (manifest.backend !== this.#config.backend) fail('backend-mismatch');
     if (manifest.status === 'uncertain') fail('dispatch-uncertain');
@@ -655,7 +694,9 @@ export class PrinterHandoffRunner {
     try {
       const inputStl = join(workDirectory, basename(store.stlPath(manifest)));
       await copyFile(store.stlPath(manifest), inputStl);
-      const result = await this.run({stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
+      // Keep the on-disk "uncertain" marker until the write below succeeds.
+      // Once the tool has replied, parsing or reporting progress can still throw.
+      const result = await this.#use((session, shared) => this.#run(session, shared, {stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
         ...(options.ask ? {ask: options.ask} : {}),
         ...(options.presliced ? {presliced: options.presliced} : {}), ...(options.expectedSha256 !== undefined ? {expectedSha256: options.expectedSha256} : {}),
         persistOutput: async output => {
@@ -670,12 +711,8 @@ export class PrinterHandoffRunner {
         },
         // The caller's last check runs first: if it refuses, nothing was dispatched and the bundle is not uncertain.
         beforePrint: async () => { await options.beforePrint?.(); await store.setStatus(id, 'uncertain', 'dispatch-uncertain'); },
-      });
-      dispatched = options.print !== false;
-      // A later artifact write must not erase a successful print dispatch
-      // and make the phone offer the same bundle for printing again.
-      if (dispatched) await store.setStatus(id, 'printed');
-      const updated = await store.setStatus(id, options.print === false ? 'sliced' : 'printed');
+      }, () => { dispatched = true; }));
+      const updated = await store.setStatus(id, dispatched ? 'printed' : 'sliced');
       // Report persisted bundle paths, not the throwaway run directory.
       const persisted: PrintRunResult = {
         ...result,

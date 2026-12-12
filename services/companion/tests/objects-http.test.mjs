@@ -14,7 +14,7 @@ import {tempDir} from './support/temp.mjs';
 
 const STL = 'solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid m\n';
 
-async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, printers, printerCatalog, print, mac = false} = {}) {
+async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, printers, printerCatalog, print, scanThumbnail, mac = false} = {}) {
   const root = await tempDir('objects-http-');
   const store = new ObjectStore(join(root, 'objects'));
   const inputs = [];
@@ -28,7 +28,8 @@ async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, 
   const service = new ObjectService({store, runTouchup, reportsCompletion, camera, printers, printerCatalog, ...(print ? {print} : {}), stlInfo: async () => [60.6, 45.2, 21.7], claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(reconstruct ? {reconstruct} : {}),
     ...(mac ? {objectCaptureRebuild: true, scanToStl: async (_scan, stl) => { await writeFile(stl, STL); }} : {}),
     events: {emit: async draft => { events.push(draft); }}});
-  const routes = createObjectRoutes(service);
+  const routes = createObjectRoutes(service, {scanThumbnail});
+  t.after(() => routes.close?.());
   const scopes = [], devices = [];
   const server = createServer(async (request, response) => {
     const authorize = async scope => { scopes.push(scope); devices.push(request.headers['x-test-device']); if (denied.includes(scope)) { const e = new Error('forbidden'); e.name = 'RemoteAuthFailure'; throw e; } };
@@ -180,13 +181,27 @@ test('a walk-around declares its images before any frame, marks its preview, and
   assert.equal((await call('POST', `${path}/capture-manifest`, manifest)).status, 200);
   assert.equal((await call('POST', `${path}/capture?name=0001.heic`, Buffer.from('a'))).status, 200);
   assert.equal((await call('POST', `${path}/capture?name=0003.heic`, Buffer.from('c'))).status, 409, 'not one of the declared images');
-  // Remove on the phone, or a different run about to be named: the list and its frames go, then it is named again.
+  // An older phone did not name its run. Only the sending phone can forget its exact list before declaring anew.
   const run = '6b1f5a52-6a8f-4d43-9a4e-0f6f6f2a1c01';
+  const otherPhone = (method, route, body) => call(method, path + route, body, undefined, 'other-paired-phone');
+  assert.equal((await otherPhone('POST', '/capture-manifest', {...manifest, run})).status, 409);
+  assert.equal((await otherPhone('POST', '/capture-manifest', manifest)).status, 409, 'identical names from another phone');
+  assert.equal((await otherPhone('DELETE', '/capture-manifest', {run, images: manifest.images})).status, 409);
+  const removed = await call('DELETE', path + '/capture-manifest', {run, images: manifest.images});
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.json.object.capture ?? [], []);
   assert.equal((await call('POST', `${path}/capture-manifest`, {...manifest, run})).status, 200, 'a manifest may name its run');
   assert.equal((await call('POST', `${path}/capture-manifest`, {...manifest, run: 'RUN'})).status, 400);
   assert.equal((await call('DELETE', `${path}/capture-manifest`)).status, 400, 'a forget names its run and list');
   assert.equal((await call('DELETE', `${path}/capture-manifest`, {run: '0c7d2e9b-3f10-4b5e-8a47-2d9e1b6c5a02', images: manifest.images})).status, 409, "another run's forget leaves it");
-  const forgotten = await call('DELETE', `${path}/capture-manifest`, {run, images: manifest.images});
+  const kept = (await call('GET', path)).json.object.captureDeclared;
+  assert.equal(kept.run, run);
+  assert.equal(kept.deviceId, undefined, 'private identity stays on the Mac');
+  assert.equal(kept.atMs, undefined, 'lease stays on the Mac');
+  assert.equal((await otherPhone('POST', '/capture?name=0001.heic', Buffer.from('late'))).status, 409);
+  assert.equal((await otherPhone('PUT', '/scan?preview=true', Buffer.from('late preview'))).status, 409);
+  assert.equal((await otherPhone('POST', '/start', {captureManifest: manifest})).status, 409);
+  const forgotten = await call('DELETE', path + '/capture-manifest', {run, images: manifest.images});
   assert.equal(forgotten.status, 200);
   assert.equal(forgotten.json.object.captureDeclared, undefined);
   assert.deepEqual(forgotten.json.object.capture ?? [], []);
@@ -419,7 +434,7 @@ test('retained images require authorization, including capture images', async t 
   const object = await service.create('A hook.');
   await service.addPhoto(object.id, 'front.jpg', Buffer.from('private photo'));
   await service.addCapturePhoto(object.id, '0001.heic', Buffer.from('private capture'));
-  for (const path of ['photos/front.jpg', 'capture/0001.heic']) {
+  for (const path of ['photos/front.jpg', 'capture/0001.heic', 'capture/0001.heic?size=grid']) {
     const reply = await call('GET', `/v1/objects/${object.id}/${path}`);
     assert.equal(reply.status, 403);
     assert.equal(reply.bytes.includes(Buffer.from('private')), false);
@@ -1072,4 +1087,87 @@ test('phone plate selection stays authorized and exposes all retained plates', a
   assert.equal((await f.call('POST',`/v1/objects/${object.id}/plate-selection`,{fileIndex:0,plateIndex:-1})).status,400);
   assert.equal((await f.call('POST',`/v1/objects/${object.id}/plate-selection`,{fileIndex:0,plateIndex:1,id:object.id})).status,400);
   assert.equal((await f.call('POST',`/v1/objects/${object.id}/plate-selection`,{fileIndex:0,plateIndex:8})).status,409);
+});
+
+test('the scan strip shares a bounded thumbnail and never replaces the full-resolution photo', async t => {
+  let calls = 0;
+  const {call, service, scopes} = await fixture(t, {scanThumbnail: async (file, signal) => {
+    assert.equal(await file.readFile('utf8'), 'sensor data');
+    assert.equal(signal.aborted, false);
+    calls++;
+    return Buffer.from([255, 216, 255, 217]);
+  }});
+  const object = await service.create('A hook.');
+  await service.addCapturePhoto(object.id, '0001.heic', Buffer.from('sensor data'));
+  const path = '/v1/objects/' + object.id + '/capture/0001.heic';
+  const grid = path + '?size=grid';
+  const [first, again] = await Promise.all([call('GET', grid), call('GET', grid)]);
+  assert.equal(first.type, 'image/jpeg');
+  assert.equal(first.status, 200);
+  assert.deepEqual(first.bytes, Buffer.from([255,216,255,217]));
+  assert.equal(again.etag, first.etag);
+  const old = await call('GET', grid, undefined, undefined, undefined, {'if-none-match': first.etag});
+  assert.equal(old.status, 304);
+  assert.equal(old.bytes.length, 0);
+  const original = await call('GET', path, undefined, undefined, undefined, {'if-none-match': first.etag});
+  assert.equal(original.status, 200);
+  assert.equal(original.type, 'image/heic');
+  assert.equal(original.bytes.toString(), 'sensor data');
+  assert.notEqual(first.etag, original.etag);
+  assert.equal((await call('GET', grid.replace('0001', 'other'))).status, 404);
+  assert.equal(calls, 1);
+  assert.deepEqual(scopes, Array(5).fill('projects:read'));
+});
+
+test('when a scan frame cannot be resized, the original remains available', async t => {
+  const {call, service} = await fixture(t, {scanThumbnail: async () => undefined});
+  const object = await service.create('A hook.');
+  await service.addCapturePhoto(object.id, 'front.jpg', Buffer.from('unaltered'));
+  const reply = await call('GET', '/v1/objects/' + object.id + '/capture/front.jpg?size=grid');
+  assert.equal(reply.type, 'image/jpeg');
+  assert.equal(reply.bytes.toString(), 'unaltered');
+});
+
+test('stopping the scan grid aborts the decoder and drops all waiting cells', async () => {
+  const {ScanThumbnails} = await import('../dist/objects/scan-thumbnails.js');
+  let calls = 0, stopped = false, started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const previews = new ScanThumbnails(async (_file, signal) => {
+    calls++;
+    started();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
+    stopped = true;
+  });
+  const caller = new AbortController();
+  const requests = Promise.allSettled(Array.from({length: 5}, (_, i) => previews.get(null, String(i), caller.signal)));
+  await ready;
+  await previews.close();
+  assert.equal(stopped, true);
+  assert.equal(calls, 1);
+  for (const reply of await requests) assert.equal(reply.status, 'rejected');
+  await assert.rejects(previews.get(null, 'late', caller.signal), {name:'AbortError'});
+  assert.equal(calls, 1);
+});
+
+test('a cancelled thumbnail waiter releases its file before an earlier decoder finishes, without breaking serialization', {timeout:3000}, async () => {
+  const {ScanThumbnails} = await import('../dist/objects/scan-thumbnails.js');
+  const calls = [];
+  let release, start;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { start = resolve; });
+  const previews = new ScanThumbnails(async file => {
+    calls.push(file);
+    if (file === 'first') { start(); await waiting; }
+  });
+  const owner = new AbortController(), cancelled = new AbortController();
+  const first = previews.get('first', 'first', owner.signal);
+  await entered;
+  const rejected = assert.rejects(previews.get('cancelled', 'second', cancelled.signal), {name:'AbortError'});
+  cancelled.abort();
+  const last = previews.get('last', 'last', owner.signal);
+  try {
+    await rejected;
+    assert.deepEqual(calls, ['first']);
+  } finally { release(); await Promise.all([first, last]); await previews.close(); }
+  assert.deepEqual(calls, ['first', 'last']);
 });

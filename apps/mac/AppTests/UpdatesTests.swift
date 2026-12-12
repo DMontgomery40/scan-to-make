@@ -20,6 +20,14 @@ private func ready(_ fields: [String: Any] = [:]) -> Project { project(readyFiel
 
 /// #828: an update installs (stopping the companion agent) only when that cuts nothing short.
 final class UpdateGateTests: XCTestCase {
+    func testAConfirmedProjectlessOperationNeverTimesOutIntoAnInstall() {
+        var waiter = UpdateGate.Waiter()
+        let start = Date()
+        XCTAssertEqual(waiter.next(.failure(CompanionWorkInProgress()), now: start), .wait)
+        XCTAssertEqual(waiter.next(.failure(CompanionWorkInProgress()), now: start.addingTimeInterval(900)), .wait)
+        XCTAssertEqual(waiter.next(.success([])), .install)
+    }
+
     func testAnIdleCompanionLetsTheUpdateInstall() {
         XCTAssertEqual(UpdateGate.decide(.success([])), .install)
         XCTAssertEqual(UpdateGate.decide(.success([ready(), ready(["state": "printed"]), ready(["state": "needs-closeup", "question": ["closeup": "the underside"]])])), .install)

@@ -4,23 +4,23 @@ import CounterpartKit
 public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
     public let slot: Int
     public let colour: String, material: String, name: String, filamentId: String, destinationId: String
-    /// The one tray the companion preselects, matching the profile's material (`printSettings`).
+    /// The printer service’s proposed spool and its explanation.
     public let suggested: Bool?
+    public let suggestion: String?
     /// Where the spool sits and which spools feed one print together, in the printer MCP's own words.
     public let label: String?, feed: String?
     public var id: Int { slot }
-    /// Slots 254 and 255 are the external spool on a Bambu printer.
-    public var external: Bool { slot >= 254 }
+    public var external: Bool { feed == "external" }
     /// "<label> · <name>", both the printer MCP's (its name already says the material); from an older companion, material and name.
     public var title: String { label.map { "\($0) · \(name)" } ?? "\(material) \(name)" }
     public init(slot: Int, colour: String, material: String, name: String, filamentId: String, destinationId: String, suggested: Bool? = nil,
                 label: String? = nil, feed: String? = nil) {
         self.slot = slot; self.colour = colour; self.material = material; self.name = name
-        self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.label = label; self.feed = feed
+        self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.suggestion = nil; self.label = label; self.feed = feed
     }
     // label and feed are display: Print sends a tray back with only the identity the companion checks.
     private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId }
-    private enum DisplayKeys: String, CodingKey { case label, feed }
+    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         slot = try values.decode(Int.self, forKey: .slot)
@@ -31,6 +31,7 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
         destinationId = try values.decode(String.self, forKey: .destinationId)
         suggested = try? decoder.container(keyedBy: SuggestedKey.self).decodeIfPresent(Bool.self, forKey: .suggested)
         let display = try? decoder.container(keyedBy: DisplayKeys.self)
+        suggestion = try? display?.decodeIfPresent(String.self, forKey: .suggestion)
         label = try? display?.decodeIfPresent(String.self, forKey: .label)
         feed = try? display?.decodeIfPresent(String.self, forKey: .feed)
     }
@@ -97,7 +98,7 @@ public struct ColourMapping: Codable, Sendable, Equatable {
 public struct PrintSettings: Sendable, Equatable {
     public enum Quality: String, Sendable, CaseIterable { case draft, standard, fine }
     public enum Strength: String, Sendable, CaseIterable { case standard, strong, max }
-    public enum Colour: Sendable, Equatable { case auto, amsSlot(Int), external, material(String) }
+    public enum Colour: Sendable, Equatable { case auto, amsSlot(Int), external, material(String), tray(PrinterFilament) }
     public var quality: Quality
     public var strength: Strength
     public var colour: Colour?
@@ -118,6 +119,7 @@ public struct PrintSettings: Sendable, Equatable {
         if quality != .standard { params["quality"] = .string(quality.rawValue) }
         if strength != .standard { params["strength"] = .string(strength.rawValue) }
         switch colour {
+        case .tray(let tray)?: params["filament"] = ControlClient.value(tray)
         case .auto?: params["colour"] = .object(["auto": .bool(true)])
         case .amsSlot(let slot)?: params["colour"] = .object(["amsSlot": .number(Double(slot))])
         case .external?: params["colour"] = .object(["external": .bool(true)])
@@ -146,6 +148,8 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     /// Bambu Studio's own warning on this slice, word for word (KAN-224), such as a floating cantilever. Print still
     /// goes ahead: the run asks "Print anyway" with the same words.
     public let slicerWarning: String?
+    /// The printer's reason for the spool or preset used by this preview.
+    public let spoolNote: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintSettings.sliceSha256`) and prints exactly that file.
     public let sliceSha256: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
@@ -154,10 +158,11 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     public let ownSettingsUpdate: String?
 
     public init(destinationId: String, quality: String, strength: String, seconds: Double? = nil, grams: Double? = nil, layers: Int? = nil,
-                layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil,
+                layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil, spoolNote: String? = nil,
                 sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil) {
         self.destinationId = destinationId; self.quality = quality; self.strength = strength; self.seconds = seconds; self.grams = grams
         self.layers = layers; self.layerHeightMm = layerHeightMm; self.infillPercent = infillPercent; self.wallLoops = wallLoops
+        self.spoolNote = spoolNote
         self.slicerWarning = slicerWarning; self.sliceSha256 = sliceSha256; self.preview = preview; self.ownSettingsUpdate = ownSettingsUpdate
     }
 }
@@ -239,14 +244,6 @@ public extension Project {
 
 public extension ControlClient {
     /// Read one by one, so an object this app can't read never hides the rest of the list.
-    private struct ObjectList: Decodable {
-        private struct Lossy: Decodable { let project: Project?; init(from decoder: Decoder) throws { project = try? Project(from: decoder) } }
-        private enum CodingKeys: String, CodingKey { case objects }
-        let objects: [Project]
-        init(from decoder: Decoder) throws {
-            objects = try decoder.container(keyedBy: CodingKeys.self).decode([Lossy].self, forKey: .objects).compactMap(\.project)
-        }
-    }
     private struct ObjectReply: Decodable { let object: Project }
     private struct PassActivityReply: Decodable { let activity: [Project.Activity] }
 
@@ -266,7 +263,19 @@ public extension ControlClient {
     }
     /// Every object on this Mac, newest first. Refused with `unavailable` when objects aren't set up here.
     func objects() async throws -> [Project] {
-        let result: ObjectList = try await call("objects.list"); return result.objects
+        let result: ProjectList.Reply = try await call("objects.list")
+        return try ProjectList(result, against: nil).projects
+    }
+    /// Older companions only report projects. A busy answer also covers work without a project.
+    func workBeforeUpdate() async throws -> (projects: [Project], busy: Bool?) {
+        let result: ProjectList.Reply = try await call("objects.list")
+        return (result.objects.compactMap(\.project), result.updateBusy)
+    }
+    private struct RestartReply: Decodable { let ready: Bool }
+    /// Called only after an idle list. Check again and briefly reserve printer admission for the relaunch.
+    func prepareUpdate() async throws -> Bool {
+        let result: RestartReply = try await call("app.prepareUpdate")
+        return result.ready
     }
     func object(_ id: String) async throws -> Project {
         let result: ObjectReply = try await call("objects.get", ["id": .string(id)]); return result.object
@@ -353,7 +362,7 @@ public extension ControlClient {
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }
-    private static func value(_ filament: PrinterFilament) -> JSONValue {
+    fileprivate static func value(_ filament: PrinterFilament) -> JSONValue {
         .object(["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
             "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
     }
@@ -533,11 +542,14 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public let model: String?
     public let address: String?
     public let source: String
-    /// `ready`, `busy`, `offline` or `unknown`, once the companion's printer sessions report it.
+    /// `ready`, `monitoring`, `busy`, `offline` or `unknown`, once the companion's printer sessions report it.
     public let state: String?
     /// Which client config it came from: `printer-handoff`, `claude-code`, `claude-desktop`, `cursor`, `codemode`, `codex`.
     public let origin: String?
     public let capabilities: PrinterCapabilities?
+    public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// An idle monitor cannot accept a print. Live busy and offline states still matter.
+    public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`, PRD §8.10).
     public let mcpId: String?
     /// The MCP its prints go through, as people know it, from the companion (absent before Nov 8).
@@ -642,6 +654,7 @@ public struct PrinterCapabilities: Decodable, Sendable, Equatable {
     public let copies: Bool?
     /// slice_stl takes pause_at_layers: the print sheet offers Pause before a layer.
     public var layerPauses: Bool? = nil
+    public var statusOnly: Bool? = nil
     public let materialChoice: Bool?
     public let missing: [String]?
     public let update: Update?
@@ -691,18 +704,10 @@ public extension PrintSettings {
                   strength: saved?.strength.flatMap(Strength.init(rawValue:)) ?? .standard, colour: colour, copies: saved?.copies)
     }
 
-    /// The spool the last print used: the same slot when it is the same printer, or a loaded spool of the material it
-    /// was sliced for (the suggested one first). Nil for the suggestion again, or when nothing loaded matches.
-    static func lastSlot(_ colour: Colour?, lastPrinter: String?, printer: String?, in filaments: [PrinterFilament]) -> Int? {
-        let samePrinter = lastPrinter != nil && lastPrinter == printer
-        switch colour {
-        case .amsSlot(let slot)? where samePrinter: return filaments.first { $0.slot == slot && !$0.external }?.slot
-        case .external? where samePrinter: return filaments.first(where: \.external)?.slot
-        case .material(let material)?:
-            let matching = filaments.filter { $0.material.caseInsensitiveCompare(material) == .orderedSame }
-            return (matching.first { $0.suggested == true } ?? matching.first)?.slot
-        default: return nil
-        }
+    /// A slot number saved before a spool change is not a selection. The MCP rechecks the identity.
+    static func suggestedSlot(_ reported: [PrinterFilament], for printer: String?) -> Int? {
+        let matches = reported.filter { $0.suggested == true && $0.destinationId == printer }
+        return matches.count == 1 ? matches.first?.slot : nil
     }
 }
 
@@ -768,6 +773,7 @@ public struct PrinterMcpPackage: Decodable, Sendable, Equatable, Identifiable {
     public let usedBy: [String]?
     public let available: String?
     public let upToDate: Bool?
+    public let canCheck: Bool?
     let listedMoves: [Move]?
     /// The Moves in the order their printers are listed (never by id), each titled so it reads apart from the others.
     public var moves: [Move] {
@@ -794,13 +800,13 @@ public struct PrinterMcpPackage: Decodable, Sendable, Equatable, Identifiable {
     public let appMcpId: String
     public let installs: [Install]
     public var id: String { package }
-    enum CodingKeys: String, CodingKey { case uses, appCopy, package, label, description, installed, version, latestVersion, appMcpId, installs, usedBy, available, upToDate, listedMoves = "moves" }
+    enum CodingKeys: String, CodingKey { case uses, appCopy, package, label, description, installed, version, latestVersion, appMcpId, installs, usedBy, available, upToDate, canCheck, listedMoves = "moves" }
     public init(package: String, label: String, description: String, installed: Bool, version: String? = nil, latestVersion: String? = nil,
                 appMcpId: String, installs: [Install] = [], uses: [Usage]? = nil, appCopy: Install? = nil, moves: [Move]? = nil,
-                usedBy: [String]? = nil, available: String? = nil, upToDate: Bool? = nil) {
+                usedBy: [String]? = nil, available: String? = nil, upToDate: Bool? = nil, canCheck: Bool? = nil) {
         self.package = package; self.label = label; self.description = description; self.installed = installed; self.version = version
         self.latestVersion = latestVersion; self.appMcpId = appMcpId; self.installs = installs; self.uses = uses; self.appCopy = appCopy
-        self.listedMoves = moves; self.usedBy = usedBy; self.available = available; self.upToDate = upToDate
+        self.listedMoves = moves; self.usedBy = usedBy; self.available = available; self.upToDate = upToDate; self.canCheck = canCheck
     }
 }
 
@@ -833,9 +839,9 @@ public extension ControlClient {
     /// Settings → Printers, Printer MCPs: both packages, always.
     func printerMcps() async throws -> [PrinterMcpPackage] { try await printerSetupState().packages }
     /// `printers.mcps` in full: the packages, and the choices Add printer… and Complete Settings offer.
-    func printerSetupState() async throws -> (packages: [PrinterMcpPackage], options: PrinterSetupOptions?) {
+    func printerSetupState(retry: Bool = false) async throws -> (packages: [PrinterMcpPackage], options: PrinterSetupOptions?) {
         struct Reply: Decodable { let packages: [PrinterMcpPackage]; let options: PrinterSetupOptions? }
-        let reply: Reply = try await call("printers.mcps")
+        let reply: Reply = try await call("printers.mcps", retry ? ["retry": .bool(true)] : [:])
         return (reply.packages, reply.options)
     }
 

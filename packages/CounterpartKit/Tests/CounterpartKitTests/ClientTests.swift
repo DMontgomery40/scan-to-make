@@ -383,7 +383,7 @@ final class CompanionClientTests: XCTestCase {
         catch let error as CompanionError { XCTAssertEqual(error.code, "http-503") }
     }
 
-    private func client(_ fake: FakeTransport, record: PairingRecord = v2Record()) throws -> CompanionClient {
+    private func client(_ fake: HTTPTransport, record: PairingRecord = v2Record()) throws -> CompanionClient {
         let store = PairingStore(store: MemoryStore(), defaults: UserDefaults(suiteName: "cc-\(UUID().uuidString)")!)
         try store.save(record, notify: false)
         let cache = FileManager.default.temporaryDirectory.appending(path: "counterpart-tests-\(UUID().uuidString)")
@@ -686,6 +686,35 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual((PrintChoice(colour: nil, pauseBeforeLayers: Array(2...40)).body["pauseBeforeLayers"] as? [Int])?.count, PrintChoice.maxPauses)
     }
 
+    func testSingleSpoolProposalAndSelectionAreDistinctInPreviewAndPrint() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let reply = try Data(contentsOf: root.appendingPathComponent("contracts/fixtures/single-spool-print.json"))
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
+        let fake = FakeTransport { request, _ in
+            switch request.url?.lastPathComponent {
+            case "filaments": return HTTPReply(status:200, body:reply)
+            case "estimate": return json(200, ["destinationId":"p1s","quality":"standard","strength":"standard","seconds":40,"spoolNote":"Printing from A3.","slicerWarning":"Review the overhang."])
+            default: return json(200, ["object":["id":id,"createdAtMs":1,"updatedAtMs":2,"state":"printing","kind":"fit","photos":[],"title":"Clip","instructions":"Clip"]])
+            }
+        }
+        let mac = try client(fake)
+        let trays = try await mac.filaments(id)
+        XCTAssertEqual(trays.first { $0.suggested == true }?.suggestion, "A1 · Black PLA is feeding the printer now.")
+        let chosen = try XCTUnwrap(trays.first { $0.slot == 2 })
+        let estimate = try await mac.estimate(id, destinationId:"p1s", quality:.standard, strength:.standard, colour:.tray(chosen))
+        XCTAssertEqual(estimate.spoolNote, "Printing from A3.")
+        XCTAssertEqual(estimate.slicerWarning, "Review the overhang.")
+        _ = try await mac.print(id, choice:PrintChoice(colour:.tray(chosen)))
+        for call in fake.calls.dropFirst() {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: call.request.httpBody!) as? [String:Any])
+            let spool = try XCTUnwrap(body["filament"] as? [String:Any])
+            XCTAssertEqual(spool["slot"] as? Int, 2)
+            XCTAssertEqual(spool["filamentId"] as? String, "GFG01")
+            XCTAssertNil(body["colour"])
+        }
+    }
+
     func testColourMappingDecodesAndChosenSpoolsReachEstimateAndPrintInOrder() async throws {
         let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
         let black: [String: Any] = ["slot": 0, "colour": "#000000", "material": "PETG", "name": "Black PETG", "filamentId": "GFG00", "destinationId": "p1s"]
@@ -840,6 +869,75 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(p.id)/scan/phone-preview.usdz")
     }
 
+    private actor FileTransfer: HTTPTransport {
+        private(set) var calls = 0
+        private(set) var cancelled = 0
+
+        func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+            calls += 1
+            do { try await Task.sleep(for: .milliseconds(300)) }
+            catch { cancelled += 1; throw error }
+            return HTTPReply(status: 200, body: Data("picture".utf8))
+        }
+    }
+
+    func testConcurrentLibraryReadersShareBytesAndCancelIndependently() async throws {
+        struct List: Decodable { var objects: [Project] }
+        let project = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects[0]
+        let source = FileTransfer()
+        let mac = try client(source)
+        defer { try? FileManager.default.removeItem(at: mac.cache) }
+        let requests = (0..<12).map { _ in Task { try await mac.download(project, "renders/1_overview.png") } }
+        for _ in 0..<100 where await source.calls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        requests[0].cancel()
+        do { _ = try await requests[0].value; XCTFail("a dismissed viewer no longer needs the file") } catch {}
+        for request in requests.dropFirst() {
+            let url = try await request.value
+            XCTAssertEqual(try Data(contentsOf: url), Data("picture".utf8))
+        }
+        let calls = await source.calls
+        XCTAssertEqual(calls, 1, "the library, tiles, live activity and open page can ask at once")
+    }
+
+    func testCancellingTheLastReaderReleasesTheTransferAndAllowsRetry() async throws {
+        struct List: Decodable { var objects: [Project] }
+        let project = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects[0]
+        let source = FileTransfer()
+        let mac = try client(source)
+        defer { try? FileManager.default.removeItem(at: mac.cache) }
+        let request = Task { try await mac.download(project, "renders/1_overview.png") }
+        for _ in 0..<100 where await source.calls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        request.cancel()
+        do { _ = try await request.value; XCTFail() } catch {}
+        let url = try await mac.download(project, "renders/1_overview.png")
+        XCTAssertEqual(try Data(contentsOf: url), Data("picture".utf8))
+        let cancelled = await source.cancelled
+        let calls = await source.calls
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testGridPreviewsAndOriginalScanFramesNeverReplaceOneAnother() async throws {
+        let fake = FakeTransport { request, _ in
+            HTTPReply(status: 200, body: Data((request.url?.query == "size=grid" ? "small" : "original").utf8))
+        }
+        let c = try client(fake)
+        defer { try? FileManager.default.removeItem(at: c.cache) }
+        let p = project([:])
+        let frame = "capture/side 02.heic"
+        let tile = try await c.download(p, frame, grid: true)
+        let photo = try await c.download(p, frame)
+        let reopened = try await c.download(p, frame, grid: true)
+        XCTAssertEqual(tile, reopened)
+        XCTAssertNotEqual(tile, photo)
+        XCTAssertEqual(try Data(contentsOf: tile), Data("small".utf8))
+        XCTAssertEqual(try Data(contentsOf: photo), Data("original".utf8))
+        XCTAssertEqual(fake.calls.count, 2)
+        XCTAssertTrue(fake.calls.allSatisfy { $0.request.url?.path.hasSuffix(frame) == true })
+        _ = try await c.download(p, "model.stl", grid: true)
+        XCTAssertNil(fake.calls.last?.request.url?.query)
+    }
+
     func testDownloadsAreCachedPerVersion() async throws {
         let data = try fixture("objects.json")
         struct List: Decodable { var objects: [Project] }
@@ -989,7 +1087,7 @@ final class CompanionClientTests: XCTestCase {
             return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
         }
         let manifest: [String: Any] = ["version": 1, "images": ["0001.heic", "0002.heic"], "depthRequired": false, "source": "object-capture"]
-        _ = try await try client(fake).declareCapture(id, manifest: manifest)
+        _ = try await client(fake).declareCapture(id, manifest: manifest)
         XCTAssertEqual(seen.path, "/v1/objects/\(id)/capture-manifest")
         XCTAssertEqual(Set(seen.body.keys), ["version", "images", "depthRequired", "source"])
         XCTAssertEqual(seen.body["source"] as? String, "object-capture")
@@ -1006,7 +1104,7 @@ final class CompanionClientTests: XCTestCase {
             return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
         }
         let run = "0c7d2e9b-3f10-4b5e-8a47-2d9e1b6c5a02"
-        _ = try await try client(fake).forgetCapture(id, run: run, images: ["0001.heic", "0002.heic"])
+        _ = try await client(fake).forgetCapture(id, run: run, images: ["0001.heic", "0002.heic"])
         XCTAssertEqual(seen.method, "DELETE")
         XCTAssertEqual(seen.path, "/v1/objects/\(id)/capture-manifest")
         // The run and its list name the scan, so the Mac never takes off another phone's (review of #819).

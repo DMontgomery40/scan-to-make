@@ -68,8 +68,13 @@ test('geometry-only conversions run one at a time, a touch-up\'s and a seat chec
  // One that fails lets the next one run.
  let calls=0;
  const flaky={convert:converter.convert,convertLocalScan:async()=>{if(++calls===1)throw new Error('first fails');return {derived:Buffer.from(''),report:Buffer.from('{}'),assets:{}};}};
- const [first,second]=await Promise.allSettled([convertScanMesh(flaky,big),convertScanMesh(flaky,big)]);
- assert.equal(first.status,'rejected');assert.equal(second.status,'fulfilled');
+ // Each call stats the file before joining the queue. The first worker
+ // fails, but the first promise in the array may reach that worker last.
+ const attempts=await Promise.allSettled([convertScanMesh(flaky,big),convertScanMesh(flaky,big)]);
+ assert.equal(calls,2);
+ assert.deepEqual(attempts.map(result=>result.status).sort(),['fulfilled','rejected']);
+ assert.equal(attempts.find(result=>result.status==='rejected').reason.message,'first fails');
+ assert.equal(localConversionsPending(),0);
 });
 
 test('a converter stopped by the system names the signal, never an empty reason (review of #853, P3-3)',async t=>{

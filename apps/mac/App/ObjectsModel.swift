@@ -293,7 +293,7 @@ struct SocketObjects: ObjectsCompanion {
     private var loadedOnce = false
     /// When the companion last answered with the list (board X100): while it isn't answering, a project's page stays
     /// and says what it shows is from then.
-    @Published private(set) var heardAt: Date?
+    private(set) var heardAt: Date?
     /// The one line over a project shown while the companion isn't answering; nil while it answers.
     var notAnsweringLine: String? {
         guard availability == .notRunning else { return nil }
@@ -466,6 +466,12 @@ struct SocketObjects: ObjectsCompanion {
             ?? catalog.destinations.first { $0.id == catalog.defaultDestinationId }
             ?? catalog.destinations.first
     }
+    /// The same resolution for spool reads, previews and sending a print.
+    func printDestination(for object: Project) -> PrinterDestination? {
+        guard let destination = printer(for: object), !destination.isMonitoring else { return nil }
+        return destination
+    }
+
     func selectPrinter(_ id: String, destinationId: String) async {
         guard !working.contains(id) else { return }
         operations.insert(id)
@@ -508,12 +514,13 @@ struct SocketObjects: ObjectsCompanion {
             heardAt = now()
             // A newer read may already be shown (the event relay's): this one's list is dropped, the rest still runs.
             if apply(read: read, fetched, extras) {
-                DownloadsWatcher.shared.follow(extras, titles: Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0.words.title) }))
+                DownloadsWatcher.shared.follow(extras, projects: fetched)
             }
-            for project in objects { sendQueuedNote(project) }
+            for project in objects where corrections.messages[project.id] != nil { sendQueuedNote(project) }
             let list = objects
             let catalog = try? await companion.printers()
-            printerDiscovery = catalog == nil ? .failed : .ready
+            let discovery: DiscoveryState = catalog == nil ? .failed : .ready
+            if printerDiscovery != discovery { printerDiscovery = discovery }
             if printerCatalog != catalog { printerCatalog = catalog }
             if availability != .ready { availability = .ready }
             // The first read shows the top project; later, only a project that went away moves the selection.
@@ -523,18 +530,18 @@ struct SocketObjects: ObjectsCompanion {
             loadedOnce = true
             await readExtrasIfDue()
             if let problem, !list.contains(where: { $0.id == problem.id }) { self.problem = nil }
-            return list.contains { $0.words.busy } ? Self.busyDelay : Self.idleDelay
+            return list.contains(where: ObjectWords.isBusy) ? Self.busyDelay : Self.idleDelay
         } catch is ControlRemoteError {
             // The companion answered and refused: `unavailable` when objects aren't set up here, or
             // `invalid-request` from a companion that predates objects. Either way it is running.
             failures = 0
-            objects = []
-            availability = .notSetUp
+            if !objects.isEmpty { objects = [] }
+            if availability != .notSetUp { availability = .notSetUp }
             return Self.idleDelay
         } catch {
             // The companion may be starting or restarting: keep what's shown for a few tries.
             failures += 1
-            if failures >= 3 { availability = .notRunning }
+            if failures >= 3 && availability != .notRunning { availability = .notRunning }
             return Self.busyDelay
         }
     }
@@ -546,14 +553,15 @@ struct SocketObjects: ObjectsCompanion {
         if let devices = try? await companion.devices() {
             if devices.map(\.id) != self.devices.map(\.id) || devices.map(\.seenAt) != self.devices.map(\.seenAt) || devices.map(\.lastSeenAt) != self.devices.map(\.lastSeenAt) { self.devices = devices }
             phoneFailures = 0
-            phoneDiscovery = .ready
+            if phoneDiscovery != .ready { phoneDiscovery = .ready }
         } else {
             // #851: one read that didn't answer (the companion starting, or busy) briefly said "Couldn't read connected
             // phones." on a Mac with no phone yet. What was shown stays until reads fail several times in a row.
             phoneFailures += 1
-            if phoneFailures >= Self.phoneFailuresShown { phoneDiscovery = .failed }
+            if phoneFailures >= Self.phoneFailuresShown && phoneDiscovery != .failed { phoneDiscovery = .failed }
         }
-        aiProvider = await companion.aiProvider()
+        let provider = await companion.aiProvider()
+        if aiProvider != provider { aiProvider = provider }
     }
 
     /// Starts a project on this Mac (PRD §7.2): the request, then each dropped file, then the pass. Photos
@@ -1052,7 +1060,8 @@ enum StageStillState: Equatable {
     case shown, loading(String), notAvailable(String, retry: Bool)
 
     /// `file`: the picture's file in the project's folder. `decoded`: nil while it is read, else whether it opened.
-    static func shows(_ still: Project.Still, file: URL?, decoded: Bool?, label: String, unavailableLine: String) -> StageStillState {
+    static func shows(_ still: Project.Still, file: URL?, decoded: Bool?, label: String, unavailableLine: String,
+                      renderingModel: Bool = false) -> StageStillState {
         let coming = "\(label): coming from this Mac"
         switch still {
         case .waiting: return .loading(coming)
@@ -1062,7 +1071,7 @@ enum StageStillState: Equatable {
             switch decoded {
             case nil: return .loading(coming)
             case true?: return .shown
-            case false?: return .notAvailable("This picture couldn’t be opened.", retry: true)
+            case false?: return renderingModel ? .loading(coming) : .notAvailable("This picture couldn’t be opened.", retry: true)
             }
         }
     }
@@ -1086,14 +1095,25 @@ struct NewProjectDraft: Identifiable, Equatable {
 /// Files opened with Counterpart (Finder Open With, a double-click, the Dock icon, `open -a`) and File ▸ Open…, held
 /// as they came until the window takes them into New Project exactly as a drop on it does (H1, H2, Nov 11). Files it
 /// can't use are kept too, so the window comes forward and names them (review of #582: never refuse in silence).
-@MainActor final class OpenedFiles: ObservableObject {
+@MainActor final class OpenedFiles {
     static let shared = OpenedFiles()
-    @Published private(set) var waiting: [URL] = []
-    /// Keeps the opened files, once each; true when there was one.
+    // The window drains the queue synchronously. @Published sends from willSet, so it used to
+    // read the previous selection and leave the Finder file waiting for the next open (#884).
+    private let pending = CurrentValueSubject<[URL], Never>([])
+    var waiting: [URL] { pending.value }
+    var arrivals: AnyPublisher<[URL], Never> { pending.eraseToAnyPublisher() }
+
     @discardableResult func receive(_ urls: [URL]) -> Bool {
-        var added = false
-        for url in urls where url.isFileURL && !waiting.contains(url) { waiting.append(url); added = true }
-        return added
+        var batch = waiting
+        for url in urls where url.isFileURL && !batch.contains(url) { batch.append(url) }
+        guard batch.count != waiting.count else { return false }
+        pending.send(batch)
+        return true
     }
-    func take() -> [URL] { defer { waiting = [] }; return waiting }
+
+    func take() -> [URL] {
+        let batch = waiting
+        if !batch.isEmpty { pending.send([]) }
+        return batch
+    }
 }

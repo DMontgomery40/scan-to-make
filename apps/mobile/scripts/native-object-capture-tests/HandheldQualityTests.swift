@@ -117,6 +117,7 @@ struct CameraDevice {
     var countdownTask: Task<Void, Never>?
     var watchdog: Timer?
     var diagnosticsTask: Task<Void, Never>?
+    var maskJob: Task<Void, Never>?
     var recorder: HandheldDepthRecorder? = HandheldDepthRecorder()
     let session = CameraSession()
     var device: CameraDevice? = CameraDevice()
@@ -352,7 +353,13 @@ struct CameraDevice {
         let canceled = try CaptureOwner(), canceledRecorder = canceled.recorder!
         let canceledFinish = Task { await canceled.finish() }
         await canceledRecorder.waitForStops(1)
+        let preview = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+        canceled.mask = 1
+        canceled.maskJob = preview
         canceled.close()
+        check(preview.isCancelled && canceled.maskJob == nil && canceled.mask == nil,
+              "Leaving capture did not cancel Vision work and release the last outline")
+        await preview.value
         await canceledRecorder.waitForStops(2)
         check(!canceled.markerExists, "Cancel during drain published a finished marker")
         canceledRecorder.releaseDrain()

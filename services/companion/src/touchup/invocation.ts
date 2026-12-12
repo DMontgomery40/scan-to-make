@@ -1,3 +1,4 @@
+import {loginModel} from '@scan-to-make/contracts/model-access';
 import {writeFileSync} from 'node:fs';
 import {userInfo} from 'node:os';
 import {delimiter, dirname, join} from 'node:path';
@@ -92,10 +93,10 @@ const FUSION_RULES = `${ON_ENGINE.fusion}
 
 /**
  * The code engine's lines (PRD §8.9). How a script looks, which libraries it has and how a scan is prepared are the
- * printer MCP's (its cad_design prompt, added below); these lines are only where Counterpart keeps each run.
+ * printer MCP's (its instructions, added below); these lines are only where Counterpart keeps each run.
  */
 const CODE_RULES = `${ON_ENGINE.code}
-- Build it with the printer MCP's code design engine (its cad_* tools), following its cad_design prompt below. Give every cad_run the design folder from the files list as its output_dir.
+- Build it with the printer MCP's code design engine (its cad_* tools), following its instructions below. Give every cad_run the design folder from the files list as its output_dir.
 - After each fix, mark the run of the whole model you select as the result so far final: Counterpart files each final run as a checkpoint, the latest one's model, views, script and parameters become this pass's result (Counterpart copies them to the output folder), and a later change starts from that script and those parameters. Never mark final a run that measures or prepares the scan, or makes one colour's part: it never becomes the model.`;
 
 /** How the core's checkpoint and final-export lines read for each engine. The code engine's runs are filed by Counterpart. */
@@ -170,8 +171,9 @@ Settle the sizes the part must fit in this order, before modelling anything that
  * others combine one STL per colour with counterpart_make_3mf. Either way they end as out/touched.3mf.
  */
 const COLOUR_RULES = (code: boolean, coloured: boolean) => `${RULE_SECTIONS.colours}
-- Make the model in more than one colour when the person asks for colours. A copy is also made as the original is, without being asked: when its photos plainly show it made of more than one material or colour (black letters standing in a wooden base, a red cap on a clear bottle), make it in those colours, one part per colour. Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised. When the photos leave it unclear, make it in one colour.
-- Whether and how the person's printer prints several colours is the printer MCP's judgement, not yours: read its fdm_multicolor guidance (its design_guidance tool) and follow it.
+- The person's latest colour request takes priority over the photos and earlier passes. For one colour, keep the whole shape in one STL and omit the 3MF and the parts list. This includes a request to make a previous multicolour design in one colour. The remaining instructions apply only to designs in several colours.
+- Make the model in more than one colour when the person asks for colours. When the person leaves the colours up to you, match a copy to its original. When its photos plainly show it made of more than one material or colour (black letters standing in a wooden base, a red cap on a clear bottle), make it in those colours, one part per colour. Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised. When the photos leave it unclear, make it in one colour.
+- Check the printer MCP’s guidance on using several colours before promising a multicolour part. Follow its instructions for this printer.
 ${code
     ? coloured
       // #858, the MCP implementer's rule for an MCP that takes each part's colour (capabilities.partMeshes).
@@ -214,7 +216,7 @@ ${SEAT_RULES(code)}`;
 
 /** A code fit with a scan may check itself against it; the scan never wins over measured or published sizes (#427); an accepted estimate is not a measurement (#622). */
 const CODE_FIT_CHECK = `
-4. When there is a scan, check the finished part against it with cad_check_fit as the printer MCP's cad_design prompt describes, and report the interference and gap, with what you changed in the reference, in your changes.`;
+4. When there is a scan, check the finished part against it with cad_check_fit as the printer MCP's code design guidance describes, and report the interference and gap, with what you changed in the reference, in your changes.`;
 
 /** The code engine's one line for a locate pass: its tools, and that nothing it runs becomes the model. */
 const CODE_LOCATE_CORE = `${ON_ENGINE.code}\n` + "- Reach the part and the scan only through the printer MCP's code design engine (its cad_* tools). Give every cad_run the design folder from the files list as its output_dir.";
@@ -330,11 +332,13 @@ export function toolBlocked(args: readonly string[], server: string, tool: strin
 
 export const BLENDER_RULES = `${ON_ENGINE.blender}\n` + "- Reach Blender only through the printer MCP's blender_mcp_* tools. Start in the empty scene you are given, and work only with objects in the current scene (bpy.context.scene.objects).";
 /**
- * The printer MCP's own guidance for a pass: how to design for its printers (`fdm_design`) and how its slicer
- * orients, supports and checks a slice (`fdm_slicing`). The app holds no slicer knowledge (PRD §8.0 item 10).
+ * The printer MCP's own guidance for a pass: how to design for its printers and how its slicer
+ * orients, supports and checks a slice. The app holds no slicer knowledge (PRD §8.0 item 10).
  */
 export interface DesignGuidance {
   design?: string; slicing?: string; cad?: string;
+  onDemandTool?: string;
+  onDemand?: {name:string; when:string}[];
   /**
    * #858: the printer MCP advertises `capabilities.partMeshes`, the release that takes each part's colour (`project_3mf()`
    * `add_part(color=…)`, `counterpart_make_3mf` `parts[].color`) and refuses a slice short of filaments with
@@ -384,12 +388,16 @@ export function systemRules(pass: PassRules, guidance: DesignGuidance = {}): str
     seats: () => SEAT_RULES(code),
   };
   if (pass.locate) return [code ? CODE_LOCATE_CORE : BLENDER_RULES, LOCATE_RULES(code)].join('\n\n')
-    + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine (its cad_design prompt):\n${guidance.cad.trim()}` : '');
+    + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine:\n${guidance.cad.trim()}` : '');
+  const topics = guidance.onDemandTool && guidance.onDemand?.length
+    ? [`Use ${guidance.onDemandTool} with the matching name whenever these conditions apply.`,
+        ...guidance.onDemand.map(topic => `- ${topic.name} when ${topic.when}`)].join('\n')
+    : '';
   const core = code ? CORE_RULES(CODE_RULES, EXPORT_RULES.code, 'for example cad_run keeps failing') : CORE_RULES(engine === 'fusion' ? FUSION_RULES : BLENDER_RULES);
-  return [core, ...ruleSections(pass).map(section => text[section]())].join('\n\n')
-    + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine (its cad_design prompt):\n${guidance.cad.trim()}` : '')
-    + (guidance.design?.trim() ? `\n\nManufacturing guidance from the printer MCP (its fdm_design prompt):\n${guidance.design.trim()}` : '')
-    + (guidance.slicing?.trim() ? `\n\nHow the printer MCP slices (its fdm_slicing prompt):\n${guidance.slicing.trim()}` : '');
+  return [core, ...ruleSections(pass).map(section => text[section]()), topics].filter(Boolean).join('\n\n')
+    + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine:\n${guidance.cad.trim()}` : '')
+    + (guidance.design?.trim() ? `\n\nManufacturing guidance from the printer MCP:\n${guidance.design.trim()}` : '')
+    + (guidance.slicing?.trim() ? `\n\nHow the printer MCP slices:\n${guidance.slicing.trim()}` : '');
 }
 
 /** The rules a pass gets, from the same inputs as its prompt. */
@@ -433,9 +441,9 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
   const args = [
     '-p',
     ...(input.resumeSessionId ? ['--resume', input.resumeSessionId] : []),
-    // The design worker writes CAD. David, Nov 11 2026: "ALL CAD SPECIFIC TYPE WORK MUST BE DONE BY FABLE HIGH NOT OPUS".
-    '--model', 'claude-fable-5-2',
-    '--effort', 'high',
+    // A pass uses the saved provider and the same model the person saw in Settings.
+    '--model', loginModel('claude-code').model,
+    '--effort', loginModel('claude-code').effort,
     '--mcp-config', mcpConfigPath,
     '--strict-mcp-config',
     '--tools', 'Read,WebSearch,WebFetch',
@@ -455,7 +463,7 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
       + (input.locate ? '' : input.engine === 'fusion' && input.design && !isCodeDesign(input.design)
       ? `\n\nThe current design is a parametric Fusion design: ${input.design.f3d}${input.design.parameters ? ` (its parameters: ${input.design.parameters})` : ''}. A separate copy is already imported into this pass's bound document. Change its parameters rather than opening the archive again or editing the mesh.`
       : input.engine === 'code' && isCodeDesign(input.design)
-      ? `\n\nThe current design is a code design: ${input.design.script} (its parameters: ${input.design.parameters}). Start from it, as the printer MCP's cad_design prompt says for an edit, rather than rebuilding it or editing the mesh.` : ''),
+      ? `\n\nThe current design is a code design: ${input.design.script} (its parameters: ${input.design.parameters}). Start from it, as the printer MCP's code design guidance says for an edit, rather than rebuilding it or editing the mesh.` : ''),
   ];
   return {command: input.claudePath, args, env: isolatedClaudeEnv(input.sourceEnv ?? process.env), cwd: pass.dir, mcpConfigPath, mcpConfig, redactionEnv: {...input.printer.env}, ...(input.engine ? {engine: input.engine} : {})};
 }
