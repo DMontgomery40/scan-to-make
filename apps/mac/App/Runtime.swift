@@ -67,13 +67,16 @@ func launchAgent(_ installation: Installation) -> Never {
     // Node as its child, rather than replacing the app process with Node.
     let child = Process()
     child.executableURL = installation.node
-    child.arguments = installation.arguments("serve")
+    child.arguments = installation.arguments("serve", extra:["--owner-pipe"])
     child.environment = installation.environment
     child.environment?["SCAN_TO_MAKE_MODEL_WORKER"] = installation.bundle.executableURL?.path
     // #850: which app launched it, so an app replaced by hand can tell its companion is still the old one (status.get).
     child.environment?["SCAN_TO_MAKE_APP_BUILD"] = installation.bundle.object(forInfoDictionaryKey:"CFBundleVersion") as? String
     child.environment?["SCAN_TO_MAKE_APP_PAYLOAD"] = installation.resources.appendingPathComponent("Payload").path
-    child.standardInput = FileHandle.nullDevice
+    // Foundation closes the parent's read end at launch. Node sees EOF
+    // even if the supervisor dies without a chance to forward a signal.
+    let lifetime = Pipe()
+    child.standardInput = lifetime
     // The companion's own log lines (refused control requests, refused print controls) land in the files Settings and
     // Diagnostics show. Since Oct 31 they went to /dev/null, so a refusal was invisible (Nov 6).
     child.standardOutput = companionLog(installation.state, "companion.log")
@@ -87,7 +90,11 @@ func launchAgent(_ installation: Installation) -> Never {
         source.resume(); sources.append(source)
     }
     do { try child.run() } catch { exit(1) }
-    withExtendedLifetime(sources) { RunLoop.main.run() }
+    // The child has its own copies. Do not pin two extra log descriptors.
+    for case let log as FileHandle in [child.standardOutput, child.standardError] where log !== FileHandle.nullDevice {
+        try? log.close()
+    }
+    withExtendedLifetime((sources, lifetime)) { RunLoop.main.run() }
     exit(1)
 }
 
