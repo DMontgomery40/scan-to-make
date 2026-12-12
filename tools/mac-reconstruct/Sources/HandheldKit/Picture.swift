@@ -46,11 +46,9 @@ private func stage(_ size: Int) -> CGContext? {
 
 private func neutral() -> NSColor { NSColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1) }
 
-/// One device per picture. A flat, single-colour mesh draws its corners in order, so those
-/// meshes can share one read-only index buffer, even when their triangle counts differ.
-final class PictureBuffers {
+/// Allocate all sources on the same Metal device as the picture renderer.
+struct PictureBuffers {
     let device = MTLCreateSystemDefaultDevice()
-    private var sequential: MTLBuffer?
 
     func make(_ length: Int) throws -> MTLBuffer {
         guard let device, length > 0, length <= device.maxBufferLength,
@@ -58,21 +56,6 @@ final class PictureBuffers {
             throw HandheldError.io("couldn't allocate the picture mesh")
         }
         return buffer
-    }
-
-    func triangles(corners: Int) throws -> SCNGeometryElement {
-        let length = corners * MemoryLayout<UInt32>.stride
-        let buffer: MTLBuffer
-        if let sequential, sequential.length >= length {
-            buffer = sequential
-        } else {
-            buffer = try make(length)
-            let values = buffer.contents().bindMemory(to: UInt32.self, capacity: corners)
-            for i in 0..<corners { values[i] = UInt32(i) }
-            sequential = buffer
-        }
-        return SCNGeometryElement(buffer: buffer, primitiveType: .triangles, primitiveCount: corners / 3,
-                                  bytesPerIndex: MemoryLayout<UInt32>.stride)
     }
 }
 
@@ -100,14 +83,14 @@ func threeMFNode(_ model: ThreeMF, tint: NSColor?, limits: ThreeMFLimits = Three
         let node = try flatNode(name: mesh.name, count: mesh.triangles.count, tint: tint, buffers: buffers) { i in
             let t = mesh.triangles[i]
             guard Int(t.x) < mesh.positions.count, Int(t.y) < mesh.positions.count, Int(t.z) < mesh.positions.count else { return nil }
-            return (mesh.positions[Int(t.x)], mesh.positions[Int(t.y)], mesh.positions[Int(t.z)], mesh.colours[safe: i] ?? nil)
+            return (mesh.positions[Int(t.x)], mesh.positions[Int(t.y)], mesh.positions[Int(t.z)], mesh.colours[safe: i] ?? nil, nil)
         }
         holder.addChildNode(node)
     }
     return holder
 }
 
-private typealias Facet = (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD4<Float>?)
+private typealias Facet = (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD4<Float>?, SIMD3<Float>?)
 
 /// Write position and face normal straight into one interleaved Float buffer. The input order
 /// fixes both winding and first appearance of each colour, including the nil (spool) material.
@@ -126,8 +109,8 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: Pictur
     let vertices = buffer.contents().bindMemory(to: Float.self, capacity: length / MemoryLayout<Float>.stride)
     var group = 0
     for i in 0..<count {
-        guard let (a, b, c, colour) = facet(i) else { continue }
-        let normal = simd_normalize(simd_cross(b - a, c - a))
+        guard let (a, b, c, colour, authored) = facet(i) else { continue }
+        let normal = authored ?? simd_normalize(simd_cross(b - a, c - a))
         let face = (normal.x.isFinite && normal.y.isFinite && normal.z.isFinite) ? normal : SIMD3<Float>(0, 0, 1)
         if colours.isEmpty {
             colours.append(colour)
@@ -169,7 +152,10 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: Pictur
         SCNGeometrySource(buffer: buffer, vertexFormat: .float3, semantic: semantic, vertexCount: corners,
                           dataOffset: offset, dataStride: stride)
     }
-    let elements = indices.isEmpty ? [try buffers.triangles(corners: corners)]
+    // A single material already uses every corner in order. SceneKit accepts nil index
+    // data for that implicit ordering, so no sequential array or GPU index buffer is needed.
+    let elements = indices.isEmpty
+        ? [SCNGeometryElement(data: nil, primitiveType: .triangles, primitiveCount: corners / 3, bytesPerIndex: 0)]
         : indices.map { SCNGeometryElement(indices: $0, primitiveType: .triangles) }
     let geometry = SCNGeometry(sources: [source(.vertex, 0), source(.normal, 3 * MemoryLayout<Float>.stride)],
                                elements: elements)
@@ -197,7 +183,7 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
     }
     // An STL whose facet normals are all zero (exporters needn't write them) drew black: it is drawn flat from its faces'
     // winding, as a 3MF's meshes are. A file's own normals are kept.
-    if url.pathExtension.lowercased() == "stl", let node = try unlitSTL(url, tint: tint, buffers: buffers) {
+    if url.pathExtension.lowercased() == "stl", let node = try packedSTL(url, tint: tint, buffers: buffers, allowAuthored: !own) {
         if zUp { node.eulerAngles.x = -.pi / 2 }
         return node
     }
@@ -224,26 +210,38 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
     return holder
 }
 
-/// Only files with no authored normals need flat shading. Check the entire file before allocating
-/// any expanded arrays so even a single authored normal at the end still takes the Model I/O path.
-func unlitSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(),
-              buffers: PictureBuffers = PictureBuffers()) throws -> SCNNode? {
+/// Keep the file's own normals on a conventional binary STL. Files with all-zero normals
+/// use the geometric face normal. Mixed or nonstandard data still goes through Model I/O.
+func packedSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(),
+               buffers: PictureBuffers = PictureBuffers(), allowAuthored: Bool = true) throws -> SCNNode? {
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 84 else { return nil }
     let count = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 80, as: UInt32.self).littleEndian })
     guard count > 0, data.count >= 84 + count * 50 else { return nil }
     return try data.withUnsafeBytes { raw in
         func float(_ at: Int) -> Float { Float(bitPattern: raw.loadUnaligned(fromByteOffset: at, as: UInt32.self).littleEndian) }
         func point(_ at: Int) -> SIMD3<Float> { SIMD3(float(at), float(at + 4), float(at + 8)) }
+        func isZero(_ n: SIMD3<Float>) -> Bool { abs(n.x) + abs(n.y) + abs(n.z) <= 1e-6 }
+        let authored = !isZero(point(84))
+        guard !authored || (allowAuthored && data.count == 84 + count * 50) else { return nil }
         for i in 0..<count {
             let at = 84 + i * 50
-            if abs(float(at)) + abs(float(at + 4)) + abs(float(at + 8)) > 1e-6 { return nil }
+            let n = point(at)
+            if authored {
+                guard abs(simd_length_squared(n) - 1) < 0.0001, raw[at + 48] == 0, raw[at + 49] == 0 else { return nil }
+            } else if !isZero(n) { return nil }
         }
         var budget = ThreeMFPlacementBudget(limits: limits)
-        try budget.consume(vertices: count * 3, triangles: count)
-        guard limits.materials > 0 else { throw ThreeMFError.budget("rendered materials") }
+        do {
+            try budget.consume(vertices: count * 3, triangles: count)
+            guard limits.materials > 0 else { throw ThreeMFError.budget("rendered materials") }
+        } catch where authored {
+            // These files were always accepted by Model I/O. Only take the direct path
+            // when the flat expansion fits the same budget as a zero-normal STL.
+            return nil
+        }
         return try flatNode(name: url.deletingPathExtension().lastPathComponent, count: count, tint: tint, buffers: buffers) { i in
             let at = 84 + i * 50
-            return (point(at + 12), point(at + 24), point(at + 36), nil)
+            return (point(at + 12), point(at + 24), point(at + 36), nil, authored ? point(at) : nil)
         }
     }
 }

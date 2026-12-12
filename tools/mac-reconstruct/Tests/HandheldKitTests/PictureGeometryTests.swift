@@ -4,7 +4,16 @@ import XCTest
 @testable import HandheldKit
 
 final class PictureGeometryTests: XCTestCase {
-    func testSingleMaterialMeshesDrawOnlyTheirOwnRangeWhenTheIndexBufferIsShared() throws {
+    private func read(_ source: SCNGeometrySource, _ i: Int) -> SIMD3<Float> {
+        source.data.withUnsafeBytes { bytes in
+            let at = source.dataOffset + i * source.dataStride
+            return SIMD3(bytes.loadUnaligned(fromByteOffset: at, as: Float.self),
+                         bytes.loadUnaligned(fromByteOffset: at + 4, as: Float.self),
+                         bytes.loadUnaligned(fromByteOffset: at + 8, as: Float.self))
+        }
+    }
+
+    func testSingleMaterialMeshesUseImplicitCornerOrderAndTheirOwnTriangleCount() throws {
         let counts = [3, 1, 4, 2]
         let meshes = counts.map { count in
             ThreeMF.Mesh(name: nil, positions: [.zero, [1, 0, 0], [0, 1, 0]],
@@ -18,7 +27,7 @@ final class PictureGeometryTests: XCTestCase {
             XCTAssertEqual(geometry.elements.count, 1)
             let element = try XCTUnwrap(geometry.elements.first)
             XCTAssertEqual(element.primitiveCount, count)
-            XCTAssertEqual(element.bytesPerIndex, 4)
+            XCTAssertEqual(element.bytesPerIndex, 0)
             XCTAssertEqual(geometry.sources(for: .vertex).first?.vectorCount, count * 3)
         }
     }
@@ -40,14 +49,6 @@ final class PictureGeometryTests: XCTestCase {
         XCTAssertEqual(elements, [[0,1,2,6,7,8], [3,4,5], [9,10,11]])
         let positions = try XCTUnwrap(geometry.sources(for: .vertex).first)
         let normals = try XCTUnwrap(geometry.sources(for: .normal).first)
-        func read(_ source: SCNGeometrySource, _ i: Int) -> SIMD3<Float> {
-            source.data.withUnsafeBytes { bytes in
-                let at = source.dataOffset + i * source.dataStride
-                return SIMD3(bytes.loadUnaligned(fromByteOffset: at, as: Float.self),
-                             bytes.loadUnaligned(fromByteOffset: at + 4, as: Float.self),
-                             bytes.loadUnaligned(fromByteOffset: at + 8, as: Float.self))
-            }
-        }
         XCTAssertEqual(positions.vectorCount, 12)
         XCTAssertEqual(positions.dataStride, 24)
         XCTAssertEqual(normals.dataOffset, 12)
@@ -59,6 +60,45 @@ final class PictureGeometryTests: XCTestCase {
         var limits = ThreeMFLimits()
         limits.materials = 2
         XCTAssertThrowsError(try threeMFNode(ThreeMF(meshes: [mesh]), tint: nil, limits: limits))
+    }
+
+    func testPackedSTLKeepsAuthoredDirectionsAndFallsBackForNonstandardFacets() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).stl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var data = Data(count: 84 + 2 * 50)
+        data[80] = 2
+        func put(_ value: Float, at offset: Int) {
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { data.replaceSubrange(offset..<offset + 4, with: $0) }
+        }
+        // Both faces have +Z winding. The file deliberately supplies two other directions.
+        for offset in [84, 134] {
+            put(1, at: offset + 24)
+            put(1, at: offset + 40)
+        }
+        put(-1, at: 84 + 8)
+        put(1, at: 134 + 4)
+        try data.write(to: url)
+        let node = try XCTUnwrap(packedSTL(url, tint: .blue))
+        let normals = try XCTUnwrap(node.geometry?.sources(for: .normal).first)
+        XCTAssertEqual(normals.vectorCount, 6)
+        for i in 0..<6 {
+            XCTAssertEqual(read(normals, i), i < 3 ? [0, 0, -1] : [0, 1, 0])
+        }
+        XCTAssertNil(try packedSTL(url, tint: nil, allowAuthored: false))
+        var limits = ThreeMFLimits()
+        limits.renderedVertices = 5
+        XCTAssertNil(try packedSTL(url, tint: nil, limits: limits))
+        try (data + Data([1])).write(to: url)
+        XCTAssertNil(try packedSTL(url, tint: nil))
+        data[134 + 49] = 0x80
+        try data.write(to: url)
+        XCTAssertNil(try packedSTL(url, tint: nil))
+        data[134 + 49] = 0
+        for value in [Float.zero, 0.1, 2, .nan, .infinity] {
+            put(value, at: 134 + 4)
+            try data.write(to: url)
+            XCTAssertNil(try packedSTL(url, tint: nil))
+        }
     }
 
     func testSTLLateNormalAndTruncationTakeTheNativePathAndBudgetIsCheckedBeforeDrawing() throws {
@@ -77,18 +117,18 @@ final class PictureGeometryTests: XCTestCase {
         var limits = ThreeMFLimits()
         limits.placedVertices = 6
         limits.renderedVertices = 6
-        let node = try XCTUnwrap(unlitSTL(url, tint: .blue, limits: limits))
+        let node = try XCTUnwrap(packedSTL(url, tint: .blue, limits: limits))
         XCTAssertEqual(node.geometry?.elements.first?.primitiveCount, 2)
         limits.placedVertices = 5
-        XCTAssertThrowsError(try unlitSTL(url, tint: nil, limits: limits))
+        XCTAssertThrowsError(try packedSTL(url, tint: nil, limits: limits))
         put(1, at: 134 + 8)
         try data.write(to: url)
-        XCTAssertNil(try unlitSTL(url, tint: nil, limits: limits))
+        XCTAssertNil(try packedSTL(url, tint: nil, limits: limits))
         put(0, at: 134 + 8)
         put(.nan, at: 134 + 12)
         try data.write(to: url)
-        XCTAssertThrowsError(try unlitSTL(url, tint: nil))
+        XCTAssertThrowsError(try packedSTL(url, tint: nil))
         try data.dropLast().write(to: url)
-        XCTAssertNil(try unlitSTL(url, tint: nil))
+        XCTAssertNil(try packedSTL(url, tint: nil))
     }
 }
