@@ -100,7 +100,10 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const remoteAuth =
     directory === undefined ? undefined : await RemoteAuthStore.open(directory);
   // Invalid model preferences must not take the paired phone API offline.
-  const modelAccess = remoteAuth ? await ModelAccessService.open(remoteAuth.directory,undefined,{legacyClaude:!!process.env.SCAN_TO_MAKE_CLAUDE_PATH}).catch(() => undefined) : undefined;
+  const modelAccess = remoteAuth ? await ModelAccessService.open(remoteAuth.directory,undefined,{
+    legacyClaude:!!process.env.SCAN_TO_MAKE_CLAUDE_PATH,
+    defaultLogin:process.env.SCAN_TO_MAKE_MODEL_WORKER ? async ()=>(await import('./login-policy.js')).automaticLogin(signal) : undefined,
+  }).catch(() => undefined) : undefined;
 
   own(() => modelAccess?.close());
   signal.throwIfAborted();

@@ -45,6 +45,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.scantomake.counterpart.api.ModelPreference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
 import com.scantomake.counterpart.app.Diagnostics
@@ -117,6 +120,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
     val status by state.status.collectAsState()
     val macName by state.macName.collectAsState()
     var name by remember { mutableStateOf(app.prefs.getString(Counterpart.DEVICE_NAME_KEY, null) ?: app.pairingStore.deviceName()) }
+    var preference by remember { mutableStateOf<ModelPreference?>(null) }
     var milestones by remember { mutableStateOf<String?>(null) }
     // The printer MCP's code design engine (PRD §8.9), as the companion reads its cad_status. Null on an older computer.
     var codeEngine by remember { mutableStateOf<JsonObject?>(null) }
@@ -126,7 +130,11 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
     var notifications by remember { mutableStateOf(Notifications.allowed(context)) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifications = it }
     LaunchedEffect(Unit) {
-        try { milestones = app.companion.settings()["milestones"].str } catch (_: Exception) {}
+        try {
+            val settings = app.companion.settings()
+            milestones = settings["milestones"].str
+            preference = ModelPreference.decode(settings)
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         try { codeEngine = app.companion.codeEngine() } catch (_: Exception) {}
     }
     // Checking or setting up: read again until it settles (an install can take minutes).
@@ -157,6 +165,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             // The print sheet sends people to "Settings → Printers" for an MCP update; on Android it was only the Home icon.
             SectionTitle("Printers")
             SecondaryButton("Printers and Their MCPs", Modifier.fillMaxWidth(), onClick = openPrinters)
+            preference?.let { current -> ModelAccessSettings(current) { preference = it } }
             codeEngine?.let { cad ->
                 SectionTitle("Code design engine")
                 GlassCard(Modifier.fillMaxWidth().testTag("code-engine")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -239,4 +248,74 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
         text = { Text("This phone stops connecting to it. Your projects stay on your computer; connect again to see them.") },
         confirmButton = { TextButton({ forget = false; state.forgetMac() }) { Text("Forget This Computer", color = Palette.failed) } },
         dismissButton = { TextButton({ forget = false }) { Text("Cancel") } })
+}
+
+@Composable
+private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPreference?) -> Unit) {
+    val companion = Counterpart.instance.companion
+    val scope = rememberCoroutineScope()
+    var picking by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    // Watch only while the test is running and the screen is visible.
+    LaunchedEffect(current.revision, current.check, saving) {
+        if (saving || current.check != "checking") return@LaunchedEffect
+        try {
+            for (attempt in 1..36) {
+                delay(minOf(attempt, 5) * 1000L)
+                val next = ModelPreference.decode(companion.settings())
+                changed(next)
+                if (next?.check != "checking" || next.revision != current.revision) break
+            }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { problem = e.message }
+    }
+    fun save(call: suspend () -> JsonObject) {
+        if (saving) return
+        saving = true
+        problem = null
+        scope.launch {
+            try { changed(ModelPreference.decode(call())) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                problem = e.message
+                // Refresh the revision after a concurrent choice on another device.
+                try { changed(ModelPreference.decode(companion.settings())) }
+                catch (cancel: CancellationException) { throw cancel } catch (_: Exception) {}
+            } finally { saving = false }
+        }
+    }
+
+    SectionTitle("AI model jobs")
+    GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SecondaryButton(current.label, Modifier.fillMaxWidth().testTag("ai-provider"), enabled = !saving) { picking = true }
+        if (current.kind == "antigravity-cli") {
+            Text("Uses your Antigravity plan quota. Credit overages are off.", color = Palette.secondary, fontSize = 13.sp)
+        }
+        if (current.kind != "none") {
+            Text(when (current.check) {
+                "connected" -> "Connected"
+                "checking" -> "Checking…"
+                "failed" -> current.message ?: "Check the connection on your computer."
+                else -> "Not tested yet"
+            }, fontSize = 13.sp)
+            SecondaryButton("Test connection", Modifier.fillMaxWidth(), enabled = !saving && current.check != "checking") {
+                save { companion.testAI(current.revision) }
+            }
+            Text("Test sends a small request. Manage keys on your computer.", color = Palette.secondary, fontSize = 13.sp)
+        }
+        problem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
+    } }
+    if (picking) AlertDialog(onDismissRequest = { picking = false },
+        title = { Text("AI model jobs") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            if (current.choices.any { it.kind == "automatic" }) {
+                Text("Automatic uses the first available login in the order shown. Choose a login to keep using it.")
+            }
+            for (option in current.choices) TextButton(modifier = Modifier.testTag("login-" + option.kind), onClick = {
+                picking = false
+                save { companion.changeSettings(current.choose(option)) }
+            }) { Text(option.label) }
+        } },
+        confirmButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } })
 }

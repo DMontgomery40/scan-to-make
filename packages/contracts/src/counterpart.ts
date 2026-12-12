@@ -464,7 +464,7 @@ export const CompanionSettingsSchema = z.strictObject({
 });
 export type CompanionSettings = z.infer<typeof CompanionSettingsSchema>;
 export const PhoneAIChangeSchema = z.strictObject({
-  expectedRevision: z.uuid(), choice: z.strictObject({kind: z.enum(['none', 'claude-code', 'codex-cli'])}),
+  expectedRevision: z.uuid(), choice: z.strictObject({kind: z.enum(['none', 'automatic', 'claude-code', 'codex-cli', 'antigravity-cli'])}),
 });
 export const CompanionSettingsPatchSchema = z.strictObject({
   milestones: MilestonesSchema.optional(),

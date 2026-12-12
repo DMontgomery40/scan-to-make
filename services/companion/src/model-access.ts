@@ -1,3 +1,4 @@
+import {LOGIN_MODELS,loginModel,type LoginKind} from '@scan-to-make/contracts/model-access';
 import {WorkerLifetime} from './worker-group.js';
 import {constants} from 'node:fs';
 import {lstat,open,rename,rm,link} from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {publicTouchupText,TOUCHUP_TIMEOUT_MS} from './touchup/runner.js';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ControlFailure} from './local-control-protocol.js';
-import {ModelAccessChoiceSchema,ModelAccessRecordSchema,type ModelAccessCheck,type ModelAccessRecord} from './model-access-protocol.js';
+import {ModelPreferenceSchema,ModelAccessRecordSchema,type ModelAccessCheck,type ModelAccessRecord} from './model-access-protocol.js';
 import {createModelWorker,type ModelWorker,type ModelWorkerOptions} from './model-access-worker.js';
 
 async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false) {
@@ -23,6 +24,12 @@ async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false
   } finally { await rm(temporary,{force:true}); }
 }
 
+type LoginDefault = () => Promise<{kind:LoginKind|'none'}>;
+const automatic = async (select:LoginDefault) => {
+  const choice = await select();
+  return {version:1 as const,revision:randomUUID(),choice,automatic:true as const};
+};
+
 /** Single companion owner; choice writes are atomic and serialized with CAS.
  * Connection results are deliberately ephemeral and bound to the exact revision. */
 export class ModelAccessService {
@@ -34,11 +41,11 @@ export class ModelAccessService {
   private writes:Promise<unknown> = Promise.resolve();
   readonly #workers = new WorkerLifetime();
   private readonly worker:ModelWorker;
-  private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker) {
+  private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker,private readonly select?:LoginDefault) {
     this.worker = (choice, args, options) =>
       this.#workers.run(signal => launch(choice, args, {...options, signal}), options.signal);
   }
-  static async open(directory:string,worker:ModelWorker = createModelWorker(process.env.SCAN_TO_MAKE_MODEL_WORKER), options:{legacyClaude?:boolean} = {}):Promise<ModelAccessService> {
+  static async open(directory:string,worker:ModelWorker = createModelWorker(process.env.SCAN_TO_MAKE_MODEL_WORKER), options:{legacyClaude?:boolean;defaultLogin?:LoginDefault} = {}):Promise<ModelAccessService> {
     const parent = await lstat(directory);
     if (!parent.isDirectory() || (parent.mode & 0o077) !== 0 || parent.uid !== process.getuid?.()) throw new Error('Model access requires private storage');
     const path = join(directory,'model-access.json');
@@ -50,23 +57,32 @@ export class ModelAccessService {
         if (!info.isFile() || info.size > 16384 || (info.mode & 0o077) !== 0 || info.uid !== parent.uid) throw new Error('Invalid model access storage');
         record = ModelAccessRecordSchema.parse(JSON.parse(await file.readFile('utf8')));
       } finally { await file.close(); }
+      // Resolve again on launch. Never write an inferred preference over an
+      // existing choice, including an older record without provenance.
+      if (record.automatic && options.defaultLogin) record = await automatic(options.defaultLogin);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      record = {version:1,revision:randomUUID(),choice:{kind:options.legacyClaude?'claude-code':'none'}};
+      record = options.defaultLogin ? await automatic(options.defaultLogin) : {version:1,revision:randomUUID(),choice:{kind:options.legacyClaude?'claude-code':'none'}};
       try { await writeRecord(path,record,true); }
       catch (failure) {
         if ((failure as NodeJS.ErrnoException).code === 'EEXIST') return ModelAccessService.open(directory,worker,options);
         throw failure;
       }
     }
-    return new ModelAccessService(path,record,worker);
+    return new ModelAccessService(path,record,worker,options.defaultLogin);
   }
-  get() { return structuredClone({revision:this.record.revision,choice:this.record.choice,check:this.check ?? null}); }
+  get() {
+    const {revision,choice,automatic}=this.record;
+    const modelLabel = choice.kind==='none'||choice.kind==='api'||choice.kind==='endpoint' ? undefined : loginModel(choice.kind).label;
+    const logins=LOGIN_MODELS.map(({kind,model,label,provider})=>({kind,model,label,provider}));
+    return structuredClone({revision,choice,logins,check:this.check ?? null,...(automatic?{automatic}:{}),...(modelLabel?{modelLabel}:{})});
+  }
   async set(expectedRevision:string,raw:unknown) {
-    const choice = ModelAccessChoiceSchema.parse(raw);
+    const choice = ModelPreferenceSchema.parse(raw);
     const operation = this.writes.then(async () => {
       if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
-      const record:ModelAccessRecord = {version:1,revision:randomUUID(),choice};
+      if (choice.kind === 'automatic' && !this.select) throw new ControlFailure('unavailable');
+      const record:ModelAccessRecord = choice.kind === 'automatic' ? await automatic(this.select!) : {version:1,revision:randomUUID(),choice};
       await writeRecord(this.path,record);
       this.controller?.abort(); this.controller = undefined; this.check = undefined;
       this.record = record; this.changed();

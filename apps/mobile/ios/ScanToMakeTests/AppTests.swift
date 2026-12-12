@@ -767,7 +767,9 @@ import CounterpartKit
         mac.refuseAI = false
         await model.chooseAI("codex-cli")
         XCTAssertNil(model.problem)
-        XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "an accepted choice is tested")
+        XCTAssertFalse(mac.requests.contains("POST /v1/settings/ai/test"), "choosing a login spends no model quota")
+        await model.testAI()
+        XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "only an explicit Test sends a request")
     }
 }
 

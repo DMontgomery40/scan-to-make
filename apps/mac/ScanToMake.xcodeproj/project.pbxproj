@@ -32,6 +32,7 @@
 		35B0A87F5842970A2E221D59 /* EventRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2310321F74FA746A9806F7 /* EventRelay.swift */; };
 		37B4279FFFD1C4DC6FF3C154 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 913372FAC73619F16894D542 /* Models.swift */; };
 		39D2AC086AFD3EE21A0BA6D3 /* PrintSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B814B01D67995804A9C7A30 /* PrintSheet.swift */; };
+		39F5763D08F6B86CB5E7086F /* ModelLoginPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AEA223F44E1D99CC7206DCD /* ModelLoginPicker.swift */; };
 		3A503EA4B215F6C28F117E28 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AD88AEEFC08611A87FA75FE2 /* Assets.xcassets */; };
 		3C44C99FC2ED039D691F25C6 /* MacStatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F869DA19C2B26065AAF581 /* MacStatusModel.swift */; };
 		3DC3AA5F72A5359487CBF13A /* PairingWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D69C6D9C935E91492BF71E4 /* PairingWindow.swift */; };
@@ -69,6 +70,7 @@
 		91AEFAB97B2FBEA45135656F /* MacStatusModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E2BD0F29478556FD0C62A83 /* MacStatusModelTests.swift */; };
 		99E76E033BE4502FE5AB835B /* Objects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6085C88754126EAB39C66248 /* Objects.swift */; };
 		99E984C145519E8C0AD75560 /* Style.swift in Sources */ = {isa = PBXBuildFile; fileRef = 887E68D99AD15299EF044892 /* Style.swift */; };
+		9A38F5706100D30B7B6E0336 /* ModelLoginPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AEA223F44E1D99CC7206DCD /* ModelLoginPicker.swift */; };
 		9B3A7601BD4D867D838767C0 /* NearbyModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA7B62CECAFC01E6A31515A /* NearbyModel.swift */; };
 		9CFB5BB11776A9714FC37E18 /* AgentKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 084617C3A2280F650DFB14EA /* AgentKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A03BE4C208A3F744C58E2033 /* NoBedCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B5969ACC53D7C5EA38A1FD2 /* NoBedCheckTests.swift */; };
@@ -193,6 +195,7 @@
 		78DF45C7E52F301838B8C603 /* Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Files.swift; sourceTree = "<group>"; };
 		78E5BE2D91907CDD0FB81A47 /* PrinterUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrinterUpdates.swift; sourceTree = "<group>"; };
 		7A8990C00F35007DA6F0FE21 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		7AEA223F44E1D99CC7206DCD /* ModelLoginPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelLoginPicker.swift; sourceTree = "<group>"; };
 		7BABA32F1AC9380CEF725B1A /* UpdateGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateGate.swift; sourceTree = "<group>"; };
 		81F869DA19C2B26065AAF581 /* MacStatusModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacStatusModel.swift; sourceTree = "<group>"; };
 		82E682F2C777DDBCE67DFA31 /* CloudSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSync.swift; sourceTree = "<group>"; };
@@ -353,6 +356,7 @@
 				AA62B9003D4361659BDE0785 /* MainWindow.swift */,
 				BA5042DB008B425E2606B911 /* ModelAccessModel.swift */,
 				597C236AD2F8BEAB989B447D /* ModelAccessViews.swift */,
+				7AEA223F44E1D99CC7206DCD /* ModelLoginPicker.swift */,
 				A23E6083F6062B543A95EE19 /* ModelMesh.swift */,
 				8D09E6767AA8F339A8F92FF7 /* ModelStage.swift */,
 				3CA7B62CECAFC01E6A31515A /* NearbyModel.swift */,
@@ -582,6 +586,7 @@
 				E32124DEE76415E48FF5D3D8 /* ModelAccess.swift in Sources */,
 				BDC8064662448F9AD28A1E09 /* ModelAccessModel.swift in Sources */,
 				31D3BC527DD87CAF4BEFC838 /* ModelAccessViews.swift in Sources */,
+				39F5763D08F6B86CB5E7086F /* ModelLoginPicker.swift in Sources */,
 				30653F2CB50DEEE4D55AF066 /* ModelMesh.swift in Sources */,
 				7D832B15B62FF2048489D655 /* ModelStage.swift in Sources */,
 				D897794AFEBC0710DCBC8EFB /* Models.swift in Sources */,
@@ -634,6 +639,7 @@
 				C6B573A4A78875903AD76ED9 /* ModelAccessModel.swift in Sources */,
 				0EFA54A02DBEEF87FFF4215E /* ModelAccessModelTests.swift in Sources */,
 				0FE5829508ADAECB01427A8E /* ModelAccessTests.swift in Sources */,
+				9A38F5706100D30B7B6E0336 /* ModelLoginPicker.swift in Sources */,
 				4EE9B641DE5C7C16CF7343A5 /* ModelMesh.swift in Sources */,
 				37B4279FFFD1C4DC6FF3C154 /* Models.swift in Sources */,
 				9B3A7601BD4D867D838767C0 /* NearbyModel.swift in Sources */,

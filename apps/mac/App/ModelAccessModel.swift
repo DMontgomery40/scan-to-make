@@ -31,6 +31,8 @@ extension ModelAccessChoice {
         case .none: return "None"
         case .claudeCode: return "Claude Code"
         case .codexCLI: return "Codex"
+        case .antigravityCLI: return "Antigravity"
+        case .automatic: return "Automatic"
         case let .api(provider, _, _): return provider == .anthropic ? "Anthropic" : "OpenAI"
         case let .endpoint(url, _, _): return url.host ?? "your endpoint"
         }
@@ -41,11 +43,13 @@ extension ModelAccessChoice {
         case .none: return "None"
         case .claudeCode: return "Claude"
         case .codexCLI: return "Codex"
+        case .antigravityCLI: return "Antigravity"
+        case .automatic: return "Automatic"
         case let .api(provider, _, _): return provider == .anthropic ? "Claude" : "OpenAI"
         case let .endpoint(url, _, _): return url.host ?? "Your endpoint"
         }
     }
-    var usesLogin: Bool { self == .claudeCode || self == .codexCLI }
+    var usesLogin: Bool { self == .claudeCode || self == .codexCLI || self == .antigravityCLI }
     var isAPIKey: Bool { if case .api = self { return true }; return false }
     var isEndpoint: Bool { if case .endpoint = self { return true }; return false }
 }
@@ -84,6 +88,37 @@ extension ModelAccessChoice {
         case .skipped: return .idle
         case .failed: return check.outcome == .cancelled ? .idle : .failed(Self.failureText(check.outcome, snapshot.choice))
         }
+    }
+
+    // The order and model names come from the same list the companion probes.
+    var preference: ModelAccessChoice {
+        snapshot?.automatic == true ? .automatic : snapshot?.choice ?? .none
+    }
+    var loginMenu: [(kind: String, label: String, choice: ModelAccessChoice)] {
+        var options: [(kind: String, label: String, choice: ModelAccessChoice)] = []
+        if let logins = snapshot?.logins {
+            let label = snapshot?.automatic == true ? "Automatic · \(snapshot?.modelLabel ?? "No login found")" : "Automatic"
+            options.append(("automatic", label, .automatic))
+            for login in logins {
+                let choice: ModelAccessChoice
+                switch login.kind {
+                case "codex-cli": choice = .codexCLI
+                case "antigravity-cli": choice = .antigravityCLI
+                case "claude-code": choice = .claudeCode
+                default: continue
+                }
+                options.append((login.kind, "\(login.provider) · \(login.label)", choice))
+            }
+        } else {
+            // A companion from before the update may still be finishing a job.
+            options = [("codex-cli", "Codex", .codexCLI), ("claude-code", "Claude Code", .claudeCode)]
+        }
+        return options
+    }
+    var loginSelection: String? { loginMenu.first { $0.choice == preference }?.kind }
+    func suggestedModel(_ provider: ModelAPIProvider) -> String {
+        let kind = provider == .openai ? "codex-cli" : "claude-code"
+        return snapshot?.logins?.first { $0.kind == kind }?.model ?? ""
     }
 
     /// True once the companion holds this choice.
@@ -160,15 +195,15 @@ extension ModelAccessChoice {
         } catch {
             // A conflict, or a deadline after sending: look at what the companion has now.
             await refresh()
-            if snapshot?.choice != choice { problem = "That didn't save. Try again." }
+            if preference != choice || unavailable { problem = "That didn't save. Try again." }
             // The new key is unused only if we saw the current setting and it isn't ours.
             if let reference = choice.keychainReference, !unavailable, snapshot?.choice.keychainReference != reference {
                 try? ModelKeychain().remove(reference)
             }
-            return snapshot?.choice == choice
+            return !unavailable && preference == choice
         }
-        // Saved. A failed check request only leaves it unchecked; Check connection retries it.
-        if choice != .none, let saved = snapshot {
+        // Selecting a login only changes the preference. A model turn requires an explicit check.
+        if let saved = snapshot, saved.choice != .none, loginSelection == nil {
             if let next = try? await companion.checkModelAccess(revision:saved.revision) { snapshot = next }
         }
         follow()

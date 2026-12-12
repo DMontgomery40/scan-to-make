@@ -20,7 +20,7 @@ export const ScanArtifactNameSchema=z.enum(['repaired.stl','repaired.obj','repor
  * and why. Never a key, a transcript or a path.
  */
 export const AiTweakRecordSchema=z.strictObject({
- access:z.strictObject({kind:z.enum(['claude-code','codex-cli','api','endpoint']),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/).optional()}),
+ access:z.strictObject({kind:z.enum(['claude-code','codex-cli','antigravity-cli','api','endpoint']),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/).optional()}),
  attempts:z.array(z.strictObject({
   index:z.number().int().min(1).max(4),
   outcome:z.enum(['changed','unchanged','other-format-only','invalid-output','failed','auth-failed','needs-gui-session','timed-out','cancelled']),

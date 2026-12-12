@@ -84,7 +84,7 @@ function absoluteExecutable(name:string,path=process.env.PATH??''){
  */
 export function aiWorkerEnv(access:ModelAccess,tools:{blender:string;python?:string;judgeTool:string},source:NodeJS.ProcessEnv=process.env){
  const env:NodeJS.ProcessEnv={};
- for(const name of ['HOME','USER','LOGNAME','PATH','TMPDIR','LANG','SHELL','CLAUDE_CONFIG_DIR','CODEX_HOME','SCAN_TO_MAKE_CLAUDE_PATH','SCAN_TO_MAKE_CODEX_PATH'])
+ for(const name of ['HOME','USER','LOGNAME','PATH','TMPDIR','LANG','SHELL','CLAUDE_CONFIG_DIR','CODEX_HOME','SCAN_TO_MAKE_CLAUDE_PATH','SCAN_TO_MAKE_CODEX_PATH','SCAN_TO_MAKE_ANTIGRAVITY_PATH'])
   if(source[name])env[name]=source[name];
  const names=ModelAccessEnvironment,set=(name:string,value:string|undefined)=>{if(value)env[name]=value;};
  set(names.kind,access.kind);

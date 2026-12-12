@@ -8,6 +8,7 @@ import CounterpartKit
 /// out of Git. Release builds don't contain any of this.
 enum Fixtures {
     static let mcpCopyState = FixtureMcpCopyState()
+    static let ai = FixtureLogin()
     static var folder: URL? {
         guard let path = UserDefaults.standard.string(forKey: "CounterpartFixtures"), !path.isEmpty else { return nil }
         return URL(fileURLWithPath: path, isDirectory: true)
@@ -995,6 +996,21 @@ enum Fixtures {
 }
 
 /// The move fixture changes its catalog and emits completion under the original installation ID.
+actor FixtureLogin {
+    private var choice = "automatic"
+    private var revision = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1aa1"
+
+    func selected(_ body: Data?) -> (String, String) {
+        if let body, let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let ai = json["ai"] as? [String: Any], ai["expectedRevision"] as? String == revision,
+           let kind = (ai["choice"] as? [String: String])?["kind"] {
+            choice = kind
+            revision = UUID().uuidString
+        }
+        return (choice, revision)
+    }
+}
+
 actor FixtureMcpCopyState {
     private(set) var moved = false
     func accept() { moved = true }
@@ -1126,7 +1142,19 @@ struct FixtureTransport: HTTPTransport {
             reply.headers["X-Captured-At"] = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3))
             return reply
         }
-        if path == "/v1/settings" { return json(["settings": Fixtures.settings]) }
+        if path == "/v1/settings" {
+            let (selection, revision) = await Fixtures.ai.selected(method == "PATCH" ? request.httpBody : nil)
+            let logins = [
+                ["kind": "codex-cli", "provider": "Codex", "label": "GPT-6.3 Astra"],
+                ["kind": "antigravity-cli", "provider": "Antigravity", "label": "Gemini 4 Neon"],
+                ["kind": "claude-code", "provider": "Claude Code", "label": "Opus 5.5"]
+            ]
+            let kind = selection == "automatic" ? "codex-cli" : selection
+            var reply = Fixtures.settings
+            reply["ai"] = ["revision": revision, "choice": ["kind": kind], "logins": logins, "automatic": selection == "automatic",
+                           "modelLabel": logins.first { $0["kind"] == kind }?["label"] ?? ""] as [String: Any]
+            return json(["settings": reply])
+        }
         if path == "/v1/devices" && method == "GET" { return json(["devices": Fixtures.devices]) }
         if path.hasPrefix("/v1/devices/") && method == "DELETE" { return json(["removed": true]) }
         if path == "/v1/settings/cad" { return json(["cad": Fixtures.settings["cad"]!]) }

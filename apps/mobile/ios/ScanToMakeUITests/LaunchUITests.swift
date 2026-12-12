@@ -2323,6 +2323,28 @@ final class LayoutParityUITests: XCTestCase {
 
     /// iPad build 202611052142 (Nov 5): the round New button sat on top of a sidebar row. The list is longer than
     /// the screen (larger text), so some row always reaches the bottom edge, at rest and scrolled to the end.
+    /// #896. The fixture updates only after receiving the revision and the selected provider.
+    func testChooseNeonAndReturnToAutomaticWithProjectsPresent() {
+        let app = launch(screen: "settings")
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
+        let picker = app.descendants(matching: .any)["ai-provider"]
+        for _ in 0..<12 where !(picker.exists && picker.isHittable) { app.swipeUp() }
+        XCTAssertTrue(picker.isHittable)
+        func choose(_ label: String) {
+            picker.tap()
+            let button = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            button.tap()
+        }
+        choose("Gemini 4 Neon")
+        let policy = app.staticTexts["ai-credit-policy"]
+        XCTAssertTrue(policy.waitForExistence(timeout: 5))
+        XCTAssertTrue(policy.label.contains("Credit overages are off"))
+        choose("Automatic")
+        XCTAssertTrue(policy.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(picker.value as? String, "Automatic · GPT-6.3 Astra", picker.debugDescription)
+    }
+
     /// PRD §8.9, §6.1: the code design engine's row is in Settings with projects present, on the iPhone and the iPad,
     /// and Set Up asks the computer to set it up and shows its progress.
     func testTheCodeDesignEngineRowIsInSettingsAndSetUpShowsProgress() {

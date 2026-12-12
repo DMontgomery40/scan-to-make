@@ -381,8 +381,9 @@ export interface HostStatus {
   stateDir: string;
   controlSocket: string;
 }
+export type LoginKind = "claude-code" | "codex-cli" | "antigravity-cli";
 export type ModelChoice =
-  | { kind: "none" | "claude-code" | "codex-cli" }
+  | { kind: "none" | LoginKind }
   | {
       kind: "api";
       provider: "anthropic" | "openai";
@@ -393,6 +394,9 @@ export type ModelChoice =
 export interface ModelRecord {
   revision: string;
   choice: ModelChoice;
+  automatic?: boolean;
+  modelLabel?: string;
+  logins?: { kind: LoginKind; provider: string; label: string }[];
   check?: { revision: string; state: string; outcome?: string };
 }
 export interface CompanionSettings {

@@ -1,3 +1,4 @@
+import {loginModel} from '@scan-to-make/contracts/model-access';
 import {reapWorkerGroup} from './worker-group.js';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -18,12 +19,12 @@ const value=(args:string[],flag:string)=>args.includes(flag)?args[args.indexOf(f
 
 /** Native MCP children receive only their explicit process configuration plus a
  * minimal runtime environment. In particular they cannot inherit model keys. */
-export async function isolatedMcp(entry:McpServerEntry,directory:string,source:NodeJS.ProcessEnv=process.env):Promise<McpServerEntry> {
+export async function isolatedMcp(entry:McpServerEntry,directory:string,source:NodeJS.ProcessEnv=process.env,filter?:{server:string;rules:string}):Promise<McpServerEntry> {
  const env:Record<string,string>={};
  for(const name of ['HOME','PATH','TMPDIR','LANG','USER','LOGNAME'])if(source[name])env[name]=source[name]!;
  Object.assign(env,entry.env);
  const path=join(directory,`mcp-${randomUUID()}.json`);
- await writeFile(path,JSON.stringify({...entry,env}),{mode:0o600});
+ await writeFile(path,JSON.stringify({...entry,env,filter}),{mode:0o600});
  return {command:process.execPath,args:[fileURLToPath(new URL('./project-mcp-cli.js',import.meta.url)),path]};
 }
 
@@ -61,13 +62,32 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
    const home=join(work,'home'),codex=join(work,'codex'),tmp=join(work,'tmp');
    await Promise.all([home,codex,tmp].map(path=>mkdir(path,{mode:0o700})));
    const plan=aiTweakInternals.plan(access,options,join(work,'bin'),tmp,codex,home);
-   const mcpConfig:TouchupInvocation['mcpConfig']={mcpServers:Object.fromEntries(await Promise.all(Object.entries(request.mcpConfig.mcpServers).map(async([name,entry])=>[name,await isolatedMcp(entry,work,options.env)] as const)))};
+   const mcpConfig:TouchupInvocation['mcpConfig']={mcpServers:Object.fromEntries(await Promise.all(Object.entries(request.mcpConfig.mcpServers).map(async([name,entry])=>[name,await isolatedMcp(entry,work,options.env,
+     access.kind==='antigravity-cli'?{server:name,rules:value(request.args,'--disallowedTools')??''}:undefined)] as const)))};
    const mcpPath=join(work,'mcp.json');await writeFile(mcpPath,JSON.stringify(mcpConfig),{mode:0o600});
    if(access.kind==='claude-code'){
     const args=[...request.args];args[args.indexOf('--mcp-config')+1]=mcpPath;
     const inv={command:plan.executable,args,env:plan.env,cwd:request.cwd,mcpConfig,mcpConfigPath:mcpPath};
     const {publicText:_redact,...run}=await runClaudeWorker(inv,{signal:controller.signal,maxToolCalls:request.maxToolCalls,timeoutMs:request.timeoutMs,inactivityMs:request.inactivityMs,onProgress});
     return run;
+   }
+   const schema=JSON.parse(value(request.args,'--json-schema')??'{}');
+   const prompt=`${value(request.args,'--append-system-prompt')??''}\n\n${request.args.at(-1)}\n\nReturn only a JSON object matching this schema: ${JSON.stringify(schema)}`;
+   if(plan.cli==='agy'){
+    const {antigravitySession}=await import('./antigravity.js');
+    const max=request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS;
+    const result=await antigravitySession({executable:plan.executable,env:plan.env,cwd:request.cwd,
+     model:plan.model,signal:controller.signal,prompt,servers:mcpConfig.mcpServers,
+     allowTool:(server,tool)=>!toolBlocked(request.args,server,tool),
+     onActivity:activity,onTool:(name,calls)=>{
+      if(calls>max){atLimit('tool-calls',max);return;}
+      progress({seconds:base().seconds,toolCalls:calls,activity:[{atMs:Date.now(),kind:'tool',text:redact(name)}]});
+     }});
+    const text=result.message.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
+    let answer;try{answer=JSON.parse(text);}catch{/* Never treat an explanation as a successful design. */}
+    return {...base(),toolCalls:result.calls,worker:{model:result.model,tools:['MCP','read_file'],plugins:[],mcpServers:Object.keys(mcpConfig.mcpServers)},
+     resultEvent:answer&&typeof answer==='object'&&!Array.isArray(answer)?{structured_output:answer}:
+      {is_error:true,result:'Antigravity did not return a valid project result. Check your login and usage limit.'}};
    }
    if(plan.codexAuth){
     const bytes=await readFile(plan.codexAuth).catch(()=>{throw Error('Codex login is missing. Sign in to Codex on this Mac, then retry.');});
@@ -84,8 +104,6 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
    // All modeling goes through the same MCP; no shell execution, hooks, user skills or connectors.
    config+='\n[tools]\n';
    await writeFile(join(codex,'config.toml'),config,{mode:0o600});
-   const schema=JSON.parse(value(request.args,'--json-schema')??'{}');
-   const prompt=`${value(request.args,'--append-system-prompt')??''}\n\n${request.args.at(-1)}\n\nReturn only a JSON object matching this schema: ${JSON.stringify(schema)}`;
    const last=join(work,'last.json');
    const args=plan.args(last,prompt);
    // Sealed HOME and CODEX_HOME keep the user's MCPs, instructions and hooks out.
@@ -113,7 +131,7 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
     const code=await new Promise<number|null>((done,reject)=>{child.once('error',reject);child.once('close',done);});
     let answer;try{answer=JSON.parse(await readFile(last,'utf8'));}catch{}
     return {...base(),toolCalls:calls,exitCode:code,stderrTail:redact(tail),...(stopped?{stopReason:stopped}:{}),...(limit?{limit}:{}),
-     worker:{model:access.model??'gpt-6-astra',tools:['MCP','view_image'],plugins:[],mcpServers:Object.keys(mcpConfig.mcpServers)},
+     worker:{model:access.model??loginModel('codex-cli').model,tools:['MCP','view_image'],plugins:[],mcpServers:Object.keys(mcpConfig.mcpServers)},
      resultEvent:answer?{structured_output:answer}:{is_error:true,result:'Codex did not return a valid project result. Check its login and model capabilities.'}};
    } finally {
     controller.signal.removeEventListener('abort',cancel);if(killTimer)clearTimeout(killTimer);

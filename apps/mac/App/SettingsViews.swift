@@ -661,16 +661,17 @@ struct AISettings: View {
     var body: some View {
         Form {
             Section("AI model jobs") {
-                Picker("AI provider", selection:Binding(get:{ provider }, set:{ pick($0) })) {
-                    Text("Claude · your subscription").tag("claude")
-                    Text("Codex · your subscription").tag("codex")
-                    if choice.isAPIKey || choice.isEndpoint { Text(choice.displayName + " · your key").tag("other") }
-                    Text("Other…").tag("pick-other")
-                    Divider()
-                    Text("Off").tag("none")
-                }
-                .disabled(model.saving || model.unavailable)
+                ModelLoginPicker(model: model, other: $other)
                 LabeledContent("Status") { status }
+                if model.preference == .automatic {
+                    Text("Automatic uses the first signed-in option in the list when Counterpart starts.").font(.caption).foregroundStyle(.secondary)
+                    if choice == .none {
+                        Button("Check for logins") { Task { await model.choose(.automatic) } }.disabled(model.saving)
+                    }
+                }
+                if choice == .antigravityCLI {
+                    Text("Uses your Antigravity plan quota. Credit overages are off.").font(.caption).foregroundStyle(.secondary)
+                }
                 LabeledContent("Last test") {
                     HStack(spacing:10) {
                         Text(lastTest).foregroundStyle(.secondary)
@@ -679,7 +680,7 @@ struct AISettings: View {
                     }
                 }
                 if let problem = model.problem { Text(problem).font(.caption).foregroundStyle(.red) }
-                Text("Choose the AI for your model jobs. New scan cleanup, designs and corrections use this choice. Jobs already running keep their provider.").font(.caption).foregroundStyle(.secondary)
+                Text("New designs, corrections and scan cleanups use this choice. Running jobs keep their provider. Test sends a small request.").font(.caption).foregroundStyle(.secondary)
             }
             // PRD §8.9: the printer MCP's code design engine, first, because it designs and cleans up when it's set up.
             CodeEngineSettingsSection { [objects] action in try await objects.codeEngine(action) }
@@ -754,25 +755,6 @@ struct AISettings: View {
                 HStack { Spacer(); Button("Done") { other = false }.keyboardShortcut(.defaultAction) }
             }
             .padding(24).frame(width:520, height:560)
-        }
-    }
-
-    private var provider: String {
-        switch choice {
-        case .claudeCode: return "claude"
-        case .codexCLI: return "codex"
-        case .none: return "none"
-        default: return "other"
-        }
-    }
-
-    private func pick(_ tag: String) {
-        switch tag {
-        case "claude": testStarted = Date(); Task { await model.choose(.claudeCode) }
-        case "codex": testStarted = Date(); Task { await model.choose(.codexCLI) }
-        case "none": Task { await model.choose(.none) }
-        case "pick-other": other = true
-        default: break
         }
     }
 

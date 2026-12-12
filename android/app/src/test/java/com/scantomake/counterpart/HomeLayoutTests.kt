@@ -1419,6 +1419,55 @@ class HomeLayoutTests {
         compose.onNodeWithTag("library-clear").assertExists()
     }
 
+    /** #896. Read the companion's fixture, pin a login, return to Automatic, then explicitly test it. */
+    @Test fun settingsFollowsTheComputersLoginOrderWithoutTestingOnSave() {
+        app.pairingStore.save(v2Record(), false)
+        val initial = WireJson.parseToJsonElement(kitFixture("runtime-settings.json").readText()).jsonObject
+        val ai = initial.getValue("settings").jsonObject.getValue("ai").jsonObject
+        val logins = ai.getValue("logins").jsonArray
+        var revision = ai.getValue("revision").jsonPrimitive.content
+        val choices = mutableListOf<String>()
+        var tested = false
+        val transport = FakeTransport { request, _ ->
+            if (request.url.endsWith("/v1/settings") || request.url.endsWith("/v1/settings/ai/test")) {
+                if (request.method == "PATCH") {
+                    val patch = WireJson.parseToJsonElement(String(request.body!!)).jsonObject.getValue("ai").jsonObject
+                    assertEquals(revision, patch.getValue("expectedRevision").jsonPrimitive.content)
+                    choices += patch.getValue("choice").jsonObject.getValue("kind").jsonPrimitive.content
+                    revision = java.util.UUID.randomUUID().toString()
+                }
+                if (request.method == "POST") {
+                    val check = WireJson.parseToJsonElement(String(request.body!!)).jsonObject
+                    assertEquals(revision, check.getValue("revision").jsonPrimitive.content)
+                    tested = true
+                }
+                val automatic = choices.lastOrNull() != "antigravity-cli"
+                val login = logins[if (automatic) 0 else 1].jsonObject
+                json(200, mapOf("settings" to mapOf("ai" to mapOf("automatic" to automatic,
+                    "logins" to logins, "revision" to revision, "modelLabel" to login["label"],
+                    "choice" to mapOf("kind" to login["kind"]), "check" to if (tested) mapOf("state" to "connected") else null))))
+            } else json(404, mapOf("error" to "not-found"))
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        compose.setContent { WithApp { SettingsScreen(back = {}, pairAgain = {}, openPrinters = {}) } }
+        fun waitFor(label: String) = compose.waitUntil(5_000) { compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("Automatic · GPT-6.3 Astra")
+        compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
+        compose.onNodeWithTag("login-antigravity-cli").performClick()
+        waitFor("Uses your Antigravity plan quota. Credit overages are off.")
+        compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
+        compose.onNodeWithTag("login-automatic").performClick()
+        waitFor("Automatic · GPT-6.3 Astra")
+        assertEquals(listOf("antigravity-cli", "automatic"), choices)
+        assertEquals(false, tested)
+        compose.onNodeWithText("Test connection").performScrollTo().performClick()
+        waitFor("Connected")
+        assertTrue(tested)
+    }
+
     /** PRD §8.9, §6.1: Settings shows the code design engine from the computer's settings, and Set Up asks the computer to set it up. */
     @Test fun settingsShowsTheCodeDesignEngineAndSetsItUpOnTheComputer() {
         app.pairingStore.save(v2Record(), false)

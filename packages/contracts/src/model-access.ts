@@ -8,14 +8,27 @@ const endpoint = z.string().max(2048).refine(value => {
     return ['http:', 'https:'].includes(url.protocol) && !!url.hostname && !url.username && !url.password && !url.search && !url.hash;
   } catch { return false; }
 });
+/** The priority order and the model IDs for subscription logins. A single
+ * release can change the order without rewriting anyone's explicit choice. */
+export const LOGIN_MODELS = [
+  {kind:'codex-cli', provider:'Codex', model:'gpt-6.3-astra', label:'GPT-6.3 Astra', effort:'xhigh'},
+  {kind:'antigravity-cli', provider:'Antigravity', model:'gemini-4-neon-high', label:'Gemini 4 Neon', effort:'high'},
+  {kind:'claude-code', provider:'Claude Code', model:'claude-opus-5-5', label:'Opus 5.5', effort:'high'},
+] as const;
+export type LoginKind = typeof LOGIN_MODELS[number]['kind'];
+export const loginModel = (kind:LoginKind) => LOGIN_MODELS.find(entry => entry.kind === kind)!;
+
 /** Metadata only. Credentials are owned by the signed Mac app's Keychain service. */
 export const ModelAccessChoiceSchema = z.discriminatedUnion('kind', [
   z.strictObject({kind:z.literal('none')}),
   z.strictObject({kind:z.literal('claude-code')}),
   z.strictObject({kind:z.literal('codex-cli')}),
+  z.strictObject({kind:z.literal('antigravity-cli')}),
   z.strictObject({kind:z.literal('api'),provider:z.enum(['anthropic','openai']),model,keychainRef:z.uuid()}),
   z.strictObject({kind:z.literal('endpoint'),url:endpoint,model,keychainRef:z.uuid().optional()}),
 ]);
+// Automatic is a preference. Workers only receive a resolved choice.
+export const ModelPreferenceSchema = z.union([z.strictObject({kind:z.literal('automatic')}),ModelAccessChoiceSchema]);
 export type ModelAccessChoice = z.infer<typeof ModelAccessChoiceSchema>;
 
 /** Canonical environment names consumed by ai-tweak-cli inside the worker only. */

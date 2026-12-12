@@ -66,7 +66,42 @@ with `scope: "model-jobs"`. The same persisted choice controls project designs, 
 published-model retrieval, title/completion helpers and capture cleanup. Each admitted job
 captures its selection before waiting or preparing inputs; changes affect subsequent jobs.
 `none` refuses new project model jobs and leaves deterministic capture repair available.
-Phone changes use the same ModelAccessService as Mac settings. Credentials remain in Keychain.
+A paired device can select a login, Automatic or Off. The computer keeps the credentials.
+An explicit Test submits a small model request. Saving a login never starts a test.
+
+### Automatic model selection (#896)
+
+The companion owns the ordered `LOGIN_MODELS` list in
+[`packages/contracts/src/model-access.ts`](../../packages/contracts/src/model-access.ts).
+As of December 11, 2026 the order is Codex (GPT-6.3 Astra at xhigh), Antigravity
+(Gemini 4 Neon at high), then Claude Code (Opus 5.5 at high). To change priority,
+reorder the list and adjust the expected order in the policy test and fixtures.
+Mac, Linux, Android, iPhone and iPad show the order the companion returns.
+
+A new installation with a model worker starts in Automatic. On launch, or when
+someone chooses Automatic, the computer tries local sign-in and availability checks
+in order. It stops at the first eligible login. If none qualifies it returns
+`automatic: true` and `choice.kind: "none"`. After signing in, check for logins again.
+Each job keeps the resolved provider it started with, including on a quota error.
+A pinned login stays pinned on restart. API keys and custom endpoints require explicit setup.
+
+`GET /v1/settings` includes `ai.logins[]` with `kind`, `provider`, `model`, and `label`.
+The resolved login supplies `modelLabel`. Send a PATCH with the current
+`ai.expectedRevision` and `ai.choice.kind` set to `automatic`, an advertised login
+or `none`. The server answers with a new settings snapshot. An older computer
+without `logins` accepts the original two logins and Off.
+`POST /v1/settings/ai/test` accepts the saved revision.
+
+Antigravity runs Google's installed `agy acp --stdio` via the Agent Client Protocol.
+An explicit `SCAN_TO_MAKE_ANTIGRAVITY_PATH` takes priority, followed by the installed
+CLI or T3 Code's active managed binary. The worker creates a private, short-lived
+profile with personal OAuth and [credit overages disabled](https://antigravity.google/docs/cli-credits/).
+Google manages the signed-in plan's usage limits. No API key is supplied and no
+account setting is changed. Discovery opens an ACP session and checks model
+availability without sending a prompt. A design pass gets its filtered MCP tools.
+The worker rejects permanent permission grants and terminal requests. A sealed
+scan attempt can edit regular files inside its own workspace. The worker removes
+its profile and stops its dedicated process group on completion or cancellation.
 
 `fusion` is ephemeral Mac-reported installation/running state, not a saved assertion that
 a connection still works. Passive settings refresh never launches an MCP or Fusion and
@@ -111,7 +146,7 @@ Fusion. An MCP without `cad_status` reads `unavailable` ("Update *MCP* in Settin
 
 ### Model execution boundary
 
-`modelAccess.json` is authoritative for new work, including phone changes. The signed
+`model-access.json` is authoritative for new work, including phone changes. The signed
 `--model-worker project <private-request-file>` helper resolves API credentials in Keychain.
 It receives metadata on stdin; credentials never appear in arguments, request files or
 companion environment. MCP children start through a private-file trampoline with an explicit, minimal
@@ -128,21 +163,17 @@ may require the person to add the original file when using a provider without Cl
 Chrome integration. Title and completion helpers use the same selected provider, with
 MCP/browser/file tools disabled and short deadlines.
 
-Capture cleanup keeps the existing sealed ai-tweak pipeline: Claude/Anthropic through
-Claude Code, Codex/OpenAI/compatible Responses endpoints through Codex. It snapshots the
+Capture cleanup uses sealed ai-tweak attempts. Antigravity runs through ACP, Claude
+and Anthropic through Claude Code, Codex and compatible Responses endpoints
+through Codex. It snapshots the
 choice at queue admission. Compatible servers must support Responses for this capture
 pipeline and Chat Completions for project jobs, with tools and images in both. A failed
 AI cleanup keeps the captured scan and records the fallback; it never substitutes Claude.
 
-For legacy installations with no preferences file and an explicitly configured Claude
-path, initialization writes a Claude choice. Existing saved `none` is always preserved:
-older records cannot distinguish default None from an intentional Off. Such installations
-must choose a provider once; silently overriding Off is forbidden.
-
-OpenCode is not yet a supported choice. Its installed `run --help` and current native MCP
-configuration were inspected. Remaining work is a sealed login/config adapter, stream and
-structured-result normalization, auth refresh/cancellation qualification, and matching
-Swift/protocol choices; no unqualified runner is advertised as working.
+An existing saved preference, including Off, stays in effect unless the person
+chooses Automatic. Older saved records do not distinguish a once-inferred provider
+from an explicit selection. Existing users can opt in under AI model jobs.
+An older host without a model worker retains its legacy initialization.
 
 ## Paired-device presence
 

@@ -6,6 +6,11 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 11 model logins (#896)
+
+- New installations try Codex with GPT-6.3 Astra, then Antigravity with Gemini 4 Neon, then Claude Code with Opus 5.5. Change `LOGIN_MODELS` in `packages/contracts/src/model-access.ts` to rank them again. Existing saved choices stay pinned until the person selects Automatic.
+- The installed Codex CLI and Google Antigravity ACP CLI each read 47.13 mm through a synthetic MCP. A sealed Neon attempt also wrote its expected verdict. These were isolated checks with no customer scans. Antigravity uses personal OAuth and `useG1Credits: false` in a temporary profile. Test uses plan quota.
+
 ## December 11 Mac refresh and cleanup
 
 - Five paired 80-project runs (#894) measured unchanged lists 6.1× faster and live monitor refreshes 5.4× faster. One persisted edit was 4.1× faster and first load 1.6×. The headless 300-project test retained about 10 MiB more after garbage collection. See [the benchmark and its limits](../../apps/mac/Benchmarks/README.md). No whole-app 15× claim.

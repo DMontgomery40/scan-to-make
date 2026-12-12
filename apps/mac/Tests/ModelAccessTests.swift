@@ -10,6 +10,14 @@ private final class Credentials: ModelCredentialStore {
     func remove(_ reference: UUID) throws {}
 }
 final class ModelAccessTests: XCTestCase {
+    func testWorkerRejectsUnresolvedPreferencesAndPassesNoKeysToNeon() throws {
+        let store = Credentials()
+        XCTAssertThrowsError(try ModelWorkerEnvironment.make(choice:.automatic, base:[:], credentials:store))
+        let env = try ModelWorkerEnvironment.make(choice:.antigravityCLI,
+            base:["GOOGLE_API_KEY":"do-not-use","GEMINI_API_KEY":"do-not-use","CODEX_HOME":"/other","SCAN_TO_MAKE_ANTIGRAVITY_PATH":"/bin/agy"], credentials:store)
+        XCTAssertEqual(env,["SCAN_TO_MAKE_AI_ACCESS":"antigravity-cli","SCAN_TO_MAKE_ANTIGRAVITY_PATH":"/bin/agy"])
+        XCTAssertEqual(store.reads, 0)
+    }
     func testSharedEnvironmentContract() throws {
         struct Fixture: Decodable { let choice: ModelAccessChoice; let environment: [String: String] }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -22,7 +30,7 @@ final class ModelAccessTests: XCTestCase {
     }
     func testRejectsCallerEnvironmentForKeyedWorker() throws {
         let store = Credentials()
-        for name in ["PATH", "HOME", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_AI_ENDPOINT", "NODE_OPTIONS", "DYLD_INSERT_LIBRARIES"] {
+        for name in ["PATH", "HOME", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_AI_ENDPOINT", "NODE_OPTIONS", "DYLD_INSERT_LIBRARIES"] {
             XCTAssertThrowsError(try ModelWorkerEnvironment.make(choice: store.saved, base: [name: "/tmp/attacker"], credentials: store), name)
         }
         XCTAssertEqual(store.reads, 0)
@@ -50,12 +58,12 @@ final class ModelAccessTests: XCTestCase {
         }
     }
     func testChoiceWireRoundTrips() throws {
-        let choices: [ModelAccessChoice] = [.none, .claudeCode, .codexCLI, .api(provider: .anthropic, model: "claude-opus-5-5", keychainRef: UUID()), .endpoint(url: URL(string: "http://127.0.0.1:1234/v1")!, model: "local", keychainRef: nil)]
+        let choices: [ModelAccessChoice] = [.none, .automatic, .claudeCode, .codexCLI, .antigravityCLI, .api(provider: .anthropic, model: "claude-opus-5-5", keychainRef: UUID()), .endpoint(url: URL(string: "http://127.0.0.1:1234/v1")!, model: "local", keychainRef: nil)]
         for choice in choices { XCTAssertEqual(try JSONDecoder().decode(ModelAccessChoice.self, from: JSONEncoder().encode(choice)), choice) }
     }
     func testSubscriptionModesNeverReadKeychainOrInheritSecrets() throws {
         let store = Credentials()
-        for choice in [ModelAccessChoice.none, .claudeCode, .codexCLI] {
+        for choice in [ModelAccessChoice.none, .claudeCode, .codexCLI, .antigravityCLI] {
             let env = try ModelWorkerEnvironment.make(choice: choice, base: ["HOME": "/home/test", "ANTHROPIC_API_KEY": "old-key", "BAMBU_TOKEN": "printer-key", "SCAN_TO_MAKE_MODEL_KEY": "stale", "SCAN_TO_MAKE_AI_ACCESS": "api"], credentials: store)
             XCTAssertEqual(Set(env.keys), ["HOME", "SCAN_TO_MAKE_AI_ACCESS"])
             XCTAssertFalse(env.values.contains("old-key")); XCTAssertFalse(env.values.contains("stale"))

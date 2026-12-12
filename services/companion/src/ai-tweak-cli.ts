@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-import {reapWorkerGroup} from './worker-group.js';
-import {accessSync,constants,realpathSync,statSync} from 'node:fs';
-import {spawn} from 'node:child_process';
+import {realpathSync} from 'node:fs';
+import {cliPath,findExecutable,loginShellPath} from './model-cli-paths.js';
+export {findExecutable,loginShellPath} from './model-cli-paths.js';
 import {writeFile} from 'node:fs/promises';
-import {homedir,userInfo} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
@@ -14,76 +13,25 @@ import {exportPicked} from './ai-tweak-export.js';
 import {lookupMakerSize} from './maker-size-lookup.js';
 import {installedModelWorkerTools} from './model-worker-tools.js';
 
-/** The user's own CLI: an explicit operator path, else the usual install locations. */
-export function findExecutable(name:'claude'|'codex',env:NodeJS.ProcessEnv=process.env):string|undefined{
- const configured=env[name==='claude'?'SCAN_TO_MAKE_CLAUDE_PATH':'SCAN_TO_MAKE_CODEX_PATH'];
- if(configured)return isAbsolute(configured)?configured:undefined;
- const home=env.HOME||homedir();
- for(const dir of [...(env.PATH??'').split(':'),join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin']){
-  if(!isAbsolute(dir))continue;
-  const path=join(dir,name);
-  try{if(statSync(path).isFile()){accessSync(path,constants.X_OK);return path;}}catch{/* keep looking */}
- }
- return undefined;
-}
-
-const PATH_MARK='__SCAN_TO_MAKE_PATH__';
-/** One PATH read: the child's own output between markers. Nothing else from the shell is kept. */
-function readPath(command:string,args:string[],env:NodeJS.ProcessEnv,timeoutMs:number){
- return new Promise<string|undefined>(done=>{
-  let out='',settled=false;const child=spawn(command,args,{env,stdio:['ignore','pipe','ignore'],detached:true});
-  const group = reapWorkerGroup(child);
-  const finish=(value:string|undefined)=>{if(settled)return;settled=true;clearTimeout(timer);child.stdout.destroy();done(value);};
-  // A profile can leave a background job holding stdout open, so the timer settles on its own.
-  const timer=setTimeout(()=>{group('SIGKILL');finish(undefined);},timeoutMs);
-  child.stdout.setEncoding('utf8').on('data',(chunk:string)=>{if(out.length<65536)out+=chunk;});
-  child.on('error',()=>finish(undefined));
-  const marked=()=>{const parts=out.split(PATH_MARK),inner=parts[1]?.trim();return parts.length>=3&&inner?inner:undefined;};
-  child.on('exit',()=>{const path=marked();if(path)finish(path);});
-  child.on('close',()=>finish(marked()));
- });
-}
-
-/**
- * The user's PATH as their login shell builds it, the way T3 Code hydrates a GUI process: $SHELL, the
- * account's shell, then /bin/zsh on macOS, then launchd's PATH. The first PATH that `accept`s wins, so a
- * shell whose PATH lacks the CLI doesn't hide the later candidates. Only used when the usual places miss.
- */
-export async function loginShellPath(env:NodeJS.ProcessEnv=process.env,timeoutMs=8000,accept:(path:string)=>boolean=()=>true):Promise<string|undefined>{
- let account:{username:string;shell:string|null}|undefined;try{account=userInfo();}catch{/* no account record */}
- const home=env.HOME||homedir(),user=env.USER||account?.username||'';
- const shells=[env.SHELL,account?.shell??undefined,process.platform==='darwin'?'/bin/zsh':undefined].filter((s):s is string=>!!s&&isAbsolute(s));
- for(const shell of [...new Set(shells)]){
-  // A minimal starting environment: the profile builds PATH; no inherited key is visible to it.
-  // printf and printenv read the same in sh, zsh, bash and fish (fish has no ${PATH} syntax).
-  const path=await readPath(shell,['-ilc',`printf '%s' ${PATH_MARK}; /usr/bin/printenv PATH; printf '%s' ${PATH_MARK}`],{HOME:home,USER:user,LOGNAME:user,SHELL:shell,PATH:'/usr/bin:/bin:/usr/sbin:/sbin',TERM:'dumb'},timeoutMs);
-  if(path&&accept(path))return path;
- }
- if(process.platform==='darwin'){
-  const path=await readPath('/bin/sh',['-c',`printf '%s' "${PATH_MARK}$(/bin/launchctl getenv PATH)${PATH_MARK}"`],{PATH:'/usr/bin:/bin'},timeoutMs);
-  if(path&&accept(path))return path;
- }
- return undefined;
-}
-
 /** optionsFromEnv, plus the login shell's PATH when the selected CLI isn't in the usual places. */
 export async function resolveOptions(env:NodeJS.ProcessEnv=process.env,
  shellPath:(env:NodeJS.ProcessEnv,timeoutMs:number,accept:(path:string)=>boolean)=>Promise<string|undefined>=loginShellPath):Promise<AiTweakOptions>{
  const options=optionsFromEnv(env),access=options.access;
  if(access.kind==='none')return options;
- const cli=access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
+ const cli=access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
  // An explicit operator path is never second-guessed.
- if(env[cli==='claude'?'SCAN_TO_MAKE_CLAUDE_PATH':'SCAN_TO_MAKE_CODEX_PATH']||options[cli==='claude'?'claudePath':'codexPath'])return options;
+ const key=cli==='agy'?'antigravityPath':cli==='claude'?'claudePath':'codexPath';
+ if(env[cliPath[cli]]||options[key])return options;
  const found=(path:string)=>findExecutable(cli,{HOME:env.HOME,PATH:path});
  const path=await shellPath(env,8000,path=>!!found(path));
- if(path){options[cli==='claude'?'claudePath':'codexPath']=found(path);options.searchPath=path;}
+ if(path){options[key]=found(path);options.searchPath=path;}
  return options;
 }
 
 export function optionsFromEnv(env:NodeJS.ProcessEnv=process.env):AiTweakOptions{
  const number=(value:string|undefined)=>value===undefined||value===''?undefined:Number(value);
  return {access:modelAccessFromEnv(env),attempts:number(env.SCAN_TO_MAKE_AI_ATTEMPTS),timeoutMs:number(env.SCAN_TO_MAKE_AI_TIMEOUT_MS),
-  claudePath:findExecutable('claude',env),codexPath:findExecutable('codex',env),blender:env.SCAN_TO_MAKE_SCAN_BLENDER||undefined,
+  claudePath:findExecutable('claude',env),codexPath:findExecutable('codex',env),antigravityPath:findExecutable('agy',env),blender:env.SCAN_TO_MAKE_SCAN_BLENDER||undefined,
   python:env.SCAN_TO_MAKE_CAPTURE_PYTHON||undefined,env};
 }
 

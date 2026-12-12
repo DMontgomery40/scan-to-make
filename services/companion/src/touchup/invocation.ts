@@ -1,3 +1,4 @@
+import {loginModel} from '@scan-to-make/contracts/model-access';
 import {writeFileSync} from 'node:fs';
 import {userInfo} from 'node:os';
 import {delimiter, dirname, join} from 'node:path';
@@ -440,8 +441,8 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
     '-p',
     ...(input.resumeSessionId ? ['--resume', input.resumeSessionId] : []),
     // The design worker writes CAD. David, Nov 11 2026: "ALL CAD SPECIFIC TYPE WORK MUST BE DONE BY FABLE HIGH NOT OPUS".
-    '--model', 'claude-fable-5-2',
-    '--effort', 'high',
+    '--model', loginModel('claude-code').model,
+    '--effort', loginModel('claude-code').effort,
     '--mcp-config', mcpConfigPath,
     '--strict-mcp-config',
     '--tools', 'Read,WebSearch,WebFetch',

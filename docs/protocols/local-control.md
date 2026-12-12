@@ -191,16 +191,21 @@ The schema and worker environment names live in
 
 | Method | Parameters | Result |
 | --- | --- | --- |
-| `modelAccess.get` | `{}` | `{revision, choice, check}` |
+| `modelAccess.get` | `{}` | `{revision, choice, check, logins, automatic?, modelLabel?}` |
 | `modelAccess.set` | `{expectedRevision, choice}` | New snapshot; stale revision returns `conflict` |
 | `modelAccess.check` | `{revision}` | Snapshot immediately; stale revision returns `conflict` |
 
-`revision` is a UUID. `choice` is one of:
+`revision` is a UUID. Only `modelAccess.set` accepts the preference `{"kind":"automatic"}`.
+A snapshot always contains the resolved choice. `automatic: true` distinguishes a
+resolved login or an unavailable login from a pinned login or intentional Off.
+The [model policy](settings.md#automatic-model-selection-896) defines the order of
+`logins` and when discovery runs. The following examples show the resolved choices.
 
 ```json
 {"kind":"none"}
 {"kind":"claude-code"}
 {"kind":"codex-cli"}
+{"kind":"antigravity-cli"}
 {"kind":"api","provider":"anthropic","model":"claude-opus-5-5","keychainRef":"6f3de8c4-83b6-4ad7-9c6f-9b73c7077c73"}
 {"kind":"endpoint","url":"http://localhost:1234/v1","model":"local-model"}
 ```
@@ -232,7 +237,7 @@ snapshotted them finish. The UI owns sign-in, presentation, and polling.
 ### Worker boundary
 
 The companion invokes the fixed signed app entry point `--model-worker`, sends
-choice metadata on private stdin, and passes `check` or `run` arguments. The app
+choice metadata on private stdin, and passes `check`, `run` or `project` arguments. The app
 reads the selected Keychain item at spawn and launches its bundled
 `ai-tweak-cli.js`; the secret appears only in the worker's environment. It is
 never sent to the companion, put on command lines, or written to `companion.env`.

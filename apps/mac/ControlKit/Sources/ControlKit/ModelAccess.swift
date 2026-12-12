@@ -8,6 +8,12 @@ public typealias ModelAccessError = AgentKit.ModelAccessError
 
 public struct ModelAccessSnapshot: Decodable, Sendable, Equatable {
     public let revision: UUID
+    public struct Login: Decodable, Equatable, Sendable {
+        public let kind, provider, model, label: String
+    }
+    public let automatic: Bool?
+    public let modelLabel: String?
+    public let logins: [Login]?
     public let choice: ModelAccessChoice
     public let check: ModelAccessCheck?
     public var connected: Bool { check?.revision == revision && check?.state == .connected }

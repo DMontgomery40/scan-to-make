@@ -64,12 +64,30 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try json(SettingsPatch.macNotification("pass.ready", true)), #"{"notifications":{"mac":{"pass.ready":true}}}"#)
         XCTAssertEqual(try json(SettingsPatch.general("keepAwake", false)), #"{"general":{"keepAwake":false}}"#)
         XCTAssertEqual(try json(SettingsPatch.ai(kind: "codex-cli", expectedRevision: "r1")), #"{"ai":{"choice":{"kind":"codex-cli"},"expectedRevision":"r1"}}"#)
-        XCTAssertEqual(SettingsSchema.aiKinds.filter(\.fromPhone).map(\.kind), ["none", "claude-code", "codex-cli"])
+        XCTAssertEqual(try json(SettingsPatch.ai(kind: "automatic", expectedRevision: "r1")), #"{"ai":{"choice":{"kind":"automatic"},"expectedRevision":"r1"}}"#)
         XCTAssertEqual(SettingsSchema.notificationTypes.count, 17)
         // #630: nothing coming out of the nozzle is on by default on the phone and the Mac.
         XCTAssertTrue(SettingsSchema.defaultValue("print.check", mac: true))
         XCTAssertTrue(SettingsSchema.defaultValue("print.check", mac: false))
         XCTAssertFalse(SettingsSchema.notificationTypes.contains { $0.id == "plate.blocked" })
+    }
+
+    func testPhoneUsesTheCompanionsLoginOrderAndKeepsAutomaticDistinctFromPinning() throws {
+        struct Reply: Decodable { var settings: CompanionSettings }
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "runtime-settings", withExtension: "json", subdirectory: "Fixtures"))
+        var ai = try XCTUnwrap(try JSONDecoder().decode(Reply.self, from: Data(contentsOf: url)).settings.ai)
+        ai.automatic = true
+        ai.modelLabel = "GPT-6.3 Astra"
+        ai.choice?.kind = "codex-cli"
+        XCTAssertEqual(ai.menu.map(\.kind), ["automatic", "codex-cli", "antigravity-cli", "claude-code", "none"])
+        XCTAssertEqual(ai.menu.first?.label, "Automatic · GPT-6.3 Astra")
+        XCTAssertEqual(ai.selection, "automatic")
+        ai.automatic = nil
+        ai.logins?.reverse()
+        XCTAssertEqual(ai.menu[1].kind, "claude-code")
+        XCTAssertEqual(ai.selection, "codex-cli")
+        let old = try JSONDecoder().decode(Reply.self, from: Data(full.utf8)).settings
+        XCTAssertEqual(old.ai?.menu.map(\.kind), ["claude-code", "codex-cli", "none"])
     }
 
     func testDevicesAndMCPUpdates() throws {

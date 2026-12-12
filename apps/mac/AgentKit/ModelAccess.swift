@@ -6,7 +6,7 @@ public enum ModelAPIProvider: String, Codable, Sendable { case anthropic, openai
 /// Persisted metadata. A reference identifies one item in our Keychain service;
 /// neither this type nor the control protocol can contain an API key.
 public enum ModelAccessChoice: Equatable, Sendable, Codable {
-    case none, claudeCode, codexCLI
+    case none, automatic, claudeCode, codexCLI, antigravityCLI
     case api(provider: ModelAPIProvider, model: String, keychainRef: UUID)
     case endpoint(url: URL, model: String, keychainRef: UUID?)
 
@@ -17,6 +17,8 @@ public enum ModelAccessChoice: Equatable, Sendable, Codable {
         case "none": self = .none
         case "claude-code": self = .claudeCode
         case "codex-cli": self = .codexCLI
+        case "antigravity-cli": self = .antigravityCLI
+        case "automatic": self = .automatic
         case "api": self = .api(provider: try c.decode(ModelAPIProvider.self, forKey: .provider), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decode(UUID.self, forKey: .keychainRef))
         case "endpoint": self = .endpoint(url: try Self.endpointURL(c.decode(String.self, forKey: .url)), model: try c.decode(String.self, forKey: .model), keychainRef: try c.decodeIfPresent(UUID.self, forKey: .keychainRef))
         default: throw ModelAccessError.invalidChoice
@@ -30,6 +32,8 @@ public enum ModelAccessChoice: Equatable, Sendable, Codable {
         case .none: try c.encode("none", forKey: .kind)
         case .claudeCode: try c.encode("claude-code", forKey: .kind)
         case .codexCLI: try c.encode("codex-cli", forKey: .kind)
+        case .antigravityCLI: try c.encode("antigravity-cli", forKey: .kind)
+        case .automatic: try c.encode("automatic", forKey: .kind)
         case let .api(provider, model, reference):
             try c.encode("api", forKey: .kind); try c.encode(provider, forKey: .provider)
             try c.encode(model, forKey: .model); try c.encode(reference, forKey: .keychainRef)
@@ -111,7 +115,7 @@ public enum ModelWorkerEnvironment {
             selected = saved.choice; secret = saved.secret
             env = try trustedEnvironment()
         } else {
-            let allowed = Set(["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"])
+            let allowed = Set(["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"])
             env = base.filter { allowed.contains($0.key) }
             if choice == .claudeCode || choice == .codexCLI {
                 for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] { env[key] = base[key] }
@@ -121,6 +125,8 @@ public enum ModelWorkerEnvironment {
         case .none: env["SCAN_TO_MAKE_AI_ACCESS"] = "none"
         case .claudeCode: env["SCAN_TO_MAKE_AI_ACCESS"] = "claude-code"
         case .codexCLI: env["SCAN_TO_MAKE_AI_ACCESS"] = "codex-cli"
+        case .antigravityCLI: env["SCAN_TO_MAKE_AI_ACCESS"] = "antigravity-cli"
+        case .automatic: throw ModelAccessError.invalidChoice // Only the companion can resolve a preference.
         case let .api(provider, model, _):
             env["SCAN_TO_MAKE_AI_ACCESS"] = "api"; env["SCAN_TO_MAKE_AI_PROVIDER"] = provider.rawValue
             env["SCAN_TO_MAKE_AI_MODEL"] = model

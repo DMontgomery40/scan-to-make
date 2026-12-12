@@ -4,8 +4,7 @@ import AgentKit
 import ControlKit
 #endif
 
-// Saved AI provider selection: the user's own Claude Code
-// or Codex login, and a small "Other options" door for an API key or a custom endpoint.
+// Saved AI provider selection with optional API key and custom endpoint.
 // Choices go to the companion over the control socket; keys go straight into ModelKeychain.
 
 private let clay = Color(red:0.77, green:0.32, blue:0.17)
@@ -37,7 +36,7 @@ struct ModelAccessPane: View {
     @State private var door: Door?
     @State private var provider: ModelAPIProvider = .anthropic
     @State private var key = ""
-    @State private var keyModel = "claude-opus-5-5"
+    @State private var keyModel = ""
     @State private var address = ""
     @State private var endpointModel = ""
     @State private var endpointKey = ""
@@ -69,7 +68,10 @@ struct ModelAccessPane: View {
             if context == .firstRun { footer }
         }
         .task { await model.refresh() }
-        .onChange(of:provider) { _, value in keyModel = value == .anthropic ? "claude-opus-5-5" : "gpt-6-astra" }
+        .onChange(of:provider) { _, value in keyModel = model.suggestedModel(value) }
+        .onChange(of:door) { _, opened in
+            if opened == .key, keyModel.isEmpty { keyModel = model.suggestedModel(provider) }
+        }
     }
 
     private var unavailable: some View {
@@ -81,27 +83,36 @@ struct ModelAccessPane: View {
 
     private var options: some View {
         VStack(alignment:.leading, spacing:10) {
-            card(selected:choice.usesLogin && door == nil,
-                 title:"Use my Claude Code or Codex login",
-                 caption:"Uses the app you already sign in to on this Mac. Nothing to copy or paste.",
-                 select:{ door = nil; if !choice.usesLogin { Task { await model.choose(.claudeCode) } } }) {
-                Picker("Login", selection:Binding(get:{ choice == .codexCLI ? 1 : 0 },
-                                                  set:{ value in
-                                                      let next: ModelAccessChoice = value == 1 ? .codexCLI : .claudeCode
-                                                      if next != choice { Task { await model.choose(next) } } })) {
-                    Text("Claude Code").tag(0)
-                    Text("Codex").tag(1)
+            card(selected:model.loginSelection != nil && door == nil,
+                 title:"Use a login on this Mac",
+                 caption:"Automatic uses the first available login in the order shown. Pick one to keep using it. Check connection sends a small request.",
+                 select:{
+                    door = nil
+                    if model.loginSelection == nil, let first = model.loginMenu.first { Task { await model.choose(first.choice) } }
+                 }) {
+                Picker("Login", selection:Binding(get:{ model.loginSelection ?? "" },
+                     set:{ value in
+                         if let next = model.loginMenu.first(where: { $0.kind == value }) {
+                             Task { await model.choose(next.choice) }
+                         }
+                     })) {
+                    ForEach(model.loginMenu, id:\.kind) { option in
+                        Text(option.label).tag(option.kind)
+                    }
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width:220)
+                .pickerStyle(.menu).labelsHidden().fixedSize()
                 .disabled(model.saving)
+                if choice == .antigravityCLI {
+                    Text("Uses your Antigravity plan quota. Credit overages are off.").font(.caption).foregroundStyle(.secondary)
+                }
                 statusRow
             }
             // First run skips with its footer button; Settings can clear the saved connection.
             if context == .settings {
-                card(selected:choice == .none && door == nil,
+                card(selected:model.preference == .none && door == nil,
                      title:"AI off",
                      caption:"Turn off AI model jobs. You can still use existing models and print.",
-                     select:{ door = nil; if choice != .none { Task { await model.choose(.none) } } }) { EmptyView() }
+                     select:{ door = nil; if model.preference != .none { Task { await model.choose(.none) } } }) { EmptyView() }
             }
             DisclosureGroup("Other options", isExpanded:$otherOptions) {
                 VStack(alignment:.leading, spacing:10) {
@@ -133,7 +144,9 @@ struct ModelAccessPane: View {
     @ViewBuilder private var statusRow: some View {
         switch model.status {
         case .idle:
-            if choice != .none {
+            if model.preference == .automatic && choice == .none {
+                Button("Check for logins") { Task { await model.choose(.automatic) } }.controlSize(.small)
+            } else if choice != .none {
                 Button("Check connection") { Task { await model.checkAgain() } }.controlSize(.small)
             }
         case .checking:

@@ -64,6 +64,7 @@ targets:
         excludes: ['*.mjs']
       - AppTests
       - App/ModelAccessModel.swift
+      - App/ModelLoginPicker.swift
       - App/NearbyModel.swift
       - App/ObjectsModel.swift
       - App/PrintSheet.swift

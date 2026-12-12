@@ -1,4 +1,4 @@
-import {ModelAccessEnvironment as accessEnv} from '@scan-to-make/contracts/model-access';
+import {loginModel,ModelAccessEnvironment as accessEnv} from '@scan-to-make/contracts/model-access';
 import {execFile,spawn} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {createReadStream,createWriteStream,existsSync,type WriteStream} from 'node:fs';
@@ -17,7 +17,7 @@ const CHECK_PROMPT='Reply with the single word OK.';
 /** The companion's one model setting (journey.md §3.6). Secrets are referenced by env-var name, never stored. */
 export type ModelAccess=
  |{kind:'none'}
- |{kind:'claude-code';model?:string}
+ |{kind:'claude-code'|'antigravity-cli';model?:string}
  |{kind:'codex-cli';model?:string;reasoningEffort?:string}
  |{kind:'api';provider:'anthropic'|'openai';model?:string;reasoningEffort?:string;keyEnv:string}
  /** Any server speaking the OpenAI Responses API (Codex 0.166 dropped chat completions), run through Codex. */
@@ -40,6 +40,7 @@ export interface AiTweakOptions {
  concurrency?:number;
  claudePath?:string;
  codexPath?:string;
+ antigravityPath?:string;
  /** The login shell's PATH when the CLI was found only there; appended so its runtime (nvm's node, say) resolves. */
  searchPath?:string;
  /** Blender binary exposed to the agent as `blender` on PATH. */
@@ -63,7 +64,7 @@ export type AttemptOutcome='changed'|'unchanged'|'other-format-only'|'invalid-ou
 
 export interface FileRef {sha256:string;bytes:number}
 export interface AttemptResult {
- index:number; cli:'claude'|'codex'; cliVersion?:string; startedAt:string; wallMs:number;
+ index:number; cli:'claude'|'codex'|'agy'; cliVersion?:string; startedAt:string; wallMs:number;
  exitCode:number|null; signal:string|null; outcome:AttemptOutcome; reason?:string;
  inputsModified:string[];
  /** Present when a changed OBJ bundle was collected: paths are relative to the manifest directory. */
@@ -101,7 +102,7 @@ export function modelAccessFromEnv(env:NodeJS.ProcessEnv=process.env):ModelAcces
  const kind=env[accessEnv.kind]??'none',model=env[accessEnv.model]||undefined,effort=env[accessEnv.effort]||undefined;
  let access:ModelAccess;
  if(kind==='none')access={kind};
- else if(kind==='claude-code')access={kind,model};
+ else if(kind==='claude-code'||kind==='antigravity-cli')access={kind,model};
  else if(kind==='codex-cli')access={kind,model,reasoningEffort:effort};
  else if(kind==='api')access={kind,provider:env[accessEnv.provider] as 'anthropic'|'openai',model,reasoningEffort:effort,keyEnv:env[accessEnv.keyName]??''};
  else if(kind==='endpoint')access={kind,url:env[accessEnv.endpoint]??'',model:model??'',keyEnv:env[accessEnv.keyName]||undefined,reasoningEffort:effort};
@@ -118,7 +119,7 @@ export function validateAccess(access:ModelAccess){
   let url:URL;try{url=new URL(access.url);}catch{return fail();}
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!MODEL.test(access.model))fail();
   if(access.keyEnv!==undefined&&!ENV_NAME.test(access.keyEnv))fail();
- }else if(!['none','claude-code','codex-cli'].includes(access.kind))fail();
+ }else if(!['none','claude-code','codex-cli','antigravity-cli'].includes(access.kind))fail();
 }
 
 /** What the manifest may record about access: kind, provider, model, endpoint host; never a key. */
@@ -127,13 +128,14 @@ function describeAccess(access:ModelAccess):Record<string,unknown>{
  return {...access};
 }
 
-const cliFor=(access:ModelAccess)=>access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
+const cliFor=(access:ModelAccess)=>access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
 
-interface Plan {cli:'claude'|'codex';executable:string;args(lastMessage:string,prompt:string):string[];env:Record<string,string>;codexConfig?:string;codexAuth?:string}
+type Plan = {cli:'agy';executable:string;env:Record<string,string>;model:string} |
+ {cli:'claude'|'codex';executable:string;args(lastMessage:string,prompt:string):string[];env:Record<string,string>;codexConfig?:string;codexAuth?:string}
 
 function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,binDir:string,tmp:string,codexHome:string,privateHome:string):Plan{
  const source=options.env??process.env,home=source.HOME||homedir();
- const cli=cliFor(access),executable=cli==='claude'?options.claudePath:options.codexPath;
+ const cli=cliFor(access),executable=cli==='agy'?options.antigravityPath:cli==='claude'?options.claudePath:options.codexPath;
  if(!executable||!isAbsolute(executable))throw Error(`No absolute ${cli} executable configured`);
  const path=[binDir,dirname(executable),...(options.python&&isAbsolute(options.python)?[dirname(options.python)]:[]),'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin',
   ...(options.searchPath??'').split(':').filter(dir=>isAbsolute(dir))];
@@ -146,19 +148,23 @@ function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,b
  const account=accountName();
  if(account){env.USER??=account;env.LOGNAME??=account;}
  const key=(name:string)=>{const value=source[name];if(!value)throw new AccessFailure(`Key variable ${name} is empty`);return value;};
+ if(cli==='agy'){
+  delete env.CLAUDE_CONFIG_DIR;
+  return {cli,executable,env,model:access.model??loginModel('antigravity-cli').model};
+ }
  if(cli==='claude'){
   Object.assign(env,{CLAUDE_CODE_DISABLE_CLAUDE_MDS:'1',ENABLE_CLAUDEAI_MCP_SERVERS:'false',CLAUDE_CODE_DISABLE_AUTO_MEMORY:'1'});
   if(access.kind==='api')env.ANTHROPIC_API_KEY=key(access.keyEnv);
-  const model=('model' in access&&access.model)||'claude-fable-5-2';
+  const model=('model' in access&&access.model)||loginModel('claude-code').model;
   const settings=JSON.stringify({disableAllHooks:true,autoMemoryEnabled:false,enabledPlugins:{}});
-  return {cli,executable,env,args:(_last,prompt)=>['-p',prompt,'--model',model,'--dangerously-skip-permissions','--setting-sources','','--settings',settings,'--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--output-format','stream-json','--verbose']};
+  return {cli,executable,env,args:(_last,prompt)=>['-p',prompt,'--model',model,'--effort',loginModel('claude-code').effort,'--dangerously-skip-permissions','--setting-sources','','--settings',settings,'--strict-mcp-config','--mcp-config','{"mcpServers":{}}','--output-format','stream-json','--verbose']};
  }
  env.CODEX_HOME=codexHome;
  // Codex also finds user skills and shell profiles through HOME (~/.agents/skills, ~/.zprofile); its sign-in is copied, so HOME can be private.
  env.HOME=privateHome;
  const toml=(value:string)=>JSON.stringify(value);
  const lines:string[]=[];
- const model=('model' in access&&access.model)||'gpt-6-astra',effort=('reasoningEffort' in access&&access.reasoningEffort)||(access.kind==='endpoint'?undefined:'xhigh');
+ const model=('model' in access&&access.model)||loginModel('codex-cli').model,effort=('reasoningEffort' in access&&access.reasoningEffort)||(access.kind==='endpoint'?undefined:loginModel('codex-cli').effort);
  lines.push(`model = ${toml(model)}`);if(effort)lines.push(`model_reasoning_effort = ${toml(effort)}`);
  let codexAuth:string|undefined;
  if(access.kind==='codex-cli')codexAuth=options.codexAuthSource??join(source.CODEX_HOME||join(home,'.codex'),'auth.json');
@@ -560,7 +566,7 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
   try{p=plan(access,options,binDir,tmp,codexHome,privateHome);}catch(e){
    return finish({outcome:e instanceof AccessFailure?'auth-failed':'failed',reason:(e as Error).message});
   }
-  try{if(!(await stat(p.executable)).isFile())throw Error();}catch{return finish({outcome:'failed',reason:`${p.cli==='claude'?'Claude Code':'Codex'} isn't installed at the configured path`});}
+  try{if(!(await stat(p.executable)).isFile())throw Error();}catch{return finish({outcome:'failed',reason:`${p.cli==='agy'?'Antigravity':p.cli==='claude'?'Claude Code':'Codex'} isn't installed at the configured path`});}
   if(access.kind==='claude-code'&&(options.requireGuiSession??process.platform==='darwin')&&!(await inGuiSession()))
    return finish({outcome:'needs-gui-session',reason:'Claude Code needs the Mac login (GUI) session for its keychain sign-in'});
   if(p.cli==='codex'){
@@ -571,9 +577,42 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
     await writeFile(join(codexHome,'auth.json'),bytes,{mode:0o600});authCopy={source:p.codexAuth,sourceSha:digest,copySha:digest};
    }
   }
+  let failure:Partial<AttemptResult>|undefined;
+  if(p.cli==='agy'){
+   const run=await scanWithAntigravity(p,workspace,options,ctx.prompt);
+   if('outcome' in run)failure=run;
+   else{
+    base.cliVersion=run.version;base.seal={model:run.model,toolCalls:run.calls};
+    base.finalMessage=clip(run.message)??'';base.exitCode=0;
+    await writeFile(join(logs,'last-message.txt'),base.finalMessage,{mode:0o600});
+    base.logs.lastMessage=relative(out,join(logs,'last-message.txt'));
+   }
+  }else{
+   failure=await runNativeAttempt(p,workspace,options,ctx,base,lastMessage,logs,codexHome,authCopy);
+  }
+  let collected:Awaited<ReturnType<typeof collect>>|undefined;
+  if(ctx.collectResult){
+   try{collected=await collect(workspace,ctx.inputs,ctx.inputObj,join(attemptDir,'result'),options.workspaceLimitFiles??20000);}
+   catch(e){return finish({outcome:'invalid-output',reason:(e as Error).message});}
+   Object.assign(base,{inputsModified:collected.inputsModified,alternates:collected.alternates,otherOutputs:collected.otherOutputs});
+   if(collected.result)base.result={dir:relative(out,join(attemptDir,'result')),...collected.result};
+  }
+  if(ctx.onFinished&&!failure)await ctx.onFinished(workspace);
+  if(failure)return finish(failure);
+  return finish({outcome:collected?.outcome??'unchanged'});
+ }finally{
+  if(authCopy)await rm(join(codexHome,'auth.json'),{force:true});
+  await rm(privateDir,{recursive:true,force:true});
+  if(!options.keepWorkspaces)await rm(sealedParent,{recursive:true,force:true});
+ }
+}
+
+async function runNativeAttempt(p:Exclude<Plan,{cli:'agy'}>,workspace:string,options:AiTweakOptions,ctx:AttemptContext,
+ base:AttemptResult,lastMessage:string,logs:string,codexHome:string,authCopy?:{source:string;sourceSha:string;copySha:string}):Promise<Partial<AttemptResult>|undefined>{
+  const {out,access}=ctx;
   base.cliVersion=await run(p.executable,['--version'],{timeout:20000,env:p.env}).then(r=>r.stdout.trim().slice(0,200),()=>undefined);
   if(await signedIn(p,access,workspace)===false)
-   return finish({outcome:'auth-failed',reason:`${p.cli==='claude'?'Claude Code':'Codex'} reports that it isn't signed in for this user`});
+   return ({outcome:'auth-failed',reason:`${p.cli==='claude'?'Claude Code':'Codex'} reports that it isn't signed in for this user`});
   const result=await supervise(p,workspace,lastMessage,logs,options,ctx.prompt);
   base.exitCode=result.code;base.signal=result.signal;
   base.logs={transcript:relative(out,join(logs,'transcript.jsonl')),stderr:relative(out,join(logs,'stderr.log'))};
@@ -589,24 +628,36 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
    if(authCopy)base.auth=await returnCodexAuth(authCopy,join(codexHome,'auth.json'));
   }
   const failed=result.code!==0||modelReportedError;
-  let collected:Awaited<ReturnType<typeof collect>>|undefined;
-  if(ctx.collectResult){
-   try{collected=await collect(workspace,ctx.inputs,ctx.inputObj,join(attemptDir,'result'),options.workspaceLimitFiles??20000);}
-   catch(e){return finish({outcome:'invalid-output',reason:(e as Error).message});}
-   Object.assign(base,{inputsModified:collected.inputsModified,alternates:collected.alternates,otherOutputs:collected.otherOutputs});
-   if(collected.result)base.result={dir:relative(out,join(attemptDir,'result')),...collected.result};
-  }
-  if(ctx.onFinished&&!result.cancelled&&!result.timedOut)await ctx.onFinished(workspace);
-  if(result.cancelled)return finish({outcome:'cancelled'});
-  if(result.timedOut)return finish({outcome:'timed-out',reason:'Attempt reached its time limit'});
-  if(result.limit)return finish({outcome:'failed',reason:result.limit});
-  if(failed)return finish({outcome:AUTH_FAILURE.test(failedText)?'auth-failed':'failed',reason:AUTH_FAILURE.test(failedText)?'The CLI is not signed in or the key was rejected':'The CLI exited with an error'});
-  return finish({outcome:collected?.outcome??'unchanged'});
- }finally{
-  if(authCopy)await rm(join(codexHome,'auth.json'),{force:true});
-  await rm(privateDir,{recursive:true,force:true});
-  if(!options.keepWorkspaces)await rm(sealedParent,{recursive:true,force:true});
- }
+  if(result.cancelled)return ({outcome:'cancelled'});
+  if(result.timedOut)return ({outcome:'timed-out',reason:'Attempt reached its time limit'});
+  if(result.limit)return ({outcome:'failed',reason:result.limit});
+  if(failed)return ({outcome:AUTH_FAILURE.test(failedText)?'auth-failed':'failed',reason:AUTH_FAILURE.test(failedText)?'The CLI is not signed in or the key was rejected':'The CLI exited with an error'});
+}
+
+// ACP carries events in memory. Keep the same time, workspace and owner
+// limits as a CLI attempt, without writing private conversation traces.
+async function scanWithAntigravity(p:Extract<Plan,{cli:'agy'}>,workspace:string,options:AiTweakOptions,prompt:string){
+ const {antigravitySession}=await import('./antigravity.js');
+ const deadline=AbortSignal.timeout(options.timeoutMs??DEFAULT_TIMEOUT);
+ const limit=new AbortController();
+ const signal=AbortSignal.any([deadline,limit.signal,...(options.signal?[options.signal]:[])]);
+ let inspecting=false;
+ const poll=setInterval(async()=>{
+  if(inspecting)return;
+  inspecting=true;
+  try{
+   const max=options.workspaceLimitFiles??20000;
+   const usage=await workspaceUsage(workspace,max);
+   if(usage.files>max||usage.bytes>(options.workspaceLimitBytes??4*1024*1024*1024))limit.abort();
+  }finally{inspecting=false;}
+ },5000);
+ try{
+  return await antigravitySession({...p,cwd:workspace,prompt,signal,editWorkspace:prompt!==CHECK_PROMPT});
+ }catch(error){
+  const reason=error instanceof Error?error.message:'Antigravity failed';
+  const outcome:AttemptOutcome=options.signal?.aborted?'cancelled':deadline.aborted?'timed-out':/sign in/i.test(reason)?'auth-failed':'failed';
+  return {outcome,reason:limit.signal.aborted?'Workspace limit':reason};
+ }finally{clearInterval(poll);}
 }
 
 const authLocks=new Map<string,Promise<unknown>>();
@@ -630,7 +681,7 @@ async function returnCodexAuthNow(copy:{source:string;sourceSha:string;copySha:s
  return {refreshed:true,writtenBack:true,conflict:false};
 }
 
-async function supervise(p:Plan,workspace:string,lastMessage:string,logs:string,options:AiTweakOptions,prompt:string){
+async function supervise(p:Exclude<Plan,{cli:'agy'}>,workspace:string,lastMessage:string,logs:string,options:AiTweakOptions,prompt:string){
  const timeout=options.timeoutMs??DEFAULT_TIMEOUT,limitBytes=options.workspaceLimitBytes??4*1024*1024*1024,limitFiles=options.workspaceLimitFiles??20000;
  let timedOut=false,cancelled=false,limit:string|undefined;
  const marker=randomBytes(16).toString('hex');

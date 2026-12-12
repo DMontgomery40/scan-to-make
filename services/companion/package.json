@@ -44,6 +44,7 @@
     "serve": "npm run build && node dist/server-cli.js"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "2.15.0",
     "@scan-to-make/contracts": "file:../../packages/contracts",
     "@scan-to-make/printer-handoff": "file:../printer-handoff",
     "@scan-to-make/project": "file:../project",

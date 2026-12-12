@@ -42,8 +42,32 @@ export function createBoundFusionServer(upstream: Upstream, documentId: string):
   return server;
 }
 
-/** Lifecycle for the worker's stdio child, using the existing SDK at both ends. */
 export async function serveBoundFusion(config: PrinterHandoffConfig, documentId: string): Promise<void> {
+  return serveWorkerTools(config, upstream => createBoundFusionServer(upstream, documentId));
+}
+
+/** Filter at the MCP boundary for clients that do not implement disabled_tools.
+ * A direct call must obey the same rules as tools/list. */
+export function serveFilteredTools(config: PrinterHandoffConfig, allowed: (name: string) => boolean) {
+  return serveWorkerTools(config, upstream => {
+    const tools = (upstream.catalog?.tools ?? []).filter(tool => allowed(tool.name));
+    const server = new Server({name: 'counterpart-design', version: '1'}, {capabilities: {tools: {}}});
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({tools}));
+    server.setRequestHandler(CallToolRequestSchema, async ({params}, extra) => {
+      if (!tools.some(tool => tool.name === params.name)) throw Error('Tool unavailable for this pass');
+      try {
+        return await upstream.callTool(params.name, params.arguments ?? {}, {signal: extra.signal, forwardResult: true});
+      } catch (error) {
+        if (!(error instanceof PrinterMcpError)) throw error;
+        return {isError: true, content: [{type: 'text', text: error.detail ?? error.message}]};
+      }
+    });
+    return server;
+  });
+}
+
+/** Shared lifetime for a pass's stdio child, using the SDK at both ends. */
+async function serveWorkerTools(config: PrinterHandoffConfig, create: (upstream: Upstream) => Server) {
   const upstream = new PrinterMcpClient(config);
   let server: Server | undefined;
   const controller = new AbortController();
@@ -55,7 +79,7 @@ export async function serveBoundFusion(config: PrinterHandoffConfig, documentId:
   process.once('SIGINT', stop);
   try {
     await upstream.connect(controller.signal);
-    server = createBoundFusionServer(upstream, documentId);
+    server = create(upstream);
     server.onclose = finish;
     await server.connect(new StdioServerTransport());
     await closed;

@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {ModelAccessChoiceSchema} from './model-access-protocol.js';
+import {ModelPreferenceSchema} from './model-access-protocol.js';
 import {ObtainRequestSchema, PrinterFormSchema} from './printing/setup.js';
 import {CompanionSettingsPatchSchema, FitSchema, ProjectSettingsPatchSchema, SizesAnswerSchema, PrintColourSchema, PrintQualitySchema, PrintStrengthSchema, PrintSettingsSchema} from '@scan-to-make/contracts/counterpart';
 import {ReconstructionAnswerSchema} from '@scan-to-make/contracts/reconstruction';
@@ -58,7 +58,7 @@ export const parameters = {
   'blender.update': empty,
   'printer.check': z.strictObject({start:z.boolean().default(false)}),
   'modelAccess.get': empty,
-  'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelAccessChoiceSchema}),
+  'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelPreferenceSchema}),
   'modelAccess.check': z.strictObject({revision:z.uuid()}),
   'status.get': empty,
   'app.prepareUpdate': empty,

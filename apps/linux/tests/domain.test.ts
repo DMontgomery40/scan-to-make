@@ -1856,3 +1856,42 @@ test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's
     assert.match(page.textContent!,/Check the loaded spool against the preset/);
   });
 });
+
+test("#896: a project is open while a login is pinned and restored to the companion's automatic choice", async () => {
+  const { act } = await import("react");
+  const { ModelAccess } = await import("../src/Settings.tsx");
+  const logins = [
+    {kind: "codex-cli", provider: "Codex", label: "GPT-6.3 Astra"},
+    {kind: "antigravity-cli", provider: "Antigravity", label: "Gemini 4 Neon"},
+    {kind: "claude-code", provider: "Claude Code", label: "Opus 5.5"},
+  ];
+  const choices: string[] = [];
+  let revision = "r1";
+  const methods: string[] = [];
+  await withDesktop((method, params) => {
+    methods.push(method);
+    if (method === "modelAccess.set") {
+      assert.equal(params.expectedRevision, revision);
+      choices.push((params.choice as {kind: string}).kind);
+      revision = "r" + (choices.length + 1);
+    }
+    const automatic = (choices.at(-1) ?? "automatic") === "automatic";
+    return {revision, automatic, logins, choice: {kind: automatic ? "codex-cli" : choices.at(-1)}, modelLabel: automatic ? logins[0].label : logins[1].label};
+  }, async (page, show) => {
+    await show(createElement("div", null, createElement("h1", null, project.title), createElement(ModelAccess)));
+    const select = page.querySelector("select")!;
+    assert.deepEqual(Array.from(select.querySelectorAll("option")).slice(0, 4).map(o => o.textContent),
+      ["Automatic · GPT-6.3 Astra", "Codex · GPT-6.3 Astra", "Antigravity · Gemini 4 Neon", "Claude Code · Opus 5.5"]);
+    for (const kind of ["antigravity-cli", "automatic"]) {
+      await act(async () => {
+        select.querySelector<HTMLOptionElement>('option[value="' + kind + '"]')!.selected = true;
+        select.dispatchEvent(new window.Event("change", {bubbles: true}));
+      });
+      await act(async () => { Array.from(page.querySelectorAll("button")).find(b => b.textContent === "Save choice")!.click(); });
+      if (kind === "antigravity-cli") assert.match(page.textContent!, /Credit overages are off/);
+      else assert.match(page.textContent!, /Automatic · GPT-6.3 Astra/);
+    }
+    assert.deepEqual(choices, ["antigravity-cli", "automatic"]);
+    assert.deepEqual(methods, ["modelAccess.get", "modelAccess.set", "modelAccess.set"]);
+  });
+});

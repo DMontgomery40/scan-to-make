@@ -1,3 +1,4 @@
+import {loginModel} from '@scan-to-make/contracts/model-access';
 import {writeFileSync, existsSync} from 'node:fs';
 import {readdir, lstat} from 'node:fs/promises';
 import {homedir} from 'node:os';
@@ -85,7 +86,7 @@ export function buildPublishedInvocation(input: PublishedInput): TouchupInvocati
   const mcpConfigPath = join(pass.dir, 'mcp.json');
   writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig, null, 2), {mode: 0o600});
   const args = [
-    '-p', '--model', 'claude-fable-5-2', '--effort', 'high',
+    '-p', '--model', loginModel('claude-code').model, '--effort', loginModel('claude-code').effort,
     '--mcp-config', mcpConfigPath, '--strict-mcp-config',
     ...(input.chrome ? ['--chrome'] : []),
     '--tools', 'Read,Glob,WebSearch,WebFetch',

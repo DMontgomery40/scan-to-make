@@ -377,6 +377,9 @@ class CompanionClient(
     // MARK: Settings, devices and events
 
     suspend fun settings(): JsonObject = request("GET", "/v1/settings")["settings"].obj ?: throw invalid()
+    suspend fun testAI(revision: String): JsonObject =
+        request("POST", "/v1/settings/ai/test", jsonOf("revision" to revision))["settings"].obj ?: throw invalid()
+
     suspend fun changeSettings(patch: JsonObject): JsonObject = request("PATCH", "/v1/settings", patch)["settings"].obj ?: throw invalid()
     /** Settings → the code design engine's row, read fresh (the plain settings read never starts the printer MCP). */
     suspend fun codeEngine(): JsonObject? = request("GET", "/v1/settings/cad")["cad"].obj

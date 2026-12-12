@@ -1327,6 +1327,47 @@ private func project(_ item: [String: Any]) throws -> Project {
         }
     }
 
+    func testChooseModelWithProjectsPresent() async throws {
+        let projects = FakeObjects()
+        await projects.set([item("clip", "ready"), item("other", "ready")])
+        let objects = ObjectsModel(companion: projects)
+        await objects.refresh()
+        let companion = FakeCompanion()
+        let model = ModelAccessModel(companion: companion)
+        await model.refresh()
+        let picker = ModelLoginPicker(model: model, other: .constant(false))
+        let view = NSHostingView(rootView: VStack {
+            ForEach(objects.objects, id: \.id) { Text($0.id) }
+            picker
+        })
+        let panel = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 540, height: 300),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.ignoresMouseEvents = true
+        panel.alphaValue = 0
+        panel.isReleasedWhenClosed = false
+        panel.contentView = view
+        panel.orderBack(nil)
+        defer { panel.contentView = nil; panel.close() }
+        XCTAssertEqual(objects.objects.count, 2)
+        XCTAssertEqual(model.loginMenu.map(\.label), ["Automatic", "Codex · GPT-6.3 Astra",
+            "Antigravity · Gemini 4 Neon", "Claude Code · Opus 5.5"])
+        // SwiftUI draws the picker directly. Exercise the same binding as Settings
+        // without opening a system menu or moving focus to the test window.
+        for (selection, label) in [("antigravity-cli", "Antigravity · Gemini 4 Neon"),
+                                   ("automatic", "Automatic · GPT-6.3 Astra")] {
+            picker.selection.wrappedValue = selection
+            for _ in 0..<50 where model.loginSelection != selection { try await Task.sleep(for: .milliseconds(20)) }
+            XCTAssertEqual(picker.selection.wrappedValue, selection)
+            XCTAssertEqual(model.loginMenu.first { $0.kind == picker.selection.wrappedValue }?.label, label)
+            await Task.yield()
+            view.layoutSubtreeIfNeeded()
+            XCTAssertGreaterThan(view.fittingSize.height, 0)
+        }
+        let submitted = await companion.submitted
+        XCTAssertEqual(submitted, [.antigravityCLI, .automatic])
+        XCTAssertEqual(model.loginMenu.first?.label, "Automatic · GPT-6.3 Astra")
+    }
+
     func testMacPrintButtonSendsThePreviewedSpoolWithProjectsPresent() async throws {
         let companion = FakeObjects()
         await companion.set([item("clip", "ready", ["printerDestinationId":"p1s"]), item("other", "ready")])
