@@ -228,6 +228,10 @@ struct ProjectDetail: View {
 
     @ViewBuilder private var stage: some View {
         if let entry {
+            // During a reload, keep this entry's own plate or Together picture on screen.
+            let poster = entry.kind == .part
+                ? (stageObject.pictures?["part"].flatMap(stageObject.projectFile) ?? Self.poster(stageObject))
+                : stageObject.picture(for: entry).flatMap(stageObject.projectFile)
             switch entry.drawing {
             case .model(let path):
                 // A design's own mesh (an earlier design's touched.stl, a multi-part design's merged model.stl, #769) only when
@@ -236,27 +240,32 @@ struct ProjectDetail: View {
                     : stageObject.projectFile(path).flatMap({ FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(entry.label). Drag to turn it, scroll to zoom.",
-                               poster: entry.kind == .part ? (stageObject.pictures?["part"].flatMap(stageObject.projectFile) ?? Self.poster(stageObject)) : stageObject.pictures?["scan"].flatMap(stageObject.projectFile), tint: Self.colour(entry.colour),
+                               poster: poster, tint: Self.colour(entry.colour),
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
             case .assembly(_, let scan, let seats):
-                if let url = stageObject.blenderModelURL, let scanURL = stageObject.projectFile(scan) {
+                if let url = stageObject.blenderModelURL, let scanURL = stageObject.projectFile(scan),
+                   let scanVersion = FileVersion.existing(scanURL, projectVersion: stageObject.updatedAtMs) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(words.title) with what you scanned in place. Drag to turn it, scroll to zoom.",
-                               tint: Self.colour(entry.colour), object: scanURL, seats: seats.map(\.matrix), measured: { measured[entry.id] = $0 })
+                               poster: poster, tint: Self.colour(entry.colour), object: scanURL,
+                               objectVersion: scanVersion, seats: seats.map(\.matrix), measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
             case .picture:
                 still(entry)
             case .parts(let meshes):
                 // #691: each part in its own colour once every part's mesh is on this Mac; its picture until then.
-                let files = meshes.compactMap { part in stageObject.projectFile(part.mesh).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil } }
-                if files.count == meshes.count, let first = files.first {
-                    ModelStage(url: first, version: FileVersion.of(first, else: stageObject.updatedAtMs), fit: 0.15,
+                let parts = meshes.compactMap { part -> StageModel.Part? in
+                    guard let url = stageObject.projectFile(part.mesh),
+                          let version = FileVersion.existing(url, projectVersion: stageObject.updatedAtMs) else { return nil }
+                    return StageModel.Part(url: url, version: version, tint: Self.colour(part.colour))
+                }
+                if parts.count == meshes.count, let first = parts.first {
+                    ModelStage(url: first.url, version: first.version, fit: 0.15,
                                accessibilityText: "\(entry.label), \(meshes.count) parts in their colours. Drag to turn it, scroll to zoom.",
-                               poster: stageObject.pictures?["part"].flatMap(stageObject.projectFile) ?? Self.poster(stageObject),
-                               parts: zip(files, meshes).map { (url: $0, tint: Self.colour($1.colour)) },
+                               poster: poster, parts: parts,
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
@@ -981,7 +990,7 @@ struct StageStill: View {
     @State private var loaded: (key: String, image: NSImage?)?
     @State private var attempt = 0
 
-    private var key: String { file.map { "\($0.path)#\(FileVersion.of($0, else: version))@stage" } ?? "" }
+    private var key: String { file.map { "\($0.path)#\(FileVersion.of($0, else: version))@stage\(scale)" } ?? "" }
     private var image: NSImage? { loaded?.key == key ? loaded?.image : nil }
     private var decoded: Bool? { loaded?.key == key ? loaded?.image != nil : nil }
 
@@ -1016,10 +1025,9 @@ struct StageStill: View {
             let key = key, pixels = 2400, scale = scale
             if let cached = FileImages.cached(key) { loaded = (key, cached); return }
             loaded = nil
-            let read = await Task.detached(priority: .userInitiated) { FileImages.decode(file, maxPixels: pixels, scale: scale) }.value
+            let image = await FileImages.load(key, maxPixels: pixels) { FileImages.decode(file, maxPixels: pixels, scale: scale) }
             guard !Task.isCancelled else { return }
-            if let read { FileImages.store(read.image, key, bytes: read.bytes) }
-            loaded = (key, read?.image)
+            loaded = (key, image)
         }
     }
 }

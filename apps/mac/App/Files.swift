@@ -11,15 +11,16 @@ struct FileImage: View {
     let version: Double
     var contentMode: ContentMode = .fit
     @Environment(\.displayScale) private var scale
-    @State private var image: NSImage?
+    @State private var loaded: (key: String, image: NSImage)?
     /// The longest side to decode, in pixels: the shown size, rounded up to a step so resizing rarely reloads.
     @State private var pixels = 0
     /// The longest shown side, in points: with the scale, it gives `pixels` (a move to a Retina display re-decodes).
     @State private var side: CGFloat = 0
-    private var key: String { "\(url.path)#\(FileVersion.of(url, else: version))@\(pixels)" }
+    private var key: String { "\(url.path)#\(FileVersion.of(url, else: version))@\(pixels)x\(scale)" }
     var body: some View {
-        Group {
-            if let image = image ?? FileImages.cached(key) {
+        let key = key
+        return Group {
+            if let image = loaded?.key == key ? loaded?.image : FileImages.cached(key) {
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: contentMode)
             } else {
                 Color.clear
@@ -32,12 +33,10 @@ struct FileImage: View {
         .onChange(of: scale) { grow() }
         .task(id: key) {
             guard pixels > 0 else { return }
-            if let cached = FileImages.cached(key) { image = cached; return }
-            let url = url, key = key, pixels = pixels, scale = scale
-            let loaded = await Task.detached(priority: .userInitiated) { FileImages.decode(url, maxPixels: pixels, scale: scale) }.value
+            let url = url, pixels = pixels, scale = scale
+            let image = await FileImages.load(key, maxPixels: pixels) { FileImages.decode(url, maxPixels: pixels, scale: scale) }
             guard !Task.isCancelled else { return }
-            if let loaded { FileImages.store(loaded.image, key, bytes: loaded.bytes) }
-            image = loaded?.image
+            loaded = image.map { (key, $0) }
         }
     }
 
@@ -69,6 +68,60 @@ struct SendableImage: @unchecked Sendable { let image: NSImage; let bytes: Int }
     static func cached(_ key: String) -> NSImage? { cache.object(forKey: key as NSString) }
     static func store(_ image: NSImage, _ key: String, bytes: Int) { cache.setObject(image, forKey: key as NSString, cost: bytes) }
 
+    /// Keep large decodes bounded. The sidebar has its own small-image queue so a pair
+    /// of full-size stage images cannot stall every thumbnail while scrolling.
+    private static func queue(_ name: String, limit: Int) -> OperationQueue {
+        let queue = OperationQueue()
+        queue.name = "Counterpart \(name)"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = limit
+        return queue
+    }
+    private static let images = queue("image decode", limit: 2)
+    private static let thumbnails = queue("thumbnail decode", limit: min(8, max(2, ProcessInfo.processInfo.activeProcessorCount / 2)))
+    private final class Decode {
+        let id = UUID()
+        let operation = BlockOperation()
+        var waiters: [UUID: CheckedContinuation<NSImage?, Never>] = [:]
+    }
+    private static var pending: [String: Decode] = [:]
+    static func waiterCount(_ key: String) -> Int { pending[key]?.waiters.count ?? 0 }
+
+    static func load(_ key: String, maxPixels: Int = 2400, decode: @escaping @Sendable () -> SendableImage?) async -> NSImage? {
+        guard !Task.isCancelled else { return nil }
+        if let hit = cached(key) { return hit }
+        let waiter = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { continuation.resume(returning: nil); return }
+                if let job = pending[key] {
+                    job.waiters[waiter] = continuation
+                    return
+                }
+                let job = Decode(), id = job.id
+                job.waiters[waiter] = continuation
+                pending[key] = job
+                job.operation.addExecutionBlock {
+                    let result = autoreleasepool(invoking: decode)
+                    Task { @MainActor in
+                        // An in-progress ImageIO call can finish after cancellation and a reopen.
+                        guard let job = pending[key], job.id == id else { return }
+                        pending[key] = nil
+                        if let result { store(result.image, key, bytes: result.bytes) }
+                        for waiter in job.waiters.values { waiter.resume(returning: result?.image) }
+                    }
+                }
+                (maxPixels <= 512 ? thumbnails : images).addOperation(job.operation)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard let job = pending[key], let request = job.waiters.removeValue(forKey: waiter) else { return }
+                if job.waiters.isEmpty { pending[key] = nil; job.operation.cancel() }
+                request.resume(returning: nil)
+            }
+        }
+    }
+
     /// The decode size for a side of `pixels`: the next of 128, 256, 512, 1024, 2048, 4096.
     nonisolated static func step(_ pixels: CGFloat) -> Int {
         guard pixels > 0 else { return 0 }
@@ -92,17 +145,23 @@ struct SendableImage: @unchecked Sendable { let image: NSImage; let bytes: Int }
 /// the same names) and not when only the project's state changes. `fallback` if it can't be read.
 enum FileVersion {
     /// Read at most once a second per file: views ask on every update, and a `stat` each time adds up (PRD §9.6).
-    @MainActor private static var read: [String: (at: Date, value: Double?, fallback: Double)] = [:]
+    @MainActor private static var read: [String: (at: Date, value: Double, fallback: Double)] = [:]
 
     static func of(_ url: URL, else fallback: Double) -> Double {
-        guard Thread.isMainThread else { return stat(url) ?? fallback }
+        existing(url, projectVersion: fallback) ?? fallback
+    }
+
+    /// A multipart stage needs both existence and version for every file. One metadata lookup gives both.
+    static func existing(_ url: URL, projectVersion fallback: Double) -> Double? {
+        guard Thread.isMainThread else { return stat(url) }
         return MainActor.assumeIsolated {
             // A new project version (a pass finished) reads the file again at once, whatever the second says.
-            if let cached = read[url.path], cached.fallback == fallback, Date().timeIntervalSince(cached.at) < 1 { return cached.value ?? fallback }
-            let value = stat(url)
+            if let cached = read[url.path], cached.fallback == fallback, Date().timeIntervalSince(cached.at) < 1 { return cached.value }
+            // A newly delivered file can appear before the next project update. Never cache absence.
+            guard let value = stat(url) else { read[url.path] = nil; return nil }
             if read.count > 512 { read.removeAll() }
             read[url.path] = (Date(), value, fallback)
-            return value ?? fallback
+            return value
         }
     }
 

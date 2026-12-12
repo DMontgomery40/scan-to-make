@@ -1,4 +1,7 @@
 import XCTest
+import AppKit
+import RealityKit
+import CounterpartKit
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -35,11 +38,204 @@ final class FileImagesTests: XCTestCase {
     @MainActor func testANewProjectVersionReadsTheFileDateAgain() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("model-\(UUID().uuidString).stl")
         defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertNil(FileVersion.existing(url, projectVersion: 1))
         try Data("a".utf8).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000)], ofItemAtPath: url.path)
         XCTAssertEqual(FileVersion.of(url, else: 1), 1_000)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 2_000)], ofItemAtPath: url.path)
         XCTAssertEqual(FileVersion.of(url, else: 1), 1_000, "within the second, the same project version reads the cache")
         XCTAssertEqual(FileVersion.of(url, else: 2), 2_000, "a new project version reads the file again")
+    }
+    @MainActor func testViewsShareDecodeAndOneCancelledViewDoesNotInvalidateTheOther() async {
+        let key = UUID().uuidString
+        let item = SendableImage(image: NSImage(size: NSSize(width: 12, height: 12)), bytes: 576)
+        let start = expectation(description: "reading")
+        let gate = DispatchSemaphore(value: 0)
+        let owner = Task { await FileImages.load(key) {
+            start.fulfill()
+            _ = gate.wait(timeout: .now() + 5)
+            return item
+        } }
+        await fulfillment(of: [start], timeout: 3)
+        let joined = Task { await FileImages.load(key) { XCTFail("duplicate decode"); return nil } }
+        let end = ContinuousClock.now.advanced(by: .seconds(2))
+        while FileImages.waiterCount(key) < 2, .now < end { await Task.yield() }
+        XCTAssertEqual(FileImages.waiterCount(key), 2)
+        owner.cancel()
+        let abandoned = await owner.value
+        XCTAssertNil(abandoned)
+        XCTAssertEqual(FileImages.waiterCount(key), 1)
+        gate.signal()
+        let loaded = await joined.value
+        XCTAssertTrue(loaded === item.image)
+        XCTAssertTrue(FileImages.cached(key) === item.image)
+        XCTAssertEqual(FileImages.waiterCount(key), 0)
+    }
+
+    @MainActor func testLastCancellationDetachesTheOldDecodeAndFailureCanBeRetried() async {
+        let key = UUID().uuidString
+        let start = expectation(description: "reading cancelled picture")
+        let end = expectation(description: "late answer released")
+        let gate = DispatchSemaphore(value: 0)
+        let old = SendableImage(image: NSImage(size: NSSize(width: 12, height: 12)), bytes: 576)
+        let new = SendableImage(image: NSImage(size: NSSize(width: 16, height: 16)), bytes: 1024)
+        let owner = Task { await FileImages.load(key) {
+            start.fulfill()
+            _ = gate.wait(timeout: .now() + 5)
+            end.fulfill()
+            return old
+        } }
+        await fulfillment(of: [start], timeout: 3)
+        owner.cancel()
+        let abandoned = await owner.value
+        XCTAssertNil(abandoned)
+        XCTAssertNil(FileImages.cached(key))
+        XCTAssertEqual(FileImages.waiterCount(key), 0)
+        let failed = await FileImages.load(key) { nil }
+        XCTAssertNil(failed)
+        let retried = await FileImages.load(key) { new }
+        XCTAssertTrue(retried === new.image)
+        gate.signal()
+        await fulfillment(of: [end], timeout: 3)
+        let another = await FileImages.load(UUID().uuidString) { old }
+        XCTAssertTrue(another === old.image)
+        XCTAssertTrue(FileImages.cached(key) === new.image)
+    }
+
+    @MainActor func testClosingAQueuedThumbnailSkipsItsDecoder() async {
+        let running = expectation(description: "ImageIO slots in use")
+        running.expectedFulfillmentCount = 2
+        let gate = DispatchSemaphore(value: 0)
+        let owners = (0..<2).map { _ in
+            Task { await FileImages.load(UUID().uuidString) {
+                running.fulfill()
+                _ = gate.wait(timeout: .now() + 5)
+                return nil
+            } }
+        }
+        await fulfillment(of: [running], timeout: 3)
+        let key = UUID().uuidString
+        let queued = Task { await FileImages.load(key) { XCTFail("discarded thumbnail ran"); return nil } }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while FileImages.waiterCount(key) == 0, .now < deadline { await Task.yield() }
+        XCTAssertEqual(FileImages.waiterCount(key), 1)
+        queued.cancel()
+        let image = await queued.value
+        XCTAssertNil(image)
+        XCTAssertEqual(FileImages.waiterCount(key), 0)
+        for _ in owners { gate.signal() }
+        for owner in owners { _ = await owner.value }
+        _ = await FileImages.load(UUID().uuidString) { nil }
+    }
+
+}
+
+@MainActor final class StageModelTests: XCTestCase {
+    private func fixture() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
+    private func triangle(_ file: URL, x: Int) throws {
+        try """
+        solid test
+        facet normal 0 -1 0
+        outer loop
+        vertex \(x) 0 0
+        vertex \(x + 10) 0 0
+        vertex \(x) 0 10
+        endloop
+        endfacet
+        endsolid test
+        """.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    func testBatchPreservesMaterialOrderAndFileBoundsAndRejectsAnIncompleteSet() async throws {
+        let folder = try fixture()
+        let colors: [NSColor] = [.orange, .blue, .orange]
+        let parts = try colors.enumerated().map { i, tint -> StageModel.Part in
+            let url = folder.appendingPathComponent("part-\(i).stl")
+            try triangle(url, x: 20 * i)
+            return StageModel.Part(url: url, version: 1, tint: tint)
+        }
+        let result = await StageModel.loadSTLs(parts)
+        let entity = try XCTUnwrap(result as? ModelEntity)
+        let model = try XCTUnwrap(entity.model)
+        let mesh = try XCTUnwrap(model.mesh.lowLevelMesh)
+        XCTAssertTrue(ModelEntityCache.hasGeometry(entity))
+        XCTAssertEqual(model.materials.count, 2)
+        XCTAssertEqual(mesh.parts.map(\.materialIndex), [0, 1, 0])
+        XCTAssertEqual(mesh.parts.map(\.indexOffset), [0, 12, 24])
+        XCTAssertEqual(mesh.parts.map(\.indexCount), [3, 3, 3])
+        XCTAssertEqual(entity.visualBounds(relativeTo: nil).extents.x, 0.05, accuracy: 1e-6)
+        mesh.withUnsafeIndices { bytes in
+            XCTAssertEqual(Array(bytes.bindMemory(to: UInt32.self).prefix(9)), Array(0..<UInt32(9)))
+        }
+        try FileManager.default.removeItem(at: parts[1].url)
+        let incomplete = await StageModel.loadSTLs(parts)
+        XCTAssertNil(incomplete, "One missing part must never turn into a successful partial drawing")
+        let cancelled = Task { await ModelMesh.readAll([parts[0].url]) }
+        cancelled.cancel()
+        let read = await cancelled.value
+        XCTAssertNil(read)
+    }
+
+    func testReopenRetainsDimensionsButNoMeshAndChangingAnotherFileInvalidatesThePoster() async throws {
+        let folder = try fixture()
+        let a = folder.appendingPathComponent("a.stl"), b = folder.appendingPathComponent("b.stl")
+        try triangle(a, x: 0); try triangle(b, x: 20)
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        defer { StageModel.releaseCachedModels() }
+        func drawing(_ version: Double) -> StageModel {
+            StageModel(url: a, version: 1, parts: [.init(url: a, version: 1, tint: .blue), .init(url: b, version: version, tint: .orange)])
+        }
+        var sizes: [[Double]] = []
+        func still(_ drawing: StageModel) async -> CGImage? {
+            await drawing.prepareStill(yaw: 0.6, pitch: -0.35, fit: 0.15, measured: { sizes.append($0) })
+        }
+        try await MediaTrace.$destination.withValue(trace) {
+            let first = await still(drawing(1))
+            XCTAssertNotNil(first)
+            StageModel.releaseCachedModels()
+            let reopened = await still(drawing(1))
+            XCTAssertTrue(first === reopened)
+            XCTAssertEqual(sizes, [[30, 0, 10], [30, 0, 10]])
+            let text = try String(contentsOf: trace.url, encoding: .utf8)
+            XCTAssertEqual(text.components(separatedBy: "mesh.new").count - 1, 1)
+            XCTAssertEqual(text.components(separatedBy: "poster.submitted").count - 1, 1)
+            try triangle(b, x: 45)
+            let updated = await still(drawing(2))
+            XCTAssertNotNil(updated)
+            XCTAssertNotEqual(first?.dataProvider?.data as Data?, updated?.dataProvider?.data as Data?)
+            XCTAssertEqual(sizes.last, [55, 0, 10])
+        }
+    }
+
+    func testEqualSeatCountsStillDependOnTransformAndScanVersion() throws {
+        let folder = try fixture()
+        func key(_ x: Double, _ version: Double) -> String {
+            let matrix = [1.0, 0, 0, x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+            return StageModel(url: folder.appendingPathComponent("a.stl"), version: 1, object: folder.appendingPathComponent("b.usdz"),
+                              objectVersion: version, seats: [matrix]).modelKey
+        }
+        XCTAssertNotEqual(key(0, 3), key(1, 3))
+        XCTAssertNotEqual(key(1, 3), key(1, 4))
+    }
+
+    func testIncompleteAssemblyNeverGetsCachedAsOnlyThePart() async throws {
+        let folder = try fixture()
+        let url = folder.appendingPathComponent("part.stl")
+        try triangle(url, x: 0)
+        let scan = folder.appendingPathComponent("missing.usdz")
+        let matrix: [Double] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        let source = StageModel(url: url, version: 1, object: scan, objectVersion: 2, seats: [matrix])
+        defer { StageModel.releaseCachedModels() }
+        let image = await MediaTrace.$destination.withValue(MediaTrace(url: folder.appendingPathComponent("trace"))) {
+            await source.prepareStill(yaw: 0.6, pitch: -0.35, fit: 0.15, measured: nil)
+        }
+        XCTAssertNil(image)
+        XCTAssertNil(ModelPoster.cached(key: source.modelKey, yaw: 0.6, pitch: -0.35, fit: 0.15))
     }
 }

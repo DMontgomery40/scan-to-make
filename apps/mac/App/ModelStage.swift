@@ -35,31 +35,36 @@ struct ModelStage: View {
     var tint: NSColor? = nil
     /// Together (docs/protocols/seats.md): the scan in its own colours at each seat (row-major 4×4, the part's millimetres).
     var object: URL? = nil
+    var objectVersion: Double? = nil
     var seats: [[Double]] = []
     /// #691: a multi-part design, each part's STL (one frame, so they line up) in its own colour (nil: neutral). When set,
     /// `url` is the first part's file and the stage draws them all.
-    var parts: [(url: URL, tint: NSColor?)] = []
+    var parts: [StageModel.Part] = []
     /// The size of what is drawn, in millimetres, once it is loaded.
     var measured: (([Double]) -> Void)? = nil
     @State private var still: CGImage?
     @State private var stillIdentity: String?
     @State private var live = false
-    @State private var lastTouch = Date.distantPast
+    /// A drag updates the deadline, without invalidating the view or restarting a task for every event.
+    private final class Activity { var deadline = ContinuousClock.now }
+    @State private var activity = Activity()
     @State private var visible = true
     @State private var hovering = false
     @State private var scrollMonitor: Any?
     @State private var failed = false
 
     private var showsLive: Bool { visible && interactive && live }
-    private var variant: String { "\(tint?.description ?? "neutral")#\(object?.path ?? "")#\(seats.count)#\(Self.partsKey(parts))" }
-    static func partsKey(_ parts: [(url: URL, tint: NSColor?)]) -> String { parts.map { "\($0.url.path)@\($0.tint?.description ?? "neutral")" }.joined(separator: "|") }
-    private var imageIdentity: String { "\(url.path)#\(version)#\(yaw)#\(pitch)#\(fit)#\(variant)" }
+    var source: StageModel {
+        StageModel(url: url, version: version, tint: tint, object: object, objectVersion: objectVersion, seats: seats, parts: parts)
+    }
 
     var body: some View {
-        ZStack {
+        let source = source
+        let imageIdentity = "\(source.modelKey)#\(yaw)#\(pitch)#\(fit)"
+        return ZStack {
             if let backdrop { backdrop } else { StageBackground() }
             if showsLive {
-                realityView
+                realityView(source: source)
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touch() })
                     .simultaneousGesture(MagnifyGesture().onChanged { _ in touch() })
             } else if let still, stillIdentity == imageIdentity {
@@ -95,12 +100,7 @@ struct ModelStage: View {
             // already current. File-version/framing changes must still reload.
             if stillIdentity == requestedIdentity, still != nil { return }
             failed = false
-            let loaded = await Self.cached(url, version: version, tint: tint, object: object, seats: seats, parts: parts)
-            guard !Task.isCancelled else { return }
-            guard let model = loaded else { failed = poster == nil; return }
-            let e = model.visualBounds(relativeTo: nil).extents
-            measured?([Double(e.x), Double(e.z), Double(e.y)].map { ($0 * 10_000).rounded() / 10 })
-            let image = await ModelPoster.image(key: imageIdentity, model: model, yaw: yaw, pitch: pitch, fit: fit)
+            let image = await source.prepareStill(yaw: yaw, pitch: pitch, fit: fit, measured: measured)
             guard !Task.isCancelled else { return }
             still = image; stillIdentity = requestedIdentity
             failed = image == nil && poster == nil
@@ -114,10 +114,14 @@ struct ModelStage: View {
         .onAppear { watchScrolling() }
         .onDisappear { live = false; if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }; scrollMonitor = nil }
         // Back to the still about 3 s after the last touch.
-        .task(id: lastTouch) {
+        .task(id: live) {
             guard live else { return }
-            try? await Task.sleep(for: .seconds(3))
-            if Date().timeIntervalSince(lastTouch) >= 2.9 { live = false }
+            while !Task.isCancelled {
+                let deadline = activity.deadline
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled else { return }
+                if activity.deadline <= .now { live = false; return }
+            }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -125,12 +129,12 @@ struct ModelStage: View {
     }
 
     private func wake() {
-        guard interactive else { return }
+        guard interactive, visible else { return }
         live = true
         touch()
     }
 
-    private func touch() { lastTouch = Date() }
+    private func touch() { activity.deadline = .now + .seconds(3) }
 
     /// Scroll-to-zoom has no SwiftUI gesture: a scroll over the stage wakes it, and keeps it awake while it goes on.
     private func watchScrolling() {
@@ -141,10 +145,10 @@ struct ModelStage: View {
         }
     }
 
-    private var realityView: some View {
+    private func realityView(source: StageModel) -> some View {
         RealityView { content in
             content.camera = .virtual
-            let loaded = await Self.cached(url, version: version, tint: tint, object: object, seats: seats, parts: parts)
+            let loaded = await source.cached()
             guard !Task.isCancelled, showsLive else { return }
             if let model = loaded {
                 content.add(ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit).root)
@@ -152,54 +156,8 @@ struct ModelStage: View {
         }
         .realityViewCameraControls(interactive ? .orbit : .none)
         .allowsHitTesting(interactive)
-        .id("\(url.path)#\(version)#\(variant)")
+        .id(source.modelKey)
     }
 
-    /// Loaded once per file version: going live again reuses the mesh instead of reading and building it again.
-    /// The gallery turns between a part, its scan and the two together: keep those three loaded.
-    @MainActor private static let cache = ModelEntityCache(limit: 3)
-    @MainActor static func releaseCachedModels() { cache.removeAll() }
-    @MainActor static func cached(_ url: URL, version: Double, tint: NSColor? = nil, object: URL? = nil, seats: [[Double]] = [], parts: [(url: URL, tint: NSColor?)] = []) async -> Entity? {
-        await cache.load(key: "\(url.path)#\(version)#\(tint?.description ?? "neutral")#\(object?.path ?? "")#\(seats.map { $0.map { String($0) }.joined(separator: ",") }.joined(separator: ";"))#\(partsKey(parts))") {
-            // #691: each part in its own colour, together; a part that can't be drawn fails the stage (its picture stays).
-            if !parts.isEmpty {
-                let whole = Entity()
-                for part in parts {
-                    guard let drawn = await load(part.url, tint: part.tint) else { return nil }
-                    whole.addChild(drawn)
-                }
-                return whole
-            }
-            guard let model = await load(url, tint: tint) else { return nil }
-            guard let object, !seats.isEmpty, let scan = try? await Entity(contentsOf: object) else { return model }
-            // The scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's frame,
-            // then to the stage (metres, Y up) where the part's STL already is (docs/protocols/seats.md).
-            let toSeat = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
-            let toStage = simd_float4x4(rows: [SIMD4(0.001, 0, 0, 0), SIMD4(0, 0, 0.001, 0), SIMD4(0, -0.001, 0, 0), SIMD4(0, 0, 0, 1)])
-            let together = Entity()
-            together.addChild(model)
-            for seat in seats where seat.count == 16 {
-                let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
-                let placed = scan.clone(recursive: true)
-                placed.transform = Transform(matrix: toStage * m * toSeat)
-                together.addChild(placed)
-            }
-            return together
-        }
-    }
-
-    /// STL through `ModelMesh` (read off the main thread); USDZ and other RealityKit formats directly.
-    @MainActor static func load(_ url: URL, tint: NSColor? = nil) async -> Entity? {
-        if url.pathExtension.lowercased() == "stl" {
-            guard let mesh = await Task.detached(priority: .userInitiated, operation: { ModelMesh.read(url) }).value else { return nil }
-            guard let resource = await mesh.resource() else { return nil }
-            var material = PhysicallyBasedMaterial()
-            material.baseColor = .init(tint: tint ?? NSColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1))
-            material.roughness = 0.55
-            material.metallic = 0.0
-            material.faceCulling = .none // scans aren't always closed
-            return ModelEntity(mesh: resource, materials: [material])
-        }
-        return try? await Entity(contentsOf: url)
-    }
+    static func releaseCachedModels() { StageModel.releaseCachedModels() }
 }
