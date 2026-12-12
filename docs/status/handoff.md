@@ -10,6 +10,9 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 - TestFlight 2.0 (8) is already available in both tester groups. No password is needed to finish that release. On December 12 the build was valid, in external beta testing and present in both groups’ lists. [Distribution](../distribution.md) records the check.
 - The beta 8 review of #848 missed a clipped gallery control on DAD at maximum text size. The new test checks the complete first-screen action, view choices and dimensions. The iPhone recapture also covers four printed projects on #844. An AR retry in the simulator checks a failure path. #840 needs the physical phone.
+- The Duo toolbar survived repeat openings, closed and open keyboard edits, overflow and the largest text size (#897). The live Project stage now turns a thin two-colour print as one piece (#657). Check both the independent meshes and the merged preview. The merged mesh alone missed the edge-on guitar pick.
+- [Mobile camera measurements](../mobile-energy.md) cover 112 samples on the Mac. The parser spent 78–81% less CPU on the same payload. A physical phone is still needed for battery and thermal readings. Scan in Hand remains disabled.
+- The published Linux beta 8 AppImage passed the connected history test on agents-171 using an isolated desktop, the packaged companion and a simulated service status check (#744). That run exposed #898. A fit answer now leaves the print date alone. Check the earlier row as well as the newest after restarting.
 - The P1S is in transition. The H3C has not arrived for the live #892 check. Do not act on earlier printer requests in the history below.
 
 ## December 12 iPhone Duo (#897)
