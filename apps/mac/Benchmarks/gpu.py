@@ -43,11 +43,14 @@ def fixtures(folder):
     stl(folder / "large.stl", v, tri)
     for i in range(93):
         stl(folder / f"{i}.stl", *grid(32, i % 12 * 17, i // 12 * 17))
-    with ZipFile(folder / "part.3mf", "w", ZIP_DEFLATED, compresslevel=1) as archive:
+    def start_model(archive):
         archive.writestr("_rels/.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                          '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')
         archive.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
                          '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+
+    with ZipFile(folder / "part.3mf", "w", ZIP_DEFLATED, compresslevel=1) as archive:
+        start_model(archive)
         archive.writestr("3D/3dmodel.model", '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>'
                          '<basematerials id="9"><base name="red" displaycolor="#FF2000"/><base name="blue" displaycolor="#1050FF"/></basematerials>'
                          '<object id="1" type="model"><mesh><vertices>'
@@ -55,6 +58,26 @@ def fixtures(folder):
                          + '</vertices><triangles>'
                          + ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}" pid="9" p1="{a//6420 % 2}"/>' for a, b, c in tri)
                          + '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>')
+
+    # The production extension stores each component in a separate model part. Exercise
+    # the ordinary package listing, relationships, root model and 32 individual extractions.
+    with ZipFile(folder / "components.3mf", "w", ZIP_DEFLATED, compresslevel=1) as archive:
+        start_model(archive)
+        header = ('<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
+                  'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><resources>')
+        entries = []
+        for i in range(32):
+            path = f"3D/tile-{i}.model"
+            x, y = i % 8 * 17, i // 8 * 17
+            entries.append(f'<component objectid="1" p:path="/{path}" transform="1 0 0 0 1 0 0 0 1 {x} {y} 0"/>')
+            points, faces = grid(32, x, y)
+            archive.writestr(path, header + '<object id="1" type="model"><mesh><vertices>'
+                             + ''.join(f'<vertex x="{a-x}" y="{b-y}" z="{c:.5f}"/>' for a, b, c in points)
+                             + '</vertices><triangles>'
+                             + ''.join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in faces)
+                             + '</triangles></mesh></object></resources><build/></model>')
+        archive.writestr("3D/3dmodel.model", header + '<object id="2" type="model"><components>'
+                         + ''.join(entries) + '</components></object></resources><build><item objectid="2"/></build></model>')
 
 
 def textured(folder, texture):
@@ -114,7 +137,7 @@ def cli(binary, root, job, out, env):
         for i in range(93):
             command.extend(["--part", root / f"{i}.stl", "--part-tint", palette[i % 6]])
     else:
-        command.extend(["--model", root / ("part.3mf" if name == "3mf" else "large.stl")])
+        command.extend(["--model", root / {"3mf": "part.3mf", "components": "components.3mf", "stl": "large.stl"}[name]])
     start = time.monotonic()
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL) as child:
         _, status, usage = os.wait4(child.pid, 0)
@@ -174,7 +197,7 @@ def main():
     parser.add_argument("--frames", type=int, default=120)
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--jobs", nargs="+", default=[*STAGES, "stl", "gallery", "3mf", "overview", "thumbnails",
-                                                       "cli-stl", "cli-gallery", "cli-3mf"])
+                                                       "cli-stl", "cli-gallery", "cli-3mf", "cli-components"])
     args = parser.parse_args()
     if min(args.frames, args.iterations, args.rounds) < 1:
         parser.error("frames, iterations and rounds must be positive")

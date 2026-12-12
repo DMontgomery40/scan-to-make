@@ -110,20 +110,28 @@ final class ZipEntries {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
+        // waitUntilExit polls the current run loop. Across a plate of tiny component files,
+        // those polling intervals can dwarf the actual unzip work. Register before launch so
+        // even an immediate exit signals us. Always drain (or close) the pipe before waiting.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        defer { try? out.fileHandleForReading.close(); process.waitUntilExit() }
         var data = Data()
+        var overflow = false
         while true {
             // Read at most one byte beyond the allowance, never a whole inflated part before checking.
             let chunk = out.fileHandleForReading.readData(ofLength: min(64 * 1024, maxBytes - data.count + 1))
             if chunk.isEmpty { break }
             guard chunk.count <= maxBytes - data.count else {
-                process.terminate()
-                throw ThreeMFError.budget(reason)
+                overflow = true
+                if process.isRunning { process.terminate() }
+                break
             }
             data.append(chunk)
         }
-        process.waitUntilExit()
+        try? out.fileHandleForReading.close()
+        exited.wait()
+        if overflow { throw ThreeMFError.budget(reason) }
         guard process.terminationStatus == 0 else { throw ThreeMFError.unreadable("unzip \(process.terminationStatus)") }
         return data
     }
