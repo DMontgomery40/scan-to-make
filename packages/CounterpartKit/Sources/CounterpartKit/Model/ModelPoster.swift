@@ -147,7 +147,9 @@ extension StageMaterial {
         // Face a thin print toward the viewer instead of showing its edge.
         // This is a pose of the clone, so the still and the interactive pivot
         // agree and measurements, seats, textured scans and AR are untouched.
-        if let mesh = (model as? ModelEntity)?.model?.mesh.lowLevelMesh, mesh.parts.count == 1,
+        // One packed model may contain multiple 3MF colours. Turn them
+        // together, keeping their offsets in the shared build frame.
+        if (model as? ModelEntity)?.model?.mesh.lowLevelMesh != nil,
            let pose = sheetPose(bounds.extents) {
             object.orientation = pose * object.orientation
             object.position = pose.act(object.position)

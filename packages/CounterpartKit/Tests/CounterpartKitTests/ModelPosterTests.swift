@@ -32,6 +32,25 @@ final class ModelPosterTests: XCTestCase {
         }
     }
 
+    @MainActor func testFlatTwoColourPrintTurnsAsOneWithoutMovingItsLettering() async throws {
+        // A 3MF gets a mesh part per colour, even on one thin print (#657).
+        func layer(_ height: Float, side: Float) -> PackedModelMesh {
+            PackedModelMesh(positions: [[2, height, 3], [2, height, 3 + side], [2 + side, height, 3]],
+                            normals: Array(repeating: [0, 1, 0], count: 3))
+        }
+        let mesh = await PackedModelMesh.resource([layer(0, side: 1), layer(0.02, side: 0.45)], materialIndices: [0, 1])
+        let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [
+            StageMaterial.plastic(.init(tint: .black)), StageMaterial.plastic(.init(tint: .yellow))
+        ])
+        let shot = ModelPoster.scene(model: model.clone(recursive: true), yaw: 0.6, pitch: -0.35, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first as? ModelEntity)
+        XCTAssertEqual(placed.model?.mesh.lowLevelMesh?.parts.count, 2)
+        XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
+        let normal = placed.convert(direction: [0, 1, 0], to: shot.root)
+        XCTAssertGreaterThan(simd_normalize(normal).z, 0.7)
+        XCTAssertEqual(model.orientation.angle, 0)
+    }
+
     @MainActor func testAnOffCentreThinPrintFacesTheCameraWithoutChangingSourceOrAssembly() async throws {
         // Two triangles on a plane parallel to the plate, away from the origin.
         let a: SIMD3<Float> = [2, 0, 3], b: SIMD3<Float> = [2, 0, 4]

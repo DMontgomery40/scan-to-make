@@ -86,7 +86,7 @@ All files are synthetic. The benchmark runs native release code offscreen on an 
 
 The pixel comparisons above cover the packing and renderer changes. The later #657 fix intentionally changes printed-part previews. It centres the visible outline and favours the broad face of a thin part. A small fill light keeps dark plastic visible on the same dark background. The camera reads the existing vertex buffer and the outline comes from the one snapshot already drawn. Photos and textured scans keep their existing picture keys.
 
-For the same black guitar pick, seven alternating release pairs after warm-up at 900 pixels compared the helper at `c1fdf96a` with this change. The medians were 91.9 and 90.4 ms, with peak physical footprints of 210.4 and 210.1 MiB. That difference is too small to claim a speedup. In the separate 768-pixel RealityKit still, the fraction of pixels with alpha above 200 rose from 6.4% to 18.7%. The release tests check outline, contrast and framing for flat, vertical and tilted sheets, disjoint objects and offset shapes.
+For the same black guitar pick, seven alternating release pairs after warm-up at 900 pixels compared the helper at `c1fdf96a` with this change. The medians were 91.9 and 90.4 ms, with peak physical footprints of 210.4 and 210.1 MiB. That difference is too small to claim a speedup. With the merged STL in a separate 768-pixel RealityKit still, the fraction of pixels with alpha above 200 rose from 6.4% to 18.7%. The release tests check outline, contrast and framing for flat, vertical and tilted sheets, disjoint objects and offset shapes.
 
 ## Reproduce
 
@@ -116,3 +116,6 @@ For the other runs use `--jobs scan together stage parts --frames 900 --iteratio
 ## Focused checks
 
 All 84 hostless Mac project, thumbnail and stage tests, 20 shared ModelPoster tests and 62 release reconstruction tests passed. The tests cover visibility changes during a draw, cancellation of queued and in-flight decodes, cache invalidation, assembly failures, materials, bounds, empty geometry, renderer lifetime, implicit triangle counts, authored normal directions, budgets, malformed input and extractor failures. The app window, live projects, printer jobs and the distribution build were outside this test run.
+
+
+The iPhone gallery loads the same pick as a two-colour 3MF. Its letters and body have separate meshes, unlike the single merged STL in the benchmark. The first version of the fix still showed the edge in the actual gallery. The iPhone simulator now shows the yellow lettering on the dark face at the largest text size. `testFlatTwoColourPrintTurnsAsOneWithoutMovingItsLettering` checks the angle and centre of the packed model against this case. The camera changes only the displayed copy. An assembly with a seated scan keeps its original pose.
