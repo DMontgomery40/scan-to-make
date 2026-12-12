@@ -17,6 +17,7 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 from mesh import scan
 
 STAGES = ["stage", "parts", "scan", "together"]
+EXTRA_STAGES = ["touching", "lifetime"]
 
 
 def grid(side, x=0, y=0):
@@ -35,6 +36,31 @@ def stl(path, vertices, triangles):
         out.write(struct.pack("<80xI", len(triangles)))
         for a, b, c in triangles:
             out.write(struct.pack("<12x9f2x", *vertices[a], *vertices[b], *vertices[c]))
+
+
+def authored(folder, binary):
+    """Exercise exactly the nonzero normals written by the production scan export."""
+    path = folder / "authored.stl"
+    env = {**os.environ, "CFFIXED_USER_HOME": str(folder / "home"), "HOME": str(folder / "home")}
+    (folder / "home").mkdir(exist_ok=True)
+    subprocess.run([binary.parent / "helper/release/mac-reconstruct", "stl", folder / "scan.usda", path],
+                   stdout=subprocess.DEVNULL, check=True, env=env, timeout=30)
+    data = path.read_bytes()
+    count = struct.unpack_from("<I", data, 80)[0]
+    assert count == 204800 and len(data) == 84 + 50 * count
+    directed = bytearray(data)
+    for i in range(count):
+        normal = struct.unpack_from("<3f", data, 84 + 50 * i)
+        assert abs(sum(n * n for n in normal) - 1) < 0.0001
+        # Deliberately disagree with winding. Recomputing these normals changes the picture.
+        direction = (0, 1, 0) if i % 2 else (0, 0, -1)
+        struct.pack_into("<3f", directed, 84 + 50 * i, *direction)
+    (folder / "directed.stl").write_bytes(directed)
+    # One scan divided along triangle boundaries, with every original corner retained.
+    for i in range(93):
+        start, end = i * count // 93, (i + 1) * count // 93
+        (folder / f"authored-{i}.stl").write_bytes(
+            struct.pack("<80xI", end - start) + data[84 + 50 * start:84 + 50 * end])
 
 
 def fixtures(folder):
@@ -132,12 +158,15 @@ def cli(binary, root, job, out, env):
     name = job.removeprefix("cli-")
     png = out / "picture.png"
     command = [binary.parent / "helper/release/mac-reconstruct", "picture", png, "--z-up", "--pixels", "720"]
-    if name == "gallery":
+    if name in ("gallery", "authored-gallery"):
         palette = ["FF8811", "11FFFF", "8822DD", "FFFF33", "3366FF", "22CC66"]
+        prefix = "authored-" if name == "authored-gallery" else ""
         for i in range(93):
-            command.extend(["--part", root / f"{i}.stl", "--part-tint", palette[i % 6]])
+            command.extend(["--part", root / f"{prefix}{i}.stl", "--part-tint", palette[i % 6]])
     else:
-        command.extend(["--model", root / {"3mf": "part.3mf", "components": "components.3mf", "stl": "large.stl"}[name]])
+        model = {"3mf": "part.3mf", "components": "components.3mf", "stl": "large.stl",
+                 "authored": "authored.stl", "authored-directions": "directed.stl"}[name]
+        command.extend(["--model", root / model])
     start = time.monotonic()
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL) as child:
         _, status, usage = os.wait4(child.pid, 0)
@@ -175,13 +204,18 @@ def measure(binary, root, job, out, frames, iterations=12):
         for row, count in zip(rows, counts):
             row["images"] = count
         return rows, images
-    assert len(images) == (4 if job in STAGES else 1), run.stdout
+    assert len(images) == (4 if job in STAGES or job == "touching" else 1), run.stdout
     trace = out / "media.ndjson"
-    events = [json.loads(line)["event"] for line in trace.read_text().splitlines()] if trace.exists() else []
-    if job in STAGES:
-        assert events.count("poster.submitted") == events.count("poster.onComplete") == events.count("poster.readback") == iterations + 1
-        lifetime = next(row for row in data if "entity_alive" in row)
-        rows[-1].update(lifetime)
+    events = [json.loads(line)["event"] for path in (trace.with_suffix(".ndjson.1"), trace)
+              if path.exists() for line in path.read_text().splitlines()]
+    if job in STAGES or job in EXTRA_STAGES:
+        expected = iterations if job == "lifetime" else iterations + 1
+        assert events.count("poster.submitted") == events.count("poster.onComplete") == events.count("poster.readback") == expected
+        if job == "lifetime":
+            assert events.count("mesh.new") == events.count("poster.renderer-made") == iterations
+        else:
+            lifetime = next(row for row in data if "entity_alive" in row)
+            rows[-1].update(lifetime)
         rows[-1].update(mesh_loads=events.count("mesh.new"), posters=events.count("poster.submitted"),
                         renderers=events.count("poster.renderer-made"))
         print(f'{job}: {events.count("mesh.new")} mesh loads, {events.count("poster.submitted")} posters, '
@@ -197,7 +231,8 @@ def main():
     parser.add_argument("--frames", type=int, default=120)
     parser.add_argument("--iterations", type=int, default=12)
     parser.add_argument("--jobs", nargs="+", default=[*STAGES, "stl", "gallery", "3mf", "overview", "thumbnails",
-                                                       "cli-stl", "cli-gallery", "cli-3mf", "cli-components"])
+                                                       "cli-stl", "cli-gallery", "cli-3mf", "cli-components",
+                                                       "cli-authored", "cli-authored-gallery", "cli-authored-directions", "lifetime"])
     args = parser.parse_args()
     if min(args.frames, args.iterations, args.rounds) < 1:
         parser.error("frames, iterations and rounds must be positive")
@@ -206,6 +241,11 @@ def main():
         root = Path(tmp)
         fixtures(root)
         subprocess.run(["/usr/bin/usdchecker", root / "scan.usda"], stdout=sys.stderr, check=True)
+        if "touching" in args.jobs:
+            for i in range(93):
+                stl(root / f"touch-{i}.stl", *grid(32, i % 12 * 16, i // 12 * 16))
+        if any(job.startswith("cli-authored") for job in args.jobs):
+            authored(root, args.before)
         if set(args.jobs).intersection({"thumbnails", "scan", "together"}):
             generate = root / "thumbnail"
             measure(args.before, root, "gallery", generate, args.frames)

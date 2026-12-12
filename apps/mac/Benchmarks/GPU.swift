@@ -70,7 +70,7 @@ private struct Sample {
     static weak var loadedEntity: Entity?
     static weak var meshOwner: Entity?
     static let parts: [(url: URL, tint: NSColor?)] = (0..<93).map { i in
-        (fixture.appendingPathComponent("\(i).stl"),
+        (fixture.appendingPathComponent(job == "touching" ? "touch-\(i).stl" : "\(i).stl"),
          [NSColor.orange, .cyan, .purple, .yellow, .blue, .green][i % 6])
     }
 
@@ -195,7 +195,8 @@ private struct Sample {
 
         // The OS task GPU counter reads zero even while this Mac renders. Use an independent
         // Metal queue and a second turn. GPU marker -> RealityKit -> GPU marker is enforced by
-        // Metal events, with a one-word blit at each end. This interval includes queue handoffs.
+        // Metal events, with a one-word blit at each end. This interval includes queue handoffs
+        // and can include any remaining CPU submission latency. It is not GPU utilization.
         let queue = device.makeCommandQueue()!
         let before = device.makeEvent()!, after = device.makeEvent()!
         let marker = device.makeBuffer(length: 4)!
@@ -239,10 +240,11 @@ private struct Sample {
     }
 
     static func app() async throws {
+        let multipart = job == "parts" || job == "touching"
         #if ORIGINAL_STAGE
-        let assembly = job == "parts" ? parts : []
+        let assembly = multipart ? parts : []
         #else
-        let assembly = job == "parts" ? parts.map { StageModel.Part(url: $0.url, version: 1, tint: $0.tint) } : []
+        let assembly = multipart ? parts.map { StageModel.Part(url: $0.url, version: 1, tint: $0.tint) } : []
         #endif
         let scan = fixture.appendingPathComponent("scan.usdz")
         let url = assembly.first?.url ?? (job == "scan" ? scan : fixture.appendingPathComponent("large.stl"))
@@ -296,10 +298,27 @@ private struct Sample {
         try await orbit(entity)
     }
 
+    /// Hide immediately after each draw, before the renderer can expire on its own. All requests
+    /// share a single model version. Each new angle must load a fresh prototype and renderer.
+    static func hideAfterEachDraw() async throws {
+        let url = fixture.appendingPathComponent("large.stl")
+        var last: CGImage?
+        let start = Sample()
+        for i in 0..<iterations {
+            let stage = ModelStage(url: url, version: 1, yaw: 0.6 + Float(i) * 0.125)
+            last = await stage.prepareStill()
+            precondition(last != nil)
+            ModelStage.releaseCachedModels()
+        }
+        try record("draw-and-hide", start, count: iterations)
+        try check("lifetime", last!, transparent: true)
+    }
+
     static func main() async throws {
         try await MediaTrace.$destination.withValue(trace) {
-            if ["stage", "parts", "scan", "together"].contains(job) {
-                try await app()
+            if ["stage", "parts", "touching", "scan", "together", "lifetime"].contains(job) {
+                if job == "lifetime" { try await hideAfterEachDraw() }
+                else { try await app() }
                 let start = Sample()
                 ModelStage.releaseCachedModels()
                 await Task.yield()
@@ -311,7 +330,9 @@ private struct Sample {
                     try await Task.sleep(for: .seconds(9))
                     try record("hidden-10s", idle)
                 }
-                print("{\"entity_alive\":\(loadedEntity != nil),\"mesh_owner_alive\":\(meshOwner != nil)}")
+                if job != "lifetime" {
+                    print("{\"entity_alive\":\(loadedEntity != nil),\"mesh_owner_alive\":\(meshOwner != nil)}")
+                }
             } else if job.hasPrefix("cli-") {
                 let png = output.appendingPathComponent("picture.png")
                 let source = CGImageSourceCreateWithURL(png as CFURL, nil)!
