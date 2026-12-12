@@ -9,6 +9,10 @@ import {timeoutsFor, type PrinterHandoffConfig} from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
 import {logSlicerRefusal, slicerReport} from './slicer-report.js';
 
+/** A stdio transport needs process details and timeouts only. Workers
+ * that only broker tools have no need to invent a printer identity. */
+export type McpConnectionConfig = Pick<PrinterHandoffConfig, 'process' | 'timeouts'>;
+
 export class PrinterMcpError extends Error {
   readonly code: string;
   readonly detail?: string;
@@ -33,7 +37,7 @@ function fail(code: string, cause?: unknown, detail?: string, structured?: unkno
 }
 
 /** The server's user-facing failure, bounded and stripped of configured credentials. */
-function failureDetail(result: CallToolResult, config: PrinterHandoffConfig): string | undefined {
+function failureDetail(result: CallToolResult, config: McpConnectionConfig): string | undefined {
   let text = (result.content ?? []).filter(item => item.type === 'text').map(item => item.text).join(' ').slice(0, 4096);
   for (const [key, value] of Object.entries(config.process.env ?? {})) {
     if (/token|secret|password|access.?code|api.?key/i.test(key) && typeof value === 'string' && value.length >= 4)
@@ -136,7 +140,7 @@ export class PrinterClientScope {
 
 /** One stdio MCP session against the operator-configured printer server. */
 export class PrinterMcpClient {
-  readonly #config: PrinterHandoffConfig;
+  readonly #config: McpConnectionConfig;
   readonly #relay?: ElicitationRelay;
   #client?: Client;
   #transport?: StdioClientTransport;
@@ -155,7 +159,7 @@ export class PrinterMcpClient {
   #connecting?: Promise<PrinterToolCatalog>;
   #generation = 0;
 
-  constructor(config: PrinterHandoffConfig, options: PrinterMcpClientOptions = {}) {
+  constructor(config: McpConnectionConfig | PrinterHandoffConfig, options: PrinterMcpClientOptions = {}) {
     this.#config = structuredClone(config);
     this.#relay = options.relay;
     this.#onStderr = options.onStderr;

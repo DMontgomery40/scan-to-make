@@ -1,3 +1,4 @@
+import {blender, blenderNeeded} from './support/blender.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
@@ -10,7 +11,7 @@ import {JUDGE_PROMPT,pickAiTweak,vetoFor} from '../dist/ai-tweak-pick.js';
 import {tempDir} from './support/temp.mjs';
 
 const run=promisify(execFile);
-const blender=process.env.BLENDER,python=process.env.CAPTURE_TEST_PYTHON??'python3';
+const python=process.env.CAPTURE_TEST_PYTHON??'python3';
 const toolDir=fileURLToPath(new URL('../../../tools/ai-tweak-judge/',import.meta.url));
 
 /** A closed 60 mm textured cube in mm; `transform` reshapes it and `colour` repaints its texture. */
@@ -67,7 +68,7 @@ test('the geometry veto names smoothing and uniform squashes, and passes texture
  assert.equal(vetoFor(m(0,[66,75,50],6)).reason,'squashed-or-stretched');
 });
 
-test('pick: vetoes, blind shuffled labels, photos and renders only, and the judge decides',{skip:!blender&&'needs BLENDER'},async t=>{
+test('pick: vetoes, blind shuffled labels, photos and renders only, and the judge decides',{skip:!blender && blenderNeeded},async t=>{
  const f=await fixture(t,[
   {transform:([x,y,z])=>[x,y,z*0.93]},               // uniform squash: vetoed
   {colour:'blue'},                                    // texture-only edit: judged
@@ -94,7 +95,7 @@ test('pick: vetoes, blind shuffled labels, photos and renders only, and the judg
  assert.equal(orders.size,2);
 });
 
-test('pick keeps the captured scan when the judge fails, answers badly, or every attempt is vetoed',{skip:!blender&&'needs BLENDER'},async t=>{
+test('pick keeps the captured scan when the judge fails, answers badly, or every attempt is vetoed',{skip:!blender && blenderNeeded},async t=>{
  const f=await fixture(t,[{colour:'blue'}]);
  const again=async extra=>{await rm(join(f.dir,'pick'),{recursive:true,force:true});return pickAiTweak(f.dir,options(f,extra));};
  let r=await again({claudePath:await judge(f,{verdict:{choice:'A',reason:'x'},exitCode:1})});
@@ -118,7 +119,7 @@ test('pick keeps the captured scan when the judge fails, answers badly, or every
  await assert.rejects(readFile(g.record));
 });
 
-test('the shared frame fits a long object, and a textured part keeps texture next to an untextured one',{skip:!blender&&'needs BLENDER'},async t=>{
+test('the shared frame fits a long object, and a textured part keeps texture next to an untextured one',{skip:!blender && blenderNeeded},async t=>{
  const root=await tempDir('ai-render-test-');t.after(()=>rm(root,{recursive:true,force:true}));
  await cube(join(root,'long'),{transform:([x,y,z])=>[x/6,y/6,z*100/60]});   // 10 x 10 x 100 mm
  await run(blender,['-b','--factory-startup','-P',join(toolDir,'render.py'),'--','--mesh',join(root,'long','mesh.obj'),'--cams',join(root,'cams.json'),'--out',join(root,'r1'),'--resolution','64','--make-cams','--ring']);
@@ -130,7 +131,7 @@ test('the shared frame fits a long object, and a textured part keeps texture nex
  assert.equal(JSON.parse(await readFile(join(root,'r2','render.json'),'utf8')).textured,true);
 });
 
-test('pick: incomplete renders, cancellation, no photos and reruns',{skip:!blender&&'needs BLENDER'},async t=>{
+test('pick: incomplete renders, cancellation, no photos and reruns',{skip:!blender && blenderNeeded},async t=>{
  const f=await fixture(t,[{colour:'blue'}]);
  // A rerun works without clearing pick/ first.
  const verdict={verdict:{choice:'A',reason:'A is closer.'}};

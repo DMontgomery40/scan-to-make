@@ -53,21 +53,34 @@ export async function hasCodexSubscription(cli:string,source:NodeJS.ProcessEnv,s
   return /^Logged in using ChatGPT\b/im.test(result);
 }
 
-export async function automaticLogin(signal:AbortSignal,source:NodeJS.ProcessEnv=process.env) {
-  let shell:Promise<string|undefined>|undefined;
+export async function automaticLogin(signal:AbortSignal,source:NodeJS.ProcessEnv=process.env,find=findExecutable) {
+  // Bound all shell candidates together, leaving room for the local login
+  // checks and cleanup inside the signed agent's 15 s health deadline.
+  let lookup:AbortSignal|undefined;
+  const paths:string[]=[];
   const selected=await preferredLogin(async kind=>{
     signal.throwIfAborted();
     if(kind==='codex-cli' && !await canStageCodex(source))return false;
     const name=kind==='codex-cli'?'codex':kind==='antigravity-cli'?'agy':'claude';
-    let cli=findExecutable(name,source);
+    let envSource=source;
+    let cli=find(name,source);
     if(!cli){
-      // Finder sessions do not usually include nvm or other login-shell bins.
-      const path=await (shell??=loginShellPath(source,1200,()=>true,signal));
-      if(path)cli=findExecutable(name,{...source,PATH:path});
+      // A shell can return a valid path that lacks this CLI. Ask the next
+      // candidate and cache successful paths for other providers too.
+      lookup??=AbortSignal.any([signal,AbortSignal.timeout(1200)]);
+      const providesCli=(path:string)=>!!find(name,{...source,PATH:path});
+      const path=paths.find(providesCli)??await loginShellPath(source,1200,path=>{
+        paths.push(path);
+        return providesCli(path);
+      },lookup).catch(()=>undefined);
+      if(path){
+        envSource={...source,PATH:path};
+        cli=find(name,envSource);
+      }
     }
     if(!cli)return false;
-    if(kind==='codex-cli')return hasCodexSubscription(cli,source,signal);
-    const env=loginEnvironment(source,cli);
+    if(kind==='codex-cli')return hasCodexSubscription(cli,envSource,signal);
+    const env=loginEnvironment(envSource,cli);
     if(kind==='claude-code'){
       const response=await status(cli,['auth','status'],{...env,CLAUDE_CONFIG_DIR:source.CLAUDE_CONFIG_DIR},signal);
       if(!response)return false;
@@ -77,7 +90,7 @@ export async function automaticLogin(signal:AbortSignal,source:NodeJS.ProcessEnv
     const cwd=await mkdtemp(join(tmpdir(),'counterpart-login-'));
     try {
       await antigravitySession({executable:cli,env:{...env,TMPDIR:cwd+'/'},cwd,
-        signal:AbortSignal.any([signal,AbortSignal.timeout(5000)])});
+        signal:AbortSignal.any([signal,AbortSignal.timeout(4000)])});
       return true;
     } finally {await rm(cwd,{recursive:true,force:true});}
   });

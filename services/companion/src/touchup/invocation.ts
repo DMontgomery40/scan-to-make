@@ -440,7 +440,7 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
   const args = [
     '-p',
     ...(input.resumeSessionId ? ['--resume', input.resumeSessionId] : []),
-    // The design worker writes CAD. David, Nov 11 2026: "ALL CAD SPECIFIC TYPE WORK MUST BE DONE BY FABLE HIGH NOT OPUS".
+    // A pass uses the saved provider and the same model the person saw in Settings.
     '--model', loginModel('claude-code').model,
     '--effort', loginModel('claude-code').effort,
     '--mcp-config', mcpConfigPath,

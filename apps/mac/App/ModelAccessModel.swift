@@ -138,7 +138,14 @@ extension ModelAccessChoice {
                     secret:secret.isEmpty ? nil : secret)
     }
 
-    /// "Skip connection test" must reach the companion even when this model's snapshot is stale:
+    /// Saving a login needs no paid test. Keep the explicit off choice separate.
+    var canContinue: Bool {
+        guard let snapshot, !unavailable, !saving else { return false }
+        if status == .connected { return true }
+        return status == .idle && loginSelection != nil && snapshot.choice != .none
+    }
+
+    /// "Continue without AI" must reach the companion even when this model's snapshot is stale:
     /// another window may have turned AI on. Read the current revision, submit "none", and retry
     /// on a conflict. True only once the companion confirms "none".
     func skipAI() async -> Bool {

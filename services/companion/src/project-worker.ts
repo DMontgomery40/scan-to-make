@@ -46,8 +46,9 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
  let idleTimer:NodeJS.Timeout|undefined;
  const activity=()=>{if(access.kind==='claude-code')return;clearTimeout(idleTimer);idleTimer=setTimeout(()=>atLimit('inactivity',request.inactivityMs??TOUCHUP_INACTIVITY_MS),request.inactivityMs??TOUCHUP_INACTIVITY_MS);};
  activity();
- const progress=(p:TouchupProgress)=>{activity();onProgress?.(p);};
- const base=()=>({seconds:Math.round((Date.now()-started)/1000),stderrTail:'',toolCalls:0,exitCode:0});
+ let toolCalls=0;
+ const progress=(p:TouchupProgress)=>{activity();toolCalls=p.toolCalls;onProgress?.(p);};
+ const base=()=>({seconds:Math.round((Date.now()-started)/1000),stderrTail:'',toolCalls,exitCode:0});
  try {
   controller.signal.throwIfAborted();
   if(access.kind==='none')throw Error('AI is off. Choose a provider in Settings.');
@@ -149,7 +150,7 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
 /** The tools of `server` that the request's --disallowedTools takes away, by name, from the server's own catalog. */
 async function blockedTools(args:string[],server:string,entry:McpServerEntry,signal:AbortSignal):Promise<string[]>{
  if(!args.includes('--disallowedTools'))return [];
- const client=new PrinterMcpClient({backend:'bambu-printer-mcp',process:entry});
+ const client=new PrinterMcpClient({process:entry});
  try{return (await client.connect(signal)).tools.map(tool=>tool.name).filter(tool=>toolBlocked(args,server,tool));}
  finally{await client.close().catch(()=>undefined);}
 }
@@ -171,7 +172,7 @@ async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,
  const system=`${value(request.args,'--append-system-prompt')??''}\nUse finish to return your result. If a site requires an authenticated browser, ask the person to add the original file; do not fabricate a download.`;
  try {
   for(const [name,entry] of Object.entries(request.mcpConfig.mcpServers)){
-   const client=new PrinterMcpClient({backend:'bambu-printer-mcp',process:await isolatedMcp(entry,privateDir,options.env)});clients.set(name,client);
+   const client=new PrinterMcpClient({process:await isolatedMcp(entry,privateDir,options.env)});clients.set(name,client);
    const catalog=await client.connect(signal);
    for(const tool of catalog.tools){if(toolBlocked(request.args,name,tool.name))continue;const id=`mcp_${name}_${tool.name}`;tools.push({name:id,description:tool.description,inputSchema:tool.inputSchema});dispatch.set(id,{client,name:tool.name});}
   }

@@ -9,7 +9,7 @@ try {
    const {filter, ...entry}=config;
    const {serveFilteredTools}=await import('@scan-to-make/printer-handoff');
    const {toolBlocked}=await import('./touchup/invocation.js');
-   await serveFilteredTools({backend:'bambu-printer-mcp',process:entry},name=>!toolBlocked(['--disallowedTools',filter.rules],filter.server,name));
+   await serveFilteredTools({process:entry},name=>!toolBlocked(['--disallowedTools',filter.rules],filter.server,name));
  }else{
    const child=spawn(config.command,config.args,{env:config.env,stdio:'inherit'});
    child.once('error',()=>{process.exitCode=1;});

@@ -336,3 +336,12 @@ test('configure responds to a shutdown during certificate generation and reaps t
   assert.throws(() => process.kill(pid,0), {code:'ESRCH'});
   assert.equal(existsSync(join(state,'auth')), false);
 });
+
+test('the signed model worker owns login selection without starting an extra shell per launch', async t => {
+  const {env,root}=await runAgent(t,{},'SCAN_TO_MAKE_CLAUDE_PATH=relative\n',async ({root})=>({
+    SCAN_TO_MAKE_MODEL_WORKER:'/opt/Counterpart',
+    SHELL:await fakeShell(root,join(root,'empty'),"/usr/bin/touch '"+join(root,'unexpected')+"'; "),
+  }));
+  assert.equal(env.SCAN_TO_MAKE_CLAUDE_PATH,undefined);
+  await assert.rejects(readFile(join(root,'unexpected')),{code:'ENOENT'});
+});

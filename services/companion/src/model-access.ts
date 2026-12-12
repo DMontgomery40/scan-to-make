@@ -12,21 +12,23 @@ import {ControlFailure} from './local-control-protocol.js';
 import {ModelPreferenceSchema,ModelAccessRecordSchema,type ModelAccessCheck,type ModelAccessRecord} from './model-access-protocol.js';
 import {createModelWorker,type ModelWorker,type ModelWorkerOptions} from './model-access-worker.js';
 
-async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false) {
+async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false,signal?:AbortSignal) {
   const temporary = path+'.'+randomUUID();
   try {
     const file = await open(temporary,'wx',0o600);
     try { await file.writeFile(JSON.stringify(record)+'\n'); await file.sync(); } finally { await file.close(); }
     // Publishing a hard link is atomic and exclusive: concurrent initialization
     // cannot replace another owner's complete record with a fresh default.
+    signal?.throwIfAborted();
     if (createOnly) await link(temporary,path);
     else await rename(temporary,path);
   } finally { await rm(temporary,{force:true}); }
 }
 
-type LoginDefault = () => Promise<{kind:LoginKind|'none'}>;
-const automatic = async (select:LoginDefault) => {
-  const choice = await select();
+type LoginDefault = (signal:AbortSignal) => Promise<{kind:LoginKind|'none'}>;
+const automatic = async (select:LoginDefault,signal:AbortSignal) => {
+  const choice = await select(signal);
+  signal.throwIfAborted();
   return {version:1 as const,revision:randomUUID(),choice,automatic:true as const};
 };
 
@@ -39,6 +41,7 @@ export class ModelAccessService {
   private changed() {for(const listener of this.listeners)listener();}
   private controller?:AbortController;
   private writes:Promise<unknown> = Promise.resolve();
+  readonly #closing = new AbortController();
   readonly #workers = new WorkerLifetime();
   private readonly worker:ModelWorker;
   private constructor(private path:string,private record:ModelAccessRecord,launch:ModelWorker,private readonly select?:LoginDefault) {
@@ -59,10 +62,10 @@ export class ModelAccessService {
       } finally { await file.close(); }
       // Resolve again on launch. Never write an inferred preference over an
       // existing choice, including an older record without provenance.
-      if (record.automatic && options.defaultLogin) record = await automatic(options.defaultLogin);
+      if (record.automatic && options.defaultLogin) record = await automatic(options.defaultLogin, new AbortController().signal);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      record = options.defaultLogin ? await automatic(options.defaultLogin) : {version:1,revision:randomUUID(),choice:{kind:options.legacyClaude?'claude-code':'none'}};
+      record = options.defaultLogin ? await automatic(options.defaultLogin, new AbortController().signal) : {version:1,revision:randomUUID(),choice:{kind:options.legacyClaude?'claude-code':'none'}};
       try { await writeRecord(path,record,true); }
       catch (failure) {
         if ((failure as NodeJS.ErrnoException).code === 'EEXIST') return ModelAccessService.open(directory,worker,options);
@@ -77,16 +80,23 @@ export class ModelAccessService {
     const logins=LOGIN_MODELS.map(({kind,model,label,provider})=>({kind,model,label,provider}));
     return structuredClone({revision,choice,logins,check:this.check ?? null,...(automatic?{automatic}:{}),...(modelLabel?{modelLabel}:{})});
   }
-  async set(expectedRevision:string,raw:unknown) {
+  async set(expectedRevision:string,raw:unknown,request?:AbortSignal) {
     const choice = ModelPreferenceSchema.parse(raw);
+    // Start the budget at submission. Keep enough of the shortest client's
+    // 10-second window to drain a cancelled CLI and return the failure.
+    const signal = AbortSignal.any([this.#closing.signal,AbortSignal.timeout(7500),...(request?[request]:[])]);
     const operation = this.writes.then(async () => {
+      signal.throwIfAborted();
       if (expectedRevision.toLowerCase() !== this.record.revision) throw new ControlFailure('conflict');
       if (choice.kind === 'automatic' && !this.select) throw new ControlFailure('unavailable');
-      const record:ModelAccessRecord = choice.kind === 'automatic' ? await automatic(this.select!) : {version:1,revision:randomUUID(),choice};
-      await writeRecord(this.path,record);
+      const record:ModelAccessRecord = choice.kind === 'automatic' ? await automatic(this.select!,signal) : {version:1,revision:randomUUID(),choice};
+      await writeRecord(this.path,record,false,signal);
       this.controller?.abort(); this.controller = undefined; this.check = undefined;
       this.record = record; this.changed();
       return this.get();
+    }).catch(error=>{
+      if(signal.aborted)throw new ControlFailure('unavailable','The change took too long. Check your logins and try again.');
+      throw error;
     });
     this.writes = operation.catch(() => {});
     return operation;
@@ -150,5 +160,10 @@ export class ModelAccessService {
   run(args:string[],options:ModelWorkerOptions = {}) {
     return this.worker(structuredClone(this.record.choice),['run',...args],options);
   }
-  close() { this.controller?.abort(); this.listeners.clear(); return this.#workers.close(); }
+  async close() {
+    this.#closing.abort();
+    this.controller?.abort();
+    this.listeners.clear();
+    await Promise.all([this.writes,this.#workers.close()]);
+  }
 }

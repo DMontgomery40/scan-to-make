@@ -22,7 +22,8 @@ function fakeAgent() {
   const sessionId = 'fixture';
   const update = (data, session=sessionId) => send({method:'session/update', params:{sessionId:session, update:data}});
   const answer = text => ({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
-  const options = [{kind:'allow_always',name:'Always',optionId:'persist'}, {kind:'allow_once',name:'Once',optionId:'single'}];
+  const options = [{kind:'allow_always',name:'Always',optionId:'persist'}, {kind:'allow_once',name:'Once',optionId:'single'},
+    {kind:'reject_once',name:'No',optionId:'deny'}];
   let next = 100;
   const permissions = new Map();
   const ask = (name, kind, rawInput, session=sessionId, choices=options) => new Promise(done => {
@@ -62,6 +63,8 @@ function fakeAgent() {
             await mcp({...tool,ToolName:'not_allowed'}),await mcp(tool,sessionId,[options[0]]),
             await ask('run_command','execute',tool),
             await ask('write_file','edit',{Path:'answer.json'}),
+            await ask('edit_file','edit',{Path:'scan.obj'}),
+            await ask('edit_file','edit',{Path:'../../secret'}),
             await ask('replace_file_content','edit',{Path:'../outside'}),
             await ask('write_file','edit',{Path:'link'}),
             await ask('write_file','edit',{Path:'alias/file'}),
@@ -69,6 +72,7 @@ function fakeAgent() {
         }
         update(answer('foreign session'),'other');
         update({sessionUpdate:'tool_call',toolCallId:'1',title:'call',kind:'execute',rawInput:{ToolName:'get_dimension'}});
+        if(fixture.mode==='tooMany') update({sessionUpdate:'tool_call',toolCallId:'2',title:'another',kind:'execute',rawInput:{ToolName:'get_dimension'}});
         update(answer('{"status":"done",'));
         update(answer('"summary":"47.13 mm ✓"}'));
         return send({id,result:{stopReason:fixture.mode==='cancelled'?'cancelled':'end_turn'}});
@@ -120,15 +124,22 @@ test('only this pass can authorize a one-time MCP tool or an ordinary file insid
     assert.deepEqual(seen,['get_dimension']);
     const log=await audit();
     assert.deepEqual(log.find(r=>r.servers)?.servers,[{name:'printer',command:'fake',args:['example'],env:[]}]);
-    const no='cancelled';
-    assert.deepEqual(log.find(r=>r.allowed)?.allowed,['single',no,no,no,no,no,editWorkspace?'single':no,no,no,no]);
+    const no='deny';
+    assert.deepEqual(log.find(r=>r.allowed)?.allowed,['single','cancelled',no,no,'cancelled',no,editWorkspace?'single':no,editWorkspace?'single':no,no,no,no,no]);
     await cleaned();
   }
 });
 
+test('a session without a progress listener still counts tool calls',async()=>{
+  const {params,cleaned}=await fixture();
+  const result=await antigravitySession({...params,prompt:'fixture'});
+  assert.equal(result.calls,1);
+  await cleaned();
+});
+
 test('model absence, quota, cancellation and oversized replies never retry, fall back or pass raw messages',async()=>{
-  for(const [options,expected] of [[{model:'other'},/availability/],[{mode:'quota'},/usage limit/],
-      [{mode:'cancelled'},/availability/],[{mode:'limit'},/response limit/]]){
+  for(const [options,expected] of [[{model:'other'},/selected model is unavailable/],[{mode:'quota'},/usage limit/],
+      [{mode:'cancelled'},/stopped before finishing/],[{mode:'limit'},/response limit/]]){
     const {params,audit,cleaned}=await fixture(options);
     await assert.rejects(antigravitySession({...params,prompt:'ignored'}),e=>expected.test(e.message)&&!e.message.includes('Secret'));
     const log=await audit();
@@ -182,4 +193,15 @@ test('a filtered MCP denies a hidden tool even when invoked directly, and serves
     await client.callTool('design_view',{});
     assert.equal(JSON.parse(await readFile(receipt,'utf8')).called,'design_view');
   }finally{await client.close();}
+});
+
+test('stopping at the tool budget retains the work already counted', async()=>{
+  const {params,cleaned}=await fixture({mode:'tooMany'});
+  const result=await runProjectModel({cwd:params.cwd,mcpConfig:{mcpServers:{}},maxToolCalls:1,
+    args:['-p','--append-system-prompt','Fixture','--json-schema','{"type":"object"}','Test']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.toolCalls,1);
+  assert.equal(result.limit?.kind,'tool-calls');
+  assert.ok(result.resultEvent.is_error);
+  await cleaned();
 });

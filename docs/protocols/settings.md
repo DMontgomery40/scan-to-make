@@ -83,7 +83,9 @@ someone chooses Automatic, the computer tries local sign-in and availability che
 in order. It stops at the first eligible login. If none qualifies it returns
 `automatic: true` and `choice.kind: "none"`. After signing in, check for logins again.
 Each job keeps the resolved provider it started with, including on a quota error.
-A pinned login stays pinned on restart. API keys and custom endpoints require explicit setup.
+A pinned login stays pinned on restart. On first run, Continue keeps a selected login
+without a test prompt. Continue without AI saves Off. API keys and custom endpoints
+require explicit setup.
 
 `GET /v1/settings` includes `ai.logins[]` with `kind`, `provider`, `model`, and `label`.
 The resolved login supplies `modelLabel`. Send a PATCH with the current

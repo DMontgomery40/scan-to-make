@@ -12,7 +12,10 @@ actor FakeCompanion: ModelAccessCompanion {
     func injectConflicts(_ count: Int) { conflicts = count }
     func goDown() { down = true }
 
-    func modelAccess() async throws -> ModelAccessSnapshot { try snapshot(check:nil) }
+    func modelAccess() async throws -> ModelAccessSnapshot {
+        if down { throw ControlClientError.unavailable }
+        return try snapshot(check:nil)
+    }
     func setModelAccess(_ choice: ModelAccessChoice, expectedRevision: UUID) async throws -> ModelAccessSnapshot {
         if down { throw ControlClientError.unavailable }
         if conflicts > 0 { conflicts -= 1; revision = UUID(); throw ControlRemoteError(code:"conflict", message:"stale revision") }
@@ -47,7 +50,10 @@ actor FakeCompanion: ModelAccessCompanion {
         let settings = ModelAccessModel(companion:companion)
         await settings.refresh()
         XCTAssertEqual(settings.loginMenu.map(\.kind), ["automatic", "codex-cli", "antigravity-cli", "claude-code"])
+        XCTAssertFalse(settings.canContinue)
         await settings.choose(.automatic)
+        XCTAssertTrue(settings.canContinue, "Use the resolved login without sending a test prompt")
+        XCTAssertEqual(settings.status, .idle)
         XCTAssertEqual(settings.snapshot?.choice, .codexCLI)
         XCTAssertEqual(settings.loginSelection, "automatic")
         XCTAssertEqual(settings.loginMenu.first?.label, "Automatic · GPT-6.3 Astra")
@@ -56,12 +62,16 @@ actor FakeCompanion: ModelAccessCompanion {
         let neon = try XCTUnwrap(settings.loginMenu.first { $0.kind == "antigravity-cli" })
         await settings.choose(neon.choice)
         XCTAssertEqual(settings.loginSelection, "antigravity-cli")
+        XCTAssertTrue(settings.canContinue)
         XCTAssertEqual(settings.status, .idle)
         await settings.checkAgain()
         XCTAssertEqual(settings.status, .connected)
         XCTAssertEqual(settings.suggestedModel(.openai), "gpt-6.3-astra")
         let submitted = await companion.submitted
         XCTAssertEqual(submitted, [.automatic, .codexCLI, .antigravityCLI])
+        await companion.goDown()
+        await settings.refresh()
+        XCTAssertFalse(settings.canContinue, "A stale snapshot cannot confirm first run")
     }
 
     /// The consent bug: setup still shows "none" after Settings turned AI on; skipping must turn it off again.

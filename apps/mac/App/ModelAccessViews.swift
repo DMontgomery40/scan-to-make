@@ -206,14 +206,14 @@ struct ModelAccessPane: View {
     private var footer: some View {
         HStack {
             Spacer()
-            // Finish only once the companion confirms no saved connection; a failed save keeps setup open with its message.
-            Button("Skip connection test") {
+            // Turning AI off must be explicit, even if Automatic already found a login.
+            Button("Continue without AI") {
                 Task { if await model.skipAI() { onDone() } }
             }
             .disabled(model.saving)
             Button("Continue") { onDone() }
                 .keyboardShortcut(.defaultAction)
-                .disabled(model.status != .connected || model.saving)
+                .disabled(!model.canContinue)
         }
     }
 

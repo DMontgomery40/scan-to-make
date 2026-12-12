@@ -1,7 +1,7 @@
 import {Server} from '@modelcontextprotocol/sdk/server/index.js';
 import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import {CallToolRequestSchema, ListToolsRequestSchema} from '@modelcontextprotocol/sdk/types.js';
-import {PrinterMcpClient, PrinterMcpError} from './mcp-client.js';
+import {PrinterMcpClient, PrinterMcpError, type McpConnectionConfig} from './mcp-client.js';
 import type {PrinterHandoffConfig} from './config.js';
 
 const FUSION_TOOLS = new Set(['fusion_mcp_status', 'fusion_mcp_call', 'fusion_mcp_export']);
@@ -48,7 +48,7 @@ export async function serveBoundFusion(config: PrinterHandoffConfig, documentId:
 
 /** Filter at the MCP boundary for clients that do not implement disabled_tools.
  * A direct call must obey the same rules as tools/list. */
-export function serveFilteredTools(config: PrinterHandoffConfig, allowed: (name: string) => boolean) {
+export function serveFilteredTools(config: McpConnectionConfig, allowed: (name: string) => boolean) {
   return serveWorkerTools(config, upstream => {
     const tools = (upstream.catalog?.tools ?? []).filter(tool => allowed(tool.name));
     const server = new Server({name: 'counterpart-design', version: '1'}, {capabilities: {tools: {}}});
@@ -67,7 +67,7 @@ export function serveFilteredTools(config: PrinterHandoffConfig, allowed: (name:
 }
 
 /** Shared lifetime for a pass's stdio child, using the SDK at both ends. */
-async function serveWorkerTools(config: PrinterHandoffConfig, create: (upstream: Upstream) => Server) {
+async function serveWorkerTools(config: McpConnectionConfig, create: (upstream: Upstream) => Server) {
   const upstream = new PrinterMcpClient(config);
   let server: Server | undefined;
   const controller = new AbortController();

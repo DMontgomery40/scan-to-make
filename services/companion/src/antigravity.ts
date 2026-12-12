@@ -43,6 +43,9 @@ async function insideWorkspace(cwd:string,path:unknown) {
   }catch{return false;}
 }
 
+// Only messages authored here are safe to show verbatim.
+class SessionProblem extends Error {}
+
 /** A new ACP session per pass. Keep the CLI's OS login, isolate its settings,
  * history and MCP registry, and remove the temporary profile after exit. */
 export async function antigravitySession(input:Session) {
@@ -75,9 +78,14 @@ export async function antigravitySession(input:Session) {
         const mcp=operation==='call_mcp_tool' && typeof server==='string' && typeof name==='string' &&
           Object.hasOwn(servers,server) && input.allowTool?.(server,name);
         const edit=input.editWorkspace && tool.kind==='edit' &&
-          (operation==='write_file'||operation==='replace_file_content') && await insideWorkspace(cwd,args.Path);
+          (operation==='write_file'||operation==='replace_file_content'||operation==='edit_file') && await insideWorkspace(cwd,args.Path);
         if((mcp||edit) && !signal.aborted)return {outcome:{outcome:'selected',optionId:once.optionId}};
       }
+      // Deny one operation without cancelling the whole pass. Only target
+      // this session. Older harnesses may not offer a one-time denial.
+      const reject=params.options.find(o=>o.kind==='reject_once');
+      if(reject && sessionId && params.sessionId===sessionId && !signal.aborted)
+        return {outcome:{outcome:'selected',optionId:reject.optionId}};
       return {outcome:{outcome:'cancelled'}};
     });
     const size=new AbortController();
@@ -89,7 +97,8 @@ export async function antigravitySession(input:Session) {
         message+=u.content.text;
       }else if(u.sessionUpdate==='tool_call'){
         const name=record(u.rawInput).ToolName;
-        input.onTool?.(typeof name==='string'?name:u.kind??'tool',++calls);
+        calls++;
+        input.onTool?.(typeof name==='string'?name:u.kind??'tool',calls);
       }
       input.onActivity?.();
     });
@@ -110,22 +119,23 @@ export async function antigravitySession(input:Session) {
       const {agent}=connection;
       const init=await agent.request(methods.agent.initialize,{protocolVersion:PROTOCOL_VERSION,
         clientCapabilities:{},clientInfo:{name:'counterpart',version:'2'}});
-      if(init.protocolVersion!==PROTOCOL_VERSION)throw Error('Update Antigravity to use this connection.');
+      if(init.protocolVersion!==PROTOCOL_VERSION)throw new SessionProblem('Update Antigravity to use this connection.');
       const mcpServers=Object.entries(servers).map(([name,{command,args}])=>({name,command,args:args??[],env:[]}));
       const session=await agent.request<ModelMenu & {sessionId:string}>(methods.agent.session.new,{cwd,mcpServers});
       sessionId=session.sessionId;
       const available=session.models?.availableModels;
-      if(!sessionId || !available?.some(x=>x.modelId===model))throw Error('The selected model is unavailable in Antigravity.');
+      if(!sessionId || !available?.some(x=>x.modelId===model))throw new SessionProblem('The selected model is unavailable in Antigravity.');
       await agent.request('session/set_model',{sessionId,modelId:model});
       if(prompt!==undefined){
         const result=await agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:prompt}]});
         done.throwIfAborted();
-        if(result.stopReason!=='end_turn')throw Error('Antigravity stopped before finishing.');
+        if(result.stopReason!=='end_turn')throw new SessionProblem('Antigravity stopped before finishing.');
       }
       return {model,message,calls,version:init.agentInfo?.version};
     } catch(e) {
       signal.throwIfAborted();
       if(size.signal.aborted)throw Error('Antigravity exceeded the response limit.');
+      if(e instanceof SessionProblem)throw e;
       if(e instanceof Error && /quota|resource.exhausted|usage.limit|rate.limit|credit/i.test(e.message))
         throw Error('Antigravity reached its usage limit. Wait for the quota to reset or choose another login in Settings.');
       if(e instanceof Error && /authenticat|sign in|logged in/i.test(e.message))throw Error('Sign in to Antigravity and try again.');

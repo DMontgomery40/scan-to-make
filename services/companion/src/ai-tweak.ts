@@ -164,7 +164,7 @@ function plan(access:Exclude<ModelAccess,{kind:'none'}>,options:AiTweakOptions,b
  env.HOME=privateHome;
  const toml=(value:string)=>JSON.stringify(value);
  const lines:string[]=[];
- const model=('model' in access&&access.model)||loginModel('codex-cli').model,effort=('reasoningEffort' in access&&access.reasoningEffort)||(access.kind==='endpoint'?undefined:loginModel('codex-cli').effort);
+ const model=('model' in access&&access.model)||loginModel('codex-cli').model,effort=('reasoningEffort' in access&&access.reasoningEffort)||(access.kind==='codex-cli'?loginModel('codex-cli').effort:undefined);
  lines.push(`model = ${toml(model)}`);if(effort)lines.push(`model_reasoning_effort = ${toml(effort)}`);
  let codexAuth:string|undefined;
  if(access.kind==='codex-cli')codexAuth=options.codexAuthSource??join(source.CODEX_HOME||join(home,'.codex'),'auth.json');
@@ -558,7 +558,7 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
    const target=join(workspace,name);await mkdir(dirname(target),{recursive:true,mode:0o700});
    await copyFile(join(ctx.inputsDir,name),target);await chmod(target,0o444);
   }
-  if(options.blender){
+  if(options.blender && access.kind!=='antigravity-cli'){
    if(!isAbsolute(options.blender))throw Error('Blender must be absolute');
    await writeFile(join(binDir,'blender'),`#!/bin/sh\nexec ${JSON.stringify(options.blender)} "$@"\n`,{mode:0o700});
   }

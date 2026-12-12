@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, readFile, writeFile, rm} from 'node:fs/promises';
+import {mkdir, readFile, readdir, writeFile, rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tempDir} from './support/temp.mjs';
 import {ModelAccessService} from '../dist/model-access.js';
 import {LOGIN_MODELS} from '@scan-to-make/contracts/model-access';
-import {preferredLogin, hasCodexSubscription} from '../dist/login-policy.js';
+import {preferredLogin, hasCodexSubscription, automaticLogin} from '../dist/login-policy.js';
 import {findExecutable} from '../dist/ai-tweak-cli.js';
 
 const codex='codex-cli', neon='antigravity-cli', opus='claude-code';
@@ -92,4 +92,72 @@ test('find Antigravity by its CLI or the active T3 release without guessing an o
   assert.notEqual(findExecutable('agy',env),binary);
   await writeFile(join(root,'agy'),'#!/bin/sh\n',{mode:0o700});
   assert.equal(findExecutable('agy',env),join(root,'agy'));
+});
+test('a removed CLI cannot block automatic selection or leave a temporary profile', {timeout:5000}, async t=>{
+  const root=await fixture(t);
+  await mkdir(join(root,'.codex'));
+  await writeFile(join(root,'.codex','auth.json'),'{}');
+  const claude=join(root,'claude');
+  await writeFile(claude,'#!/bin/sh\necho \'{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}\'\n',{mode:0o700});
+  const source={HOME:root,PATH:'/usr/bin:/bin',SCAN_TO_MAKE_CODEX_PATH:join(root,'missing-codex'),
+    SCAN_TO_MAKE_ANTIGRAVITY_PATH:join(root,'missing-agy'),SCAN_TO_MAKE_CLAUDE_PATH:claude};
+  const before=await readdir(root);
+  assert.deepEqual(await automaticLogin(new AbortController().signal,source),{kind:opus});
+  assert.deepEqual(await readdir(root),before);
+  await rm(claude);
+  assert.deepEqual(await automaticLogin(new AbortController().signal,source),{kind:'none'});
+});
+
+test('the signed worker also finds the legacy per-user Claude install', async t=>{
+  const root=await fixture(t);
+  const bin=join(root,'.claude','local');
+  await mkdir(bin,{recursive:true});
+  const path=join(bin,'claude');
+  await writeFile(path,'#!/bin/sh\nexit 0\n',{mode:0o700});
+  assert.equal(findExecutable('claude',{HOME:root,PATH:'/usr/bin:/bin'}),path);
+  assert.equal(findExecutable('claude',{HOME:root,PATH:'/usr/bin:/bin',SCAN_TO_MAKE_CLAUDE_PATH:'/custom/claude'}),'/custom/claude');
+});
+
+test('expired automatic checks and choices waiting behind them cannot change the saved provider',async t=>{
+  const dir=await fixture(t);
+  let signal,release,entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  const held=new Promise(resolve=>{release=resolve;});
+  const service=await ModelAccessService.open(dir,undefined,{defaultLogin:async request=>{
+    if(!signal){signal=request;return {kind:codex};}
+    signal=request;
+    entered();
+    await held;
+    return {kind:neon};
+  }});
+  t.after(()=>service.close());
+  const before=await readFile(join(dir,'model-access.json'),'utf8');
+  const {revision}=service.get();
+  const owner=new AbortController();
+  const pending=service.set(revision,{kind:'automatic'},owner.signal);
+  await started;
+  const queued=service.set(revision,{kind:'none'},owner.signal);
+  owner.abort();
+  assert.equal(signal.aborted,true);
+  release();
+  const results=await Promise.allSettled([pending,queued]);
+  for(const result of results)assert.equal(result.status,'rejected');
+  assert.equal(service.get().revision,revision);
+  assert.equal(await readFile(join(dir,'model-access.json'),'utf8'),before);
+  assert.equal((await service.set(revision,{kind:opus})).choice.kind,opus);
+});
+
+test('a login found by the shell retains the PATH its interpreter needs',async t=>{
+  const home=await fixture(t);
+  const path=join(home,'tools'),helper=join(home,'interpreter'),shell=join(home,'shell');
+  await Promise.all([mkdir(path),mkdir(helper),mkdir(join(home,'.codex'))]);
+  await writeFile(join(home,'.codex','auth.json'),'{}');
+  await writeFile(shell,'#!/bin/sh\necho "__SCAN_TO_MAKE_PATH__'+path+':'+helper+':/usr/bin:/bin__SCAN_TO_MAKE_PATH__"\n',{mode:0o700});
+  await writeFile(join(path,'codex'),'#!/usr/bin/env counterpart-fixture-runtime\n',{mode:0o700});
+  await writeFile(join(helper,'counterpart-fixture-runtime'),'#!/bin/sh\necho "Logged in using ChatGPT"\n',{mode:0o700});
+  const env={HOME:home,SHELL:shell,PATH:'/usr/bin:/bin',SCAN_TO_MAKE_ANTIGRAVITY_PATH:join(home,'absent-agy'),SCAN_TO_MAKE_CLAUDE_PATH:join(home,'absent-claude')};
+  // Keep installed system CLIs out of the test. The fixture executable
+  // can only start if the shell's interpreter directory is retained.
+  const find=(name,source)=>source.PATH.split(':').includes(path) ? findExecutable(name,source) : undefined;
+  assert.deepEqual(await automaticLogin(new AbortController().signal,env,find),{kind:codex});
 });

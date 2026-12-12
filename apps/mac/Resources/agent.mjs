@@ -85,8 +85,8 @@ function loginShellClaude(home, signal, timeoutMs = 5000) {
   });
 }
 /**
- * Objects (touch-ups) run the user's own Claude Code login, and the companion
- * turns them on only with an absolute SCAN_TO_MAKE_CLAUDE_PATH. An explicit absolute path from
+ * Legacy installations without a model worker use Claude Code.
+ * An explicit absolute path from
  * companion.env wins; a relative one would stop the companion starting, so it is replaced. Otherwise:
  * the login shell's claude, then the usual install places. Nothing found leaves objects off.
  */
@@ -147,7 +147,10 @@ async function serve() {
   }
   await waitForActivation(startup.signal);
   if (startup.signal.aborted) return;
-  await findClaude(startup.signal);
+  // The signed worker resolves the selected login itself. Avoid a second
+  // login shell (and probing Claude at all for Codex, Neon or Off).
+  if (!env.SCAN_TO_MAKE_MODEL_WORKER) await findClaude(startup.signal);
+  else if (!isAbsolute(env.SCAN_TO_MAKE_CLAUDE_PATH ?? '')) delete env.SCAN_TO_MAKE_CLAUDE_PATH;
   if (startup.signal.aborted) return;
 
   // Swift already supplied the two private log descriptors. Run the

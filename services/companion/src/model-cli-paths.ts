@@ -10,7 +10,8 @@ export function findExecutable(name:keyof typeof cliPath,env:NodeJS.ProcessEnv=p
  const configured=env[cliPath[name]];
  if(configured)return isAbsolute(configured)?configured:undefined;
  const home=env.HOME||homedir();
- for(const dir of [...(env.PATH??'').split(':'),join(home,'.local','bin'),'/opt/homebrew/bin','/usr/local/bin']){
+ for(const dir of [...(env.PATH??'').split(':'),join(home,'.local','bin'),
+  ...(name==='claude'?[join(home,'.claude','local')]:[]),'/opt/homebrew/bin','/usr/local/bin']){
   if(!isAbsolute(dir))continue;
   const path=join(dir,name);
   try{if(statSync(path).isFile()){accessSync(path,constants.X_OK);return path;}}catch{/* keep looking */}
