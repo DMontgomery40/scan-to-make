@@ -1339,7 +1339,14 @@ private func project(_ item: [String: Any]) throws -> Project {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
         let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/single-spool-print.json"))
-        let source = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any]))
+        var result = try XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any])
+        var trays = try XCTUnwrap(result["filaments"] as? [[String:Any]])
+        var foreign = trays[0]
+        foreign["destinationId"] = "another"
+        foreign["filamentId"] = "OTHER"
+        trays.insert(foreign, at: 0)
+        result["filaments"] = trays
+        let source = try OneRequestSocket(reply: result)
         let digest = String(repeating:"a", count:64)
         let preview = try OneRequestSocket(reply:["destinationId":"p1s","quality":"standard","strength":"standard","seconds":48,
             "sliceSha256":digest, "preview":["sha256":digest, "views":[]]])

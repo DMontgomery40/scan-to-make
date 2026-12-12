@@ -180,7 +180,7 @@ test('a print recorded against a destination that became a duplicate still reads
 });
 
 function fixedPrinter() {
-  return {capabilities: () => ({filaments:'single'}), lastReport: () => undefined, session: () => undefined,
+  return {capabilities: () => ({contract:'counterpart/1', filaments:'single'}), lastReport: () => undefined, session: () => undefined,
     record() {}, refresh: async () => {}, printing: async () => false};
 }
 
@@ -257,5 +257,14 @@ test('a default-preset reply cannot override a material request or a tray choice
   routes.get('second').runner.proposeFilaments = async () => proposeSingleSpool({single:{},filaments:[],fixedFeeds:[{source:'unknown'}],trays:[]},'counterpart/1');
   for (const colour of [{material:'PLA'}, {amsSlot:0}, {external:true}])
     await assert.rejects(service.estimate(object.id, {colour}), /Update/);
+  assert.equal(calls.length, 0);
+});
+
+test('a feed label alone cannot stand in for a successful printer capability read', async t => {
+  const printers = {...fixedPrinter(), capabilities: () => ({filaments:'single'})};
+  const {service, object, calls} = await fixture(t, {printers});
+  await service.selectPrinter(object.id, 'second');
+  await assert.rejects(service.filaments(object.id), /Check the printer connection/);
+  await assert.rejects(service.estimate(object.id), /Check the printer connection/);
   assert.equal(calls.length, 0);
 });

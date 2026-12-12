@@ -19,7 +19,7 @@ const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\n
 // The advertised Bambu hardware-confirmation schema (including its unchecked default).
 const CONFIRM = {type: 'object', properties: {confirmed: {type: 'boolean', title: 'I checked the printer and confirm this operation', default: false}}, required: ['confirmed']};
 
-async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory = loadedSpools(), progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
+async function setup({singleService, runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory = loadedSpools(), progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
   const root = await tempDir('objects-print-');
   const store = new ObjectStore(join(root, 'objects'));
   const relay = new InMemoryElicitationRelay({timeoutMs});
@@ -64,7 +64,7 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, printers,
     printerCatalog: {defaultDestinationId: 'default', canonical: id => id, destinations: [{id: 'default', name: 'Bambu Lab P1S', backend: 'bambu-printer-mcp', source: 'current', origin: 'printer-handoff'}],
       resolve: id => id === 'default' ? {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}} : undefined},
-    print: {services, destinations: new Map([['default', services]])}}));
+    print: {services, ...(singleService ? {} : {destinations: new Map([['default', services]])})}}));
   const made = [];
   for (let i = 0; i < objects; i++) {
     const object = await store.create('A hook.');
@@ -1057,4 +1057,18 @@ test('missing printer info cannot turn an outdated service into a feedless print
   for (const call of [() => f.service.filaments(f.object.id), () => f.service.estimate(f.object.id), () => f.service.print(f.object.id)])
     await assert.rejects(call(), /Update bambu-printer-mcp in Settings/);
   assert.equal(f.runs.length, 0);
+});
+
+test('a transient printer-info failure asks to reconnect, while a missing tool needs an update even with a single service', async () => {
+  for (const singleService of [false, true]) {
+    const f = await setup({singleService});
+    for (const [missing, reason] of [[[], /Check the printer connection/], [['filaments'], /Update bambu-printer-mcp in Settings/]]) {
+      f.printers.capabilities = () => ({filaments:'none', server:{name:'service', version:'1'}, missing});
+      await assert.rejects(f.service.filaments(f.object.id), reason);
+      // A missing route must also stop the send, even if a default runner exists.
+      await assert.rejects(f.service.estimate(f.object.id), singleService ? /Estimates are unavailable/ : reason);
+      await assert.rejects(f.service.printUnshown(f.object.id), singleService ? /Printing is not set up/ : reason);
+    }
+    assert.equal(f.runs.length, 0);
+  }
 });

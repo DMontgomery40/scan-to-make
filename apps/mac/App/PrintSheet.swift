@@ -533,8 +533,9 @@ struct PrintSheet: View {
         do {
             let list = try await model.filaments(object.id)
             guard !Task.isCancelled else { return }
-            filaments = list
-            slot = PrintSettings.suggestedSlot(list, for: printer?.id)
+            let destination = printer?.id
+            filaments = list.filter { $0.destinationId == destination }
+            slot = PrintSettings.suggestedSlot(filaments, for: destination)
             filamentState = .done
         } catch {
             guard !Task.isCancelled else { return }

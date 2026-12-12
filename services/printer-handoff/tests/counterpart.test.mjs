@@ -21,8 +21,8 @@ test('capabilities come only from counterpart_printer_info; an MCP without the c
     assert.equal(old.filaments, 'none', 'no AMS is assumed from the package');
     assert.equal(old.pause, false);
     assert.equal(old.cancel, false);
-    assert.deepEqual(old.missing, ['progress', 'quality', 'strength']);
-    assert.match(old.update.message, /^Update (bambu-printer-mcp|mcp-3D-printer-server) to see progress and choose quality and strength\.$/);
+    assert.deepEqual(old.missing, ['progress', 'filaments', 'quality', 'strength']);
+    assert.match(old.update.message, /^Update (bambu-printer-mcp|mcp-3D-printer-server) to see progress and the loaded filament and choose quality and strength\.$/);
   }
   assert.deepEqual(detectCapabilities(bambu, catalog(...tools), undefined, at).update.command, ['npm', 'install', '-g', 'bambu-printer-mcp@latest']);
   const oldGeneric = detectCapabilities(generic, catalog(tool('get_printer_status'), tool('cancel_print'), tool('slice_stl')), undefined, at);

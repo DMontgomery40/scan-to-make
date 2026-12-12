@@ -382,7 +382,7 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   const missing: CapabilityFeature[] = [];
   if (!contract || !has('counterpart_print_progress')) missing.push('progress');
   if (!has('camera_snapshot')) missing.push('camera');
-  if (!has('get_printer_filaments')) missing.push('filaments');
+  if (!contract || !has('get_printer_filaments')) missing.push('filaments');
   if (!has('pause_print')) missing.push('pause');
   if (!has('resume_print')) missing.push('resume');
   if (!quality) missing.push('quality');

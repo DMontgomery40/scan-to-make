@@ -2083,11 +2083,15 @@ export class ObjectService {
   async #filamentFeed(destinationId?: string) {
     const capabilities = await this.#printCapabilities(destinationId);
     if (capabilities?.statusOnly) return 'none';
-    const configured = this.#deps.print;
-    const services = destinationId ? configured?.destinations?.get(destinationId) : configured?.services;
-    if (capabilities && (!capabilities.contract || capabilities.missing?.includes('filaments')) && services)
-      throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
-    if (!capabilities && destinationId && this.#deps.printers)
+    if (capabilities?.missing?.includes('filaments')) {
+      // A missing tool requires an update. The selected service only supplies its display name.
+      const configured = this.#deps.print;
+      const backend = (destinationId && configured?.destinations?.get(destinationId)?.runner.backend)
+        || this.#deps.printerCatalog?.resolve(destinationId ?? '')?.backend || configured?.services?.runner.backend;
+      if (backend) throw new McpUpdateNeeded(filamentProposalUnavailable(backend));
+      throw new InvalidStateError('Check the printer selection and try again.');
+    }
+    if (!capabilities?.contract && destinationId && this.#deps.printers)
       throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     return capabilities?.filaments;
   }
