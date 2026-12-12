@@ -12,13 +12,17 @@ struct ProjectsRoot: View {
     /// The open project, the column a collapsed split shows and the one sheet that may be up: one value, whose
     /// transitions are unit-tested in CounterpartKit (`ProjectsNavigationTests`). Views say what happened.
     @State private var nav = ProjectsNavigation()
-    /// The device has a hinge (iPhone Duo). Open, its inner display has a rail on the trailing edge where the system
-    /// puts the detail column's toolbar buttons.
-    @State private var hinged = false
-    /// Duo open: Printers and Settings sit in that rail, as they do folded, and not in the sidebar's top bar where
-    /// they crowded the title (David, Nov 10: "with the duo flipped open the settings and profile and print icons
-    /// should go into the side edge"). An iPad has no hinge and no rail: they stay above its sidebar.
-    private var railed: Bool { hinged && width == .regular }
+    @Environment(\.projectBarEdge) private var barEdge
+    @Environment(\.dynamicTypeSize) private var typeSize
+    // One search field across the two presentations. Recreating it on resize discarded the query,
+    // the insertion point and the keyboard along with the old list.
+    @State private var query = ""
+    @State private var showArchived = false
+    @FocusState private var searching: Bool
+    @State private var reference = ProjectReference()
+    private var comparing: String? {
+        width == .regular && barEdge != nil && nav.detail?.page == .project ? nav.project : nil
+    }
 
     var body: some View {
         split
@@ -76,7 +80,7 @@ struct ProjectsRoot: View {
             app.route = nil
             nav.apply(route)
         }
-        .modifier(HingeReader(hinged: $hinged))
+        .onChange(of: nav.project) { searching = false }
         .onChange(of: nav.column) {
             // The system Back button in the collapsed split returns to Home. Do not resurrect that
             // project when the window expands again (Duo unfold or iPad multitasking).
@@ -86,8 +90,11 @@ struct ProjectsRoot: View {
 
     private func newProject(_ job: NewProjectJob?) { nav.present(.new(job: job?.rawValue)) }
 
-    private var railButtons: some ToolbarContent {
-        PrintersAndSettingsButtons(store: store, openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) })
+    @ToolbarContentBuilder private var railButtons: some ToolbarContent {
+        if barEdge != nil {
+            PrintersAndSettingsButtons(store: store, placement: .bottomBar,
+                                       openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) })
+        }
     }
 
     /// One split and one detail stack survive every size-class change. Only the leading column's
@@ -96,21 +103,7 @@ struct ProjectsRoot: View {
         NavigationSplitView(preferredCompactColumn: Binding(
             get: { nav.column == .detail ? NavigationSplitViewColumn.detail : .sidebar },
             set: { nav.show($0 == .detail ? .detail : .sidebar) })) {
-            if width == .regular {
-                // Only a row opens a project here. The list clears its selection to nil when the split collapses
-                // (a fold, an iPad resize), and that must not close the project the detail shows; the project
-                // page's own close button and Back in the collapsed split close it.
-                SidebarList(store: store, selection: Binding(get: { nav.project }, set: { nav.select($0) }),
-                            newProject: { newProject(nil) },
-                            addStarter: addStarter, openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) },
-                            showsToolbarButtons: !railed)
-            } else {
-                HomeView(store: store, openProject: { value in
-                    if let id = Page.printingId(value) { nav.openPrinting(id) }
-                    else { nav.open(value) }
-                }, newProject: newProject,
-                         openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) })
-            }
+            browser
         } detail: {
             // Invariant: the only value this stack ever pushes is `printing:<open project id>`. `nav.path` is derived
             // from `nav.detail`, and its setter ignores anything else.
@@ -122,13 +115,53 @@ struct ProjectsRoot: View {
                                   newProject: newProject, addStarter: addStarter)
                     }
                 }
-                .toolbar { if railed { railButtons } }
-                .navigationDestination(for: String.self) { id in page(id, close: { nav.close() }).toolbar { if railed { railButtons } } }
+                .toolbar { railButtons }
+                // The split can shed its bottom group when it collapses, even with room on the
+                // new edge. Ask for the same native bar on both sides of that transition.
+                .toolbarVisibility(barEdge == nil ? .automatic : .visible, for: .bottomBar)
+                .navigationDestination(for: String.self) { id in
+                    page(id, close: { nav.close() })
+                        .toolbar { railButtons }
+                        .toolbarVisibility(barEdge == nil ? .automatic : .visible, for: .bottomBar)
+                }
             }
             // A new project gets a new stack, built with the path set beside the selection (a Live Activity or print
             // notification opens Printing on top of its project). With only the root keyed, the iPad dropped that push.
             .id(nav.project)
         }
+        .environment(\.projectReference, comparing != nil ? reference : nil)
+        .onChange(of: comparing) { _, project in
+            if let item = reference.item, item.projectID != project { reference.remove(instance: item.instance) }
+        }
+    }
+
+    private var browser: some View {
+        let projects = store.projects
+        let matches = query.isEmpty ? projects : projects.filter {
+            $0.matchesSearch(query, additional: [store.printerName($0) ?? ""])
+        }
+        return VStack(spacing: 0) {
+            if width == .regular && !typeSize.isAccessibilitySize { ProjectsStatus(store: store, compact: barEdge != nil) }
+            ProjectSearchBar(query: $query, searching: $searching, matched: matches.count, total: projects.count,
+                             compact: barEdge != nil)
+                .overlay(alignment: .bottom) { FoldLight(rulerOnly: true).frame(height: 10) }
+            if width == .regular {
+                // A list can clear its own selection during collapse. Only Back or Close leaves the project.
+                SidebarList(store: store, selection: Binding(get: { nav.project }, set: { nav.select($0) }),
+                            newProject: { newProject(nil) }, addStarter: addStarter,
+                            openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) },
+                            showsToolbarButtons: barEdge == nil, query: query, searching: searching,
+                            showArchived: $showArchived, matches: matches)
+            } else {
+                HomeView(store: store, openProject: { value in
+                    if let id = Page.printingId(value) { nav.openPrinting(id) }
+                    else { nav.open(value) }
+                }, newProject: newProject, openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) },
+                         query: query, showArchived: $showArchived, searched: matches)
+            }
+        }
+        .background { Button("Search") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden() }
+        .background(Color.black)
     }
 
     /// A starter becomes a project on the Mac, which then opens (PRD §5.11).
@@ -159,26 +192,59 @@ enum Page {
 
 struct IdentifiedProject: Identifiable { let id: String }
 
-/// Printers (with how many need attention) and Settings: above the sidebar, or in the open Duo's trailing rail.
-struct PrintersAndSettingsButtons: ToolbarContent {
-    let store: ProjectsStore
-    let openPrinters: () -> Void
-    let openSettings: () -> Void
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) { Button(action: openPrinters) { Image(systemName: "printer.fill") }.badge(store.printerProblems).accessibilityLabel(store.printersLabel) }
-        ToolbarItem(placement: .topBarTrailing) { Button(action: openSettings) { Image(systemName: "person.crop.circle") }.accessibilityLabel("Settings") }
+/// Bar placement depends on the window. An open Duo in portrait has horizontal bars.
+extension EnvironmentValues {
+    var projectBarEdge: HorizontalEdge? {
+        if #available(iOS 27.1, *) { return toolbarVerticalEdge }
+        return nil
     }
 }
 
-/// Whether this device has a hinge (`DeviceHinge`, iOS 27.1). Before 27.1 nothing is known and nothing changes.
-private struct HingeReader: ViewModifier {
-    @Binding var hinged: Bool
-    func body(content: Content) -> some View {
-        if #available(iOS 27.1, *) {
-            content.onHingeChange { _, context in hinged = context.hinge != nil }
-        } else {
-            content
+/// On a vertical bar, project actions sit by Back and these app actions stay by the thumb.
+struct PrintersAndSettingsButtons: ToolbarContent {
+    let store: ProjectsStore
+    var placement: ToolbarItemPlacement = .topBarTrailing
+    var separate = false
+    let openPrinters: () -> Void
+    let openSettings: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.projectBarEdge) private var barEdge
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: placement) {
+            // At the largest text size a numeric badge can cover the entire printer symbol.
+            // Keep the alert on the icon, and the exact count in the spoken button name.
+            if barEdge != nil && typeSize.isAccessibilitySize && store.printerProblems > 0 {
+                Button(action: openPrinters) {
+                    Image(systemName: "printer.fill")
+                        .overlay(alignment: .topTrailing) {
+                            Circle().fill(.red).stroke(.black, lineWidth: 1.5)
+                                .frame(width: 11, height: 11).offset(x: 3, y: -3)
+                        }
+                }
+                .accessibilityLabel(store.printersLabel)
+            } else {
+                Button("Printers", systemImage: "printer.fill", action: openPrinters)
+                    .badge(store.printerProblems).accessibilityLabel(store.printersLabel)
+            }
         }
+        .visibilityPriority(store.printerProblems > 0 ? .high : .automatic)
+        if separate { ToolbarSpacer(.fixed, placement: placement) }
+        ToolbarItem(placement: placement) {
+            Button("Settings", systemImage: "person.crop.circle", action: openSettings)
+        }
+        .visibilityPriority(barEdge != nil ? .low : .automatic)
+    }
+}
+
+private struct ProjectsStatus: View {
+    let store: ProjectsStore
+    var compact = false
+    var body: some View {
+        Text(store.homeSubtitle).font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
+            .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, compact ? 3 : 8)
+            .accessibilityIdentifier("projects-status")
     }
 }
 
@@ -213,14 +279,14 @@ struct SidebarList: View {
     let openSettings: () -> Void
     /// False on an open Duo, where the same two buttons are in the trailing rail.
     var showsToolbarButtons = true
-    @State private var query = ""
-    @FocusState private var searching: Bool
-    @State private var showArchived = false
+    let query: String
+    let searching: Bool
+    @Binding var showArchived: Bool
+    let matches: [Project]
+    @Environment(\.projectReference) private var reference
     @State private var openedStarter: StarterProject?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private func matches(_ project: Project) -> Bool {
-        project.matchesSearch(query, additional: [store.printerName(project) ?? ""])
-    }
     /// Why a search found this project, when its title doesn't say (U10): under the row, lined up with its title.
     private func reason(_ project: Project) -> SearchSnippet? {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : project.searchSnippet(query, additional: [store.printerName(project) ?? ""])
@@ -233,18 +299,20 @@ struct SidebarList: View {
         // near the top, not under Other where David couldn't find his unicorn (Nov 9).
         let phase = { (p: Project) in store.localScanWords(p) != nil ? ProjectPhase.needsYou : store.words(p).phase }
         let rank = { (p: Project) in phases.firstIndex(of: phase(p)) ?? phases.count }
-        return store.projects.enumerated()
+        return matches.enumerated()
             .filter { !$0.element.isArchived && phases.contains(phase($0.element)) }
-            .filter { matches($0.element) }
             .sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }
             .map(\.element)
     }
-    private var archived: [Project] { store.projects.filter { $0.isArchived && matches($0) } }
+    private var archived: [Project] { matches.filter(\.isArchived) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ProjectSearchBar(query: $query, searching: $searching, matched: store.projects.filter { matches($0) }.count, total: store.projects.count)
         List(selection: $selection) {
+            // Don't pin a paragraph above the results at accessibility sizes.
+            if typeSize.isAccessibilitySize && showsToolbarButtons {
+                ProjectsStatus(store: store)
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).selectionDisabled()
+            }
             // The away banner is the list's first row, so it scrolls with the projects (#720: pinned above the list, it
             // took about 390 of an iPad Air's 820 landscape points and left four rows; "Mic mount" was in the list, 2 of
             // 7 by the sidebar's search, but below them).
@@ -255,16 +323,27 @@ struct SidebarList: View {
                 .listRowBackground(Color.clear).listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
                 .listRowSeparator(.hidden).selectionDisabled()
             }
+            if !searching, query.isEmpty, let reference, let item = reference.item,
+               item.projectID == selection, let project = store.project(item.projectID), project.mediaVersionTag == item.version {
+                ProjectReferenceRow(project: project, item: item, reference: reference)
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).selectionDisabled()
+            }
             section("Now", group([.printing, .preparing, .working, .sending]))
             section("Needs you", group([.needsYou, .failed]))
             section("Ready", group([.ready]))
             section("Done", group([.confirmed]))
             section("Printed", group([.printed, .sent]))
             section("Other", group([.draft, .unknown]))
+            if typeSize.isAccessibilitySize && !showsToolbarButtons {
+                // On Duo a four-line connection summary above the comparison hid every project.
+                // The away banner remains first, and a healthy connection follows the project rows.
+                ProjectsStatus(store: store)
+                    .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).selectionDisabled()
+            }
             if !archived.isEmpty {
                 Section(isExpanded: Binding(get: { showArchived || !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }, set: { showArchived = $0 })) {
                     ForEach(archived) { project in
-                        SidebarRow(store: store, project: project)
+                        SidebarRow(store: store, project: project, compact: !showsToolbarButtons)
                             .accessibilityIdentifier("sidebar-project-\(project.id)")
                             .searchReason(reason(project), indent: 56)
                             .tag(project.id)
@@ -293,11 +372,12 @@ struct SidebarList: View {
         // (iPad build 202611052142, Nov 5: a floating "+" over a row), the indicators flash so the scroll is evident,
         // and the last row still ends above New.
         .scrollEdgeEffectStyle(.hard, for: .bottom)
+        .listSectionSpacing(showsToolbarButtons ? .default : .compact)
         .scrollIndicatorsFlash(onAppear: true)
         .safeAreaBar(edge: .bottom) {
             // While a search is typed, New steps aside: riding above the keyboard it covered the only results' lines on an
             // iPad Air in landscape (train gate, Nov 10: the match's reason sat under it). ⌘N still works (below).
-            if !searching {
+            if showsToolbarButtons && !searching {
                 Button(action: newProject) {
                     // A two-line label took 178 points from the list at the largest text size.
                     ViewThatFits(in: .horizontal) {
@@ -314,34 +394,29 @@ struct SidebarList: View {
             }
         }
         .background { Button("New Project", action: newProject).keyboardShortcut("n", modifiers: .command).hidden() }
-        }
         .sheet(item: $openedStarter) { starter in StarterDetail(project: starter, unavailableMessage: store.starterUnavailableMessage, start: addStarter) }
         .navigationTitle("Projects")
-        // A sidebar toolbar subtitle is a single truncated line. Keep the shared summary in the
-        // sidebar itself so both the connection and the printer status can wrap.
-        .safeAreaInset(edge: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                // The same banner as iPhone Home, with Try Again and the way to another Mac (F6), is the list's first row
-                // (above): at regular width Home's cards aren't shown, so without it the iPad said only "isn't answering".
-                // Readable at arm's length (first look U11): the system's secondary label colour, not a hierarchical
-                // .secondary that went dark grey over the sidebar's glass, at footnote size.
-                Text(store.homeSubtitle).font(.footnote).foregroundStyle(Color(uiColor: .secondaryLabel))
-                    .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("projects-status")
-            }
-            .padding(.horizontal, 16).padding(.vertical, 8)
-        }
-
-        .background { Button("Search") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden() }
         .refreshable { await store.load() }
-        .toolbar { if showsToolbarButtons { PrintersAndSettingsButtons(store: store, openPrinters: openPrinters, openSettings: openSettings) } }
+        .toolbar {
+            if showsToolbarButtons {
+                PrintersAndSettingsButtons(store: store, openPrinters: openPrinters, openSettings: openSettings)
+            } else {
+                // The short sidebar keeps its own New action beside the title. A pinned bar above
+                // the split keyboard would cover the selected row and most of the comparison.
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("New Project", systemImage: "plus", action: newProject)
+                        .labelStyle(.iconOnly).buttonStyle(.glassProminent)
+                        .accessibilityIdentifier("new-project")
+                }
+            }
+        }
     }
 
     @ViewBuilder private func section(_ title: String, _ projects: [Project]) -> some View {
         if !projects.isEmpty {
             Section(title) {
                 ForEach(projects) { project in
-                    SidebarRow(store: store, project: project)
+                    SidebarRow(store: store, project: project, compact: !showsToolbarButtons)
                         // The row's identifier first: on the whole cell it would replace the reason's own.
                         .accessibilityIdentifier("sidebar-project-\(project.id)")
                         .searchReason(reason(project), indent: 56)
@@ -357,6 +432,7 @@ struct SidebarList: View {
 struct SidebarRow: View {
     let store: ProjectsStore
     let project: Project
+    var compact = false
     @Environment(\.backgroundProminence) private var prominence
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
@@ -365,19 +441,24 @@ struct SidebarRow: View {
         // "Wall holder…"): the name and its line take as many lines as they need, and the picture goes above them
         // so they get the row's whole width.
         let large = typeSize.isAccessibilitySize
-        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))
+        let wrap = large || compact
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: compact ? 8 : 12))
+        let side: CGFloat = compact && !large ? 36 : 44
         layout {
-            ProjectImage(project: project, path: project.thumbnailPath, maxPixelSize: 160).frame(width: 44, height: 44).clipShape(.rect(cornerRadius: 10))
+            ProjectImage(project: project, path: project.thumbnailPath, maxPixelSize: 160).frame(width: side, height: side).clipShape(.rect(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
                 // A project's name is how a person finds it: it wraps before it is ever cut (David's iPad, Nov 10:
                 // "Scan from Nov 9, 12:24…" and "…12:15…", cut exactly where they differ). Rows may grow taller.
-                Text(words.title).font(.body.weight(.semibold)).lineLimit(large ? nil : 2).fixedSize(horizontal: false, vertical: true)
+                Text(words.title).font((compact && !large ? Font.subheadline : .body).weight(.semibold))
+                    .lineLimit(wrap ? nil : 2).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("sidebar-title-\(project.id)")
                 // A scan still on this phone, as on Home's card.
                 // Under its section's heading the row shows only what differs, on two lines so it isn't cut off
                 // where the meaning is (David's iPad, Nov 10).
-                Text(store.localScanWords(project) ?? ProjectWords.row(project, line: words.line)).font(.caption)
-                    .foregroundStyle(prominence == .increased ? .white.opacity(0.9) : words.phase.color).lineLimit(large ? nil : 2)
+                let summary = compact ? Project.DesignDraft.capsule(project, phase: words.phase) : nil
+                Text(store.localScanWords(project) ?? summary ?? ProjectWords.row(project, line: words.line)).font(.caption)
+                    .foregroundStyle(prominence == .increased ? .white.opacity(0.9) : words.phase.color).lineLimit(wrap ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("sidebar-line-\(project.id)")
             }
         }

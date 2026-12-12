@@ -1,0 +1,159 @@
+import XCTest
+
+/// Run on the Duo simulator after verifying the active display with agent-device. The runner variable
+/// selects assertions only. It never enters the app and never changes the window, size class or hinge.
+extension LayoutParityUITests {
+    private func duoApp(set: String, screen: String?, extra: [String] = []) throws -> XCUIApplication {
+        let inner = try duoInner()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        for file in ["mic.stl", "dad-part-1.stl", "dad-part-2.stl"] {
+            try Self.boxSTL().write(to: folder.appendingPathComponent(file))
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", set] + extra
+        if let screen { app.launchArguments += ["-CounterpartScreen", screen] }
+        if set == "ask-bottle" { app.launchEnvironment["COUNTERPART_ASK_SIZES"] = "1" }
+        app.launch()
+        let search = app.textFields["project-search"]
+        if inner { XCTAssertTrue(search.waitForExistence(timeout: 20)) }
+        return app
+    }
+
+    private func duoInner() throws -> Bool {
+        let panel = ProcessInfo.processInfo.environment["STM_DUO_PANEL"]
+        try XCTSkipUnless(panel == "inner" || panel == "outer", "Run with TEST_RUNNER_STM_DUO_PANEL=inner or outer on iPhone Duo.")
+        return panel == "inner"
+    }
+
+    func testDuoProjectAndAppActionsHaveDistinctPositionsWithProjectsPresent() throws {
+        let app = try duoApp(set: "all", screen: "ready")
+        let share = app.buttons["Share"].firstMatch
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 20))
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(share.isHittable && settings.isHittable)
+        XCTAssertGreaterThan(settings.frame.midY - share.frame.midY, 80, "project and app controls occupy separate groups")
+        XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.exists, "the badge has a spoken name")
+        XCTAssertTrue(app.descendants(matching: .any)["ask-for-changes"].exists)
+        XCTAssertTrue(app.buttons["print"].isEnabled)
+        if try duoInner() {
+            XCTAssertTrue(app.buttons["new-project"].isHittable)
+            XCTAssertLessThan(app.buttons["new-project"].frame.maxY, app.textFields["project-search"].frame.minY)
+        } else { XCTAssertFalse(app.textFields["project-search"].exists) }
+    }
+
+    func testDuoKeepsTheWholeModelAndChangeAboveTheKeyboard() throws {
+        let app = try duoApp(set: "parts-sign", screen: "ready")
+        let stage = app.descendants(matching: .any).matching(identifier: "model-stage").firstMatch
+        XCTAssertTrue(stage.waitForExistence(timeout: 20))
+        XCTAssertLessThanOrEqual(stage.frame.height, 225)
+        let field = app.descendants(matching: .any).matching(identifier: "ask-for-changes").firstMatch
+        let note = "Keep the stitch detail"
+        field.tap()
+        field.typeText(note)
+        let send = app.buttons["Send changes"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        let frame = stage.frame
+        XCTAssertGreaterThanOrEqual(frame.minY, app.frame.minY)
+        XCTAssertGreaterThanOrEqual(frame.height, 124)
+        XCTAssertLessThanOrEqual(frame.maxY, field.frame.minY, "the whole stage \(frame) must clear the note \(field.frame)")
+        XCTAssertLessThanOrEqual(max(send.frame.maxY, field.frame.maxY), keyboard.frame.minY + 1)
+        let title = app.buttons["project-title"].firstMatch
+        XCTAssertTrue(title.exists, "the identity is visible while editing")
+        XCTAssertGreaterThanOrEqual(title.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(send.frame.height, 44)
+        XCTAssertLessThan(title.frame.maxY, field.frame.minY)
+        XCTAssertTrue(send.isHittable)
+        XCTAssertEqual(field.value as? String, note)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, note)
+        XCTAssertTrue(app.buttons["print"].isHittable)
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.isHittable)
+    }
+
+    func testDuoLargestTextKeepsTheTitleViewSelectorAndPrintOnScreen() throws {
+        let app = try duoApp(set: "parts-sign", screen: "ready", extra: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let stage = app.descendants(matching: .any).matching(identifier: "model-stage").firstMatch
+        let selector = app.descendants(matching: .any).matching(identifier: "gallery-views").firstMatch
+        let ar = app.buttons["gallery-ar"]
+        let action = app.buttons["print"]
+        XCTAssertTrue(stage.waitForExistence(timeout: 20))
+        XCTAssertTrue(ar.waitForExistence(timeout: 10))
+        XCTAssertTrue(selector.isHittable)
+        XCTAssertGreaterThanOrEqual(selector.frame.minY, stage.frame.maxY - 1)
+        XCTAssertLessThan(ar.frame.maxX, stage.frame.midX)
+        XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.isHittable)
+        if try duoInner() {
+            let reference = app.buttons["duo-reference"]
+            XCTAssertEqual(reference.label, "What you scanned", "keep the full name for VoiceOver")
+            XCTAssertLessThan(reference.frame.height, 110, "leave room for the actual projects")
+        }
+        XCTAssertTrue(action.isHittable)
+        let page = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        XCTAssertLessThanOrEqual(action.frame.maxY, page.frame.maxY + 1, "the entire button \(action.frame) fits at maximum text in \(page.frame)")
+        XCTAssertLessThanOrEqual(app.buttons["project-title"].frame.maxY, action.frame.minY + 1)
+    }
+
+    func testDuoScanAndAssemblySwitchInTheSameGalleryWithProjectsPresent() throws {
+        try XCTSkipUnless(duoInner(), "The comparison belongs beside the open project.")
+        let app = try duoApp(set: "parts-sign", screen: "ready")
+        let together = app.buttons["gallery-together"]
+        let scan = app.buttons["gallery-scan-0"]
+        XCTAssertTrue(together.waitForExistence(timeout: 20))
+        together.tap()
+        let reference = app.buttons["duo-reference"]
+        XCTAssertTrue(reference.waitForExistence(timeout: 10))
+        XCTAssertEqual(reference.label, "What you scanned")
+        reference.tap()
+        XCTAssertTrue(scan.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertGreaterThanOrEqual(scan.frame.height, 44)
+        XCTAssertEqual(reference.label, "Together")
+        reference.tap()
+        XCTAssertTrue(together.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "model-stage").count, 1)
+        let search = app.textFields["project-search"]
+        search.tap()
+        search.typeText("DAD")
+        XCTAssertTrue(reference.waitForNonExistence(timeout: 5), "the keyboard leaves room for search results")
+    }
+
+    func testDuoSizeConfirmationIsReachableImmediatelyWithProjectsPresent() throws {
+        let app = try duoApp(set: "ask-bottle", screen: "ask")
+        let confirm = app.buttons["ask-sizes-confirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 20))
+        XCTAssertTrue(confirm.isHittable, "the full request and photograph must not push the answer off screen")
+        let page = app.scrollViews.containing(.button, identifier: "ask-sizes-confirm").firstMatch
+        XCTAssertLessThanOrEqual(confirm.frame.maxY, page.frame.maxY - 4, "the complete button \(confirm.frame) must fit within \(page.frame)")
+        let waist = app.textFields["ask-size-size-2"]
+        XCTAssertEqual(waist.value as? String, "53.5")
+        waist.tap()
+        waist.typeText("51")
+        XCTAssertEqual(waist.value as? String, "51")
+        XCTAssertEqual(confirm.label, "Send These Sizes")
+    }
+
+    func testDuoDraftOpensOnTheReasonWithProjectsPresent() throws {
+        let app = try duoApp(set: "draft-design", screen: nil, extra: [
+            "-CounterpartOpen", "counterpart://project/7a1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
+        ])
+        let reason = app.descendants(matching: .any).matching(identifier: "draft-design-reason").firstMatch
+        XCTAssertTrue(reason.waitForExistence(timeout: 20))
+        XCTAssertTrue(reason.label.contains("Model the dash as world:dash in use()"))
+        XCTAssertLessThan(reason.frame.maxY, app.buttons["print"].frame.minY, "the first reason is wholly above Print")
+        let line = app.descendants(matching: .any).matching(identifier: "draft-design-line").firstMatch
+        XCTAssertEqual(line.label, "Not finished: the design engine couldn't check everything")
+        XCTAssertGreaterThanOrEqual(line.frame.minY, app.frame.minY)
+        // The selectable text expands its accessibility frame 16 pt on both edges.
+        // Check the order of the actual lines, not the edges of those hit targets.
+        XCTAssertLessThan(line.frame.midY, reason.frame.midY)
+        XCTAssertTrue(line.isHittable)
+    }
+}

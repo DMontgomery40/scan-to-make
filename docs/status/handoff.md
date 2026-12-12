@@ -6,6 +6,10 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 12 iPhone Duo (#897)
+
+The [Duo checks](../design/overhaul/research/iphone-duo.md) use the 27.2 simulator with projects on both displays. Keep the whole part above the keyboard and the unsent note focused through a fold. Done must stay dismissed. The project list can swap a cached scan and result. Confirm precedes the bottle photo (#697), and the draft opens on the reason (#807). The lead owns integration and the release gate. Physical Duo motion, VoiceOver and energy still need a device.
+
 ## December 11 model logins (#896)
 
 - New installations try Codex with GPT-6.3 Astra, then Antigravity with Gemini 4 Neon, then Claude Code with Opus 5.5. Change `LOGIN_MODELS` in `packages/contracts/src/model-access.ts` to rank them again. Existing saved choices stay pinned until the person selects Automatic.

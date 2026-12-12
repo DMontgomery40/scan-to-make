@@ -11,16 +11,14 @@ struct HomeView: View {
     let newProject: (NewProjectJob?) -> Void
     let openPrinters: () -> Void
     let openSettings: () -> Void
-    @State private var query = ""
-    @FocusState private var searching: Bool
-    @State private var showArchived = false
+    let query: String
+    @Binding var showArchived: Bool
+    let searched: [Project]
+    @Environment(\.projectBarEdge) private var barEdge
 
     /// Why a search found this project, when its title doesn't say (U10).
     private func reason(_ project: Project) -> SearchSnippet? {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : project.searchSnippet(query, additional: [store.printerName(project) ?? ""])
-    }
-    private var searched: [Project] {
-        store.projects.filter { $0.matchesSearch(query, additional: [store.printerName($0) ?? ""]) }
     }
     /// Archived projects stay out of every section but their own (PRD §5.4).
     private var filtered: [Project] { searched.filter { !$0.isArchived } }
@@ -43,8 +41,6 @@ struct HomeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ProjectSearchBar(query: $query, searching: $searching, matched: searched.count, total: store.projects.count)
         ScrollView {
             if store.loaded && store.projects.isEmpty && store.error == nil {
                 VStack(alignment: .leading, spacing: 28) {
@@ -103,32 +99,26 @@ struct HomeView: View {
                 .padding(.bottom, 120)
             }
         }
-        }
         .background(Color.black)
         .refreshable { await store.load(); await store.loadPrinters() }
         .navigationTitle("Projects")
         .navigationSubtitle(store.homeSubtitle)
 
-        .background { Button("Search") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden() }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: openPrinters) { Image(systemName: "printer.fill") }
-                    .badge(store.printerProblems)
-                    .accessibilityLabel(store.printersLabel)
-            }
-            ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: openSettings) { Image(systemName: "person.crop.circle") }
-                    .accessibilityLabel("Settings")
-            }
+            PrintersAndSettingsButtons(store: store, separate: barEdge == nil, openPrinters: openPrinters, openSettings: openSettings)
             ToolbarItem(placement: .bottomBar) {
                 Button { newProject(nil) } label: {
-                    Label("New", systemImage: "plus").labelStyle(.titleAndIcon).fontWeight(.semibold).padding(.horizontal, 6)
+                    if barEdge != nil {
+                        Label("New Project", systemImage: "plus").labelStyle(.iconOnly)
+                    } else {
+                        Label("New", systemImage: "plus").labelStyle(.titleAndIcon).fontWeight(.semibold).padding(.horizontal, 6)
+                    }
                 }
                 .buttonStyle(.glassProminent)
                 .accessibilityIdentifier("new-project")
                 .keyboardShortcut("n", modifiers: .command)
             }
+            .visibilityPriority(.high)
         }
     }
 
@@ -639,16 +629,19 @@ struct JobHeroCard: View {
 
 /// Kept above the scrolling list on both compact Home and the regular-width sidebar.
 struct ProjectSearchBar: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var query: String
     var searching: FocusState<Bool>.Binding
     let matched: Int
     let total: Int
+    var compact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Projects, printers, notes", text: $query)
+                TextField(typeSize.isAccessibilitySize ? "Search" : "Projects, printers, notes", text: $query)
+                    .accessibilityLabel("Search projects, printers, notes")
                     .focused(searching)
                     .submitLabel(.search)
                     .accessibilityIdentifier("project-search")
@@ -657,17 +650,32 @@ struct ProjectSearchBar: View {
                         .accessibilityLabel("Clear search")
                 }
             }
-            .padding(12)
+            .padding(.horizontal, 12).padding(.vertical, compact ? 8 : 12)
+            .frame(minHeight: 44)
             .glassEffect(in: .rect(cornerRadius: 12))
             if matched < total {
-                Text("\(matched) of \(total) projects match “\(query)”")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("project-search-summary")
-                Button("Show All") { query = "" }
-                    .font(.caption).accessibilityIdentifier("show-all-projects")
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        summary
+                        Spacer(minLength: 4)
+                        showAll
+                    }
+                    VStack(alignment: .leading) { summary; showAll }
+                }
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 16).padding(.vertical, compact ? 5 : 8)
         .background(Color.black)
+    }
+
+    private var summary: some View {
+        Text("\(matched) of \(total) projects")
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityIdentifier("project-search-summary")
+    }
+
+    private var showAll: some View {
+        Button("Show All") { query = "" }
+            .font(.caption).accessibilityIdentifier("show-all-projects")
     }
 }
