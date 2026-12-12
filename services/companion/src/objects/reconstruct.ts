@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from '../worker-group.js';
 import {spawn} from 'node:child_process';
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import {lstat, mkdir, readdir, rename, rm, writeFile} from 'node:fs/promises';
@@ -184,9 +185,10 @@ function macReconstructAttempt(binary: string | null, scratchRoot: string) {
     // starting Object Capture. Each retry gets a separate session.
     const prefix = join(scratchRoot, `counterpart-rebuild-${randomUUID()}`);
     const child = spawn(binary, macReconstructArgs(input, feature), {
-      stdio: ['ignore', 'pipe', 'pipe'], signal: input.signal,
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'], signal: input.signal, killSignal: 'SIGKILL',
       env: {...process.env, COUNTERPART_REBUILD_PREFIX: prefix},
     });
+    reapWorkerGroup(child);
     let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailure: Error | undefined;
     let inputs: ReconstructInputs | undefined;
     const skipped = new Set<string>();
@@ -219,7 +221,6 @@ function macReconstructAttempt(binary: string | null, scratchRoot: string) {
       spawnFailure ??= failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
       // A failed spawn has no process and could not have created a checkpoint.
       if (!child.pid) { reject(spawnFailure); return; }
-      if (failure.name === 'AbortError' && child.exitCode === null) child.kill('SIGKILL');
     });
     child.once('close', async (code, signal) => {
       // Wait for the writer to exit, including when spawn's abort signal killed
@@ -250,8 +251,10 @@ export function macScanToStl(binary: string | null = findMacReconstruct() ?? nul
   if (!binary) return undefined;
   return (scan, stl, {render, signal, removeSupport} = {}) => new Promise<{supportRemoved: boolean}>((resolve, reject) => {
     const child = spawn(binary, ['stl', scan, stl, ...(render ? ['--render', render] : []), ...(removeSupport ? ['--remove-support'] : [])],
-      {stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? {signal} : {})});
-    let out = '', failed = false, stderr = Buffer.alloc(0), stderrTruncated = false;
+      {detached: true, stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL'});
+    reapWorkerGroup(child);
+    let failed: Error | undefined;
+    let out = '', stderr = Buffer.alloc(0), stderrTruncated = false;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { out = (out + chunk).slice(-16384); });
     // Kept like the rebuild's: a bounded private tail beside the output, never in the words the person sees.
@@ -260,9 +263,14 @@ export function macScanToStl(binary: string | null = findMacReconstruct() ?? nul
       stderrTruncated ||= combined.length > STDERR_LIMIT;
       stderr = Buffer.from(combined.subarray(Math.max(0, combined.length - STDERR_LIMIT)));
     });
-    child.on('error', failure => { failed = true; reject(failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED)); });
+    // An abort emits 'error' before the writer exits. Wait for its pipes
+    // before the caller can remove or reuse the output directory.
+    child.on('error', failure => {
+      failed = failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
+      if (!child.pid) reject(failed);
+    });
     child.on('close', (code, signalName) => {
-      if (failed) return;
+      if (failed) { reject(failed); return; }
       const lines = out.trim().split('\n').flatMap(line => { try { return [JSON.parse(line) as {done?: unknown; error?: unknown; support?: unknown}]; } catch { return []; } });
       const done = lines.find(line => typeof line.done === 'string');
       if (code === 0 && done) { resolve({supportRemoved: typeof done.support === 'object' && done.support !== null}); return; }

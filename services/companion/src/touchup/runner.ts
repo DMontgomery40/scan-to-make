@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from '../worker-group.js';
 import {parseSeats} from '../objects/seats.js';
 import {spawn as nodeSpawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
@@ -216,6 +217,7 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   const seconds = () => Math.round((Date.now() - started) / 1000);
   const publicText = (text: string) => publicTouchupText(text, {...inv.env, ...inv.mcpConfig.mcpServers.printer?.env, ...inv.redactionEnv});
   const child = spawn(inv.command, inv.args, {cwd: inv.cwd, env: inv.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+  reapWorkerGroup(child);
   let toolCalls = 0, lastText: string | undefined, resultEvent: ResultEvent | undefined, stopReason: string | undefined, stderrTail = '';
   let worker: TouchupResult['worker'], sessionId: string | undefined, limit: WorkerLimit | undefined;
   let killTimer: NodeJS.Timeout | undefined;
@@ -284,8 +286,6 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   clearTimeout(timer);
   clearTimeout(idleTimer);
   clearTimeout(killTimer);
-  // A stopped worker's helpers (MCP servers, Blender bridges) may ignore SIGTERM: leave nothing behind.
-  if (stopReason !== undefined && child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ } }
   opts.signal?.removeEventListener('abort', onAbort);
   return {...(sessionId ? {sessionId} : {}), ...(limit ? {limit} : {}), ...(resultEvent ? {resultEvent} : {}), ...(worker ? {worker} : {}), toolCalls, ...(stopReason !== undefined ? {stopReason} : {}), stderrTail,
     exitCode: ended.code, ...(ended.error ? {error: ended.error} : {}), seconds: seconds(), publicText};

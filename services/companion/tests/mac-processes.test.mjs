@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {readFile, writeFile, readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {tempDir} from './support/temp.mjs';
+import {macReconstructRunner, macScanToStl} from '../dist/objects/reconstruct.js';
+import {macDrawPicture} from '../dist/objects/pictures.js';
+import {ObjectService} from '../dist/objects/service.js';
+import {ObjectStore} from '../dist/objects/store.js';
+import {createModelWorker} from '../dist/model-access-worker.js';
+import {runClaudeWorker} from '../dist/touchup/runner.js';
+
+const alive = pid => {
+  try { process.kill(pid, 0); return true; } catch (error) { if (error.code === 'ESRCH') return false; throw error; }
+};
+async function until(fn, timeout = 3000) {
+  const deadline = Date.now() + timeout;
+  do { if (await fn()) return; await delay(10); } while (Date.now() < deadline);
+  assert.fail('worker did not settle');
+}
+
+// Only these two fixture PIDs belong to this work. The sibling must survive.
+// The descendant can retain a pipe (no close event after its parent exits) or
+// close it (the owner must still reap the group after a normal/failed exit).
+async function fixture(t, mode, pipe = false) {
+  const root = await tempDir('mac-workers-'), file = join(root, 'pids'), helper = join(root, 'worker');
+  const sibling = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {stdio:'ignore'});
+  t.after(() => sibling.kill('SIGKILL'));
+  await writeFile(helper, `#!${process.execPath}
+    const fs = require('node:fs');
+    const child = require('node:child_process').spawn(process.execPath,
+      ['-e', 'process.on("SIGTERM",()=>{}); setTimeout(()=>{},6000)'],
+      {stdio:${pipe ? "'inherit'" : "'ignore'"}});
+    child.unref();
+    if(process.env.COUNTERPART_REBUILD_PREFIX)fs.mkdirSync(process.env.COUNTERPART_REBUILD_PREFIX+'-'+process.pid);
+    if(process.argv[2]==='picture')fs.writeFileSync(process.argv[3], 'partial');
+    fs.writeFileSync(${JSON.stringify(file)},JSON.stringify([process.pid,child.pid]));
+    if('${mode}'==='wait'){process.on('SIGTERM',()=>{});setTimeout(()=>{},6000)}
+    else {console.log('{"done":"ok"}');process.exitCode='${mode}'==='error'?2:0}
+  `, {mode:0o700});
+  const ids = async () => JSON.parse(await readFile(file, 'utf8'));
+  t.after(async () => { for (const pid of await ids().catch(() => [])) if (alive(pid)) process.kill(pid, 'SIGKILL'); });
+  return {root, helper, ready: () => until(() => ids().catch(() => false)), check: async () => {
+    const pids = await ids();
+    await until(() => !pids.some(alive), 1000);
+    assert.ok(alive(sibling.pid), 'unrelated process stopped');
+    assert.ok(!(await readdir(root)).some(name => name.startsWith('counterpart-rebuild-')));
+  }};
+}
+
+for (const mode of ['done','error']) {
+  test(`design worker ${mode} reaps its own remaining helpers`, async t => {
+    const {root, helper, check} = await fixture(t, mode);
+    const result = await runClaudeWorker({command:helper, args:[], cwd:root, env:{}, mcpConfig:{mcpServers:{}}}, {});
+    assert.equal(result.exitCode, mode==='done'?0:2);
+    await check();
+  });
+  test(`model helper ${mode} reaps a descendant retaining stdout`, async t => {
+    const {helper, check} = await fixture(t, mode, true);
+    const result = await createModelWorker(helper)({kind:'none'}, ['check'], {timeoutMs:2500});
+    assert.equal(result.exitCode, mode==='done'?0:2);
+    await check();
+  });
+}
+
+for (const task of ['rebuild','stl']) {
+  test(`cancelled ${task} stops writers before returning and cleans its scratch folder`, async t => {
+    const {helper, root, ready, check} = await fixture(t, 'wait');
+    const controller = new AbortController(), signal = controller.signal;
+    const pending = task === 'rebuild'
+      ? macReconstructRunner(helper, root)({photosDir:root, output:join(root,'out'), masksDir:root, signal})
+      : macScanToStl(helper)('input',join(root,'out'), {signal});
+    await ready();
+    controller.abort();
+    await assert.rejects(pending, {name:'AbortError'});
+    await check();
+  });
+}

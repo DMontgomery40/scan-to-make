@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from './worker-group.js';
 import {StringDecoder} from 'node:string_decoder';
 import {spawn} from 'node:child_process';
 import {isAbsolute} from 'node:path';
@@ -24,6 +25,7 @@ export function createModelWorker(executable:string|undefined):ModelWorker {
       if (process.env[key]) env[key] = process.env[key];
     }
     const child = spawn(executable,['--model-worker',...args],{env,detached:true,stdio:['pipe','pipe','ignore']});
+    reapWorkerGroup(child);
     let exceeded = false, bytes = 0, terminating = false;
     let settle:(code:number)=>void = () => {};
     const chunks:Buffer[] = [];
