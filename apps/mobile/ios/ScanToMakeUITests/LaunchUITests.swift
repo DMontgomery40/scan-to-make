@@ -660,6 +660,12 @@ final class LayoutParityUITests: XCTestCase {
             XCTAssertTrue(button.isHittable && page.contains(button.frame), "First screen: \(button.identifier) \(button.frame) in \(page)")
         }
         XCTAssertFalse(views.frame.intersects(size.frame))
+        if regular {
+            let newProject = app.buttons["new-project"]
+            XCTAssertTrue(newProject.waitForExistence(timeout: 5) && newProject.isHittable)
+            XCTAssertEqual(newProject.label, "New Project")
+            XCTAssertLessThan(newProject.frame.height, 128, "Give the sidebar rows room to scroll past New")
+        }
         XCTAssertEqual(views.value as? String, "Your copy")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "848 sign at largest"; shot.lifetime = .keepAlways; add(shot)

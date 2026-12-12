@@ -299,9 +299,16 @@ struct SidebarList: View {
             // iPad Air in landscape (train gate, Nov 10: the match's reason sat under it). ⌘N still works (below).
             if !searching {
                 Button(action: newProject) {
-                    Label("New Project", systemImage: "plus").fontWeight(.semibold).frame(maxWidth: .infinity)
+                    // A two-line label took 178 points from the list at the largest text size.
+                    ViewThatFits(in: .horizontal) {
+                        Label("New Project", systemImage: "plus").fixedSize()
+                        Label("New", systemImage: "plus").fixedSize()
+                        Image(systemName: "plus")
+                    }
+                    .fontWeight(.semibold).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent).controlSize(.large)
+                .accessibilityLabel("New Project")
                 .accessibilityIdentifier("new-project")
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }

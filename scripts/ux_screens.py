@@ -678,9 +678,8 @@ def run_devices(keys: list[str], items: list[dict], app: Path, out: Path, record
             device.out.mkdir(parents=True, exist_ok=True)
             started = time.time()
             simctl('ui', udid, 'appearance', 'light', check=False)
-            for setting in (['settings', 'permission', 'grant', 'notifications', '--app', BUNDLE],):
-                try: device.ad(*setting)
-                except Exception as failure: record('failures', {'device': key, 'name': ' '.join(setting), 'why': str(failure)})
+            # iOS does not support granting notifications through agent-device. The
+            # onboarding fixture shows the question without making the system request.
             if pose:  # a Duo's fold, or an iPad's orientation, set once with the app open
                 try: device.ad('open', BUNDLE, '--relaunch', timeout=120); device.ad('orientation' if pose.startswith('landscape') else 'fold', pose, timeout=120)
                 except Exception as failure:
