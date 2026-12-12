@@ -1664,6 +1664,8 @@ class HomeLayoutTests {
         compose.onNodeWithText("Colours").assertExists()
         compose.onNodeWithText("body").assertExists()
         compose.onNodeWithText("A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for Letters and inscription, A2 · Sunflower Yellow PLA Basic").assertExists()
         // Accessibility retains the full name even when maxLines clips the visible label.
         for (text in listOf("Letters and inscription", "A2 · Sunflower Yellow PLA Basic")) {
             val layout = mutableListOf<TextLayoutResult>()
@@ -1674,6 +1676,9 @@ class HomeLayoutTests {
         compose.onNodeWithText("White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.").assertExists()
         compose.onNodeWithText("A2 · Sunflower Yellow PLA Basic").performScrollTo().performClick()
         compose.onAllNodesWithText("A2 · Sunflower Yellow PLA Basic").assertCountEquals(2)
+        compose.onNode(hasText("A1 · Black PLA Basic") and !hasContentDescription("Spool for body, A1 · Black PLA Basic")).performClick()
+        compose.onNodeWithContentDescription("Spool for Letters and inscription, A1 · Black PLA Basic").assertExists()
+        compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
     }
 
     @Test fun colourMappingThatFailsHoldsPrintAndSaysWhy() {

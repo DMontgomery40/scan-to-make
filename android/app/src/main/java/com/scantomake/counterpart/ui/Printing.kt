@@ -48,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -283,22 +285,25 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                 parts.filaments.forEach { part ->
                     var open by remember(part.index) { mutableStateOf(false) }
                     val chosen = parts.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                    val partName = part.name ?: "Part ${part.index}"
+                    val spool = chosen?.title ?: "Choose a spool"
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // A faint ring, so a black part or spool still shows on the dark sheet (emulator check, #365).
                             Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(part.colour ?: "#808080")).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape))
-                            Text(part.name ?: "Part ${part.index}", Modifier.weight(1f))
+                            Text(partName, Modifier.weight(1f))
                         }
                         // The part and its spool each get their own line. Both names can wrap.
                         Box(Modifier.padding(start = 32.dp, top = 4.dp)) {
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
                                     .clickable(enabled = !working, role = Role.Button) { open = true }
+                                    .semantics { contentDescription = "Spool for $partName, $spool" }
                                     .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 chosen?.let { Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(it.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
-                                Text(chosen?.title ?: "Choose a spool", Modifier.weight(1f), fontSize = 14.sp)
+                                Text(spool, Modifier.weight(1f), fontSize = 14.sp)
                                 Icon(CIcons.Chevron, null, Modifier.size(18.dp).rotate(90f), tint = Palette.secondary)
                             }
                             androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
