@@ -107,6 +107,7 @@ final class ZipEntries {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
         process.arguments = arguments  // `-Z` (list) must come first
         let out = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -172,9 +173,22 @@ private struct Reader {
         var pid: String?, pindex: Int?
         var positions: [SIMD3<Float>] = []
         var triangles: [SIMD3<UInt32>] = []
-        /// Each triangle's property group and index (pid, p1), when it names one.
+        /// Per-face overrides start only when a face specifies one. An object with a
+        /// single material needs no parallel array of identical (pid, p1) pairs.
         var properties: [(String, Int)?] = []
         var components: [Component] = []
+
+        mutating func append(_ triangle: SIMD3<UInt32>, pid: String?, index: Int?) {
+            if let group = pid ?? self.pid, let index {
+                if properties.isEmpty, !triangles.isEmpty {
+                    properties = Array(repeating: nil, count: triangles.count)
+                }
+                properties.append((group, index))
+            } else if !properties.isEmpty {
+                properties.append(nil)
+            }
+            triangles.append(triangle)
+        }
     }
     struct Part {
         var scale: Float = 1
@@ -226,12 +240,18 @@ private struct Reader {
         if !object.positions.isEmpty {
             try placed.consume(vertices: object.positions.count, triangles: object.triangles.count)
             let m = transform * scale
-            let positions = object.positions.map { p -> SIMD3<Float> in let q = m * SIMD4(p, 1); return SIMD3(q.x, q.y, q.z) }
-            guard positions.allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }) else {
-                throw ThreeMFError.unsupported("non-finite placed geometry")
+            let positions: [SIMD3<Float>]
+            if simd_equal(m, matrix_identity_float4x4) {
+                positions = object.positions // already checked for finiteness while parsing
+            } else {
+                positions = try object.positions.map { p in
+                    let q = m * SIMD4(p, 1)
+                    guard q.x.isFinite, q.y.isFinite, q.z.isFinite else { throw ThreeMFError.unsupported("non-finite placed geometry") }
+                    return SIMD3(q.x, q.y, q.z)
+                }
             }
             let fallback = object.pid.flatMap { pid in object.pindex.flatMap { part.colours[pid]?[safe: $0] ?? nil } }
-            let colours = object.properties.map { property -> SIMD4<Float>? in
+            let colours = object.properties.isEmpty ? Array(repeating: fallback, count: object.triangles.count) : object.properties.map { property -> SIMD4<Float>? in
                 guard let (pid, index) = property else { return fallback }
                 return part.colours[pid]?[safe: index] ?? fallback
             }
@@ -272,7 +292,11 @@ private final class ModelParser: NSObject, XMLParserDelegate {
 
     private func fail(_ error: ThreeMFError) { failure = error; parser.abortParsing() }
 
-    private static func local(_ name: String) -> String { name.split(separator: ":").last.map(String.init) ?? name }
+    private static func local(_ name: String) -> String {
+        // Most of a model is unqualified vertex and triangle tags (start and end).
+        guard name.utf8.contains(58) else { return name }
+        return name.split(separator: ":").last.map(String.init) ?? name
+    }
     private static func path(_ attributes: [String: String]) -> String? {
         attributes.first { Self.local($0.key) == "path" && $0.key != "path" }?.value
     }
@@ -308,10 +332,7 @@ private final class ModelParser: NSObject, XMLParserDelegate {
             triangles += 1
             // Core meshes put vertices before triangles. Invalid indices cannot become an empty SceneKit success.
             guard Int(a) < object!.value.positions.count, Int(b) < object!.value.positions.count, Int(c) < object!.value.positions.count else { return }
-            object!.value.triangles.append(SIMD3(a, b, c))
-            let pid = attributes["pid"] ?? object!.value.pid
-            let index = attributes["p1"].flatMap(Int.init) ?? (attributes["pid"] == nil ? object!.value.pindex : nil)
-            object!.value.properties.append(pid.flatMap { pid in index.map { (pid, $0) } })
+            object!.value.append(SIMD3(a, b, c), pid: attributes["pid"], index: attributes["p1"].flatMap(Int.init))
         case "component":
             guard object != nil, let id = attributes["objectid"] else { return }
             guard let transform = try? threeMFTransform(attributes["transform"]) else { fail(.unreadable("malformed component transform")); return }
