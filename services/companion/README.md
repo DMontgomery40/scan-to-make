@@ -10,7 +10,7 @@ npm ci --prefix services/companion --ignore-scripts
 npm test --prefix services/companion
 ```
 
-On a Mac with Python 3.12 and Blender installed, run `scripts/test-companion-mac.sh` after the npm installs. It runs the full suite with the pinned USD and image packages in a temporary virtual environment and removes it on exit. Set `CI_LOCAL_PYTHON_3_12` or `BLENDER` to use a specific executable.
+On a Mac with Python 3.12, run `scripts/test-companion-mac.sh` after the npm installs. It installs the pinned USD and image packages in a temporary virtual environment and removes it on exit. Set `CI_LOCAL_PYTHON_3_12` to use a specific Python executable. By default local tests leave desktop applications alone. To run the legacy Blender integration tests on macOS, explicitly set `CAPTURE_TEST_BLENDER` to the absolute path of a Blender 5.0.1 executable. Linux CI continues to use its pinned copy.
 
 ## Run the listener
 

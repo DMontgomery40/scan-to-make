@@ -8,5 +8,6 @@ trap 'rm -rf -- "$work"' EXIT
 export CAPTURE_TEST_PYTHON="$work/python/bin/python"
 "$CAPTURE_TEST_PYTHON" -m pip install --disable-pip-version-check \
   -r tools/capture-mesh-convert/requirements.txt -r tools/scan-correct/requirements.txt
-export BLENDER="${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}"
+# Only CAPTURE_TEST_BLENDER opts into the legacy integration tests.
+unset BLENDER
 npm test --prefix services/companion
