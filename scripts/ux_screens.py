@@ -338,7 +338,8 @@ def screens(ids: dict, record: str, offline_record: str, fixtures: Path, offline
     return out
 
 
-# The iPhone Duo's two panels in points (agent-device help foldable): which one a capture draws says the pose.
+# The Duo status bar belongs along the side on the cover and in landscape inside (#821).
+# Check the panel in points. Cropping the side would lose app controls too.
 # The lit panel's size in points for each Duo pose. Open was recorded as 669 x 951 (Nov 11) and as 951 x 669 (train
 # 2026-11-14); either way round it is the open panel, never the closed one.
 PANEL_POINTS = {'closed': {(466, 678)}, 'open': {(669, 951), (951, 669)}}
