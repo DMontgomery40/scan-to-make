@@ -199,7 +199,7 @@ export function createCaptureRoutes(services:CaptureServices){
     }
    }catch(error){
     const failure=error instanceof Failure||error instanceof RemoteAuthFailure||error instanceof ModelSizeFailure?error:error instanceof SizePlanError?new Failure(422,error.code):error instanceof SavedProjectSyncFailure?new Failure(snapshotStatus[error.code],error.code):error instanceof ScanProcessingFailure?new Failure({'busy':429,'not-found':404,'processing-unavailable':422,'invalid-request':400}[error.code],error.code):error instanceof DetailStillFailure?new Failure({'not-found':404,'still-limit':409,'unsupported-media-type':415,'invalid-still':400,'payload-too-large':413,'still-unavailable':422}[error.code],error.code):['EACCES','EIO','ENOSPC','EROFS'].includes((error as NodeJS.ErrnoException)?.code??'')?new Failure(503,'storage-unavailable'):new Failure(422,'capture-unavailable');
-    if(!response.destroyed&&!response.headersSent){response.statusCode=failure.status;await send(response,JSON.stringify({error:{code:failure.code,message:error instanceof SizePlanError?error.message:failure.code}}));}
+    if(!response.destroyed&&!response.headersSent){response.statusCode=failure.status;await send(response,JSON.stringify({error:{code:failure.code,message:error instanceof SizePlanError||error instanceof ModelSizeFailure?error.message:failure.code}}));}
    }finally{
     if(disconnected)response.off('close',disconnected);
     if(finish){active=undefined;finish();}

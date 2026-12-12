@@ -1,7 +1,7 @@
 import {reportsCompletion} from './objects/completion-intent.js';
 import { randomUUID } from 'node:crypto';
 import {ModelSizeStore} from './model-size.js';
-import {createModelSizeRunner,installedBambuProcess} from './model-size-runner.js';
+import {createModelSizeRunner} from './model-size-runner.js';
 import {fusionCalls} from './fusion-calls.js';
 import {mkdir,readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
@@ -395,7 +395,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   }):undefined;
   own(() => mcpAutoUpdates?.close());
   if(capture?.scanProcessing&&captureDirectory)capture.modelSize=new ModelSizeStore(capture.storage,capture.scanProcessing,join(captureDirectory,'captures'),
-   createModelSizeRunner(async()=>{const running=runningHandoff();return running?.backend==='bambu-printer-mcp'?running.process:installedBambuProcess();}));
+   createModelSizeRunner(runningHandoff));
   // The port variable keeps its original name so existing operator setups still start.
   let lanTls;
   const certPath = process.env.SCAN_TO_MAKE_LAN_TLS_CERT;
