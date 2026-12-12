@@ -79,6 +79,8 @@ data class Project(
     val isArchived: Boolean get() = settings?.archived ?: (archived == true || projectStatus == ProjectStatus.Archived)
     val openAsk: Ask? get() = ask?.takeIf { it.status != "answered" }
     val selectedPlate: ProjectPlate? get() = plates?.firstOrNull { it.selected }
+    /** A 3MF carries its own filament assignments. Only a per-part mapping may change them. */
+    val preservesPublishedFilaments: Boolean get() = current?.model?.endsWith(".3mf", ignoreCase = true) == true
     val slicedOriginal: Boolean get() = selectedPlate?.sliced ?: (raw["publishedSelection"].obj?.get("sliced").bool == true)
     val completedPlateCount: Int get() = plates?.count { it.completedAtMs != null } ?: 0
     /** Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate

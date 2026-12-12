@@ -1876,9 +1876,12 @@ test("#896: a project is open while a login is pinned and restored to the compan
       revision = "r" + (choices.length + 1);
     }
     const automatic = (choices.at(-1) ?? "automatic") === "automatic";
+    if (!choices.length) return {revision, automatic, logins, choice: {kind:"none"}};
     return {revision, automatic, logins, choice: {kind: automatic ? "codex-cli" : choices.at(-1)}, modelLabel: automatic ? logins[0].label : logins[1].label};
   }, async (page, show) => {
     await show(createElement("div", null, createElement("h1", null, project.title), createElement(ModelAccess)));
+    assert.match(page.textContent!, /Automatic · No login found/);
+    await act(async () => { Array.from(page.querySelectorAll("button")).find(b => b.textContent === "Check for logins")!.click(); });
     const select = page.querySelector("select")!;
     assert.deepEqual(Array.from(select.querySelectorAll("option")).slice(0, 4).map(o => o.textContent),
       ["Automatic · GPT-6.3 Astra", "Codex · GPT-6.3 Astra", "Antigravity · Gemini 4 Neon", "Claude Code · Opus 5.5"]);
@@ -1891,7 +1894,33 @@ test("#896: a project is open while a login is pinned and restored to the compan
       if (kind === "antigravity-cli") assert.match(page.textContent!, /Credit overages are off/);
       else assert.match(page.textContent!, /Automatic · GPT-6.3 Astra/);
     }
-    assert.deepEqual(choices, ["antigravity-cli", "automatic"]);
-    assert.deepEqual(methods, ["modelAccess.get", "modelAccess.set", "modelAccess.set"]);
+    assert.deepEqual(choices, ["automatic", "antigravity-cli", "automatic"]);
+    assert.deepEqual(methods, ["modelAccess.get", "modelAccess.set", "modelAccess.set", "modelAccess.set"]);
+  });
+});
+
+test("#631: a 3MF without editable mappings previews without requesting or overriding its spool", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = {...project, current:{model:"current/part.3MF",renders:[]}, printerDestinationId:"studio"};
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams",materialChoice:true}}];
+  const calls: string[] = [];
+  const estimates: unknown[] = [];
+  await withDesktop((method,params) => {
+    calls.push(method);
+    if (method === "objects.colourMapping") return {filaments:[],trays:[]};
+    if (method === "objects.estimate") {
+      estimates.push([params.filament,params.colour,params.filaments,params.material]);
+      return {destinationId:"studio",slicerWarning:"Review this plate."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.ok(calls.includes("objects.colourMapping"));
+    assert.ok(!calls.includes("objects.filaments"));
+    assert.deepEqual(estimates,[[undefined,undefined,undefined,undefined]]);
+    assert.doesNotMatch(page.textContent!, /loaded spool|Loaded filament|Choose a spool|What.s loaded/i);
+    assert.match(page.textContent!, /Review this plate/);
   });
 });

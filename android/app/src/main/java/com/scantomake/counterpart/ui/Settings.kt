@@ -292,6 +292,13 @@ private fun ModelAccessSettings(current: ModelPreference, changed: (ModelPrefere
         if (current.kind == "antigravity-cli") {
             Text("Uses your Antigravity plan quota. Credit overages are off.", color = Palette.secondary, fontSize = 13.sp)
         }
+        if (current.automatic && current.kind == "none") {
+            current.choices.firstOrNull { it.kind == "automatic" }?.let { automatic ->
+                SecondaryButton("Check for logins", Modifier.fillMaxWidth(), enabled = !saving) {
+                    save { companion.changeSettings(current.choose(automatic)) }
+                }
+            }
+        }
         if (current.kind != "none") {
             Text(when (current.check) {
                 "connected" -> "Connected"

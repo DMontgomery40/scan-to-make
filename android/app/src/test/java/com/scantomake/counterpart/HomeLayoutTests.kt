@@ -1442,7 +1442,7 @@ class HomeLayoutTests {
                     tested = true
                 }
                 val automatic = choices.lastOrNull() != "antigravity-cli"
-                val login = logins[if (automatic) 0 else 1].jsonObject
+                val login = if (choices.isEmpty()) WireJson.parseToJsonElement("""{"kind":"none"}""").jsonObject else logins[if (automatic) 0 else 1].jsonObject
                 json(200, mapOf("settings" to mapOf("ai" to mapOf("automatic" to automatic,
                     "logins" to logins, "revision" to revision, "modelLabel" to login["label"],
                     "choice" to mapOf("kind" to login["kind"]), "check" to if (tested) mapOf("state" to "connected") else null))))
@@ -1454,6 +1454,8 @@ class HomeLayoutTests {
         state.loaded.value = true
         compose.setContent { WithApp { SettingsScreen(back = {}, pairAgain = {}, openPrinters = {}) } }
         fun waitFor(label: String) = compose.waitUntil(5_000) { compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty() }
+        waitFor("Automatic · No login found")
+        compose.onNodeWithText("Check for logins").performScrollTo().performClick()
         waitFor("Automatic · GPT-6.3 Astra")
         compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
         compose.onNodeWithTag("login-antigravity-cli").performClick()
@@ -1461,7 +1463,7 @@ class HomeLayoutTests {
         compose.onNodeWithTag("ai-provider").performScrollTo().performClick()
         compose.onNodeWithTag("login-automatic").performClick()
         waitFor("Automatic · GPT-6.3 Astra")
-        assertEquals(listOf("antigravity-cli", "automatic"), choices)
+        assertEquals(listOf("automatic", "antigravity-cli", "automatic"), choices)
         assertEquals(false, tested)
         compose.onNodeWithText("Test connection").performScrollTo().performClick()
         waitFor("Connected")
@@ -1517,15 +1519,33 @@ class HomeLayoutTests {
      * spool in its words, with its note (#365, the Android side of #341's rows).
      */
     private val PROJECT = "1f1c5515-0000-4000-8000-000000000365"
-    private fun multiColourSheet(mapping: (String) -> FakeTransport) {
+    private fun multiColourSheet(model: String = "current/part.stl", mapping: (String) -> FakeTransport) {
         app.pairingStore.save(v2Record(ADDRESSES[0]), false)
         val fake = mapping(PROJECT)
         app.pairing = PairingClient(app.pairingStore, fake)
         app.companion = CompanionClient(app.pairing, fake, null, null, app.cacheDir)
         state.projects.value = listOf(requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"p1s"}""").jsonObject)))
+            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"current":{"model":"$model"},"printerDestinationId":"p1s"}""").jsonObject)))
         state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+    }
+
+    @Test fun aPublishedPlateWithoutAMappingKeepsItsFilamentsAndStillPreviews() {
+        lateinit var transport: FakeTransport
+        multiColourSheet(model = "current/card.3MF") { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
+                else -> json(503, mapOf("error" to "unexpected request"))
+            } }.also { transport = it }
+        }
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
+        assertTrue(transport.paths.any { it.endsWith("/colour-mapping") })
+        assertTrue(transport.paths.none { it.endsWith("/filaments") })
+        compose.onAllNodes(hasText("Filament")).assertCountEquals(0)
+        val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
+        val input = WireJson.parseToJsonElement(String(preview.body!!)).jsonObject
+        assertTrue(input.keys.intersect(setOf("filament", "colour", "filaments", "material")).isEmpty())
     }
 
     @Test fun oneColourSheetEstimatesTheSuggestedTrayThenTheExplicitChoiceWithProjectsPresent() {
@@ -1611,7 +1631,7 @@ class HomeLayoutTests {
         lateinit var transport: FakeTransport
         val tray = { slot: Int, label: String, name: String, colour: String ->
             mapOf("slot" to slot, "colour" to colour, "material" to "PLA", "name" to name, "filamentId" to "GFA00", "destinationId" to "p1s", "label" to label, "feed" to "ams") }
-        multiColourSheet { id -> FakeTransport { request, _ -> when {
+        multiColourSheet(model = "current/parts.3mf") { id -> FakeTransport { request, _ -> when {
             request.url.endsWith("/v1/objects/$id/colour-mapping") -> json(200, mapOf(
                 "filaments" to listOf(mapOf("index" to 1, "name" to "body", "colour" to "#000000", "material" to "PLA", "slot" to 0, "verdict" to "same-colour"),
                     mapOf("index" to 2, "name" to "markings", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",

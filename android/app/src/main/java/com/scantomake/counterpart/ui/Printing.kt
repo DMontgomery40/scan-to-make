@@ -127,6 +127,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     val uncertain = ProjectWords(project).actions.contains(ProjectAction.PrintChecked)
     val destination = catalog?.resolved(destinationId)
     val monitoring = destination?.isMonitoring == true
+    val published = project.preservesPublishedFilaments
     val canPrepare = destination != null && !monitoring
     // Nothing goes to a computer that isn't answering (X100): Print waits, and the sheet says why.
     val printAway = state.link.collectAsState().value == com.scantomake.counterpart.api.MacLink.NotAnswering
@@ -143,12 +144,13 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     val estimatePauses = if (offersPauses) PrintPauses.parse(pauseText, null) else emptyList()
     val partSpools = mapping?.spools(mappingSlots)
     val mixedFeeds = mapping?.mixesFeeds(mappingSlots) == true
-    val estimateChoice = PrintChoice(if (mapping != null) null else colour, selectedQuality, selectedStrength, copies = selectedCopies,
+    val singleSpool = colour.takeUnless { published || mapping != null }
+    val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion)
     // A multi-colour model slices only with a spool for every part, from one feed.
-    val spoolNeeded = mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams")
+    val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams")
     val feedNote = (colour as? PrintColour.Tray)?.filament?.suggestion ?: estimate?.spoolNote?.takeUnless { estimating }
-    val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (mapping != null || filaments != null) && estimatePauses != null &&
+    val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
     val shownSlice = estimate?.shownSlice?.takeIf { !estimating }
 
@@ -159,7 +161,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     // "I checked" was about the plate it was ticked for.
     LaunchedEffect(project.selectedPlate?.id) { checked = false }
     // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-    LaunchedEffect(destinationId, project.selectedPlate?.id, canPrepare, feedAttempt) {
+    LaunchedEffect(destinationId, project.selectedPlate?.id, project.current?.model, canPrepare, feedAttempt) {
         feedProblem = null; filaments = null; colour = null; selectingPrinter = canPrepare; printerProblem = null
         if (!canPrepare) return@LaunchedEffect
         try {
@@ -167,7 +169,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { printerProblem = e.message ?: "The printer couldn't be selected." }
         finally { selectingPrinter = false }
-        if (printerProblem != null) return@LaunchedEffect
+        if (printerProblem != null || published) return@LaunchedEffect
         try {
             val list = app.companion.filaments(id).filter { it.destinationId == destination?.id }
             filaments = list
@@ -178,7 +180,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     }
     // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a failure
     // (the companion's own words, or the connection) with Try Again: a multi-colour model never prints its colours unseen.
-    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, project.selectedPlate?.id) {
+    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, project.selectedPlate?.id, project.current?.model) {
         mapping = null; mappingSlots = emptyMap(); mappingLoaded = false; mappingProblem = null
         if (!canPrepare || destinationId == null || selectingPrinter || printerProblem != null) return@LaunchedEffect
         try {
@@ -307,9 +309,9 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                 Text(words, color = Palette.failed, fontSize = 13.sp)
                 Text("Try Again", color = Palette.filament, modifier = Modifier.clickable(enabled = !working) { mappingAttempt++ }.padding(vertical = 6.dp))
             }
-            if (parts == null) SectionTitle("Filament")
+            if (!published && parts == null) SectionTitle("Filament")
             val list = filaments
-            if (parts == null) when {
+            if (!published && parts == null) when {
                 feedProblem != null || (list != null && list.isEmpty() && spoolNeeded) -> {
                     Text(feedProblem ?: "No loaded spools were reported.", color = Palette.needsYou)
                     Text("Read Again", color = Palette.filament, modifier = Modifier.clickable(enabled = !working) { feedAttempt++ }.padding(8.dp))
@@ -327,7 +329,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                 }
             }
 
-            if (parts == null) {
+            if (!published && parts == null) {
                 if (spoolNeeded && !list.isNullOrEmpty()) Text("Choose a spool to see the preview.", color = Palette.secondary)
                 feedNote?.let {
                     Text(it, color = Palette.secondary, fontSize = 13.sp)
@@ -364,7 +366,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             working = true; problem = null
             scope.launch {
                 try {
-                    state.show(app.companion.print(id, PrintChoice(if (mapping != null) null else colour, selectedQuality, selectedStrength, checked, selectedCopies,
+                    state.show(app.companion.print(id, PrintChoice(singleSpool, selectedQuality, selectedStrength, checked, selectedCopies,
                         pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate))
                     printing()
                 } catch (e: CompanionException) { problem = e.message } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }

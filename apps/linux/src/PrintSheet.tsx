@@ -106,6 +106,8 @@ export function PrintSheet({
   const monitoring = isMonitoring(printer);
   const canPrepare = !!printDestination(printers, destination);
   const caps = printer?.capabilities;
+  // A 3MF keeps its own filament assignments even when it has no editable colour mapping.
+  const published = frozenModel?.toLowerCase().endsWith(".3mf") === true;
   const plate = project.plates?.find((p) => p.id === frozen);
   const stale =
     freezePlate(project) !== frozen || project.current?.model !== frozenModel;
@@ -135,7 +137,7 @@ export function PrintSheet({
       live = false;
     };
     // The plate too: each plate of a 3MF has its own colours.
-  }, [project.id, destination, canPrepare, mappingAttempt, frozen]);
+  }, [project.id, destination, canPrepare, mappingAttempt, frozen, frozenModel]);
   useEffect(() => {
     let live = true;
     setFilaments([]);
@@ -143,7 +145,7 @@ export function PrintSheet({
     setFeedProblem("");
     setSlot("");
     setEstimate(undefined);
-    if (destination && canPrepare)
+    if (destination && canPrepare && !published)
       void call<{ filaments: Filament[] }>("objects.filaments", {
         id: project.id,
       }).then(
@@ -165,7 +167,7 @@ export function PrintSheet({
     return () => {
       live = false;
     };
-  }, [project.id, destination, canPrepare, feedAttempt, frozen]);
+  }, [project.id, destination, canPrepare, feedAttempt, frozen, frozenModel]);
   const changePrinter = async (id: string) => {
     setChanging(true);
     setError("");
@@ -200,7 +202,7 @@ export function PrintSheet({
       copies,
       ...(mapping
         ? { spools: chosenSpools(mapping, mappingSlots), modelVersion: mapping.modelVersion }
-        : { filament: selectedSpool, material: material || undefined }),
+        : published ? {} : { filament: selectedSpool, material: material || undefined }),
       pauseBeforeLayers,
     },
     {
@@ -263,7 +265,7 @@ export function PrintSheet({
     !stale &&
     !(offers("layerPauses") && pausesProblem) &&
     mappingLoaded &&
-    (!!mapping || (loadedFor === destination && (selectedSpool != null || (!filaments.length && caps?.filaments !== "ams")))) &&
+    (published || !!mapping || (loadedFor === destination && (selectedSpool != null || (!filaments.length && caps?.filaments !== "ams")))) &&
     // A multi-colour model prints only with a spool for every part, from one feed.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
@@ -467,7 +469,7 @@ export function PrintSheet({
               )}
             </fieldset>
           )}
-          {!mapping && (<>
+          {!mapping && !published && (<>
           {(feedProblem || (loadedFor === destination && !filaments.length && caps?.filaments === "ams")) && (
             <div className="notice">
               <p>{feedProblem || "No loaded spools were reported."}</p>

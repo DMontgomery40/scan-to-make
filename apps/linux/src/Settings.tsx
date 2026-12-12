@@ -477,7 +477,7 @@ export function ModelAccess() {
             load(saved);
           }}
         >
-          Save choice
+          {kind === "automatic" && record?.automatic && record.choice.kind === "none" ? "Check for logins" : "Save choice"}
         </Action>
         <Action
           disabled={!record || kind !== savedKind || record.choice.kind === "none" || record.check?.state === "checking"}
