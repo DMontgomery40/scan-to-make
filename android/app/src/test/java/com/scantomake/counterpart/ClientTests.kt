@@ -299,6 +299,22 @@ class CompanionClientTests {
         } finally { dir.deleteRecursively() }
     }
 
+    @Test fun gridPreviewsAndOriginalScanFramesNeverReplaceOneAnother() = runBlocking {
+        val fake = FakeTransport { request, _ ->
+            HttpReply(200, (if (request.url.endsWith("?size=grid")) "small" else "original").toByteArray())
+        }
+        val companion = client(fake)
+        val project = Project.decode(parseObject("""{"id":"$id","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":[],"passes":[]}""")!!)!!
+        val frame = "capture/side 02.heic"
+        val tile = companion.download(project, frame, grid = true)
+        val photo = companion.download(project, frame)
+        assertEquals(tile, companion.download(project, frame, grid = true))
+        assertEquals("small", tile.readText())
+        assertEquals("original", photo.readText())
+        assertEquals(2, fake.calls.size)
+        assertTrue(fake.calls.all { java.net.URI(it.request.url).path.endsWith(frame) })
+    }
+
     /** #616 (#743): an earlier design's thumbnail and model come from `versions/<id>/…`, as CounterpartKit's
      *  `testASealedDesignsFilesDownloadAndNothingElseUnderVersions`: the allowlist and the scope table both know it, and
      *  nothing else under versions is fetched. Its It works / Needs changes names the design. */

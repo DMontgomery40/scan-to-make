@@ -33,7 +33,7 @@ class OnDeviceLibrary(val base: File) {
             fun of(name: String): Kind = when {
                 // A part's own mesh (#691) is a model too, kept with the models, not the pictures.
                 name == "model.stl" || name.startsWith("original/") || name.lowercase().endsWith(".stl") -> Model
-                name.startsWith("scan/") || name.startsWith("capture/") || name.startsWith("photos/") -> Scan
+                name.startsWith("scan/") || name.startsWith("grid/capture/") || name.startsWith("capture/") || name.startsWith("photos/") -> Scan
                 else -> Picture
             }
         }

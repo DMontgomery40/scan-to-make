@@ -402,7 +402,7 @@ class CompanionClient(
      * copy unasked. For files whose bytes can change under the same name and media version: a part's mesh (#691) is
      * remade after the project is ready, with no new pass (a 304 keeps the copy).
      */
-    suspend fun download(project: Project, name: String, revalidate: Boolean = false): File {
+    suspend fun download(project: Project, name: String, revalidate: Boolean = false, grid: Boolean = false): File {
         if (!Pattern(UUID).matches(project.id) || !allowed.matches(name) || name.contains("..")) throw CompanionException.transport("invalid-request")
         val version = project.mediaVersion.toString()
         val folder = File(File(cache, project.id), version)
@@ -418,40 +418,43 @@ class CompanionClient(
                 if (index >= 0) resource = "original/$index"
             }
         }
+        val preview = grid && !revalidate && name.startsWith("capture/")
+        val cacheName = if (preview) "grid/$name" else name
+        if (preview) filename = "grid_$filename.jpg"
         val active = library?.takeIf { it.isActive }
-        val keeps = active?.takeIf { it.keep.keeps(OnDeviceLibrary.Kind.of(name)) }
+        val keeps = active?.takeIf { it.keep.keeps(OnDeviceLibrary.Kind.of(cacheName)) }
         // A refusal for size is remembered for any file, kept or not, so it is never asked for again.
-        if (active?.isTooLarge(project.id, name, project.mediaVersion, filename) == true) throw CompanionException("file-too-large", "This file is too large for this phone.")
+        if (active?.isTooLarge(project.id, cacheName, project.mediaVersion, filename) == true) throw CompanionException("file-too-large", "This file is too large for this phone.")
         val target = File(folder, filename)
         if (revalidate) {
             // The copy the phone has is asked about by its own validator: this version's cached copy, else the library's
             // newest, else an older version's cached copy.
             val copy = when {
                 target.exists() -> Copy(target, cachedValidator(target), null)
-                else -> keeps?.latest(project.id, name)?.first?.let { Copy(it, keeps.validator(project.id, name, filename), keeps) }
+                else -> keeps?.latest(project.id, cacheName)?.first?.let { Copy(it, keeps.validator(project.id, cacheName, filename), keeps) }
                     ?: olderCopy(filename, folder)?.let { Copy(it, cachedValidator(it), null) }
             }
             if (copy != null) return revalidateCopy(project, name, filename, resource, copy, active, target)
         }
         // The library first: its copy of this version is the file, with no network.
         val kept = keeps
-        kept?.file(project.id, name, project.mediaVersion, filename)?.let { return it }
+        kept?.file(project.id, cacheName, project.mediaVersion, filename)?.let { return it }
         if (target.exists()) {
             if (kept == null) return target
             // Fetched before this kind was kept: into the library as it is, with its validator (as the iPhone's
             // `validator(of: target)`), so a later version is still answered 304 for unchanged bytes; never over the network again.
-            runCatching { return kept.commit(target.readBytes(), project.id, name, project.mediaVersion, filename, cachedValidator(target)) }
+            runCatching { return kept.commit(target.readBytes(), project.id, cacheName, project.mediaVersion, filename, cachedValidator(target)) }
             return target
         }
-        val path = "/v1/objects/${project.id}/${encodePath(resource)}"
+        val path = "/v1/objects/${project.id}/${encodePath(resource)}" + if (preview) "?size=grid" else ""
         // The validator of the copy the phone has: the library's for a kept kind, else an older version's cached copy
         // and its `<file>.etag` (as the iPhone's CompanionClient). An unchanged file is answered 304 and never sent
         // twice (#720), kept or not: with Keep set to pictures only, a model is still not fetched again after every pass.
         val older = if (kept == null) olderCopy(filename, folder) else null
-        val validator = kept?.validator(project.id, name, filename) ?: older?.let(::cachedValidator)
+        val validator = kept?.validator(project.id, cacheName, filename) ?: older?.let(::cachedValidator)
         var reply = send("GET", path, limit = SCAN_LIMIT, ifNoneMatch = validator)
         if (reply.status == 304) {
-            kept?.revalidated(project.id, name, project.mediaVersion, filename)?.let { return it }
+            kept?.revalidated(project.id, cacheName, project.mediaVersion, filename)?.let { return it }
             if (kept == null && older != null && (folder.mkdirs() || folder.isDirectory) && (older.renameTo(target) || target.exists())) {
                 validator?.let { setCachedValidator(it, target) }
                 pruneOlder(filename, folder)
@@ -461,7 +464,7 @@ class CompanionClient(
             reply = send("GET", path, limit = SCAN_LIMIT)
         }
         if (reply.status == 413 && active != null && reply.body.decodeToString().contains("file-too-large")) {
-            active.markTooLarge(project.id, name, project.mediaVersion, filename)
+            active.markTooLarge(project.id, cacheName, project.mediaVersion, filename)
             throw CompanionException("file-too-large", "This file is too large for this phone.")
         }
         if (reply.status != 200 || reply.body.isEmpty()) {
@@ -470,7 +473,7 @@ class CompanionClient(
         }
         if (kept != null) {
             // Whole, then into the library; that one file's older copy goes only now.
-            return try { kept.commit(reply.body, project.id, name, project.mediaVersion, filename, reply.header("ETag")) } catch (_: Exception) {
+            return try { kept.commit(reply.body, project.id, cacheName, project.mediaVersion, filename, reply.header("ETag")) } catch (_: Exception) {
                 throw CompanionException("download-failed", "That file couldn't be saved on this phone.")
             }
         }

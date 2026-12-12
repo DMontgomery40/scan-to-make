@@ -41,6 +41,7 @@ public final class CompanionClient: @unchecked Sendable {
     /// What this phone keeps of the paired Mac's projects (`OnDeviceLibrary`): files of the kinds the person keeps are
     /// read from and written to it; anything else uses `cache` as before. Inactive (no Mac set) until the app says which.
     public let library: OnDeviceLibrary
+    private let downloads = MediaDownloads()
     /// `X-Scan-Device-Model`: the hardware identifier ("iPhone18,2"), shown in the Mac's device list.
     public let deviceModel: String?
     /// `X-Scan-Device-Name`: the phone's own name, percent-encoded UTF-8; absent when iOS gives only "iPhone".
@@ -656,9 +657,9 @@ public final class CompanionClient: @unchecked Sendable {
     // MARK: Files
 
     /// Downloads one project file into the cache, once per project version, and returns where it is.
-    public func download(_ project: Project, _ name: String) async throws -> URL {
+    public func download(_ project: Project, _ name: String, grid: Bool = false) async throws -> URL {
         let context = MediaTrace.context ?? MediaTrace.Context(project: project.id, version: project.mediaVersionTag)
-        return try await MediaTrace.$context.withValue(context) { try await downloadFile(project, name) }
+        return try await MediaTrace.$context.withValue(context) { try await downloadFile(project, name, grid: grid) }
     }
 
     /// The newest copy of this file the phone has, of any version: what a screen draws at once, before (and whether or
@@ -667,7 +668,7 @@ public final class CompanionClient: @unchecked Sendable {
         library.latest(project: project.id, name: name)?.url
     }
 
-    private func downloadFile(_ project: Project, _ name: String) async throws -> URL {
+    private func downloadFile(_ project: Project, _ name: String, grid: Bool) async throws -> URL {
         // #691: a multi-part design's part meshes (`current/parts/…`, `versions/<id>/parts/…`), as the companion serves them.
         let allowed = Pattern(#"original/[0-9]+|model\.stl|current/model\.stl|current/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|versions/[a-f0-9-]{36}/parts/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.stl|renders/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|asks/[a-f0-9-]{36}\.(jpg|png)|prints/[a-f0-9-]{36}/frames/[a-f0-9-]{36}\.jpg|(?:photos|capture|scan)/[A-Za-z0-9][A-Za-z0-9._ -]{0,127}|pictures/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.png|versions/[a-f0-9-]{36}/(?:(?:renders|pictures)/)?[A-Za-z0-9][A-Za-z0-9._-]{0,120}"#)
         guard Pattern(Self.uuid).matches(project.id), allowed.matches(name), !name.contains("..") else { throw CompanionError.transport("invalid-request") }
@@ -690,14 +691,29 @@ public final class CompanionClient: @unchecked Sendable {
             filename += "_" + URL(fileURLWithPath: path).lastPathComponent
         }
         // The library first: its copy of this version is the file, with no network and no Keychain read.
-        let mediaVersion = project.mediaVersionNumber
+        try Task.checkCancellation()
+        let preview = grid && name.hasPrefix("capture/")
+        if preview { filename = "grid_" + filename + ".jpg" }
+        let request = MediaDownloads.Key(generation: library.transferGeneration, project: project.id,
+                                         name: preview ? "grid/" + name : name, grid: preview,
+                                         version: version, filename: filename, resource: resource)
+        return try await downloads.file(request) { [self] in
+            try await cachedOrFetched(request, folder: folder, mediaVersion: project.mediaVersionNumber)
+        }
+    }
+
+    private func cachedOrFetched(_ request: MediaDownloads.Key, folder: URL, mediaVersion: Int64) async throws -> URL {
+        try Task.checkCancellation()
+        let generation = request.generation
+        guard library.transferGeneration == generation else { throw CancellationError() }
+        let (name, filename, resource) = (request.name, request.filename, request.resource)
         let kept = library.isActive && OnDeviceLibrary.Keep.chosen.keeps(OnDeviceLibrary.Kind.of(name))
-        if kept, let hit = library.file(project: project.id, name: name, version: mediaVersion, file: filename) {
+        if kept, let hit = library.file(project: request.project, name: name, version: mediaVersion, file: filename) {
             MediaTrace.record("file.hit", ["bytes": String((try? FileManager.default.attributesOfItem(atPath: hit.path)[.size] as? Int) ?? 0), "store": "library"])
             return hit
         }
         // A refusal for size is remembered for any file, kept or not, so it is never asked for again.
-        if library.isActive, library.isTooLarge(project: project.id, name: name, version: mediaVersion, file: filename) {
+        if library.isActive, library.isTooLarge(project: request.project, name: name, version: mediaVersion, file: filename) {
             MediaTrace.record("file.refused", ["status": "413", "store": "library"])
             throw CompanionError(code: "file-too-large", message: "This file is too large for this phone.")
         }
@@ -709,12 +725,13 @@ public final class CompanionClient: @unchecked Sendable {
             // Fetched before this kind was kept (an earlier choice, or the app before the library): it goes into the
             // library as it is, never over the network again (review of #556, Cursor P2.2).
             let copy = FileManager.default.temporaryDirectory.appending(path: "promote-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: copy) }
             if (try? FileManager.default.copyItem(at: target, to: copy)) != nil,
-               let stored = try? library.commit(copy, project: project.id, name: name, version: mediaVersion, file: filename, etag: Self.validator(of: target)) {
+               let stored = try? library.commit(copy, project: request.project, name: name, version: mediaVersion, file: filename, etag: Self.validator(of: target), generation: generation) {
                 MediaTrace.record("file.committed", ["bytes": String(cachedBytes), "store": "library", "from": "cache"])
                 return stored
             }
-            try? FileManager.default.removeItem(at: copy)
+            guard library.transferGeneration == generation else { throw CancellationError() }
             return target
         }
         // An older version's copy and the Mac's validator for it: the Mac answers 304 when the bytes are the same, and
@@ -722,17 +739,19 @@ public final class CompanionClient: @unchecked Sendable {
         // (audit row 3: every pass fetched every model and photo again).
         var older: URL?
         let validator: String?
-        if kept { validator = library.validator(project: project.id, name: name, file: filename) }
+        if kept { validator = library.validator(project: request.project, name: name, file: filename) }
         else {
             older = Self.olderCopy(of: filename, in: folder)
             validator = older.flatMap(Self.validator(of:))
         }
         let encoded = resource.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? resource
         // The Ask's picture is served by its id; the field gives `asks/<id>.<ext>`.
-        let path = "/v1/objects/\(project.id)/\(encoded)"
+        let path = "/v1/objects/\(request.project)/\(encoded)" + (request.grid ? "?size=grid" : "")
         var (reply, fetched) = try await fetchFile(path, limit: Self.scanLimit, ifNoneMatch: validator)
+        defer { if let fetched { try? FileManager.default.removeItem(at: fetched) } }
+        guard !Task.isCancelled, generation == library.transferGeneration else { throw CancellationError() }
         if reply.status == 304 {
-            if kept, let same = library.revalidated(project: project.id, name: name, version: mediaVersion, file: filename) {
+            if kept, let same = library.revalidated(project: request.project, name: name, version: mediaVersion, file: filename, generation: generation) {
                 MediaTrace.record("file.unchanged", ["store": "library"])
                 return same
             }
@@ -744,12 +763,14 @@ public final class CompanionClient: @unchecked Sendable {
                 return target
             }
             // The copy went meanwhile (Clear, eviction): the file itself.
+            if let fetched { try? FileManager.default.removeItem(at: fetched) }
             (reply, fetched) = try await fetchFile(path, limit: Self.scanLimit)
+            guard !Task.isCancelled, generation == library.transferGeneration else { throw CancellationError() }
         }
         guard reply.status == 200, let fetched else {
             MediaTrace.record("file.refused", ["status": String(reply.status)])
             if reply.status == 413, Self.refusalCode(reply.body) == "file-too-large", library.isActive {
-                library.markTooLarge(project: project.id, name: name, version: mediaVersion, file: filename)
+                library.markTooLarge(project: request.project, name: name, version: mediaVersion, file: filename, generation: generation)
             }
             // Too large only when the Mac says so in its own words (`file-too-large`, the companion's limit for a phone); any
             // other refusal is a refusal, never "too large" (board X100: a refused part was called "too detailed").
@@ -758,14 +779,13 @@ public final class CompanionClient: @unchecked Sendable {
                 : CompanionError(code: "http-\(reply.status)", message: "Your Mac couldn't send this file. Try again.")
         }
         let etag = reply.header("ETag")
-        defer { try? FileManager.default.removeItem(at: fetched) }
         guard ((try? FileManager.default.attributesOfItem(atPath: fetched.path)[.size] as? Int) ?? 0) > 0 else {
             throw CompanionError(code: "download-failed", message: "That file couldn't be saved on this phone.")
         }
         if kept {
             // Whole, then into the library; the older copy of this one file goes only now (the rest of the project stays).
             do {
-                let stored = try library.commit(fetched, project: project.id, name: name, version: mediaVersion, file: filename, etag: etag)
+                let stored = try library.commit(fetched, project: request.project, name: name, version: mediaVersion, file: filename, etag: etag, generation: generation)
                 MediaTrace.record("file.committed", ["bytes": String((try? FileManager.default.attributesOfItem(atPath: stored.path)[.size] as? Int) ?? 0), "store": "library"])
                 return stored
             } catch {
@@ -866,5 +886,56 @@ struct CameraFrameDecoder {
         }
         lastSequence = wire.seq
         return .init(jpeg: jpeg, capturedAt: capturedAt, streaming: true)
+    }
+}
+
+/// A card, its full-screen page, the offline library and a Live Activity can all
+/// request the same media. Each has an independent lifetime. The last reader to
+/// leave cancels the network task, and the next reader may start a fresh one.
+private actor MediaDownloads {
+    struct Key: Hashable {
+        let generation: UInt64
+        let project, name: String
+        let grid: Bool
+        let version, filename, resource: String
+    }
+
+    private struct Transfer {
+        let id: UUID
+        let task: Task<Void, Never>
+        var readers: [UUID: CheckedContinuation<URL, Error>]
+    }
+    private var active: [Key: Transfer] = [:]
+
+    func file(_ key: Key, fetch: @escaping @Sendable () async throws -> URL) async throws -> URL {
+        let reader = UUID()
+        let url: URL = try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { reply in
+                if active[key] != nil {
+                    active[key]?.readers[reader] = reply
+                    return
+                }
+                let task = Task {
+                    let result: Result<URL, Error>
+                    do { result = .success(try await fetch()) }
+                    catch { result = .failure(error) }
+                    // A cancelled transfer may finish after a retry for the same key.
+                    guard active[key]?.id == reader, let done = active.removeValue(forKey: key) else { return }
+                    for waiter in done.readers.values { waiter.resume(with: result) }
+                }
+                active[key] = Transfer(id: reader, task: task, readers: [reader: reply])
+            }
+        } onCancel: {
+            Task { await self.cancel(reader, for: key) }
+        }
+        try Task.checkCancellation()
+        return url
+    }
+
+    private func cancel(_ reader: UUID, for key: Key) {
+        guard let reply = active[key]?.readers.removeValue(forKey: reader) else { return }
+        if active[key]?.readers.isEmpty == true { active.removeValue(forKey: key)?.task.cancel() }
+        reply.resume(throwing: CancellationError())
     }
 }

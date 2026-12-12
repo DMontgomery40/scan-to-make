@@ -383,7 +383,7 @@ final class CompanionClientTests: XCTestCase {
         catch let error as CompanionError { XCTAssertEqual(error.code, "http-503") }
     }
 
-    private func client(_ fake: FakeTransport, record: PairingRecord = v2Record()) throws -> CompanionClient {
+    private func client(_ fake: HTTPTransport, record: PairingRecord = v2Record()) throws -> CompanionClient {
         let store = PairingStore(store: MemoryStore(), defaults: UserDefaults(suiteName: "cc-\(UUID().uuidString)")!)
         try store.save(record, notify: false)
         let cache = FileManager.default.temporaryDirectory.appending(path: "counterpart-tests-\(UUID().uuidString)")
@@ -867,6 +867,75 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), bytes)
         XCTAssertTrue(file.lastPathComponent.hasSuffix("scan_phone-preview.usdz"))
         XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(p.id)/scan/phone-preview.usdz")
+    }
+
+    private actor FileTransfer: HTTPTransport {
+        private(set) var calls = 0
+        private(set) var cancelled = 0
+
+        func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+            calls += 1
+            do { try await Task.sleep(for: .milliseconds(300)) }
+            catch { cancelled += 1; throw error }
+            return HTTPReply(status: 200, body: Data("picture".utf8))
+        }
+    }
+
+    func testConcurrentLibraryReadersShareBytesAndCancelIndependently() async throws {
+        struct List: Decodable { var objects: [Project] }
+        let project = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects[0]
+        let source = FileTransfer()
+        let mac = try client(source)
+        defer { try? FileManager.default.removeItem(at: mac.cache) }
+        let requests = (0..<12).map { _ in Task { try await mac.download(project, "renders/1_overview.png") } }
+        for _ in 0..<100 where await source.calls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        requests[0].cancel()
+        do { _ = try await requests[0].value; XCTFail("a dismissed viewer no longer needs the file") } catch {}
+        for request in requests.dropFirst() {
+            let url = try await request.value
+            XCTAssertEqual(try Data(contentsOf: url), Data("picture".utf8))
+        }
+        let calls = await source.calls
+        XCTAssertEqual(calls, 1, "the library, tiles, live activity and open page can ask at once")
+    }
+
+    func testCancellingTheLastReaderReleasesTheTransferAndAllowsRetry() async throws {
+        struct List: Decodable { var objects: [Project] }
+        let project = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects[0]
+        let source = FileTransfer()
+        let mac = try client(source)
+        defer { try? FileManager.default.removeItem(at: mac.cache) }
+        let request = Task { try await mac.download(project, "renders/1_overview.png") }
+        for _ in 0..<100 where await source.calls == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        request.cancel()
+        do { _ = try await request.value; XCTFail() } catch {}
+        let url = try await mac.download(project, "renders/1_overview.png")
+        XCTAssertEqual(try Data(contentsOf: url), Data("picture".utf8))
+        let cancelled = await source.cancelled
+        let calls = await source.calls
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testGridPreviewsAndOriginalScanFramesNeverReplaceOneAnother() async throws {
+        let fake = FakeTransport { request, _ in
+            HTTPReply(status: 200, body: Data((request.url?.query == "size=grid" ? "small" : "original").utf8))
+        }
+        let c = try client(fake)
+        defer { try? FileManager.default.removeItem(at: c.cache) }
+        let p = project([:])
+        let frame = "capture/side 02.heic"
+        let tile = try await c.download(p, frame, grid: true)
+        let photo = try await c.download(p, frame)
+        let reopened = try await c.download(p, frame, grid: true)
+        XCTAssertEqual(tile, reopened)
+        XCTAssertNotEqual(tile, photo)
+        XCTAssertEqual(try Data(contentsOf: tile), Data("small".utf8))
+        XCTAssertEqual(try Data(contentsOf: photo), Data("original".utf8))
+        XCTAssertEqual(fake.calls.count, 2)
+        XCTAssertTrue(fake.calls.allSatisfy { $0.request.url?.path.hasSuffix(frame) == true })
+        _ = try await c.download(p, "model.stl", grid: true)
+        XCTAssertNil(fake.calls.last?.request.url?.query)
     }
 
     func testDownloadsAreCachedPerVersion() async throws {
