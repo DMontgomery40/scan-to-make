@@ -92,6 +92,12 @@ export class ScanProcessingStore {
  constructor(private projects:FileSavedProjectStorage,private captures:CaptureStore,readonly directory:string,private runner:ScanRunner,private timeoutMs=runner.jobTimeoutMs??600000){if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>AI_CLEANUP_JOB_MS)throw new Error('Invalid job timeout');}
  private folder(r:Request){return join(this.directory,r.captureId,'scan-processing');}
  private queue(){return queueFor(this.directory);}
+ /** Snapshot the live queue without reading historical reports or recovering old jobs. */
+ activeJobs(){
+  const {running,pending}=this.queue();
+  const row=(entry:QueueEntry,status:'queued'|'running')=>({id:entry.jobId,projectId:entry.r.projectId,status});
+  return [...(running?[row(running,'running')]:[]),...pending.map(entry=>row(entry,'queued'))];
+ }
  /** Inspect, remove and re-create under one guard so concurrent recoverers cannot delete a fresh owner's lock. */
  private async recoverStaleLock(lock:string){
   const guard=`${lock}.recover`;

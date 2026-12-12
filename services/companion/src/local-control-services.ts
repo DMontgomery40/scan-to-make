@@ -8,7 +8,7 @@ import {z} from 'zod';
 import {CaptureBindingSchema} from '@scan-to-make/contracts/capture';
 import {ScanProcessingJobSchema, type ScanProcessingJob} from '@scan-to-make/contracts/scan-processing';
 import {SavedProjectSync} from '@scan-to-make/project';
-import type {HandoffManifest} from '@scan-to-make/printer-handoff';
+import {PrinterHandoffRunner, type HandoffManifest} from '@scan-to-make/printer-handoff';
 import type {CaptureServices} from './capture-http.js';
 import type {PrintHandoffServices} from './print-handoff-http.js';
 import {readBoundedCaptureFile} from './capture-import.js';
@@ -111,6 +111,17 @@ export function createControlDispatcher(services: ControlServices) {
       rows.push({folder,captureId:entry.name,binding,project:project.project,mtime:(await lstat(join(folder,'binding.json'))).mtimeMs});
     }
     return rows.sort((a,b) => b.mtime-a.mtime || a.captureId.localeCompare(b.captureId));
+  }
+  async function activeJobs() {
+    const queued = capture?.scanProcessing?.activeJobs() ?? [];
+    const cleanup = await Promise.all(queued.map(async ({id, projectId, status}) => {
+      // A project may have been removed while its last operation winds down.
+      const saved = await projects?.get(projectId).catch(() => undefined);
+      return {kind:'cleanup', id, status, projectName:saved?.project.brief.object ?? null};
+    }));
+    const sending = printHandoff ? PrinterHandoffRunner.activeBundles(printHandoff.store)
+      .map(id => ({kind:'print', id, status:'running', projectName:null})) : [];
+    return {items:[...cleanup, ...sending]};
   }
   async function jobIndex(params: JobParameters) {
     const items: JobItem[] = [];
@@ -337,6 +348,7 @@ export function createControlDispatcher(services: ControlServices) {
           if (!(await services.nearby.answer(id,allow))) throw new ControlFailure('not-found');
           return {answered:true};
         }
+        case 'jobs.active': parameters[method].parse(raw); return await activeJobs();
         case 'jobs.list': return await jobIndex(parameters[method].parse(raw));
         case 'confirmations.list': return {items:printHandoff?.relay.pending() ?? []};
         case 'confirmations.answer': {

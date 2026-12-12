@@ -1055,11 +1055,14 @@ test('two callers cannot send the same bundle while the first call is waiting fo
   await Promise.race([first, paused.promise]);
   const another = new PrinterHandoffRunner(f.config, {relay: f.relay});
   try {
+    assert.deepEqual(PrinterHandoffRunner.activeBundles(new HandoffBundleStore(directory)), [bundle.id]);
+    assert.deepEqual(PrinterHandoffRunner.activeBundles(new HandoffBundleStore(join(f.root, 'other'))), []);
     await assert.rejects(another.runBundle(new HandoffBundleStore(directory), bundle.id), {code: 'dispatch-uncertain'});
   } finally {
     resume.resolve();
     await first;
   }
+  assert.deepEqual(PrinterHandoffRunner.activeBundles(store), []);
   assert.equal((await f.calls()).filter(call => call.tool === 'print_3mf').length, 1);
   assert.equal((await store.read(bundle.id)).status, 'printed');
 });

@@ -26,9 +26,10 @@ export function useWorkspace(enabled: boolean) {
   };
   const [jobs, setJobs] = useState<
     {
-      kind: string;
-      projectName?: string;
-      job: { status?: string; progress?: number };
+      kind: "cleanup" | "print";
+      id: string;
+      projectName: string | null;
+      status: "queued" | "running";
     }[]
   >([]);
   const order = useRef(new ReadOrder());
@@ -112,14 +113,17 @@ export function useWorkspace(enabled: boolean) {
       }
     };
     void confirmations();
+    let readingJobs = false;
     const jobsRead = async () => {
+      if (readingJobs) return;
+      readingJobs = true;
       try {
-        const page = await call<{ items: typeof jobs }>("jobs.list", {
-          limit: 50,
-        });
+        const page = await call<{ items: typeof jobs }>("jobs.active");
         if (live) setJobs(page.items);
       } catch {
-        /* jobs are supplemental */
+        if (live) setJobs([]);
+      } finally {
+        readingJobs = false;
       }
     };
     void jobsRead();

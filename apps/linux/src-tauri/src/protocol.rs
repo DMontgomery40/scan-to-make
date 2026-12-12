@@ -11,6 +11,7 @@ pub fn allowed(method: &str) -> bool {
         method,
         "status.get"
             | "jobs.list"
+            | "jobs.active"
             | "objects.list"
             | "objects.get"
             | "objects.create"

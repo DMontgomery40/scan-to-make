@@ -202,6 +202,15 @@ type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: Printer
 
 export class PrinterHandoffRunner {
   static readonly #runningBundles = new Set<string>();
+
+  /** Only this companion's in-flight calls count. A persisted state cannot tell
+   * us that a worker is still alive after an app restart. */
+  static activeBundles(store: HandoffBundleStore): string[] {
+    return [...this.#runningBundles].flatMap(key => {
+      const id = basename(key);
+      return store.directory(id) === key ? [id] : [];
+    });
+  }
   readonly #config: PrinterHandoffConfig;
   readonly #relay?: ElicitationRelay;
   readonly #onStep?: (step: PrintStep) => void;
