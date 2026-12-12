@@ -667,6 +667,11 @@ final class LayoutParityUITests: XCTestCase {
             XCTAssertTrue(ar.isHittable)
             XCTAssertGreaterThanOrEqual(ar.frame.minY, stage.frame.maxY - 1)
             XCTAssertTrue(page.contains(ar.frame))
+            let ruler = app.buttons["gallery-size"]
+            XCTAssertTrue(ruler.isHittable)
+            XCTAssertLessThanOrEqual(ar.frame.maxX, ruler.frame.minX)
+            XCTAssertEqual(ar.frame.midY, ruler.frame.midY, accuracy: 2)
+            XCTAssertTrue(print.isHittable && page.contains(print.frame), "A retry must leave Print in view")
         }
     }
 

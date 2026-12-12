@@ -88,14 +88,6 @@ struct ProjectGalleryView: View {
                 .clipped()
                 .overlay(alignment: .bottom) { controls }
             if typeSize.isAccessibilitySize, let entry {
-                // A sentence in the AR control can cover most of a short stage (#844).
-                if let ar = arChip(entry), ar.hasMessage {
-                    arButton(ar)
-                        .font(.footnote.weight(.semibold))
-                        .buttonBorderShape(.roundedRectangle(radius: 20))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 20)
-                }
                 pictureControls(entry)
             }
             if let entry { unavailable(entry) }
@@ -344,8 +336,13 @@ struct ProjectGalleryView: View {
     @ViewBuilder private func pictureControls(_ entry: ProjectGallery.Entry) -> some View {
         let choices = gallery.entries
         let axes = Format.dimensions(measured[entry.id] ?? entry.sizeMm)
-        if choices.count > 1 || axes != nil {
+        // Put an AR message below the model. When there is no view picker it
+        // takes that spot beside the ruler, so retrying doesn't displace Print.
+        let message = arChip(entry).flatMap { $0.hasMessage ? $0 : nil }
+        let compactRuler = choices.count > 1 || message != nil
+        if compactRuler || axes != nil {
             VStack(alignment: .leading, spacing: 12) {
+                if choices.count > 1, let message { arMessage(message) }
                 HStack(spacing: 12) {
                     if choices.count > 1 {
                         Menu {
@@ -376,20 +373,22 @@ struct ProjectGalleryView: View {
                         .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20))
                         .accessibilityLabel("View").accessibilityValue(entry.label)
                         .accessibilityIdentifier("gallery-views")
+                    } else if let message {
+                        arMessage(message)
                     }
                     if let size = entry.sizeText(measured[entry.id]) {
                         Button {
                             showingSize.toggle()
                         } label: {
-                            if choices.count > 1 {
+                            if compactRuler {
                                 Image(systemName: "ruler").frame(minWidth: 44, minHeight: 44)
                             } else {
                                 Label("Size", systemImage: "ruler").frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
                         .buttonStyle(.glass)
-                        .buttonBorderShape(choices.count > 1 ? .circle : .roundedRectangle(radius: 20))
-                        .fixedSize(horizontal: choices.count > 1, vertical: true)
+                        .buttonBorderShape(compactRuler ? .circle : .roundedRectangle(radius: 20))
+                        .fixedSize(horizontal: compactRuler, vertical: true)
                         .accessibilityLabel(showingSize ? "Hide dimensions" : "Show dimensions")
                         .accessibilityValue(size)
                         .accessibilityIdentifier("gallery-size")
@@ -408,6 +407,22 @@ struct ProjectGalleryView: View {
                 }
             }
             .padding(.horizontal, 20)
+        }
+    }
+
+    private func arMessage(_ chip: ARChip) -> some View {
+        arButton(chip)
+            .font(.footnote.weight(.semibold))
+            .buttonBorderShape(.roundedRectangle(radius: 20))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var retryARLabel: some View {
+        if typeSize.isAccessibilitySize {
+            Text("Retry AR").frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityLabel("AR didn’t open. Try Again")
+        } else {
+            Label("AR didn’t open. Try Again", systemImage: "arkit")
         }
     }
 
@@ -496,10 +511,10 @@ struct ProjectGalleryView: View {
             .stageButton().disabled(true).accessibilityLabel("Preparing AR…")
             .accessibilityValue("preparing").accessibilityIdentifier("gallery-ar")
         case .failed(let stl):
-            Button { prepareAR(stl) } label: { Label("AR didn’t open. Try Again", systemImage: "arkit") }
+            Button { prepareAR(stl) } label: { retryARLabel }
                 .labelStyle(.titleAndIcon).stageButton().accessibilityValue("failed").accessibilityIdentifier("gallery-ar")
         case .failedScan(let url):
-            Button { arFailed = !ARModel.show(url) } label: { Label("AR didn’t open. Try Again", systemImage: "arkit") }
+            Button { arFailed = !ARModel.show(url) } label: { retryARLabel }
                 .labelStyle(.titleAndIcon).stageButton().accessibilityValue("failed").accessibilityIdentifier("gallery-ar")
         case .coming:
             Button {} label: { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("AR") } }
