@@ -149,7 +149,7 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: Pictur
         }
     }
     guard corners > 0 else { throw HandheldError.io("no valid picture triangles") }
-    buffers.facing.observe(vertices, corners: corners)
+    buffers.facing.observe(buffer, corners: corners)
     func source(_ semantic: SCNGeometrySource.Semantic, _ offset: Int) -> SCNGeometrySource {
         SCNGeometrySource(buffer: buffer, vertexFormat: .float3, semantic: semantic, vertexCount: corners,
                           dataOffset: offset, dataStride: stride)

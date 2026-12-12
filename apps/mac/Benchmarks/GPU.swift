@@ -251,8 +251,9 @@ private struct Sample {
         let object = job == "together" ? scan : nil
         let seats: [[Double]] = object == nil ? [] : [0.0, 90.0].map { x in [1, 0, 0, x, 0, 1, 0, 60, 0, 0, 1, 30, 0, 0, 0, 1] }
         var sizes: [[Double]] = []
+        // Hold the benchmark pose fixed across changes to the app's opening angle.
         func stage(_ yaw: Float = 0.6) -> ModelStage {
-            ModelStage(url: url, version: 1, yaw: yaw, object: object, seats: seats, parts: assembly, measured: { sizes.append($0) })
+            ModelStage(url: url, version: 1, yaw: yaw, pitch: -0.35, object: object, seats: seats, parts: assembly, measured: { sizes.append($0) })
         }
         var start = Sample()
         let first = await stage().prepareStill()!
@@ -305,7 +306,7 @@ private struct Sample {
         var last: CGImage?
         let start = Sample()
         for i in 0..<iterations {
-            let stage = ModelStage(url: url, version: 1, yaw: 0.6 + Float(i) * 0.125)
+            let stage = ModelStage(url: url, version: 1, yaw: 0.6 + Float(i) * 0.125, pitch: -0.35)
             last = await stage.prepareStill()
             precondition(last != nil)
             ModelStage.releaseCachedModels()

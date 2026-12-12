@@ -32,6 +32,22 @@ final class ModelPosterTests: XCTestCase {
         }
     }
 
+    @MainActor func testFirstViewShowsTheOpeningOfABoxAndKeepsItsFrontVisible() throws {
+        let model = Self.box()
+        let shot = ModelPoster.scene(model: model, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first)
+        let eye = simd_normalize(shot.camera.position(relativeTo: placed))
+        XCTAssertGreaterThan(eye.y, 0.3, "Look down into the open top, not up at the bottom")
+        XCTAssertGreaterThan(eye.z, 0.7, "The front of an upright sign should still be legible")
+        XCTAssertEqual(model.orientation.angle, 0)
+
+        for (size, axis) in [(SIMD3<Float>(1, 0.01, 1), SIMD3<Float>(0, 1, 0)),
+                             (SIMD3<Float>(0.01, 1, 1), SIMD3<Float>(1, 0, 0))] {
+            let face = try XCTUnwrap(ModelPoster.sheetPose(size)).act(axis)
+            XCTAssertGreaterThan(abs(simd_dot(eye, face)), 0.7, "A thin print should still face the camera")
+        }
+    }
+
     @MainActor func testFlatTwoColourPrintTurnsAsOneWithoutMovingItsLettering() async throws {
         // A 3MF gets a mesh part per colour, even on one thin print (#657).
         func layer(_ height: Float, side: Float) -> PackedModelMesh {
@@ -42,7 +58,7 @@ final class ModelPosterTests: XCTestCase {
         let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [
             StageMaterial.plastic(.init(tint: .black)), StageMaterial.plastic(.init(tint: .yellow))
         ])
-        let shot = ModelPoster.scene(model: model.clone(recursive: true), yaw: 0.6, pitch: -0.35, fit: 0.24)
+        let shot = ModelPoster.scene(model: model.clone(recursive: true), yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
         let placed = try XCTUnwrap(shot.pivot.children.first as? ModelEntity)
         XCTAssertEqual(placed.model?.mesh.lowLevelMesh?.parts.count, 2)
         XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
@@ -59,7 +75,7 @@ final class ModelPosterTests: XCTestCase {
         let mesh = await part.resource()
         let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [StageMaterial.plastic(.init(tint: .black))])
         let before = model.visualBounds(relativeTo: nil)
-        let shot = ModelPoster.scene(model: model, yaw: 0.6, pitch: -0.35, fit: 0.24)
+        let shot = ModelPoster.scene(model: model, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
         let placed = try XCTUnwrap(shot.pivot.children.first)
         XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
         let normal = placed.convert(direction: [0, 1, 0], to: shot.root)
@@ -69,7 +85,7 @@ final class ModelPosterTests: XCTestCase {
         XCTAssertNil(model.parent)
         let together = Entity()
         together.addChild(model)
-        let assembly = ModelPoster.scene(model: together, yaw: 0.6, pitch: -0.35, fit: 0.24)
+        let assembly = ModelPoster.scene(model: together, yaw: ModelPoster.initialYaw, pitch: ModelPoster.initialPitch, fit: 0.24)
         XCTAssertEqual(assembly.pivot.children.first?.orientation.angle, 0)
         XCTAssertNil(ModelPoster.sheetPose([1, 1, 1]))
         XCTAssertNil(ModelPoster.sheetPose([1, 0.02, 0.02]))

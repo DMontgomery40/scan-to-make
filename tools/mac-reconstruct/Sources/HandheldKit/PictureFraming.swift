@@ -1,49 +1,55 @@
 import CoreGraphics
+import Metal
 import simd
 
 /// Inspect a few corners already in the shared Metal vertex buffer. Don't copy
 /// the mesh or rely on authored normals (some exports have zero or reversed ones).
 final class PictureFacing {
-    private var seenMesh = false
-    private var normal: SIMD3<Double>?
+    private var meshes: [(buffer: MTLBuffer, triangles: Int)] = []
 
-    func observe(_ vertices: UnsafePointer<Float>, corners: Int) {
-        // Keep the designed arrangement when the image combines different meshes.
-        guard !seenMesh else { normal = nil; return }
-        seenMesh = true
-        // Sample whole facets, including both ends. A fixed corner stride can
-        // visit only the common anchor of a fan and miss the sheet completely.
-        let count = corners / 3
-        guard count > 0 else { return }
-        let samples = min(160, count)
+    func observe(_ buffer: MTLBuffer, corners: Int) {
+        if corners >= 3 { meshes.append((buffer, corners / 3)) }
+    }
+
+    // Colours share one build frame. Sample across the same buffers SceneKit
+    // already owns, giving small details a vote even beside a very dense mesh.
+    private func sheetNormal() -> SIMD3<Double>? {
+        guard !meshes.isEmpty else { return nil }
+        let quota = max(2, 160 / meshes.count)
         var points: [SIMD3<Double>] = []
-        points.reserveCapacity(samples * 3)
-        for i in 0..<samples {
-            let triangle = i * (count - 1) / max(1, samples - 1)
-            for corner in 0..<3 {
-                let offset = (triangle * 3 + corner) * 6
-                points.append(SIMD3(Double(vertices[offset]), Double(vertices[offset + 1]), Double(vertices[offset + 2])))
+        points.reserveCapacity(meshes.count * quota * 3)
+        for (buffer, count) in meshes {
+            let vertices = buffer.contents().assumingMemoryBound(to: Float.self)
+            // Use whole facets and both ends. A fixed corner stride can visit
+            // only the common anchor of a fan and miss the sheet completely.
+            let samples = min(quota, count)
+            for i in 0..<samples {
+                let triangle = i * (count - 1) / max(1, samples - 1)
+                for corner in 0..<3 {
+                    let offset = (triangle * 3 + corner) * 6
+                    points.append(SIMD3(Double(vertices[offset]), Double(vertices[offset + 1]), Double(vertices[offset + 2])))
+                }
             }
         }
         guard let first = points.first,
-              let far = points.max(by: { simd_distance_squared($0, first) < simd_distance_squared($1, first) }) else { return }
+              let far = points.max(by: { simd_distance_squared($0, first) < simd_distance_squared($1, first) }) else { return nil }
         let line = far - first
         // The most distant third point gives a stable plane even for a sheet
         // exported on its edge or at an arbitrary angle.
         let span = simd_length(line)
-        guard span > 0 else { return }
+        guard span > 0 else { return nil }
         let area = points.map { simd_cross(line, $0 - first) }
-        guard let axis = area.max(by: { simd_length_squared($0) < simd_length_squared($1) }) else { return }
+        guard let axis = area.max(by: { simd_length_squared($0) < simd_length_squared($1) }) else { return nil }
         let breadth = simd_length(axis) / span
-        guard breadth > span * 0.08 else { return }
+        guard breadth > span * 0.08 else { return nil }
         let face = simd_normalize(axis)
-        guard points.allSatisfy({ abs(simd_dot($0 - first, face)) <= breadth * 0.12 }) else { return }
-        normal = face
+        guard points.allSatisfy({ abs(simd_dot($0 - first, face)) <= breadth * 0.12 }) else { return nil }
+        return face
     }
 
     func direction(zUp: Bool, preservingPose: Bool) -> SIMD3<Double> {
         let usual = simd_normalize(SIMD3<Double>(0.55, 0.42, 1))
-        guard !preservingPose, var face = normal else { return usual }
+        guard !preservingPose, var face = sheetNormal() else { return usual }
         if zUp { face = SIMD3(face.x, face.z, -face.y) }
         if simd_dot(face, usual) < 0 { face = -face }
         return simd_normalize(face + usual * 0.5)

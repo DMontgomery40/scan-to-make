@@ -39,6 +39,11 @@ extension StageMaterial {
 /// A bounded still of a model, without a camera session or a persistent render loop.
 @available(iOS 18, macOS 15, *)
 @MainActor public enum ModelPoster {
+    // The pivot rotates the model. A positive pitch shows the top of the
+    // part, including the inside of a box or a tray, on both Apple stages.
+    public nonisolated static let initialYaw: Float = 0.50
+    public nonisolated static let initialPitch: Float = 0.28
+
     private static let images: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.countLimit = 8

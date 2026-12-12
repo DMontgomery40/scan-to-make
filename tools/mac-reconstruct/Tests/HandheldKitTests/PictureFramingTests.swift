@@ -187,6 +187,39 @@ extension ThreeMFTests {
         }
     }
 
+    func testThinPrintFacesTheViewerWithMultipleBuildObjectsOrSeparateColouredParts() throws {
+        let model = try writeThreeMF("thin-two-parts",
+            objectsXML: boxObject(id: 1, name: "pick", lo: [0, 0, 0], hi: [34, 30, 0.7])
+                      + boxObject(id: 2, name: "mark", lo: [7, 8, 0.7], hi: [27, 22, 0.9]),
+            buildIds: [1, 2])
+        let base = folder.appendingPathComponent("body.stl"), mark = folder.appendingPathComponent("mark.stl")
+        try boxSTL([34, 30, 0.7], at: .zero).write(to: base)
+        try boxSTL([20, 14, 0.2], at: [7, 8, 0.7]).write(to: mark)
+
+        var spec = PictureSpec()
+        spec.zUp = true
+        spec.model = model
+        spec.pixels = 320
+        let parts: [(url: URL, tint: NSColor?)] = [(base, .black), (mark, .yellow)]
+        for (entry, meshes) in [("build", []), ("parts", parts), ("reversed", Array(parts.reversed()))] {
+            spec.parts = meshes
+            let image = folder.appendingPathComponent("\(entry).png")
+            try renderPicture(spec, to: image)
+            let visible = try measureSilhouette(pictureURL: image, size: spec.pixels)
+            XCTAssertGreaterThan(visible.areaFraction, 0.22, "\(entry) is edge-on")
+            XCTAssertGreaterThan(min(visible.widthFraction, visible.heightFraction), 0.38, entry)
+            if !meshes.isEmpty {
+                let cg = try XCTUnwrap(NSImage(contentsOf: image)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+                let rgba = try pixels(cg, size: spec.pixels)
+                var yellow = 0
+                for i in stride(from: 0, to: rgba.count, by: 4) {
+                    if min(Int(rgba[i]), Int(rgba[i + 1])) > Int(rgba[i + 2]) + 50 { yellow += 1 }
+                }
+                XCTAssertGreaterThan(yellow, spec.pixels * spec.pixels / 30, "The raised mark faces away in \(entry)")
+            }
+        }
+    }
+
     /// A black spool and even an older explicit light-stage request never turn the picture pale.
     func testBlackPlasticKeepsTheDarkBackdrop() throws {
         let model = try writeThreeMF("always-dark", objectsXML: boxObject(id: 1, name: "part",

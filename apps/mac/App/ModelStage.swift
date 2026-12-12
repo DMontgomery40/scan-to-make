@@ -22,8 +22,8 @@ struct ModelStage: View {
     let url: URL
     /// Changes when the file is rewritten, so a new pass reloads the model.
     let version: Double
-    var yaw: Float = 0.6
-    var pitch: Float = -0.35
+    var yaw = ModelPoster.initialYaw
+    var pitch = ModelPoster.initialPitch
     var interactive = true
     /// The model's largest side, in metres, as framed by the camera.
     var fit: Float = 0.15

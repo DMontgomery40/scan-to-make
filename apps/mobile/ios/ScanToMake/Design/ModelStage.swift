@@ -8,8 +8,8 @@ import CounterpartKit
 struct ModelStage: View {
     /// A local STL or USDZ file; nil shows the empty stage.
     var url: URL?
-    var yaw: Float = 0.6
-    var pitch: Float = -0.35
+    var yaw = ModelPoster.initialYaw
+    var pitch = ModelPoster.initialPitch
     var interactive = true
     /// The model's longest side, in metres on the stage.
     var fit: Float = 0.24
