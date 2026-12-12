@@ -148,6 +148,33 @@ final class ModelPosterTests: XCTestCase {
         }
     }
 
+    #if os(macOS)
+    @MainActor func testRendererIsLentOnlyUntilTheWindowHidesOrTheBurstEnds() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { ModelPoster.deferPending(); try? FileManager.default.removeItem(at: folder) }
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        ModelPoster.deferPending()
+        try await MediaTrace.$destination.withValue(trace) {
+            let key = UUID().uuidString, model = Self.box()
+            let first = await ModelPoster.image(key: key, model: model, yaw: 0, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(first)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            let next = await ModelPoster.image(key: key, model: model, yaw: 0.7, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(next)
+            XCTAssertTrue(try String(contentsOf: trace.url, encoding: .utf8).contains("poster.renderer-reused"))
+            ModelPoster.deferPending()
+            XCTAssertFalse(ModelPoster.hasIdleRenderer)
+            XCTAssertTrue(ModelPoster.cached(key: key, yaw: 0, pitch: 0, fit: 0.2) === first)
+            let reopened = await ModelPoster.image(key: key, model: model, yaw: 1, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(reopened)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            try await Task.sleep(for: .seconds(1))
+            await Self.waitUntil { !ModelPoster.hasIdleRenderer }
+        }
+    }
+    #endif
+
     @MainActor func testSceneDeferralOutsideTaskContextRetainsOperationCorrelation() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

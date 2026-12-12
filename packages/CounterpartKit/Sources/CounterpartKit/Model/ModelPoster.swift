@@ -37,7 +37,53 @@ import simd
     }
 
     /// End pending demand when its scene deactivates; completed pictures remain usable.
-    public static func deferPending() { work.cancelAll() }
+    public static func deferPending() {
+        work.cancelAll()
+        #if os(macOS)
+        discardIdleRenderer()
+        #endif
+    }
+
+    #if os(macOS)
+    // A gallery burst can submit multiple poses in succession. Lend at most one completed
+    // renderer to the next request. Never share an active scene or park a cancelled submission.
+    private static var idleRenderer: RealityRenderer?
+    private static var expiry: Task<Void, Never>?
+    static var hasIdleRenderer: Bool { idleRenderer != nil }
+
+    private static func discardIdleRenderer() {
+        expiry?.cancel()
+        expiry = nil
+        idleRenderer = nil
+    }
+
+    private static func park(_ renderer: RealityRenderer) {
+        guard idleRenderer == nil else { return }
+        renderer.activeCamera = nil
+        renderer.entities.removeAll()
+        idleRenderer = renderer
+        expiry = Task {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard !Task.isCancelled else { return }
+            idleRenderer = nil
+            expiry = nil
+        }
+    }
+    #endif
+
+    private static func makeRenderer() throws -> RealityRenderer {
+        #if os(macOS)
+        if let renderer = idleRenderer {
+            discardIdleRenderer()
+            MediaTrace.record("poster.renderer-reused")
+            return renderer
+        }
+        #endif
+        let renderer = try RealityRenderer()
+        MediaTrace.record("poster.renderer-made")
+        renderer.cameraSettings.colorBackground = .color(CGColor(red: 0, green: 0, blue: 0, alpha: 0))
+        return renderer
+    }
 
     static func visiblePixels(_ bytes: [UInt8]) -> Int {
         bytes.withUnsafeBytes { visiblePixels($0) }
@@ -83,9 +129,7 @@ import simd
         descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
         descriptor.storageMode = .shared
         guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        let renderer = try RealityRenderer()
-        MediaTrace.record("poster.renderer-made")
-        renderer.cameraSettings.colorBackground = .color(CGColor(red: 0, green: 0, blue: 0, alpha: 0))
+        let renderer = try makeRenderer()
         let (root, _, camera) = scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
         renderer.entities.append(root)
         renderer.activeCamera = camera
@@ -113,7 +157,10 @@ import simd
         texture.getBytes(pixels, bytesPerRow: texture.width * 4, from: MTLRegionMake2D(0, 0, texture.width, texture.height), mipmapLevel: 0)
         let visible = visiblePixels(UnsafeRawBufferPointer(start: pixels, count: length))
         MediaTrace.record("poster.readback", ["visiblePixels": String(visible)])
-        guard visible > 0 else { return nil }
+        guard visible > 0, !Task.isCancelled else { return nil }
+        #if os(macOS)
+        park(renderer)
+        #endif
         guard let provider = CGDataProvider(data: bytes), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return CGImage(width: 768, height: 768, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 768 * 4,
                        space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue).union(.byteOrder32Little),
