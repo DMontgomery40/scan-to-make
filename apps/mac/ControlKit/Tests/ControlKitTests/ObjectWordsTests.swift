@@ -22,6 +22,15 @@ private func ready(_ fields: [String: Any] = [:]) -> Project { object(readyField
 private func status(_ phase: String, _ text: String) -> [String: Any] { ["status": ["phase": phase, "text": text, "symbol": "", "tint": "secondary"]] }
 
 final class ObjectWordsTests: XCTestCase {
+    func testPollingMatchesTheRowsBusyDecision() {
+        for state in ["new", "touching-up", "needs-closeup", "ready", "printing", "printed", "failed", "sent", "confirmed"] {
+            for phase in ["confirmed", "working", "printing", "ready", "unknown", "needs-you"] {
+                let project = object(status(phase, "Status").merging(["state":state]) { $1 })
+                XCTAssertEqual(ObjectWords.isBusy(project), project.words.busy, "\(state) / \(phase)")
+            }
+        }
+    }
+
     /// A print's words are the companion's, as they are: getting ready shows no percent (the printer's raw progress
     /// is 3% before it prints anything), and a stopped print says only what the printer said.
     /// The sidebar groups rows by phase. With a current companion (a status carrying both `text` and `detail`) the

@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from './worker-group.js';
 import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {mkdir,mkdtemp,readFile,writeFile,rm,realpath,stat} from 'node:fs/promises';
@@ -90,9 +91,10 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
    // Sealed HOME and CODEX_HOME keep the user's MCPs, instructions and hooks out.
    args.push('--ephemeral','--ignore-rules','-c','features.shell_tool=false');
    const child=spawn(plan.executable,args,{cwd:request.cwd,env:plan.env,detached:true,stdio:['ignore','pipe','pipe']});
+   const group = reapWorkerGroup(child);
    let calls=0,bytes=0,tail='',partial='',stopped:string|undefined;
    let killTimer:NodeJS.Timeout|undefined;
-   const stop=(reason:string)=>{if(stopped)return;stopped=reason;if(child.pid){try{process.kill(-child.pid,'SIGTERM');}catch{}killTimer=setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{}},3000);}};
+   const stop=(reason:string)=>{if(stopped)return;stopped=reason;if(child.pid){group('SIGTERM');killTimer=setTimeout(()=>{group('SIGKILL');},3000);}};
    const cancel=()=>stop(limit ? limitWords(limit) : 'cancelled');
    controller.signal.addEventListener('abort',cancel,{once:true});if(controller.signal.aborted)cancel();
    child.stdout.on('data',chunk=>{
@@ -115,7 +117,6 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
      resultEvent:answer?{structured_output:answer}:{is_error:true,result:'Codex did not return a valid project result. Check its login and model capabilities.'}};
    } finally {
     controller.signal.removeEventListener('abort',cancel);if(killTimer)clearTimeout(killTimer);
-    if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{}
    }
   } finally {
    if(authCopy)await aiTweakInternals.returnCodexAuth(authCopy,join(work,'codex','auth.json')).catch(()=>undefined);

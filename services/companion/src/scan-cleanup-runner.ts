@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from './worker-group.js';
 import {spawn} from 'node:child_process';
 import {accessSync,constants} from 'node:fs';
 import {access,copyFile,lstat,mkdir,mkdtemp,readdir,readFile,rm,writeFile} from 'node:fs/promises';
@@ -125,10 +126,11 @@ export async function checkCleanupDisk(root:string,inputBytes=0){
 async function command(python:string,args:string[],root:string,blender:string,timeout:number,context:CleanupContext){
  context.signal.throwIfAborted();
  const child=spawn(python,['-I',supervisor,...args],{detached:true,stdio:['ignore','pipe','pipe'],env:{...process.env,BLENDER:blender},windowsHide:true});
+ const group = reapWorkerGroup(child);
  let failed=false,size=0;const chunks:Buffer[]=[];let fallback:NodeJS.Timeout|undefined;
  const terminate=()=>{
-  if(child.pid){try{process.kill(child.pid,'SIGTERM');}catch{/* gone */}
-   fallback??=setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{/* gone */}},2000);}
+  if(child.pid && !fallback){child.kill('SIGTERM');
+   fallback??=setTimeout(()=>{group('SIGKILL');},2000);}
  };
  const timer=setTimeout(()=>{failed=true;terminate();},timeout);
  let checking:Promise<void>|undefined;
@@ -264,11 +266,12 @@ function directWorker(cli:string,env:()=>NodeJS.ProcessEnv,ctx:CleanupContext):A
  return async(args,{signal,timeoutMs})=>{
   signal?.throwIfAborted();
   const child=spawn(process.execPath,[cli,'run',...args],{detached:true,stdio:['ignore','pipe','pipe'],env:env(),windowsHide:true});
+  const group = reapWorkerGroup(child);
   let failed=false,size=0;const chunks:Buffer[]=[];let fallback:NodeJS.Timeout|undefined;
   // SIGTERM lets the CLI stop its own detached attempt groups (about 3 s) before the group is killed.
   const terminate=()=>{
-   if(!child.pid)return;try{process.kill(child.pid,'SIGTERM');}catch{/* gone */}
-   fallback??=setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{/* gone */}},AI_WORKER_GRACE_MS);
+   if(!child.pid || fallback)return;child.kill('SIGTERM');
+   fallback??=setTimeout(()=>{group('SIGKILL');},AI_WORKER_GRACE_MS);
   };
   const timer=setTimeout(()=>{failed=true;terminate();},timeoutMs??AI_CLEANUP_JOB_MS);
   const drain=(b:Buffer,save:boolean)=>{size+=b.length;if(size>2*1024*1024){failed=true;terminate();}else if(save)chunks.push(b);};
@@ -281,8 +284,6 @@ function directWorker(cli:string,env:()=>NodeJS.ProcessEnv,ctx:CleanupContext):A
    return {exitCode:failed?1:code??1,stdout:Buffer.concat(chunks).toString('utf8')};
   }finally{
    clearTimeout(timer);if(fallback)clearTimeout(fallback);signal?.removeEventListener('abort',terminate);
-   // Reap anything left in the worker's own group (its Blender and Python helpers).
-   if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{/* gone */}
   }
  };
 }

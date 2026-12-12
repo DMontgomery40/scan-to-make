@@ -293,7 +293,7 @@ struct SocketObjects: ObjectsCompanion {
     private var loadedOnce = false
     /// When the companion last answered with the list (board X100): while it isn't answering, a project's page stays
     /// and says what it shows is from then.
-    @Published private(set) var heardAt: Date?
+    private(set) var heardAt: Date?
     /// The one line over a project shown while the companion isn't answering; nil while it answers.
     var notAnsweringLine: String? {
         guard availability == .notRunning else { return nil }
@@ -514,12 +514,13 @@ struct SocketObjects: ObjectsCompanion {
             heardAt = now()
             // A newer read may already be shown (the event relay's): this one's list is dropped, the rest still runs.
             if apply(read: read, fetched, extras) {
-                DownloadsWatcher.shared.follow(extras, titles: Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0.words.title) }))
+                DownloadsWatcher.shared.follow(extras, projects: fetched)
             }
-            for project in objects { sendQueuedNote(project) }
+            for project in objects where corrections.messages[project.id] != nil { sendQueuedNote(project) }
             let list = objects
             let catalog = try? await companion.printers()
-            printerDiscovery = catalog == nil ? .failed : .ready
+            let discovery: DiscoveryState = catalog == nil ? .failed : .ready
+            if printerDiscovery != discovery { printerDiscovery = discovery }
             if printerCatalog != catalog { printerCatalog = catalog }
             if availability != .ready { availability = .ready }
             // The first read shows the top project; later, only a project that went away moves the selection.
@@ -529,18 +530,18 @@ struct SocketObjects: ObjectsCompanion {
             loadedOnce = true
             await readExtrasIfDue()
             if let problem, !list.contains(where: { $0.id == problem.id }) { self.problem = nil }
-            return list.contains { $0.words.busy } ? Self.busyDelay : Self.idleDelay
+            return list.contains(where: ObjectWords.isBusy) ? Self.busyDelay : Self.idleDelay
         } catch is ControlRemoteError {
             // The companion answered and refused: `unavailable` when objects aren't set up here, or
             // `invalid-request` from a companion that predates objects. Either way it is running.
             failures = 0
-            objects = []
-            availability = .notSetUp
+            if !objects.isEmpty { objects = [] }
+            if availability != .notSetUp { availability = .notSetUp }
             return Self.idleDelay
         } catch {
             // The companion may be starting or restarting: keep what's shown for a few tries.
             failures += 1
-            if failures >= 3 { availability = .notRunning }
+            if failures >= 3 && availability != .notRunning { availability = .notRunning }
             return Self.busyDelay
         }
     }
@@ -552,14 +553,15 @@ struct SocketObjects: ObjectsCompanion {
         if let devices = try? await companion.devices() {
             if devices.map(\.id) != self.devices.map(\.id) || devices.map(\.seenAt) != self.devices.map(\.seenAt) || devices.map(\.lastSeenAt) != self.devices.map(\.lastSeenAt) { self.devices = devices }
             phoneFailures = 0
-            phoneDiscovery = .ready
+            if phoneDiscovery != .ready { phoneDiscovery = .ready }
         } else {
             // #851: one read that didn't answer (the companion starting, or busy) briefly said "Couldn't read connected
             // phones." on a Mac with no phone yet. What was shown stays until reads fail several times in a row.
             phoneFailures += 1
-            if phoneFailures >= Self.phoneFailuresShown { phoneDiscovery = .failed }
+            if phoneFailures >= Self.phoneFailuresShown && phoneDiscovery != .failed { phoneDiscovery = .failed }
         }
-        aiProvider = await companion.aiProvider()
+        let provider = await companion.aiProvider()
+        if aiProvider != provider { aiProvider = provider }
     }
 
     /// Starts a project on this Mac (PRD §7.2): the request, then each dropped file, then the pass. Photos

@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from '../worker-group.js';
 import {spawn} from 'node:child_process';
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import {lstat, mkdir, readdir, rename, rm, writeFile} from 'node:fs/promises';
@@ -184,9 +185,10 @@ function macReconstructAttempt(binary: string | null, scratchRoot: string) {
     // starting Object Capture. Each retry gets a separate session.
     const prefix = join(scratchRoot, `counterpart-rebuild-${randomUUID()}`);
     const child = spawn(binary, macReconstructArgs(input, feature), {
-      stdio: ['ignore', 'pipe', 'pipe'], signal: input.signal,
+      detached: true, stdio: ['ignore', 'pipe', 'pipe'], signal: input.signal, killSignal: 'SIGKILL',
       env: {...process.env, COUNTERPART_REBUILD_PREFIX: prefix},
     });
+    reapWorkerGroup(child);
     let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailure: Error | undefined;
     let inputs: ReconstructInputs | undefined;
     const skipped = new Set<string>();
@@ -219,7 +221,6 @@ function macReconstructAttempt(binary: string | null, scratchRoot: string) {
       spawnFailure ??= failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
       // A failed spawn has no process and could not have created a checkpoint.
       if (!child.pid) { reject(spawnFailure); return; }
-      if (failure.name === 'AbortError' && child.exitCode === null) child.kill('SIGKILL');
     });
     child.once('close', async (code, signal) => {
       // Wait for the writer to exit, including when spawn's abort signal killed
@@ -250,8 +251,10 @@ export function macScanToStl(binary: string | null = findMacReconstruct() ?? nul
   if (!binary) return undefined;
   return (scan, stl, {render, signal, removeSupport} = {}) => new Promise<{supportRemoved: boolean}>((resolve, reject) => {
     const child = spawn(binary, ['stl', scan, stl, ...(render ? ['--render', render] : []), ...(removeSupport ? ['--remove-support'] : [])],
-      {stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? {signal} : {})});
-    let out = '', failed = false, stderr = Buffer.alloc(0), stderrTruncated = false;
+      {detached: true, stdio: ['ignore', 'pipe', 'pipe'], signal, killSignal: 'SIGKILL'});
+    reapWorkerGroup(child);
+    let failed: Error | undefined;
+    let out = '', stderr = Buffer.alloc(0), stderrTruncated = false;
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { out = (out + chunk).slice(-16384); });
     // Kept like the rebuild's: a bounded private tail beside the output, never in the words the person sees.
@@ -260,9 +263,14 @@ export function macScanToStl(binary: string | null = findMacReconstruct() ?? nul
       stderrTruncated ||= combined.length > STDERR_LIMIT;
       stderr = Buffer.from(combined.subarray(Math.max(0, combined.length - STDERR_LIMIT)));
     });
-    child.on('error', failure => { failed = true; reject(failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED)); });
+    // An abort emits 'error' before the writer exits. Wait for its pipes
+    // before the caller can remove or reuse the output directory.
+    child.on('error', failure => {
+      failed = failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
+      if (!child.pid) reject(failed);
+    });
     child.on('close', (code, signalName) => {
-      if (failed) return;
+      if (failed) { reject(failed); return; }
       const lines = out.trim().split('\n').flatMap(line => { try { return [JSON.parse(line) as {done?: unknown; error?: unknown; support?: unknown}]; } catch { return []; } });
       const done = lines.find(line => typeof line.done === 'string');
       if (code === 0 && done) { resolve({supportRemoved: typeof done.support === 'object' && done.support !== null}); return; }
@@ -356,7 +364,10 @@ export function parseScaleOutcome(raw: unknown): ReconstructReviewOutcome | unde
 /** One linux-reconstruct invocation; exit 5/4 resolve as needs-review, never success. */
 function runLinuxTool(binary: string, args: string[], input: ReconstructInput): Promise<ReconstructOutcome> {
   return new Promise<ReconstructOutcome>((resolve, reject) => {
-    const child = spawn(binary, args, {stdio: ['ignore', 'pipe', 'pipe'], ...(input.signal ? {signal: input.signal} : {})});
+    const qualifying = args[0] === 'qualify';
+    const child = spawn(binary, args, {stdio: ['ignore', 'pipe', 'pipe'], signal:input.signal,
+      ...(qualifying ? {detached:true, killSignal:'SIGKILL' as const} : {})});
+    if (qualifying) reapWorkerGroup(child);
     let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailed = false;
     let region: ReconstructReviewOutcome | undefined, scale: ReconstructReviewOutcome | undefined;
     let stderr = Buffer.alloc(0), stderrTruncated = false;
@@ -384,11 +395,13 @@ function runLinuxTool(binary: string, args: string[], input: ReconstructInput): 
       }
     });
     child.on('error', failure => {
+      if (qualifying && child.pid && failure.name === 'AbortError') return; // wait for close
       spawnFailed = true;
       reject(failure.name === 'AbortError' ? failure : new Error(LINUX_NOT_INSTALLED));
     });
     child.on('close', (code, signal) => {
       if (spawnFailed) return;
+      if (qualifying && input.signal?.aborted) { reject(input.signal.reason); return; }
       if (code === 0 && done) { resolve({status: 'done'}); return; }
       if (code === 5 && region) { resolve({status: 'needs-review', review: region}); return; }
       if (code === 4 && scale) { resolve({status: 'needs-review', review: scale}); return; }
@@ -483,6 +496,13 @@ function startProbe(key: string, at: number, platform: string, env: NodeJS.Proce
   return promise;
 }
 
+// A readiness check is a private, short-lived tool, never a reconstruction
+// or print job. The CLI owns it even when no caller is awaiting the answer.
+const macProbes = new Set<() => void>();
+export function stopMacReadinessProbes(): void {
+  for (const stop of macProbes) stop();
+}
+
 async function probeReadiness(platform: string, env: NodeJS.ProcessEnv): Promise<ReconstructionReadiness> {
   const binary = findLinuxReconstruct(env);
   if (!binary || (platform === 'darwin' && !findMacReconstruct(env)))
@@ -492,15 +512,19 @@ async function probeReadiness(platform: string, env: NodeJS.ProcessEnv): Promise
     // The supplied environment decides discovery AND the probe itself (the
     // packaged launcher reads SCAN_TO_MAKE_* from it); stderr is drained so
     // a verbose failing tool can never wedge on a full pipe.
-    const child = spawn(binary, ['check', '--mode', mode], {stdio: ['ignore', 'pipe', 'pipe'], env});
+    const child = spawn(binary, ['check', '--mode', mode], {stdio: ['ignore', 'pipe', 'pipe'], env, detached:platform === 'darwin'});
+    const group = platform === 'darwin' ? reapWorkerGroup(child) : undefined;
+    const stop = () => { if (group) group('SIGKILL'); else child.kill('SIGKILL'); };
+    if (group) macProbes.add(stop);
     let out = '', err = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    const timer = setTimeout(stop, 30000);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { out = (out + chunk).slice(-16384); });
     child.stderr.on('data', (chunk: string) => { err = (err + chunk).slice(-4096); });
     child.on('error', () => { clearTimeout(timer); resolve({ok: false, error: QUALIFY_NOT_INSTALLED}); });
     child.on('close', code => {
+      macProbes.delete(stop);
       clearTimeout(timer);
       const tail = err.trim().split('\n').at(-1)?.slice(0, 200);
       try {

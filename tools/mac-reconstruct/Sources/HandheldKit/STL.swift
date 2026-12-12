@@ -14,9 +14,21 @@ public struct STLSummary: Equatable {
 /// A triangle list's indices three at a time. A triangle with any index outside the mesh is skipped whole, so one
 /// bad index can never shift the corners of every triangle after it.
 public func wholeTriangles(_ indices: [Int], vertexCount: Int) -> [[Int]] {
-    stride(from: 0, to: indices.count / 3 * 3, by: 3).compactMap { start in
-        let triangle = Array(indices[start..<start + 3])
-        return triangle.allSatisfy { $0 >= 0 && $0 < vertexCount } ? triangle : nil
+    var result: [[Int]] = []
+    forEachTriangle(count: indices.count, vertexCount: vertexCount, index: { indices[$0] }) { a, b, c in
+        result.append([a, b, c])
+    }
+    return result
+}
+
+// Visit a face directly in Model I/O's index buffer. An incomplete or bad
+// face contributes no vertices and cannot shift the following faces.
+private func forEachTriangle(count: Int, vertexCount: Int, index: (Int) -> Int, visit: (Int, Int, Int) -> Void) {
+    let valid = 0..<vertexCount
+    for face in 0..<(count / 3) {
+        let start = face * 3
+        let a = index(start), b = index(start + 1), c = index(start + 2)
+        if valid.contains(a), valid.contains(b), valid.contains(c) { visit(a, b, c) }
     }
 }
 
@@ -39,22 +51,35 @@ public func writeSTL(model: URL, to output: URL, metresPerUnit: Double = 1, remo
         if let mesh = object as? MDLMesh {
             let world = MDLTransform.globalTransform(with: object, atTime: 0)
             if let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3) {
-                vertices += mesh.vertexCount
+                let vertexCount = mesh.vertexCount
+                vertices += vertexCount
+                let base = positions.dataStart, stride = positions.stride
                 func position(_ index: Int) -> SIMD3<Float> {
-                    let p = positions.dataStart.advanced(by: index * positions.stride).assumingMemoryBound(to: Float.self)
+                    let p = base.advanced(by: index * stride).assumingMemoryBound(to: Float.self)
                     let v = world * SIMD4<Float>(p[0], p[1], p[2], 1)
                     return SIMD3(v.x, v.y, v.z)
                 }
+                defer { withExtendedLifetime(positions) {} }
                 for case let submesh as MDLSubmesh in mesh.submeshes ?? [] where submesh.geometryType == .triangles {
-                    let bytes = submesh.indexBuffer.map().bytes
-                    let indices = (0..<submesh.indexCount).map { i -> Int in
-                        switch submesh.indexType {
-                        case .uInt8: return Int(bytes.load(fromByteOffset: i, as: UInt8.self))
-                        case .uInt16: return Int(bytes.load(fromByteOffset: i * 2, as: UInt16.self))
-                        default: return Int(bytes.load(fromByteOffset: i * 4, as: UInt32.self))
+                    let buffer = submesh.indexBuffer, map = buffer.map(), count = submesh.indexCount
+                    let type = submesh.indexType
+                    let width = type == .uInt8 ? 1 : type == .uInt16 ? 2 : 4
+                    guard count <= buffer.length / width else { continue }
+                    if corners.isEmpty { corners.reserveCapacity(count) }
+                    let bytes = map.bytes
+                    withExtendedLifetime(map) {
+                        forEachTriangle(count: count, vertexCount: vertexCount, index: { i in
+                            switch type {
+                            case .uInt8: return Int(bytes.load(fromByteOffset: i, as: UInt8.self))
+                            case .uInt16: return Int(bytes.loadUnaligned(fromByteOffset: i * 2, as: UInt16.self))
+                            default: return Int(bytes.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self))
+                            }
+                        }) { a, b, c in
+                            corners.append(position(a))
+                            corners.append(position(b))
+                            corners.append(position(c))
                         }
                     }
-                    for triangle in wholeTriangles(indices, vertexCount: mesh.vertexCount) { corners += triangle.map(position) }
                 }
             }
         }
@@ -76,17 +101,27 @@ public func writeSTL(model: URL, to output: URL, metresPerUnit: Double = 1, remo
     var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
     for corner in corners { low = simd_min(low, corner); high = simd_max(high, corner) }
     let offset = SIMD3<Float>(-(low.x + high.x) / 2, -(low.y + high.y) / 2, -low.z)
-    var data = Data(count: 80)
-    var count = UInt32(triangles).littleEndian
-    data.append(Data(bytes: &count, count: 4))
-    data.reserveCapacity(84 + triangles * 50)
-    for t in 0..<triangles {
-        let a = corners[t * 3] + offset, b = corners[t * 3 + 1] + offset, c = corners[t * 3 + 2] + offset
-        let cross = simd_cross(b - a, c - a), length = simd_length(cross)
-        let normal = length > 0 ? cross / length : SIMD3<Float>(0, 0, 0)
-        var floats = [normal.x, normal.y, normal.z, a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z].map { $0.bitPattern.littleEndian }
-        data.append(Data(bytes: &floats, count: 48))
-        data.append(contentsOf: [0, 0])
+    guard let count = UInt32(exactly: triangles) else { throw HandheldError.io("too many triangles for STL") }
+    // The 80-byte header and two attribute bytes per facet stay zero.
+    // Store packed floats directly, including odd records at 2-byte offsets.
+    var data = Data(count: 84 + triangles * 50)
+    data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+        bytes.storeBytes(of: count.littleEndian, toByteOffset: 80, as: UInt32.self)
+        func write(_ p: SIMD3<Float>, at offset: Int) {
+            bytes.storeBytes(of: p.x.bitPattern.littleEndian, toByteOffset: offset, as: UInt32.self)
+            bytes.storeBytes(of: p.y.bitPattern.littleEndian, toByteOffset: offset + 4, as: UInt32.self)
+            bytes.storeBytes(of: p.z.bitPattern.littleEndian, toByteOffset: offset + 8, as: UInt32.self)
+        }
+        for t in 0..<triangles {
+            let a = corners[t * 3] + offset, b = corners[t * 3 + 1] + offset, c = corners[t * 3 + 2] + offset
+            let cross = simd_cross(b - a, c - a), length = simd_length(cross)
+            let normal = length > 0 ? cross / length : SIMD3<Float>(0, 0, 0)
+            let record = 84 + t * 50
+            write(normal, at: record)
+            write(a, at: record + 12)
+            write(b, at: record + 24)
+            write(c, at: record + 36)
+        }
     }
     try data.write(to: output, options: .atomic)
     let size = high - low

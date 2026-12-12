@@ -88,12 +88,14 @@ import ControlKit
         // The window shows this read too, in order with its own: a `pass.*` event changes the badge at once.
         let read = AppModels.objects.startRead()
         guard let (list, extras) = try? await client.objectsAndExtras() else { return false }
-        AppModels.objects.apply(read: read, list, extras)
+        // A newer read or action won. Retry the page instead of publishing
+        // old projects, following a superseded Ask or advancing its cursor.
+        guard AppModels.objects.apply(read: read, list, extras) else { return false }
         projects = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
         // The ~/Downloads watch follows the projects' Asks while no window is open, too (PRD §8.11).
-        DownloadsWatcher.shared.follow(extras, titles: Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.words.title) }))
+        DownloadsWatcher.shared.follow(extras, projects:list)
         projectsReadAt = Date()
-        awake.set(busy: list.contains { $0.words.busy })
+        awake.set(busy: list.contains(where: ObjectWords.isBusy))
         return true
     }
 

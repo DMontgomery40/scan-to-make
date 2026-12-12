@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from './worker-group.js';
 import {StringDecoder} from 'node:string_decoder';
 import {spawn} from 'node:child_process';
 import {isAbsolute} from 'node:path';
@@ -24,6 +25,7 @@ export function createModelWorker(executable:string|undefined):ModelWorker {
       if (process.env[key]) env[key] = process.env[key];
     }
     const child = spawn(executable,['--model-worker',...args],{env,detached:true,stdio:['pipe','pipe','ignore']});
+    const group = reapWorkerGroup(child);
     let exceeded = false, bytes = 0, terminating = false;
     let settle:(code:number)=>void = () => {};
     const chunks:Buffer[] = [];
@@ -33,11 +35,11 @@ export function createModelWorker(executable:string|undefined):ModelWorker {
       terminating = true;
       clearTimeout(timer);
       options.signal?.removeEventListener('abort',terminate);
-      try { process.kill(-child.pid,'SIGTERM'); } catch { /* already gone */ }
+      group('SIGTERM');
       // ai-tweak gives its detached CLI descendants 3s to stop before KILL.
       // Keep the supervisor alive long enough to finish that cleanup.
       killTimer = setTimeout(() => {
-        try { process.kill(-child.pid!,'SIGKILL'); } catch { /* already gone */ }
+        group('SIGKILL');
         // A faulty descendant must not hold the response open past escalation.
         child.stdin.destroy(); child.stdout.destroy(); settle(1);
       },10000);

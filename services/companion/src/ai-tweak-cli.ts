@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {reapWorkerGroup} from './worker-group.js';
 import {accessSync,constants,realpathSync,statSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
@@ -31,9 +32,10 @@ const PATH_MARK='__SCAN_TO_MAKE_PATH__';
 function readPath(command:string,args:string[],env:NodeJS.ProcessEnv,timeoutMs:number){
  return new Promise<string|undefined>(done=>{
   let out='',settled=false;const child=spawn(command,args,{env,stdio:['ignore','pipe','ignore'],detached:true});
+  const group = reapWorkerGroup(child);
   const finish=(value:string|undefined)=>{if(settled)return;settled=true;clearTimeout(timer);child.stdout.destroy();done(value);};
   // A profile can leave a background job holding stdout open, so the timer settles on its own.
-  const timer=setTimeout(()=>{try{process.kill(-child.pid!,'SIGKILL');}catch{child.kill('SIGKILL');}finish(undefined);},timeoutMs);
+  const timer=setTimeout(()=>{group('SIGKILL');finish(undefined);},timeoutMs);
   child.stdout.setEncoding('utf8').on('data',(chunk:string)=>{if(out.length<65536)out+=chunk;});
   child.on('error',()=>finish(undefined));
   const marked=()=>{const parts=out.split(PATH_MARK),inner=parts[1]?.trim();return parts.length>=3&&inner?inner:undefined;};

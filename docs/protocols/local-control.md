@@ -86,7 +86,7 @@ Destination `capabilities.materialChoice` (PR 5) says the same per printer; what
 
 | Method | Parameters | Result | Status |
 |---|---|---|---|
-| `objects.list` | `{}` | `{objects: [object], updateBusy?: boolean, objectsAvailable?: boolean}` | With no project store, `objectsAvailable: false` keeps the setup notice while the update check still sees running work. The Mac checks `updateBusy` before relaunch. It includes work without a project, such as a printer send, an MCP update or CAD setup. |
+| `objects.list` | `{since?: string}` | `{objects: [object], snapshot?: string, base?: string, order?: [string], updateBusy?: boolean, objectsAvailable?: boolean}` | With a matching previous snapshot the reply names that `base`, sends only changed projects and supplies the complete ordered list of ids. Drop missing ids. Without a base the list replaces the previous one. Send the opaque 64-character lowercase hex snapshot back only after reading the whole reply successfully on the same socket. With no project store, `objectsAvailable: false` keeps the setup notice while the update check still sees running work. The Mac checks `updateBusy` before relaunch. It includes work without a project, such as a printer send, an MCP update or CAD setup. |
 | `app.prepareUpdate` | `{}` | `{ready: boolean}` | Only after idle projects and `updateBusy: false`. Rechecks work and holds new printer work, setup and scan uploads for up to 20 seconds while the agent stops. An older companion omits `updateBusy` and gets no request. |
 | `objects.get` | `{id}` | `{object}` | |
 | `objects.settings.get` | `{id}` | `{settings: {status, archived}}` | PR 8a, 8b |

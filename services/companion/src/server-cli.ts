@@ -44,7 +44,7 @@ import {ObjectService} from './objects/service.js';
 import {generateTitle} from './objects/title.js';
 import {PassTimings} from './touchup/stages.js';
 import {printerStlSize} from './objects/stl-size.js';
-import {findMacReconstruct,macScanToStl,reconstructionReadinessNow} from './objects/reconstruct.js';
+import {findMacReconstruct,macScanToStl,reconstructionReadinessNow,stopMacReadinessProbes} from './objects/reconstruct.js';
 import {macDrawPicture} from './objects/pictures.js';
 import {runTouchup, acquireBlenderLock, CODE_LOCK_PATH} from './touchup/touchup.js';
 import {CadSettings, cadCalls} from './cad-settings.js';
@@ -442,8 +442,12 @@ process.stdout.write(
     server.url
   }\n`
 );
+let stopping = false;
 for (const signal of ['SIGINT', 'SIGTERM'] as const)
-  process.once(signal, () => {
+  process.on(signal, () => {
+    if (stopping) return;
+    stopping = true;
+    stopMacReadinessProbes();
     modelAccess?.close();
     mcpAutoUpdates?.close();
     cadSettings?.close();

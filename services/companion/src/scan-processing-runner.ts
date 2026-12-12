@@ -1,3 +1,4 @@
+import {reapWorkerGroup} from './worker-group.js';
 import type {CleanupRunner} from './scan-cleanup-runner.js';
 import {spawn} from 'node:child_process';
 import {mkdir,stat} from 'node:fs/promises';
@@ -11,8 +12,9 @@ export function createScanRunner(options:{blender:string;toolPath:string;python?
   signal.throwIfAborted();await mkdir(output,{recursive:true,mode:0o700});
   const args=[toolPath,stage,input,...(stage==='repair'?['--units-sidecar',sidecar]:['--units','mm']),...(stage==='measure'?[]:['--out',output]),...(stage==='repair'?['--weld-mm','.01','--component-fraction','.01','--component-metric','area','--hole-max-edges','0','--voxel-size-mm','.3','--denoise-iterations','15','--denoise-factor','.5','--denoise-mu=-.53','--denoise-max-mm','.35','--sharp-angle-deg','30','--deviation-samples','10000']:stage==='render'?['--resolution','512']:[])];
   const child=spawn(options.python??'python3',args,{detached:true,stdio:['ignore','pipe','pipe'],env:{...process.env,BLENDER:blender},windowsHide:true});
+  const group = reapWorkerGroup(child);
   let failed=false,size=0;const chunks:Buffer[]=[];
-  const kill=()=>{if(child.pid)try{process.kill(-child.pid,'SIGKILL');}catch{ /* already gone */ }};
+  const kill = () => group('SIGKILL');
   const timer=setTimeout(()=>{failed=true;kill();},timeout);
   // Bound logs and periodically bound output bytes, including files not retained by the store.
   let checking=false;
@@ -37,6 +39,6 @@ export function createScanRunner(options:{blender:string;toolPath:string;python?
    try{if(child.pid)await onProcessGroup?.(child.pid);}catch{registrationFailed=true;failed=true;kill();}
    const code=await done;signal.throwIfAborted();if(registrationFailed||failed||code!==0)throw new Error('Scan subprocess failed');return Buffer.concat(chunks);
   }
-  finally {clearTimeout(timer);clearInterval(diskTimer);signal.removeEventListener('abort',kill);kill();}
+  finally {clearTimeout(timer);clearInterval(diskTimer);signal.removeEventListener('abort',kill);}
  }};
 }

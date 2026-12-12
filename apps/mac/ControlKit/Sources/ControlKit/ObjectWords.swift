@@ -115,6 +115,14 @@ public struct ObjectWords: Sendable, Equatable {
             && (object.progress ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// The poll and sleep decision needs only the phase and the two busy
+    /// states. Keep it identical to the row without formatting every row.
+    public static func isBusy(_ object: Project) -> Bool {
+        guard object.state != .new else { return false }
+        let phase = ProjectWords.phase(object)
+        return phase.isRunning || (phase != .confirmed && (object.state == .touchingUp || object.state == .printing))
+    }
+
     public init(_ object: Project, now: Date = Date()) {
         let project = object
         let printer = object.print?.destination?.name

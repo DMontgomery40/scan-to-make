@@ -306,3 +306,120 @@ test("a file replaced while its project is already queued never draws with the o
   assert.notEqual(after.pictures.part, v1);
   assert.equal(after.pictureStates, undefined);
 });
+
+test('a retired sealed design never publishes a late picture, even when the version list becomes empty', async t => {
+  const {readdir} = await import('node:fs/promises');
+  const root = await tempDir('retired-drawing-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  const key = '24bab0f4-1254-4008-98c0-2cdff969080b', model = `versions/${key}/model.stl`;
+  const folder = join(dir, 'versions', key, 'pictures');
+  await mkdir(folder,{recursive:true});
+  await writeFile(join(dir,model),'mesh');
+  await store.update(id,o=>({...o,versions:[{id:key,result:{model,renders:[]}}]}));
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), events = [];
+  const service = new ObjectService({store, events:{emit:async event=>events.push(event)},
+    drawPicture: async (_dir,_spec,out) => {
+      await writeFile(out,'drawing'); started.resolve();
+      await release.promise;
+      return true;
+    }});
+  t.after(()=>service.close());
+  await service.list();
+  await started.promise;
+  await store.update(id,o=>({...o,versions:[]}));
+  await service.list();
+  release.resolve();
+  await service.picturesDrawn();
+  assert.deepEqual(await readdir(folder),[]);
+  assert.deepEqual((await store.get(id)).versions,[]);
+  assert.equal(events.length,0,'no stale metadata event');
+});
+
+test('startup prunes only retired gallery artifacts and interrupted drawings, never user files or symlink targets', async t => {
+  const {readdir,symlink} = await import('node:fs/promises');
+  const root = await tempDir('retired-thumbnails-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  const sealed = join(dir,'versions','24bab0f4-1254-4008-98c0-2cdff969080b','pictures');
+  const link = join(dir,'versions','24bab0f4-1254-4008-98c0-2cdff969080c');
+  const external = join(root,'outside'), current = join(dir,'pictures');
+  const owned = 'part-12345678-abcdef01.png';
+  for (const folder of [current,sealed,external]) {
+    await mkdir(folder,{recursive:true});
+    await writeFile(join(folder,owned),'old');
+    await writeFile(join(folder,owned+'.drawing.png'),'partial');
+    await writeFile(join(folder,'user.png'),'important');
+  }
+  await mkdir(link);
+  await symlink(external,join(link,'pictures'));
+  const service = new ObjectService({store,drawPicture:async()=>false});
+  t.after(()=>service.close());
+  await service.list(); await service.picturesDrawn();
+  for (const folder of [current,sealed]) assert.deepEqual(await readdir(folder),['user.png']);
+  assert.equal((await readdir(external)).length,3);
+});
+
+test('replacing the source during a draw never publishes a stale picture or leaves a partial', async t => {
+  const {readdir} = await import('node:fs/promises');
+  const root = await tempDir('superseded-gallery-'), store = new ObjectStore(root);
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  const model = 'current/model.stl';
+  await writeFile(join(dir,model),'original');
+  await store.update(id,o=>({...o,current:{model,renders:[]}}));
+  let draws=0;
+  const published = [];
+  const service = new ObjectService({store,onChange:o=>published.push(o.picture),
+    drawPicture: async (_dir,_spec,out) => {
+      await writeFile(out,'drawing '+(++draws));
+      if (draws===1) await writeFile(join(dir,model),'replacement');
+      return true;
+    }});
+  t.after(()=>service.close());
+  await service.list(); await service.picturesDrawn();
+  const saved = await store.get(id);
+  assert.deepEqual(published,[saved.picture]);
+  assert.equal(await readFile(join(dir,saved.picture),'utf8'),'drawing 2');
+  assert.deepEqual(await readdir(join(dir,'pictures')),[saved.picture.split('/').at(-1)]);
+});
+
+test('shutdown during the second picture discards the first unpublished output too', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-abort-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await mkdir(join(dir,'scan'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await writeFile(join(dir,'scan/scan.usdz'),'scan');
+  await store.update(id,o=>({...o, scan:'scan.usdz', current:{model:'current/model.stl',renders:[]}}));
+  const started = Promise.withResolvers();
+  let count = 0;
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out,signal) => {
+    await writeFile(out,'picture');
+    if (++count === 1) return true;
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    return false;
+  }});
+  await service.list();
+  await started.promise;
+  await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});
+
+test('metadata write failure leaves neither a staged nor an unreferenced gallery picture', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-save-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await store.update(id,o=>({...o, title:'Example', current:{model:'current/model.stl',renders:[]}}));
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out) => {
+    await writeFile(out,'picture');
+    store.update = async () => { throw new Error('disk full'); };
+    return true;
+  }});
+  await service.list(); await service.picturesDrawn(); await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});

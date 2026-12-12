@@ -6,6 +6,12 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 11 Mac refresh and cleanup
+
+- Five paired 80-project runs (#894) measured unchanged lists 6.1× faster and live monitor refreshes 5.4× faster. One persisted edit was 4.1× faster and first load 1.6×. The headless 300-project test retained about 10 MiB more after garbage collection. See [the benchmark and its limits](../../apps/mac/Benchmarks/README.md). No whole-app 15× claim.
+- The signed supervisor runs the companion in one Node process. Dedicated workers retire their own groups and both drawing queues drain at shutdown (#876). On a generated scan ten Release STL exports were byte-identical. Check the installed app after landing.
+- Project progress must leave static artwork and completed 3MF assemblies alone. After a restart, unfinished originals retry individually. A version change can retry a missing result using the local install version before the printer connects.
+
 ## December 11 printer review
 
 - Bambu 1.1.117 and multi-printer 1.2.90 added status-only recognition on npm. Both fresh installs report the active H2D nozzle at 170 °C in the same simulated preparation packet and reconnect after a lost MQTT socket. See [#891](https://github.com/DMontgomery40/scan-to-make/issues/891).
