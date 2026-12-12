@@ -203,6 +203,11 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
             }
         }
     }
+    if !own {
+        let (low, high) = holder.boundingBox
+        buffers.facing.observeBounds([Double(low.x), Double(low.y), Double(low.z)],
+                                     [Double(high.x), Double(high.y), Double(high.z)])
+    }
     if zUp { holder.eulerAngles.x = -.pi / 2 }
     return holder
 }

@@ -220,6 +220,37 @@ extension ThreeMFTests {
         }
     }
 
+    func testMixedNormalsDoNotHideAnUprightPartBehindAFlatBase() throws {
+        let base = folder.appendingPathComponent("foot.stl")
+        let bar = folder.appendingPathComponent("bar.stl")
+        let fallback = folder.appendingPathComponent("mixed.stl")
+        try boxSTL([34, 30, 0.7], at: .zero).write(to: base)
+        var tall = boxSTL([5, 5, 54], at: [14, 12, 0.7])
+        try tall.write(to: bar)
+        // A single authored normal among zero normals routes this same geometry through Model I/O.
+        withUnsafeBytes(of: Float(-1).bitPattern.littleEndian) { tall.replaceSubrange(92..<96, with: $0) }
+        try tall.write(to: fallback)
+        XCTAssertNil(try packedSTL(fallback, tint: .yellow))
+
+        func outline(_ upright: URL, first: Bool) throws -> SilhouetteMetrics {
+            var spec = PictureSpec()
+            spec.zUp = true
+            spec.pixels = 320
+            spec.parts = [(base, .black), (upright, .yellow)]
+            if first { spec.parts.reverse() }
+            let image = folder.appendingPathComponent("\(upright.lastPathComponent)-\(first).png")
+            try renderPicture(spec, to: image)
+            return try measureSilhouette(pictureURL: image, size: spec.pixels)
+        }
+
+        let reference = try outline(bar, first: false)
+        for first in [false, true] {
+            let actual = try outline(fallback, first: first)
+            XCTAssertEqual(actual.widthFraction, reference.widthFraction, accuracy: 0.035, "The mixed pair should keep its upright view")
+            XCTAssertEqual(actual.heightFraction, reference.heightFraction, accuracy: 0.035)
+        }
+    }
+
     /// A black spool and even an older explicit light-stage request never turn the picture pale.
     func testBlackPlasticKeepsTheDarkBackdrop() throws {
         let model = try writeThreeMF("always-dark", objectsXML: boxObject(id: 1, name: "part",

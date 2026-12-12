@@ -6,6 +6,17 @@ import simd
 /// the mesh or rely on authored normals (some exports have zero or reversed ones).
 final class PictureFacing {
     private var meshes: [(buffer: MTLBuffer, triangles: Int)] = []
+    private var otherCorners: [SIMD3<Double>] = []
+
+    // An STL with mixed normals can arrive through Model I/O without a packed
+    // buffer. Include its full extent before treating the whole print as flat.
+    func observeBounds(_ low: SIMD3<Double>, _ high: SIMD3<Double>) {
+        for x in [low.x, high.x] {
+            for y in [low.y, high.y] {
+                for z in [low.z, high.z] { otherCorners.append([x, y, z]) }
+            }
+        }
+    }
 
     func observe(_ buffer: MTLBuffer, corners: Int) {
         if corners >= 3 { meshes.append((buffer, corners / 3)) }
@@ -16,8 +27,8 @@ final class PictureFacing {
     private func sheetNormal() -> SIMD3<Double>? {
         guard !meshes.isEmpty else { return nil }
         let quota = max(2, 160 / meshes.count)
-        var points: [SIMD3<Double>] = []
-        points.reserveCapacity(meshes.count * quota * 3)
+        var points = otherCorners
+        points.reserveCapacity(otherCorners.count + meshes.count * quota * 3)
         for (buffer, count) in meshes {
             let vertices = buffer.contents().assumingMemoryBound(to: Float.self)
             // Use whole facets and both ends. A fixed corner stride can visit
