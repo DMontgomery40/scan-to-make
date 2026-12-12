@@ -89,27 +89,102 @@ public struct PublishedExtras: Decodable, Sendable, Equatable {
     public var choiceAsk: Ask? { ask.flatMap { $0.type == "choice" && $0.isOpen && !($0.options ?? []).isEmpty ? $0 : nil } }
 }
 
+/// The relay and the project window share one immutable list. Each read
+/// captures its own base before awaiting the socket, so overlapping replies
+/// can never be applied to a different version of the projects.
+struct ProjectList: Sendable {
+    let snapshot: String?
+    let projects: [Project]
+    let extras: [String: PublishedExtras]
+
+    struct Reply: Decodable {
+        struct Entry: Decodable {
+            let project: Project?
+            let id: String?
+            let extras: PublishedExtras?
+            private enum Keys: String, CodingKey { case id }
+            init(from decoder: Decoder) throws {
+                project = try? Project(from: decoder)
+                id = try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .id)
+                extras = try? PublishedExtras(from: decoder)
+            }
+        }
+        let objects: [Entry]
+        let snapshot: String?
+        let base: String?
+        let order: [String]?
+    }
+
+    init(_ reply: Reply, against prior: ProjectList?) throws {
+        var extras: [String: PublishedExtras] = [:]
+        if let base = reply.base {
+            guard let prior, base == prior.snapshot, let order = reply.order, let snapshot = reply.snapshot else {
+                throw ControlClientError.invalidResponse
+            }
+            if base == snapshot && reply.objects.isEmpty && prior.projects.map(\.id) == order {
+                self = prior
+                return
+            }
+            var byID = Dictionary(uniqueKeysWithValues: prior.projects.map { ($0.id, $0) })
+            let kept = Set(order)
+            guard kept.count == order.count else { throw ControlClientError.invalidResponse }
+            extras = prior.extras.filter { kept.contains($0.key) }
+            var changed = Set<String>()
+            for entry in reply.objects {
+                guard let id = entry.id, kept.contains(id), changed.insert(id).inserted else {
+                    throw ControlClientError.invalidResponse
+                }
+                byID[id] = entry.project
+                extras[id] = nil
+            }
+            guard order.allSatisfy({ byID[$0] != nil || changed.contains($0) }) else {
+                throw ControlClientError.invalidResponse
+            }
+            // Preserve the full list's tolerance of a row a newer companion
+            // added. Never reuse the old value of a changed, unreadable row.
+            projects = order.compactMap { byID[$0] }
+        } else {
+            guard reply.order == nil else { throw ControlClientError.invalidResponse }
+            projects = reply.objects.compactMap(\.project)
+        }
+        for entry in reply.objects {
+            if let id = entry.id, let found = entry.extras, found != PublishedExtras() { extras[id] = found }
+        }
+        self.extras = extras
+        // A partially readable reply can be displayed but can't be a new base.
+        guard Set(projects.map(\.id)).count == projects.count else { throw ControlClientError.invalidResponse }
+        snapshot = projects.count == (reply.order?.count ?? reply.objects.count) ? reply.snapshot : nil
+    }
+}
+
+private actor ProjectLists {
+    static let shared = ProjectLists()
+    private var last: (path: String, list: ProjectList)?
+    private var started = 0
+
+    func read(_ client: ControlClient) async throws -> ProjectList {
+        started += 1
+        let ticket = started
+        let prior = last?.path == client.socketPath ? last?.list : nil
+        let reply: ProjectList.Reply
+        if let snapshot = prior?.snapshot {
+            do { reply = try await client.call("objects.list", ["since": .string(snapshot)]) }
+            catch let error as ControlRemoteError where error.code == "invalid-request" {
+                // An older companion took over the socket during a rollback.
+                reply = try await client.call("objects.list")
+            }
+        } else { reply = try await client.call("objects.list") }
+        let list = try ProjectList(reply, against: prior)
+        if ticket == started { last = list.snapshot == nil ? nil : (client.socketPath, list) }
+        return list
+    }
+}
+
 public extension ControlClient {
     /// `objects.list` with what PRD §8.11 adds to each object, by id.
     func objectsAndExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) {
-        struct Reply: Decodable {
-            struct Entry: Decodable {
-                let project: Project?
-                let id: String?
-                let extras: PublishedExtras?
-                private enum Keys: String, CodingKey { case id }
-                init(from decoder: Decoder) throws {
-                    project = try? Project(from: decoder)
-                    id = try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .id)
-                    extras = try? PublishedExtras(from: decoder)
-                }
-            }
-            let objects: [Entry]
-        }
-        let reply: Reply = try await call("objects.list")
-        var extras: [String: PublishedExtras] = [:]
-        for entry in reply.objects { if let id = entry.id, let found = entry.extras, found != PublishedExtras() { extras[id] = found } }
-        return (reply.objects.compactMap(\.project), extras)
+        let list = try await ProjectLists.shared.read(self)
+        return (list.projects, list.extras)
     }
     /// Project Settings (PRD §5.4): `status` or `archived`, changed by hand on either device.
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project {

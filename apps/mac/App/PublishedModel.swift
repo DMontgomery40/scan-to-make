@@ -1,5 +1,6 @@
 import Foundation
 import UserNotifications
+import CounterpartKit
 #if canImport(ControlKit)
 import ControlKit
 #endif
@@ -19,9 +20,19 @@ import ControlKit
     private var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true) }
 
     /// The projects waiting for a file now. Watching starts with the first and stops with the last.
+    func follow(_ extras: [String: PublishedExtras], projects: [Project]) {
+        // Only an open file question needs its project's title. Constructing
+        // every project's complete status here dominated unchanged lists.
+        let titles = projects.compactMap { project -> (String,String)? in
+            guard extras[project.id]?.fileAsk != nil else { return nil }
+            return (project.id, ProjectWords.title(project))
+        }
+        follow(extras, titles: Dictionary(uniqueKeysWithValues: titles))
+    }
+
     func follow(_ extras: [String: PublishedExtras], titles: [String: String]) {
         asks = extras.compactMapValues(\.fileAsk)
-        if asks.isEmpty { stop(); candidates = [:]; return }
+        if asks.isEmpty { stop(); if !candidates.isEmpty { candidates = [:] }; return }
         start()
         scan(titles: titles)
     }
@@ -72,7 +83,7 @@ import ControlKit
                 notify(file, projectId: projectId, title: titles[projectId])
             }
         }
-        candidates = found
+        if candidates != found { candidates = found }
     }
 
     struct DownloadedFile: Equatable { let url: URL; let created: Date; let modified: Date; let size: Int }

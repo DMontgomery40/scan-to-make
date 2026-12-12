@@ -359,6 +359,29 @@ final class ObjectsClientTests: XCTestCase {
         } catch let error as ControlRemoteError { XCTAssertEqual(error.code, "unavailable") }
     }
 
+    func testProjectListDeltasRespectOrderDeletionAndMetadataWithoutARecencyBump() throws {
+        func decode(_ json: [String: Any], _ prior: ProjectList? = nil) throws -> ProjectList {
+            let reply = try JSONDecoder().decode(ProjectList.Reply.self, from: JSONSerialization.data(withJSONObject: json))
+            return try ProjectList(reply, against: prior)
+        }
+        let other = ready.merging(["id":"other", "settings":["archived":true]]) { $1 }
+        let first = try decode(["objects":[ready, other], "snapshot":"first"])
+        XCTAssertEqual(first.extras["other"]?.archived, true)
+        let changed = ready.merging(["id":"other", "picture":"pictures/part-new.png"]) { $1 }
+        let next = try decode(["objects":[changed], "order":["other",id], "base":"first", "snapshot":"second"], first)
+        XCTAssertEqual(next.projects.map(\.id), ["other",id])
+        XCTAssertEqual(next.projects.first?.picture, "pictures/part-new.png")
+        XCTAssertNil(next.extras["other"])
+        let deleted = try decode(["objects":[], "order":[id], "base":"second", "snapshot":"third"], next)
+        XCTAssertEqual(deleted.projects.map(\.id), [id])
+        XCTAssertThrowsError(try decode(["objects":[], "order":[id], "base":"first", "snapshot":"bad"], next))
+        XCTAssertThrowsError(try decode(["objects":[], "order":["lost"], "base":"second", "snapshot":"bad"], next))
+        XCTAssertThrowsError(try decode(["objects":[other, other], "order":["other"], "base":"second", "snapshot":"bad"], next))
+        let full = try decode(["objects":[other]], deleted)
+        XCTAssertNil(full.snapshot)
+        XCTAssertEqual(full.projects.map(\.id), ["other"])
+    }
+
     func testListSendsNoParamsAndReadsEveryObject() async throws {
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.list")

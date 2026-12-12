@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import UniformTypeIdentifiers
 import CounterpartKit
 import RealityKit
@@ -1071,6 +1072,25 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertTrue(canceled)
         let calls = await companion.calls
         XCTAssertEqual(calls.last, "confirmation:q:cancel")
+    }
+
+    func testUnchangedReadsKeepFreshnessWithoutRepublishingTheWindow() async {
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.set([item("a","ready")])
+        var now = Date()
+        let model = ObjectsModel(companion: companion, now: { now })
+        await model.refresh()
+        var changes = 0
+        let subscription = model.objectWillChange.sink { changes += 1 }
+        defer { subscription.cancel() }
+        now.addTimeInterval(31)
+        await model.refresh()
+        XCTAssertEqual(changes, 0)
+        XCTAssertEqual(model.heardAt, now)
+        await companion.set([item("a","printing")])
+        await model.refresh()
+        XCTAssertEqual(changes, 1)
     }
 
     func testReadsQuicklyOnlyWhileSomethingIsBusy() async {

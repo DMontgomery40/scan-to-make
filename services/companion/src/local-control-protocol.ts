@@ -77,7 +77,7 @@ export const parameters = {
   'confirmations.answer': z.strictObject({id: z.uuid(), answer}),
   'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'blender', 'bambu-studio', 'orca'])})
     .refine(p => (p.projectId === undefined) !== (p.handoffId === undefined)),
-  'objects.list': empty,
+  'objects.list': z.strictObject({since: z.string().regex(/^[a-f0-9]{64}$/).optional()}),
   'objects.printers': empty,
   'objects.filaments': z.strictObject({id: z.uuid()}),
   'objects.colourMapping': z.strictObject({id: z.uuid()}),

@@ -93,6 +93,10 @@ async function contained(root: string, path: string, directory = false) {
 }
 
 export function createControlDispatcher(services: ControlServices) {
+  // Only the most recent ordered list of hashes is retained. Never pin a
+  // project or its history beyond the store's bounded snapshot cache.
+  const fingerprints = new WeakMap<object, string>();
+  let lastList: {snapshot:string; hashes:Map<string,string>} | undefined;
   const {auth,capture,printHandoff} = services;
   const projects = capture ? new SavedProjectSync(capture.storage) : undefined;
   async function captureRows(projectId?: string) {
@@ -383,14 +387,41 @@ export function createControlDispatcher(services: ControlServices) {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.
             // A new project whose first files are arriving from the phone says so (`progress`), so the Mac shows it as
             // sending; one with no files and nothing arriving is a draft still on the phone.
-            const local = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(objects.named(o)), directory: objects.dir(o.id),
+            const projectRow = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(o), directory: objects.dir(o.id),
               ...(o.state === 'new' && !o.progress && objects.receiving(o.id) ? {progress: RECEIVING} : {})});
+            const local = (o: Awaited<ReturnType<typeof objects.get>>) => projectRow(objects.named(o));
             if (method === 'objects.addStarter') return {object: local(await objects.addStarter(parameters[method].parse(raw).starterId))};
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
             if (method === 'objects.makeFromScan') { const {id, ...made} = parameters[method].parse(raw); return {object: local(await objects.makeFromScan(id, made))}; }
             if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
-            if (method === 'objects.list') return {objects: (await objects.list()).map(local),
-              ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
+            if (method === 'objects.list') {
+              const {since} = parameters[method].parse(raw);
+              const list = await objects.list();
+              const previous = since && since === lastList?.snapshot ? lastList : undefined;
+              const hashes = new Map<string,string>(), changes: ReturnType<typeof local>[] = [];
+              for (const o of list) {
+                // list() has already applied fresh file, monitor, estimate and
+                // printer state. Receiving is the one additional dynamic field.
+                const stable = Object.isFrozen(o) && !(o.state === 'new' && !o.progress && objects.receiving(o.id));
+                let hash = stable ? fingerprints.get(o) : undefined;
+                let row;
+                if (!hash) {
+                  row = projectRow(o);
+                  hash = createHash('sha256').update(JSON.stringify(row)).digest('hex');
+                  if (stable) fingerprints.set(o, hash);
+                }
+                if (previous?.hashes.get(o.id) !== hash) changes.push(row ?? projectRow(o));
+                hashes.set(o.id,hash);
+              }
+              // The token covers order and every field, including changes
+              // which deliberately leave updatedAtMs alone. A stale token,
+              // restart or ordinary client always receives a full response.
+              const snapshot = createHash('sha256').update([...hashes.values()].join('')).digest('hex');
+              lastList = {snapshot,hashes};
+              return {objects:changes, ...(list.length || previous ? {snapshot} : {}),
+                ...(previous ? {base:since, order:[...hashes.keys()]} : {}),
+                ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
+            }
             if (method === 'objects.printers') return objects.printers();
             if (method === 'objects.filaments') return {filaments: await objects.filaments(parameters[method].parse(raw).id)};
             if (method === 'objects.colourMapping') return objects.colourMapping(parameters[method].parse(raw).id);
