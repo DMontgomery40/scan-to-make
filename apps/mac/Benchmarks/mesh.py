@@ -16,7 +16,7 @@ def scan(path, n):
         return f'{a},{a+n+1},{a+1},{a+1},{a+n+1},{a+n+2}'
 
     with path.open('w') as out:
-        out.write('#usda 1.0\n(\n metersPerUnit = 1\n upAxis = "Y"\n)\ndef Mesh "Surface" {\n')
+        out.write('#usda 1.0\n(\n defaultPrim = "Surface"\n metersPerUnit = 1\n upAxis = "Y"\n)\ndef Mesh "Surface" {\n')
         out.write(' uniform token subdivisionScheme = "none"\n point3f[] points = [')
         out.write(','.join(f'({i*.0005:.6f},{.01*math.sin(i/23)*math.cos(j/29):.6f},{j*.0005:.6f})'
                            for i in range(n+1) for j in range(n+1)))
