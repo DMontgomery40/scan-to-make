@@ -103,3 +103,42 @@ final class STLMeshTests: XCTestCase {
         XCTAssertNotNil(STLMesh.faceNormal([big, 0, 0], [-big, big, 0], [0, -big, big]), "worked in Double, the largest floats don't overflow")
     }
 }
+
+#if canImport(RealityKit)
+extension STLMeshTests {
+    func testPackedStageKeepsTheFrameAndNormalsOfEveryTriangle() throws {
+        let a = try XCTUnwrap(PackedModelMesh.stl(Self.binary([Self.one,Self.two])))
+        XCTAssertEqual(a.triangleCount,2)
+        XCTAssertEqual(a.positions[1].x,0.01,accuracy:0.000001)
+        XCTAssertEqual(a.positions[2].z,-0.01,accuracy:0.000001)
+        XCTAssertEqual(a.bounds.max.y,0.005,accuracy:0.000001)
+        XCTAssertEqual(a.splitByHeight().map(\.triangleCount),[1,1])
+        let small: Triangle = (.zero,[1,0,0],[2,1e-18,0])
+        let sliver = try XCTUnwrap(PackedModelMesh.stl(Self.binary([small])))
+        XCTAssertEqual(sliver.triangleCount, 1)
+        XCTAssertEqual(sliver, PackedModelMesh(positions:sliver.positions,normals:Array(repeating:[0,1,0],count:3)))
+        XCTAssertNil(PackedModelMesh.stl(Self.binary([(.zero,.zero,.zero)])))
+        let short = Self.binary([Self.one],header:2)
+        XCTAssertNil(PackedModelMesh.stl(short))
+        XCTAssertEqual(PackedModelMesh.stl(short,recover:true)?.triangleCount,1)
+        let mixed = Self.binary([Self.two, (.zero,.zero,.zero), ([Float.nan,0,0],.zero,.zero)])
+        XCTAssertEqual(PackedModelMesh.stl(mixed,recover:true)?.triangleCount,1)
+    }
+
+    func testBatchMeshReadsAreAllOrNothingAndHonourCancellation() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Self.binary([Self.one]).write(to:url)
+        defer { try? FileManager.default.removeItem(at:url) }
+        let whole = await PackedModelMesh.readAll([url,url],recover:true)
+        XCTAssertEqual(whole?.count,2)
+        let missing = await PackedModelMesh.readAll([url,url.appendingPathExtension("absent")],recover:true)
+        XCTAssertNil(missing)
+        let task = Task { () -> [PackedModelMesh]? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await PackedModelMesh.readAll([url,url],recover:true)
+        }
+        let cancelled = await task.value
+        XCTAssertNil(cancelled)
+    }
+}
+#endif

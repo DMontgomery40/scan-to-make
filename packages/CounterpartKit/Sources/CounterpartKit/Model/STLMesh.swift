@@ -77,8 +77,16 @@ public enum STLMesh {
         guard count > 0 else { return [] }
         var out: [Triangle] = []
         out.reserveCapacity(count)
+        let complete = forEachBinary(data, count: count) { a,b,c in out.append((a,b,c)) }
+        return complete ? out : []
+    }
+
+    // Visit each valid face directly so a packed GPU mesh does not also
+    // allocate a complete, temporary array of triangles.
+    static func forEachBinary(_ data: Data, count: Int, visit: (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>) -> Void) -> Bool {
         data.withUnsafeBytes { raw in
             for i in 0..<count {
+                if i.isMultiple(of: 1024), Task.isCancelled { return false }
                 let base = 84 + i * 50
                 guard base + 50 <= raw.count else { break }
                 func v(_ o: Int) -> SIMD3<Float> {
@@ -87,15 +95,16 @@ public enum STLMesh {
                           Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: base + o + 8, as: UInt32.self))))
                 }
                 let t = (v(12), v(24), v(36))
-                if finite(t.0), finite(t.1), finite(t.2) { out.append(t) }
+                if finite(t.0), finite(t.1), finite(t.2) { visit(t.0, t.1, t.2) }
             }
+            return true
         }
-        return out
     }
 
     static func ascii(_ text: String) -> [Triangle] {
         var vertices: [SIMD3<Float>] = []
         for line in text.split(whereSeparator: \.isNewline) {
+            if Task.isCancelled { return [] }
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.first == "vertex", parts.count == 4, let x = Float(parts[1]), let y = Float(parts[2]), let z = Float(parts[3]) else { continue }
             vertices.append(SIMD3(x, y, z))

@@ -46,7 +46,7 @@ struct ModelStage: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var poster: CGImage?
     @State private var live = false
-    @State private var lastTouch = Date.distantPast
+    @Environment(\.powerBudget) private var budget
     @State private var failed = false
     @State private var posterIdentity: String?
     @State private var retryGeneration = 0
@@ -63,7 +63,7 @@ struct ModelStage: View {
     @State private var starts = BodyKick()
     @State private var urlTrace = BodyKick()
 
-    private var identity: String { "\(url?.absoluteString ?? "empty")#\(tint?.description ?? "default")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats.count)#\(StagePart.key(parts))" }
+    private var identity: String { "\(url?.absoluteString ?? "empty")#\(tint?.description ?? "default")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats)#\(StagePart.key(parts))" }
     /// One load per model, scene and Try Again.
     private var startKey: String { "\(identity)#\(scenePhase)#\(retryGeneration)" }
     private func tag(_ identity: String) -> String { String(String(UInt(bitPattern: identity.hashValue), radix: 16).prefix(8)) }
@@ -116,13 +116,17 @@ struct ModelStage: View {
         // returns nothing and would mark a good model failed.
         // A load that ended failed starts again on the next appear (`claimOnAppear`), as `.task` did before #769.
         .task(id: startKey) { if starts.claimOnAppear(startKey) { start() } }
-        .task(id: lastTouch) {
-            guard live else { return }
-            do { try await Task.sleep(for: .seconds(Self.idle)) } catch { return }
-            live = false
+        // One idle task per visit to live 3D. A gesture extends its
+        // deadline without cancelling and spawning a task for every sample.
+        .task(id: live) {
+            while live, !Task.isCancelled {
+                let deadline = holder.idleUntil
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                if deadline == holder.idleUntil { live = false; return }
+            }
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { live = false; holder.pivot = nil; loadJob?.cancel(); wantedIdentity = nil; Self.cache.removeAll(); ModelPoster.deferPending() } }
-        .onDisappear { live = false; holder.pivot = nil; MediaTrace.record("stage.disappear", ["stage": instance]) }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { live = false; holder.releaseScene(); loadJob?.cancel(); wantedIdentity = nil; Self.cache.removeAll(); ModelPoster.deferPending() } }
+        .onDisappear { live = false; holder.releaseScene(); MediaTrace.record("stage.disappear", ["stage": instance]) }
         .onAppear { MediaTrace.record("stage.appear", ["stage": instance, "identity": tag(identity), "url": String(url != nil)]) }
         .accessibilityElement(children: .contain)
     }
@@ -150,12 +154,20 @@ struct ModelStage: View {
             poster = hit; posterIdentity = wanted; MediaTrace.record("poster.hit", ["at": "stage-start"])
         }
         turn = .zero; settled = .zero; zoom = 1; settledZoom = 1
+        loadJob?.cancel()
+        loadJob = nil
         guard let url, scenePhase == .active else { return }
+        if poster != nil, measured == nil {
+            // A revisit can display its exact still without parsing and
+            // uploading the full model. Live interaction still loads it.
+            meshReady = true
+            drawn?()
+            return
+        }
         // The load belongs to the stage, not to this task. A page pushed onto a NavigationStack can have its tasks
         // cancelled as it appears and not run again: #720, the iPhone's revisited model sat at "loading" (trace:
         // stage.begin, then mesh.cancelled and stage.cancelled 20 ms later, nothing after). It runs to the end and
         // publishes while this stage still wants the same model; a newer model's load replaces it.
-        loadJob?.cancel()
         let key = startKey, starts = starts
         let (tint, twoTone, object, seats, yaw, pitch, fit, interactive, hasPlaceholder) = (self.tint, self.twoTone, self.object, self.seats, self.yaw, self.pitch, self.fit, self.interactive, self.placeholder != nil)
         let parts = self.parts
@@ -217,28 +229,39 @@ struct ModelStage: View {
 
     private func touch() {
         guard interactive && scenePhase == .active else { return }
-        live = true; lastTouch = Date()
+        holder.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
+        if !live { live = true }
     }
 
     private var realityView: some View {
         RealityView { content in
             content.camera = .virtual
+            let current = identity
             if let url {
                 // Its own trace context (#769): a live load says which stage it came from.
                 let loaded = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
                     MediaTrace.record("stage.live", ["stage": instance])
                     return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
                 }
-                guard !Task.isCancelled, live, scenePhase == .active else { return }
+                guard !Task.isCancelled, live, wantedIdentity == current, scenePhase == .active else { return }
                 guard let model = loaded else { failed = true; return }
                 let scene = ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
                 holder.pivot = scene.pivot
                 holder.pivot?.orientation = orientation
                 holder.pivot?.scale = SIMD3(repeating: zoom)
                 content.add(scene.root)
-                holder.firstFrame = content.subscribe(to: SceneEvents.Update.self) { _ in
-                    holder.firstFrame?.cancel(); holder.firstFrame = nil
-                    Task { @MainActor in liveDrawn = true }
+                // The subscription belongs to the pivot. Capturing this view in
+                // the callback would keep the pivot and its scene alive in turn.
+                let receiver = holder, shown = $liveDrawn, active = $live, wanted = $wantedIdentity
+                receiver.firstFrame?.cancel()
+                receiver.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak receiver] _ in
+                    receiver?.firstFrame?.cancel()
+                    receiver?.firstFrame = nil
+                    Task { @MainActor [weak receiver] in
+                        if receiver?.pivot != nil, active.wrappedValue, wanted.wrappedValue == current {
+                            shown.wrappedValue = true
+                        }
+                    }
                 }
             }
         } update: { _ in
@@ -246,7 +269,7 @@ struct ModelStage: View {
             holder.pivot?.scale = SIMD3(repeating: zoom)
         }
         .id(identity)
-        .onDisappear { holder.pivot = nil; holder.firstFrame?.cancel(); holder.firstFrame = nil; liveDrawn = false }
+        .onDisappear { holder.releaseScene(); liveDrawn = false }
     }
 
     private var orientation: simd_quatf {
@@ -257,6 +280,8 @@ struct ModelStage: View {
 
     /// The gallery turns between a part, its scan and the two together: keep those three loaded, not one.
     @MainActor private static let cache = ModelEntityCache(limit: 3)
+    @MainActor static func releaseCachedModels() { cache.removeAll() }
+
     @MainActor static func load(_ url: URL, tint: UIColor?, twoTone: Bool, object: URL? = nil, seats: [[Double]] = [], parts: [StagePart] = []) async -> Entity? {
         let key = "\(url.absoluteString)#\(tint?.description ?? "default")#\(twoTone)#\(object?.absoluteString ?? "")#\(seats.map { $0.map { String($0) }.joined(separator: ",") }.joined(separator: ";"))#\(StagePart.key(parts))"
         return await cache.load(key: key) {
@@ -264,17 +289,13 @@ struct ModelStage: View {
             // #691: each part in its own colour, together in the frame they share; one that can't be drawn leaves the stage
             // to say so rather than show a design with a part missing.
             if !parts.isEmpty {
-                let whole = Entity()
-                for part in parts {
-                    guard let drawn = await stl(part.url, tint: part.tint, twoTone: false) else { return nil }
-                    whole.addChild(drawn)
+                model = await stls(parts, twoTone: false)
+            } else {
+                switch url.pathExtension.lowercased() {
+                case "usdz", "usd", "usdc", "reality": model = try? await Entity(contentsOf: url)
+                case "stl": model = await stls([StagePart(url: url, tint: tint)], twoTone: twoTone && tint == nil)
+                default: model = nil
                 }
-                return whole
-            }
-            switch url.pathExtension.lowercased() {
-            case "usdz", "usd", "usdc", "reality": model = try? await Entity(contentsOf: url)
-            case "stl": model = await stl(url, tint: tint, twoTone: twoTone)
-            default: model = nil
             }
             guard let model, let object, !seats.isEmpty, let scan = try? await Entity(contentsOf: object) else { return model }
             // Together: the scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's
@@ -296,68 +317,42 @@ struct ModelStage: View {
     /// The material every layout draws a model in before a spool is chosen (the Mac's and the companion's pictures').
     static let neutral = UIColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1)
 
-    /// STL (binary or ASCII) to a RealityKit mesh. STL is Z-up millimetres; RealityKit is Y-up metres.
-    @MainActor static func stl(_ url: URL, tint: UIColor?, twoTone: Bool) async -> Entity? {
-        let triangles = await Task.detached(priority: .userInitiated) {
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count > 84 else { return [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)]() }
-            return STLMesh.triangles(data)
-        }.value
-        MediaTrace.record("mesh.parse-end", ["triangles": String(triangles.count)])
-        guard !Task.isCancelled, !triangles.isEmpty else { return nil }
-        let (positions, normals) = await Task.detached(priority: .userInitiated) {
-            Self.geometry(triangles)
-        }.value
-        func part(_ indices: [UInt32], _ color: UIColor) async -> ModelEntity? {
-            guard !Task.isCancelled, !indices.isEmpty else { return nil }
-            var d = MeshDescriptor()
-            d.positions = MeshBuffers.Positions(positions)
-            d.normals = MeshBuffers.Normals(normals)
-            d.primitives = .triangles(indices)
-            MediaTrace.record("mesh.resource-start")
-            let mesh: MeshResource
-            do { mesh = try await MeshResource(from: [d]) }
-            catch { MediaTrace.record("mesh.resource-error", ["code": String((error as NSError).code)]); return nil }
-            MediaTrace.record("mesh.resource-end")
+    /// One packed mesh keeps every part's colour, winding and original position.
+    @MainActor private static func stls(_ parts: [StagePart], twoTone: Bool) async -> Entity? {
+        guard var meshes = await PackedModelMesh.readAll(parts.map(\.url), recover: true),
+              !meshes.isEmpty, !Task.isCancelled else { return nil }
+        MediaTrace.record("mesh.parse-end", ["triangles": String(meshes.reduce(0) { $0 + $1.triangleCount })])
+        var colours = parts.map { $0.tint ?? neutral }
+        if twoTone {
+            let sample = meshes[0]
+            let job = Task.detached(priority: .userInitiated) { sample.splitByHeight() }
+            let groups = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
             guard !Task.isCancelled else { return nil }
-            var m = PhysicallyBasedMaterial()
-            m.baseColor = .init(tint: color)
-            m.roughness = 0.55
-            m.metallic = 0.0
-            return ModelEntity(mesh: mesh, materials: [m])
+            let tones = [UIColor(white: 0.16, alpha: 1), UIColor(red: 0.80, green: 0.62, blue: 0.36, alpha: 1)]
+            let filled = groups.indices.filter { groups[$0].triangleCount > 0 }
+            meshes = filled.map { groups[$0] }
+            colours = filled.map { tones[$0] }
         }
-        let entity = Entity()
-        if twoTone && tint == nil {
-            // Split by height: the upper part in the accent tone, the base in dark grey.
-            let ys = positions.map(\.y)
-            let low = ys.min() ?? 0, high = ys.max() ?? 0
-            let cut = (low + high) * 0.5 + (high - low) * 0.08
-            var lowI: [UInt32] = [], highI: [UInt32] = []
-            for t in 0..<(positions.count / 3) {
-                let cy = (positions[t * 3].y + positions[t * 3 + 1].y + positions[t * 3 + 2].y) / 3
-                let idx = [UInt32(t * 3), UInt32(t * 3 + 1), UInt32(t * 3 + 2)]
-                if cy > cut { highI += idx } else { lowI += idx }
-            }
-            if let lo = await part(lowI, UIColor(white: 0.16, alpha: 1)) { entity.addChild(lo) }
-            if let hi = await part(highI, UIColor(red: 0.80, green: 0.62, blue: 0.36, alpha: 1)) { entity.addChild(hi) }
-        } else if let one = await part(Array(0..<UInt32(positions.count)), tint ?? neutral) {
-            entity.addChild(one)
+        var materials: [PhysicallyBasedMaterial] = []
+        var palette: [UIColor:Int] = [:]
+        let indices = colours.map { colour in
+            if let index = palette[colour] { return index }
+            let index = materials.count
+            var material = PhysicallyBasedMaterial()
+            material.baseColor = .init(tint: colour)
+            material.roughness = 0.55
+            material.metallic = 0.0
+            materials.append(material)
+            palette[colour] = index
+            return index
         }
-        return ModelEntityCache.hasGeometry(entity) ? entity : nil
-    }
-    nonisolated private static func geometry(_ triangles: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)]) -> ([SIMD3<Float>], [SIMD3<Float>]) {
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        positions.reserveCapacity(triangles.count * 3)
-        normals.reserveCapacity(triangles.count * 3)
-        func yUp(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) * 0.001 }
-        for t in triangles {
-            let a = yUp(t.0), b = yUp(t.1), c = yUp(t.2)
-            // A triangle with no normal (a point, a line, a corner that isn't a number) draws nothing: it is left out (#840).
-            guard let n = STLMesh.faceNormal(a, b, c) else { continue }
-            positions += [a, b, c]
-            normals += [n, n, n]
+        MediaTrace.record("mesh.resource-start")
+        guard let resource = await PackedModelMesh.resource(meshes, materialIndices: indices), !Task.isCancelled else {
+            MediaTrace.record("mesh.resource-error")
+            return nil
         }
-        return (positions, normals)
+        MediaTrace.record("mesh.resource-end")
+        return ModelEntity(mesh: resource, materials: materials)
     }
 
 }
@@ -379,6 +374,12 @@ struct StagePart: Equatable {
 
 /// Keeps the pivot between RealityView's make and update closures.
 private final class PivotHolder {
+    var idleUntil = ContinuousClock.now
     var pivot: Entity?
     var firstFrame: EventSubscription?
+    func releaseScene() {
+        firstFrame?.cancel()
+        firstFrame = nil
+        pivot = nil
+    }
 }
