@@ -239,7 +239,7 @@ export class ProjectPictures {
     if (!this.draw || this.#stop.signal.aborted) return;
     const id = object.id;
     if (this.#pending.has(id)) { this.#again.add(id); return; }
-    if (this.sealed && !object.versions?.length && this.#swept.get(id) === '') return;
+    if (this.sealed && !object.versions?.length && this.#swept.get(id) === '' && !this.#again.has(id)) return;
     this.#pending.add(id);
     // Take down a stale current picture before a long drawing ahead of it
     // finishes. A later pass may replace the file again while we are queued.
@@ -259,7 +259,10 @@ export class ProjectPictures {
       const fresh = stable && !this.#again.has(id) ? object : await this.read(id);
       if (this.sealed) await this.#versions(fresh, dir);
       else {
-        await this.#render(fresh, dir);
+        // An unchanged first read still sweeps leftovers, but needn't
+        // inspect the same meshes and thumbnails twice.
+        if (same && fresh === object && !this.#again.has(id)) await prune(join(dir,'pictures'), fresh.pictures ?? {});
+        else await this.#render(fresh, dir);
         if (!this.#again.has(id)) this.#swept.set(id, '');
       }
     }).catch(() => undefined).finally(async () => {
@@ -340,35 +343,55 @@ export class ProjectPictures {
       await mkdir(folder).catch(error => { if (error.code !== 'EEXIST') throw error; });
       if (!await directory(folder)) return;
     }
-    for (const [role, name] of Object.entries(wanted) as [PictureRole,string][]) {
+    // A single publication can span several files. If an abort, later
+    // version or failed write interrupts it, undo only this draw's outputs.
+    const created: string[] = [];
+    try {
+      for (const [role, name] of Object.entries(wanted) as [PictureRole,string][]) {
+        if (this.#stop.signal.aborted) return;
+        const output = join(dir,name);
+        if (allThere || await exists(output)) { drawn[role] = name; continue; }
+        const temp = output + '.drawing.png';
+        // A renderer must not write through a pre-existing symbolic link.
+        const leftover = await lstat(temp).catch(() => undefined);
+        if (leftover && !leftover.isFile()) return;
+        if (leftover) await rm(temp, {force:true});
+        try {
+          if (await this.draw!(dir,specs[role]!,temp,this.#stop.signal).catch(() => false) && !this.#stop.signal.aborted) {
+            if (!await exists(temp)) return;
+            await rename(temp,output);
+            created.push(name);
+            drawn[role] = name;
+            continue;
+          }
+        } finally { await rm(temp, {force:true}); }
+        if (!version && have[role] && !ofOtherFiles(have[role],name) && await exists(join(dir,have[role]!))) drawn[role] = have[role];
+        else states[role] = 'failed';
+      }
       if (this.#stop.signal.aborted) return;
-      const output = join(dir,name);
-      if (allThere || await exists(output)) { drawn[role] = name; continue; }
-      const temp = output + '.drawing.png';
-      // A renderer must not write through a pre-existing symbolic link.
-      if (await lstat(temp).then(s => !s.isFile(), () => false)) return;
-      try {
-        if (await this.draw!(dir,specs[role]!,temp,this.#stop.signal).catch(() => false) && !this.#stop.signal.aborted) {
-          await rename(temp,output);
-          drawn[role] = name;
-          continue;
+      // Gate both the bytes (a pass may reuse a name) and, inside the write
+      // queue, the current model, selected plate, tint, seats and parts.
+      const matches = (latest: StmObject) => {
+        const current = viewOf(latest,versionId);
+        return !this.#stop.signal.aborted && !!current && JSON.stringify(specsFor(current,!!version)) === JSON.stringify(specs);
+      };
+      const unchanged = !created.length && sameNames(have,drawn) && sameNames(haveStates,states) && view.picture === lead(drawn);
+      if (!sameNames(wanted, await wantedFor(dir,specs,versionId)) ||
+          (!unchanged && !await this.save(id,drawn,states,matches,versionId))) {
+        this.#again.add(id);
+        this.#swept.delete(id);
+        return;
+      }
+      created.length = 0;
+    } finally {
+      if (created.length && await directory(folder)) {
+        // Even a post-commit notification failure must keep a published file.
+        const latest = await this.read(id).catch(() => undefined);
+        if (latest && (!version || (await directory(join(dir,'versions')) && await directory(join(dir,'versions',version.id))))) {
+          const kept = Object.values(viewOf(latest,versionId)?.pictures ?? {});
+          for (const name of created) if (!kept.includes(name)) await rm(join(dir,name), {force:true});
         }
-      } finally { await rm(temp, {force:true}); }
-      if (!version && have[role] && !ofOtherFiles(have[role],name) && await exists(join(dir,have[role]!))) drawn[role] = have[role];
-      else states[role] = 'failed';
-    }
-    if (this.#stop.signal.aborted) return;
-    // Gate both the bytes (a pass may reuse a name) and, inside the write
-    // queue, the current model, selected plate, tint, seats and parts.
-    const matches = (latest: StmObject) => {
-      const current = viewOf(latest,versionId);
-      return !this.#stop.signal.aborted && !!current && JSON.stringify(specsFor(current,!!version)) === JSON.stringify(specs);
-    };
-    if (!sameNames(wanted, await wantedFor(dir,specs,versionId)) ||
-        !await this.save(id,drawn,states,matches,versionId)) {
-      this.#again.add(id);
-      this.#swept.delete(id);
-      return;
+      }
     }
     if (Object.keys(states).length || !sameNames(drawn, wanted)) this.#attempted.set(target,key);
     else this.#attempted.delete(target);

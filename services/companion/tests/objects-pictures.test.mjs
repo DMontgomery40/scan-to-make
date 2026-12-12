@@ -381,3 +381,45 @@ test('replacing the source during a draw never publishes a stale picture or leav
   assert.equal(await readFile(join(dir,saved.picture),'utf8'),'drawing 2');
   assert.deepEqual(await readdir(join(dir,'pictures')),[saved.picture.split('/').at(-1)]);
 });
+
+test('shutdown during the second picture discards the first unpublished output too', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-abort-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await mkdir(join(dir,'scan'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await writeFile(join(dir,'scan/scan.usdz'),'scan');
+  await store.update(id,o=>({...o, scan:'scan.usdz', current:{model:'current/model.stl',renders:[]}}));
+  const started = Promise.withResolvers();
+  let count = 0;
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out,signal) => {
+    await writeFile(out,'picture');
+    if (++count === 1) return true;
+    started.resolve();
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}));
+    return false;
+  }});
+  await service.list();
+  await started.promise;
+  await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});
+
+test('metadata write failure leaves neither a staged nor an unreferenced gallery picture', async () => {
+  const {readdir} = await import('node:fs/promises');
+  const store = new ObjectStore(await tempDir('gallery-save-'));
+  const {id} = await store.create('Example'), dir = store.dir(id);
+  await mkdir(join(dir,'current'));
+  await writeFile(join(dir,'current/model.stl'),'model');
+  await store.update(id,o=>({...o, title:'Example', current:{model:'current/model.stl',renders:[]}}));
+  const service = new ObjectService({store, drawPicture:async (_dir,_spec,out) => {
+    await writeFile(out,'picture');
+    store.update = async () => { throw new Error('disk full'); };
+    return true;
+  }});
+  await service.list(); await service.picturesDrawn(); await service.close();
+  assert.equal((await store.get(id)).picture, undefined);
+  assert.deepEqual(await readdir(join(dir,'pictures')), []);
+});

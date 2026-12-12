@@ -4284,6 +4284,11 @@ export class ObjectService {
   async #mergedMeshes(object: StmObject): Promise<StmObject> {
     const dir = this.dir(object.id);
     const published = object.kind === 'published';
+    // No sibling lookup or temporary maps for STL projects. Still remove
+    // obsolete mergedMesh fields left by an earlier result.
+    const needsCheck = (result: {model: string; mergedMesh?: string}) =>
+      result.mergedMesh !== undefined || (!published && result.model?.toLowerCase().endsWith('.3mf'));
+    if ((!object.current || !needsCheck(object.current)) && !object.versions?.some(v => needsCheck(v.result))) return object;
     const meshOf = async (model: string | undefined): Promise<string | undefined> => {
       if (!model || published || !model.toLowerCase().endsWith('.3mf') || !(model.startsWith('current/') || model.startsWith('versions/'))) return undefined;
       const path = `${model.slice(0, model.lastIndexOf('/'))}/model.stl`;
