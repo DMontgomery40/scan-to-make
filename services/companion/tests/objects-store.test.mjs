@@ -114,3 +114,19 @@ test('list snapshots notice rewrites without a recency bump, replacement, remova
   await s.remove(id);
   assert.equal(await read(),undefined);
 });
+
+test('a 300-project gallery reuses small snapshots without admitting a history over the byte budget', async () => {
+  const s = await store();
+  for (let batch = 0; batch < 30; batch++) {
+    await Promise.all(Array.from({length: 10}, () => s.create()));
+  }
+  const read = () => s.list({snapshots:true});
+  const first = await read(), second = await read();
+  assert.equal(first.length, 300);
+  assert.equal(second.length, first.length);
+  const snapshots = new Map(first.map(item => [item.id, item]));
+  assert.ok(second.every(item => item === snapshots.get(item.id)));
+  const large = await s.create('x'.repeat(1024 * 1024));
+  assert.notStrictEqual(await s.snapshot(large.id), await s.snapshot(large.id));
+  assert.strictEqual(await s.snapshot(first[0].id), first[0]);
+});

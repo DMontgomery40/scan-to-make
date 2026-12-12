@@ -377,7 +377,7 @@ export class ObjectStore {
         const bytes = Number(info.size);
         this.#forget(id);
         // Do not churn every slot on each pass through an oversized library.
-        if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 256) {
+        if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 512) {
           immutable(object);
           this.#snapshots.set(id, {stamp:stamp(info), bytes, object});
           this.#bytes += bytes;
