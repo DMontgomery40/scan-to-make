@@ -11,16 +11,16 @@ struct FileImage: View {
     let version: Double
     var contentMode: ContentMode = .fit
     @Environment(\.displayScale) private var scale
-    @State private var loaded: (key: String, image: NSImage)?
+    @State private var loaded: FileImages.Loaded?
     /// The longest side to decode, in pixels: the shown size, rounded up to a step so resizing rarely reloads.
     @State private var pixels = 0
     /// The longest shown side, in points: with the scale, it gives `pixels` (a move to a Retina display re-decodes).
     @State private var side: CGFloat = 0
-    private var key: String { "\(url.path)#\(FileVersion.of(url, else: version))@\(pixels)x\(scale)" }
     var body: some View {
-        let key = key
+        let source = "\(url.path)#\(FileVersion.of(url, else: version))"
+        let key = "\(source)@\(pixels)x\(scale)"
         return Group {
-            if let image = loaded?.key == key ? loaded?.image : FileImages.cached(key) {
+            if let image = FileImages.displayed(loaded, source: source, key: key) {
                 Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: contentMode)
             } else {
                 Color.clear
@@ -36,7 +36,7 @@ struct FileImage: View {
             let url = url, pixels = pixels, scale = scale
             let image = await FileImages.load(key, maxPixels: pixels) { FileImages.decode(url, maxPixels: pixels, scale: scale) }
             guard !Task.isCancelled else { return }
-            loaded = image.map { (key, $0) }
+            loaded = image.map { FileImages.Loaded(source: source, key: key, image: $0) }
         }
     }
 
@@ -59,6 +59,19 @@ struct FillImage: View {
 struct SendableImage: @unchecked Sendable { let image: NSImage; let bytes: Int }
 
 @MainActor enum FileImages {
+    struct Loaded {
+        let source: String
+        let key: String
+        let image: NSImage
+    }
+
+    /// Keep the current resolution visible during a resize or display-scale change. An old file
+    /// version must never stand in for the new one, even when they have the same path.
+    static func displayed(_ loaded: Loaded?, source: String, key: String) -> NSImage? {
+        if loaded?.key == key { return loaded?.image }
+        return cached(key) ?? (loaded?.source == source ? loaded?.image : nil)
+    }
+
     /// Decoded pictures, limited by their bytes rather than their number.
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()

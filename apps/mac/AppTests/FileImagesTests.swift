@@ -7,6 +7,19 @@ import UniformTypeIdentifiers
 
 /// PRD §9.6: pictures are decoded at the size they are shown, upright, and the cache is limited by bytes.
 final class FileImagesTests: XCTestCase {
+    @MainActor func testResizeKeepsOnlyTheSameFileVersionUntilTheNewPixelsAreReady() {
+        let source = "\(UUID().uuidString)#1"
+        let small = NSImage(size: NSSize(width: 16, height: 16))
+        let large = NSImage(size: NSSize(width: 32, height: 32))
+        let shown = FileImages.Loaded(source: source, key: source + "@128x1", image: small)
+        let resized = source + "@256x2"
+        XCTAssertTrue(FileImages.displayed(shown, source: source, key: resized) === small)
+        XCTAssertNil(FileImages.displayed(shown, source: source + "2", key: source + "2@256x2"))
+        XCTAssertNil(FileImages.displayed(shown, source: "different", key: "different@256x2"))
+        FileImages.store(large, resized, bytes: 4096)
+        XCTAssertTrue(FileImages.displayed(shown, source: source, key: resized) === large)
+    }
+
     func testTheDecodeSizeRoundsUpToAStep() {
         XCTAssertEqual(FileImages.step(0), 0, "not measured yet: nothing is decoded")
         XCTAssertEqual(FileImages.step(52), 128, "a 26 pt thumbnail at 2x")
@@ -131,6 +144,20 @@ final class FileImagesTests: XCTestCase {
 }
 
 @MainActor final class StageModelTests: XCTestCase {
+    func testHideAndShowBeforeTheNextFrameRejectsOldCompletionsAndRestartsTheStill() {
+        var state = StageVisibility()
+        let old = state.revision
+        state.set(false)
+        XCTAssertFalse(state.accepts(old))
+        XCTAssertFalse(state.accepts(state.revision))
+        state.set(true)
+        XCTAssertNotEqual(state.revision, old)
+        XCTAssertFalse(state.accepts(old))
+        let reopened = state.revision
+        state.set(true)
+        XCTAssertTrue(state.accepts(reopened), "Repeated visible notifications must not restart the work")
+    }
+
     private func fixture() throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -205,6 +232,24 @@ final class FileImagesTests: XCTestCase {
         }
     }
 
+    func testTouchingPiecesOfTheSameMaterialKeepTheirOriginalTriangleOrderWhenGrouped() async throws {
+        let folder = try fixture()
+        let parts = try [10, 40, 0].enumerated().map { index, x -> StageModel.Part in
+            let url = folder.appendingPathComponent("\(index).stl")
+            try triangle(url, x: x)
+            return .init(url: url, version: 1, tint: index == 1 ? .blue : .systemOrange)
+        }
+        let result = await StageModel.loadSTLs(parts)
+        let mesh = try XCTUnwrap((result as? ModelEntity)?.model?.mesh.lowLevelMesh)
+        XCTAssertEqual(mesh.parts.map(\.indexCount), [6, 3])
+        mesh.withUnsafeBytes(bufferIndex: 0) { bytes in
+            let v = bytes.bindMemory(to: Float.self)
+            XCTAssertEqual(v[0], 0.01, accuracy: 1e-6)
+            XCTAssertEqual(v[3 * 6], 0, accuracy: 1e-6)
+            XCTAssertEqual(v[6 * 6], 0.04, accuracy: 1e-6)
+        }
+    }
+
     func testReopenRetainsDimensionsButNoMeshAndChangingAnotherFileInvalidatesThePoster() async throws {
         let folder = try fixture()
         let a = folder.appendingPathComponent("a.stl"), b = folder.appendingPathComponent("b.stl")
@@ -228,6 +273,12 @@ final class FileImagesTests: XCTestCase {
             let text = try String(contentsOf: trace.url, encoding: .utf8)
             XCTAssertEqual(text.components(separatedBy: "mesh.new").count - 1, 1)
             XCTAssertEqual(text.components(separatedBy: "poster.submitted").count - 1, 1)
+            let live = await drawing(1).cached()
+            XCTAssertNotNil(live)
+            let afterInteraction = try String(contentsOf: trace.url, encoding: .utf8)
+            XCTAssertEqual(afterInteraction.components(separatedBy: "mesh.new").count - 1, 2,
+                           "Interaction after hiding must reload the released prototype")
+            StageModel.releaseCachedModels()
             try triangle(b, x: 45)
             let updated = await still(drawing(2))
             XCTAssertNotNil(updated)

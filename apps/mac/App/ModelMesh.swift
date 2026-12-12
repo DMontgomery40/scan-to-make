@@ -1,16 +1,18 @@
 import Foundation
 import simd
+import Metal
 import RealityKit
 import AppKit
 import CounterpartKit
 
 /// STL is Z-up millimetres. The stage is Y-up metres. Keep exactly the corners and flat face normals
 /// the GPU consumes, without also holding separate SIMD arrays and repacking them before upload.
-struct ModelMesh: Sendable, Equatable {
-    private struct Vertex: Sendable, Equatable {
-        let x, y, z, nx, ny, nz: Float
+struct ModelMesh: Sendable {
+    private struct Vertex: Sendable {
+        let position, normal: MTLPackedFloat3
         init(_ p: SIMD3<Float>, _ n: SIMD3<Float>) {
-            (x, y, z, nx, ny, nz) = (p.x, p.y, p.z, n.x, n.y, n.z)
+            position = MTLPackedFloat3Make(p.x, p.y, p.z)
+            normal = MTLPackedFloat3Make(n.x, n.y, n.z)
         }
     }
     private var vertices: [Vertex] = []
@@ -20,7 +22,7 @@ struct ModelMesh: Sendable, Equatable {
     var bounds: (min: SIMD3<Float>, max: SIMD3<Float>) { vertices.isEmpty ? (.zero, .zero) : (low, high) }
 
     // Inspection and comparison against a MeshDescriptor in the native-preview tests.
-    var positions: [SIMD3<Float>] { vertices.map { SIMD3($0.x, $0.y, $0.z) } }
+    var positions: [SIMD3<Float>] { vertices.map { SIMD3($0.position.x, $0.position.y, $0.position.z) } }
     init(positions: [SIMD3<Float>], normals: [SIMD3<Float>]) {
         guard positions.count == normals.count else { return }
         vertices.reserveCapacity(positions.count)
@@ -50,7 +52,8 @@ struct ModelMesh: Sendable, Equatable {
     typealias Piece = (mesh: ModelMesh, material: Int)
 
     /// A plate of separate objects can draw all its red pieces, then all the blue ones, etc.
-    /// Preserve input order for touching or overlapping boxes, where order can affect visible faces.
+    /// Different materials must not be reordered across touching or overlapping boxes. Swift's
+    /// stable sort keeps the original triangle order among pieces that share a material.
     private static func separated(_ pieces: [Piece]) -> Bool {
         let sorted = pieces.sorted { $0.mesh.low.x < $1.mesh.low.x }
         for (index, piece) in sorted.enumerated() {
@@ -59,6 +62,7 @@ struct ModelMesh: Sendable, Equatable {
             for next in sorted[(index + 1)...] {
                 let b = next.mesh
                 if b.low.x > a.high.x { break }
+                if piece.material == next.material { continue }
                 if b.low.y <= a.high.y, b.high.y >= a.low.y, b.low.z <= a.high.z, b.high.z >= a.low.z { return false }
             }
         }
@@ -74,7 +78,8 @@ struct ModelMesh: Sendable, Equatable {
                 guard let mesh = read(url) else { return nil }
                 pieces.append((mesh, material))
             }
-            if opaque, Set(materials).count < materials.count, separated(pieces) {
+            if opaque, !materials.isEmpty, !materials.allSatisfy({ $0 == materials[0] }),
+               Set(materials).count < materials.count, separated(pieces) {
                 pieces.sort { $0.material < $1.material }
             }
             return pieces
@@ -104,9 +109,11 @@ struct ModelMesh: Sendable, Equatable {
             }
             count += length
         }
+        guard let position = MemoryLayout<Vertex>.offset(of: \.position),
+              let normal = MemoryLayout<Vertex>.offset(of: \.normal) else { return nil }
         let descriptor = LowLevelMesh.Descriptor(vertexCapacity: count,
-            vertexAttributes: [.init(semantic: .position, format: .float3, offset: 0),
-                               .init(semantic: .normal, format: .float3, offset: MemoryLayout<Vertex>.offset(of: \.nx)!)],
+            vertexAttributes: [.init(semantic: .position, format: .float3, offset: position),
+                               .init(semantic: .normal, format: .float3, offset: normal)],
             vertexLayouts: [.init(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)], indexCapacity: count, indexType: .uint32)
         guard let mesh = try? LowLevelMesh(descriptor: descriptor) else { return nil }
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { destination in
@@ -173,6 +180,21 @@ struct ModelMesh: Sendable, Equatable {
         }
         return Task.isCancelled || mesh.vertices.isEmpty ? nil : mesh
     }
+}
+
+/// SwiftUI may coalesce a hide and a show into one view update. Window cleanup cancels the
+/// underlying work immediately, so the old request must neither publish a failure nor prevent a retry.
+struct StageVisibility {
+    private(set) var visible = true
+    private(set) var revision = 0
+
+    mutating func set(_ shown: Bool) {
+        guard visible != shown else { return }
+        visible = shown
+        revision &+= 1
+    }
+
+    func accepts(_ request: Int) -> Bool { visible && revision == request }
 }
 
 /// One version of a complete gallery drawing. Pose is separate so turning the same model can share a mesh.
@@ -280,7 +302,7 @@ struct ModelMesh: Sendable, Equatable {
             palette[color] = index
             return index
         }
-        let opaque = parts.allSatisfy { ($0.tint?.alphaComponent ?? 1) == 1 }
+        let opaque = palette.keys.allSatisfy { $0.usingColorSpace(.sRGB)?.alphaComponent == 1 }
         guard let pieces = await ModelMesh.readAll(parts.map(\.url), materials: indices, opaque: opaque),
               let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
         return ModelEntity(mesh: resource, materials: materials)

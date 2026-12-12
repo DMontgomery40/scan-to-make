@@ -48,12 +48,12 @@ struct ModelStage: View {
     /// A drag updates the deadline, without invalidating the view or restarting a task for every event.
     private final class Activity { var deadline = ContinuousClock.now }
     @State private var activity = Activity()
-    @State private var visible = true
+    @State private var visibility = StageVisibility()
     @State private var hovering = false
     @State private var scrollMonitor: Any?
     @State private var failed = false
 
-    private var showsLive: Bool { visible && interactive && live }
+    private var showsLive: Bool { visibility.visible && interactive && live }
     var source: StageModel {
         StageModel(url: url, version: version, tint: tint, object: object, objectVersion: objectVersion, seats: seats, parts: parts)
     }
@@ -61,13 +61,15 @@ struct ModelStage: View {
     var body: some View {
         let source = source
         let imageIdentity = "\(source.modelKey)#\(yaw)#\(pitch)#\(fit)"
+        let request = visibility.revision
+        let current = stillIdentity == imageIdentity ? still : nil
         return ZStack {
             if let backdrop { backdrop } else { StageBackground() }
             if showsLive {
-                realityView(source: source)
+                realityView(source: source, request: request)
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touch() })
                     .simultaneousGesture(MagnifyGesture().onChanged { _ in touch() })
-            } else if let still, stillIdentity == imageIdentity {
+            } else if let still = current ?? ModelPoster.cached(key: source.modelKey, yaw: yaw, pitch: pitch, fit: fit) {
                 Image(decorative: still, scale: 1).resizable().scaledToFit()
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 2).onChanged { _ in wake() })
@@ -93,22 +95,22 @@ struct ModelStage: View {
                 Text("This model couldn't be shown.").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .task(id: "\(imageIdentity)#\(visible)") {
-            guard visible else { return }
+        .task(id: "\(imageIdentity)#\(request)") {
+            guard visibility.accepts(request) else { return }
             let requestedIdentity = imageIdentity
             // Uncovering a window does not need a GPU model when its still is
             // already current. File-version/framing changes must still reload.
             if stillIdentity == requestedIdentity, still != nil { return }
             failed = false
             let image = await source.prepareStill(yaw: yaw, pitch: pitch, fit: fit, measured: measured)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, visibility.accepts(request) else { return }
             still = image; stillIdentity = requestedIdentity
             failed = image == nil && poster == nil
         }
         .onChange(of: imageIdentity) { _, _ in live = false }
         .onHover { hovering = $0 }
         .onWindowVisibilityChange { shown in
-            visible = shown
+            visibility.set(shown)
             if !shown { live = false }
         }
         .onAppear { watchScrolling() }
@@ -129,7 +131,7 @@ struct ModelStage: View {
     }
 
     private func wake() {
-        guard interactive, visible else { return }
+        guard interactive, visibility.visible else { return }
         live = true
         touch()
     }
@@ -145,18 +147,19 @@ struct ModelStage: View {
         }
     }
 
-    private func realityView(source: StageModel) -> some View {
+    private func realityView(source: StageModel, request: Int) -> some View {
         RealityView { content in
+            guard visibility.accepts(request) else { return }
             content.camera = .virtual
             let loaded = await source.cached()
-            guard !Task.isCancelled, showsLive else { return }
+            guard !Task.isCancelled, showsLive, visibility.accepts(request) else { return }
             if let model = loaded {
                 content.add(ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit).root)
             } else { failed = true }
         }
         .realityViewCameraControls(interactive ? .orbit : .none)
         .allowsHitTesting(interactive)
-        .id(source.modelKey)
+        .id("\(source.modelKey)#\(request)")
     }
 
     static func releaseCachedModels() { StageModel.releaseCachedModels() }
