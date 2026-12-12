@@ -366,8 +366,13 @@ function runLinuxTool(binary: string, args: string[], input: ReconstructInput): 
   return new Promise<ReconstructOutcome>((resolve, reject) => {
     const qualifying = args[0] === 'qualify';
     const child = spawn(binary, args, {stdio: ['ignore', 'pipe', 'pipe'], signal:input.signal,
-      ...(qualifying ? {detached:true, killSignal:'SIGKILL' as const} : {})});
-    if (qualifying) reapWorkerGroup(child);
+      detached:true, killSignal:qualifying ? 'SIGKILL' : 'SIGTERM'});
+    const group = reapWorkerGroup(child);
+    // The samples controller owns a separate COLMAP/OpenMVS process group.
+    // Give its SIGTERM handler five seconds to reap it before escalating.
+    let force: NodeJS.Timeout | undefined;
+    const stop = () => { force = setTimeout(() => group('SIGKILL'), 6250); };
+    if (!qualifying) input.signal?.addEventListener('abort', stop, {once:true});
     let buffered = '', error: string | undefined, done = false, lastWords = '', spawnFailed = false;
     let region: ReconstructReviewOutcome | undefined, scale: ReconstructReviewOutcome | undefined;
     let stderr = Buffer.alloc(0), stderrTruncated = false;
@@ -395,13 +400,15 @@ function runLinuxTool(binary: string, args: string[], input: ReconstructInput): 
       }
     });
     child.on('error', failure => {
-      if (qualifying && child.pid && failure.name === 'AbortError') return; // wait for close
+      if (child.pid && failure.name === 'AbortError') return; // wait for close
       spawnFailed = true;
       reject(failure.name === 'AbortError' ? failure : new Error(LINUX_NOT_INSTALLED));
     });
     child.on('close', (code, signal) => {
+      input.signal?.removeEventListener('abort', stop);
+      clearTimeout(force);
       if (spawnFailed) return;
-      if (qualifying && input.signal?.aborted) { reject(input.signal.reason); return; }
+      if (input.signal?.aborted) { reject(input.signal.reason); return; }
       if (code === 0 && done) { resolve({status: 'done'}); return; }
       if (code === 5 && region) { resolve({status: 'needs-review', review: region}); return; }
       if (code === 4 && scale) { resolve({status: 'needs-review', review: scale}); return; }
@@ -498,9 +505,9 @@ function startProbe(key: string, at: number, platform: string, env: NodeJS.Proce
 
 // A readiness check is a private, short-lived tool, never a reconstruction
 // or print job. The CLI owns it even when no caller is awaiting the answer.
-const macProbes = new Set<() => void>();
-export function stopMacReadinessProbes(): void {
-  for (const stop of macProbes) stop();
+const readinessProbes = new Set<() => Promise<void>>();
+export async function stopReadinessProbes(): Promise<void> {
+  await Promise.all([...readinessProbes].map(stop => stop()));
 }
 
 async function probeReadiness(platform: string, env: NodeJS.ProcessEnv): Promise<ReconstructionReadiness> {
@@ -512,19 +519,20 @@ async function probeReadiness(platform: string, env: NodeJS.ProcessEnv): Promise
     // The supplied environment decides discovery AND the probe itself (the
     // packaged launcher reads SCAN_TO_MAKE_* from it); stderr is drained so
     // a verbose failing tool can never wedge on a full pipe.
-    const child = spawn(binary, ['check', '--mode', mode], {stdio: ['ignore', 'pipe', 'pipe'], env, detached:platform === 'darwin'});
-    const group = platform === 'darwin' ? reapWorkerGroup(child) : undefined;
-    const stop = () => { if (group) group('SIGKILL'); else child.kill('SIGKILL'); };
-    if (group) macProbes.add(stop);
+    const child = spawn(binary, ['check', '--mode', mode], {stdio: ['ignore', 'pipe', 'pipe'], env, detached:true});
+    const group = reapWorkerGroup(child);
+    const closed = new Promise<void>(done => child.once('close', () => done()));
+    const stop = () => { group('SIGKILL'); return closed; };
+    if (child.pid) readinessProbes.add(stop);
     let out = '', err = '';
     const timer = setTimeout(stop, 30000);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => { out = (out + chunk).slice(-16384); });
     child.stderr.on('data', (chunk: string) => { err = (err + chunk).slice(-4096); });
-    child.on('error', () => { macProbes.delete(stop); clearTimeout(timer); resolve({ok: false, error: QUALIFY_NOT_INSTALLED}); });
+    child.on('error', () => { readinessProbes.delete(stop); clearTimeout(timer); resolve({ok: false, error: QUALIFY_NOT_INSTALLED}); });
     child.on('close', code => {
-      macProbes.delete(stop);
+      readinessProbes.delete(stop);
       clearTimeout(timer);
       const tail = err.trim().split('\n').at(-1)?.slice(0, 200);
       try {

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -19,6 +20,42 @@ sys.path.insert(0, str(HERE))
 import mesh as mesh_mod
 import scale as scale_mod
 import schemas
+import reconstruct as worker
+
+
+class Cancellation(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, worker, "_child", None)
+        self.addCleanup(setattr, worker, "_cancelled", False)
+
+    def test_cancel_during_spawn_stops_the_new_session_before_waiting(self):
+        child = mock.Mock(pid=1234)
+        child.poll.return_value = None
+
+        def spawn(*args, **kwargs):
+            self.assertTrue(kwargs["start_new_session"])
+            worker._on_signal(worker.signal.SIGTERM, None)
+            return child
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(worker.subprocess, "Popen", side_effect=spawn), \
+                mock.patch.object(worker.os, "killpg") as signal_group:
+            with self.assertRaises(worker.Cancelled):
+                worker.run_tool("mapper", ["fixture"], Path(folder), "mapping")
+            signal_group.assert_called_once_with(child.pid, worker.signal.SIGTERM)
+            child.wait.assert_called_once_with(timeout=5)
+            self.assertIsNone(worker._child)
+
+    def test_forced_stop_waits_for_the_child_before_releasing_its_session(self):
+        child = worker._child = mock.Mock(pid=1234)
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("fixture", 5), -9]
+        with mock.patch.object(worker.os, "killpg") as signal_group:
+            worker._kill_child()
+        self.assertEqual(signal_group.call_args_list, [
+            mock.call(child.pid, worker.signal.SIGTERM),
+            mock.call(child.pid, worker.signal.SIGKILL)])
+        self.assertEqual(child.wait.call_args_list, [mock.call(timeout=5), mock.call()])
 
 
 def rot_matrix(axis, degrees):

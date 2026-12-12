@@ -57,33 +57,53 @@ export class ScanThumbnails {
   readonly #workers = new WorkerLifetime();
   readonly #cache = new Map<string, Buffer>();
   #bytes = 0;
-  #tail: Promise<unknown> = Promise.resolve();
+  #busy = false;
+  readonly #waiting = new Set<() => void>();
+
+  // The HTTP route keeps a file open until this request settles. Drop a
+  // cancelled waiter immediately, without letting anyone pass the active draw.
+  async #acquire(signal: AbortSignal): Promise<void> {
+    if (!this.#busy) { this.#busy = true; return; }
+    return new Promise<void>((resolve, reject) => {
+      const next = () => {
+        this.#waiting.delete(next);
+        signal.removeEventListener('abort', abort);
+        resolve();
+      };
+      const abort = () => { this.#waiting.delete(next); reject(signal.reason); };
+      this.#waiting.add(next);
+      signal.addEventListener('abort', abort, {once: true});
+    });
+  }
 
   constructor(private readonly draw: ScanThumbnail = makeThumbnail) {}
 
   get(file: FileHandle, tag: string, caller: AbortSignal): Promise<Buffer | undefined> {
     if (caller.aborted) return Promise.reject(caller.reason);
-    const previous = this.#tail;
-    const job = this.#workers.run(async signal => {
-      await previous;
-      signal.throwIfAborted();
-      const hit = this.#cache.get(tag);
-      if (hit) return hit;
-      const bytes = await this.draw(file, signal);
-      signal.throwIfAborted();
-      if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES ||
-          bytes.readUInt16BE() !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
-      this.#bytes += bytes.length;
-      this.#cache.set(tag, bytes);
-      for (const [key, old] of this.#cache) {
-        if (this.#bytes <= MAX_CACHED && this.#cache.size <= 128) break;
-        this.#cache.delete(key);
-        this.#bytes -= old.length;
+    return this.#workers.run(async signal => {
+      await this.#acquire(signal);
+      try {
+        signal.throwIfAborted();
+        const hit = this.#cache.get(tag);
+        if (hit) return hit;
+        const bytes = await this.draw(file, signal);
+        signal.throwIfAborted();
+        if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES ||
+            bytes.readUInt16BE() !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
+        this.#bytes += bytes.length;
+        this.#cache.set(tag, bytes);
+        for (const [key, old] of this.#cache) {
+          if (this.#bytes <= MAX_CACHED && this.#cache.size <= 128) break;
+          this.#cache.delete(key);
+          this.#bytes -= old.length;
+        }
+        return bytes;
+      } finally {
+        const next = this.#waiting.values().next().value;
+        if (next) next();
+        else this.#busy = false;
       }
-      return bytes;
     }, caller);
-    this.#tail = job.catch(() => {});
-    return job;
   }
 
   async close(): Promise<void> {

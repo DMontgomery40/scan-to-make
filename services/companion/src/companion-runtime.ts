@@ -44,7 +44,7 @@ import {ObjectService} from './objects/service.js';
 import {generateTitle} from './objects/title.js';
 import {PassTimings} from './touchup/stages.js';
 import {printerStlSize} from './objects/stl-size.js';
-import {findMacReconstruct,macScanToStl,reconstructionReadinessNow,stopMacReadinessProbes} from './objects/reconstruct.js';
+import {findMacReconstruct,macScanToStl,reconstructionReadinessNow,stopReadinessProbes} from './objects/reconstruct.js';
 import {macDrawPicture} from './objects/pictures.js';
 import {runTouchup, acquireBlenderLock, CODE_LOCK_PATH} from './touchup/touchup.js';
 import {CadSettings, cadCalls} from './cad-settings.js';
@@ -62,7 +62,7 @@ import {NO_PRINTER,NO_SOFTWARE_FOR_CODE_ENGINE,noSoftwareToCheck} from './no-pri
 export async function serveCompanion(signal: AbortSignal): Promise<void> {
   const clients = new PrinterClientScope();
   const pool = new PrinterSessionPool();
-  const cleanup: Shutdown[] = [stopMacReadinessProbes];
+  const cleanup: Shutdown[] = [stopReadinessProbes];
   // A pending probe can itself be what startup is awaiting.
   const interrupt = () => { void clients.close(); };
   signal.addEventListener('abort', interrupt, {once:true});

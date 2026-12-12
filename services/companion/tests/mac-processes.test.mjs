@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tempDir} from './support/temp.mjs';
 import {createScanRunner} from '../dist/scan-processing-runner.js';
-import {macReconstructRunner, macScanToStl, macQualifiedReconstructRunner, reconstructionReadiness, resetReconstructionReadiness, stopMacReadinessProbes} from '../dist/objects/reconstruct.js';
+import {macReconstructRunner, macScanToStl, macQualifiedReconstructRunner, linuxReconstructRunner, reconstructionReadiness, resetReconstructionReadiness, stopReadinessProbes} from '../dist/objects/reconstruct.js';
 import {macDrawPicture} from '../dist/objects/pictures.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -40,7 +40,11 @@ async function fixture(t, mode, pipe = false) {
     if(process.env.COUNTERPART_REBUILD_PREFIX)fs.mkdirSync(process.env.COUNTERPART_REBUILD_PREFIX+'-'+process.pid);
     if(process.argv[2]==='picture')fs.writeFileSync(process.argv[3], 'partial');
     fs.writeFileSync(${JSON.stringify(file)},JSON.stringify([process.pid,child.pid]));
-    if('${mode}'==='wait'){process.on('SIGTERM',()=>{});setTimeout(()=>{},6000)}
+    if('${mode}'==='graceful'){
+      process.on('SIGTERM',()=>setTimeout(()=>{fs.writeFileSync(${JSON.stringify(join(root,'stopped'))},'drained');process.exit(1)},80));
+      setTimeout(()=>{},6000)
+    }
+    else if('${mode}'==='wait'){process.on('SIGTERM',()=>{});setTimeout(()=>{},6000)}
     else {console.log('{"done":"ok"}');process.exitCode='${mode}'==='error'?2:0}
   `, {mode:0o700});
   const ids = async () => JSON.parse(await readFile(file, 'utf8'));
@@ -136,14 +140,27 @@ test('a finished scan tool cannot leave a retained pipe until the job deadline',
   await check();
 });
 
-test('shutdown stops a Mac readiness check while leaving its sibling alone', {timeout:3000}, async t => {
+for (const platform of ['darwin','linux']) test('shutdown stops a readiness check while leaving its sibling alone on '+platform, {timeout:3000}, async t => {
   const {helper, ready, check} = await fixture(t, 'wait', true);
   t.after(resetReconstructionReadiness);
-  const pending = reconstructionReadiness('darwin', {
+  const pending = reconstructionReadiness(platform, {
     SCAN_TO_MAKE_MAC_RECONSTRUCT:helper, SCAN_TO_MAKE_LINUX_RECONSTRUCT:helper,
   });
   await ready();
-  stopMacReadinessProbes();
+  await stopReadinessProbes();
   assert.equal((await pending).ok, false);
+  await check();
+});
+
+test('Linux samples cancellation waits for its controller and removes a writer holding stdout', {timeout:4000}, async t => {
+  const {helper, root, ready, check} = await fixture(t, 'graceful', true);
+  const controller = new AbortController();
+  const pending = linuxReconstructRunner(helper)({
+    photosDir:root, masksDir:root, output:join(root,'out.usdz'), signal:controller.signal,
+  });
+  await ready();
+  controller.abort();
+  await assert.rejects(pending, {name:'AbortError'});
+  assert.equal(await readFile(join(root, 'stopped'), 'utf8'), 'drained');
   await check();
 });

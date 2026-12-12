@@ -1148,3 +1148,26 @@ test('stopping the scan grid aborts the decoder and drops all waiting cells', as
   await assert.rejects(previews.get(null, 'late', caller.signal), {name:'AbortError'});
   assert.equal(calls, 1);
 });
+
+test('a cancelled thumbnail waiter releases its file before an earlier decoder finishes, without breaking serialization', {timeout:3000}, async () => {
+  const {ScanThumbnails} = await import('../dist/objects/scan-thumbnails.js');
+  const calls = [];
+  let release, start;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { start = resolve; });
+  const previews = new ScanThumbnails(async file => {
+    calls.push(file);
+    if (file === 'first') { start(); await waiting; }
+  });
+  const owner = new AbortController(), cancelled = new AbortController();
+  const first = previews.get('first', 'first', owner.signal);
+  await entered;
+  const rejected = assert.rejects(previews.get('cancelled', 'second', cancelled.signal), {name:'AbortError'});
+  cancelled.abort();
+  const last = previews.get('last', 'last', owner.signal);
+  try {
+    await rejected;
+    assert.deepEqual(calls, ['first']);
+  } finally { release(); await Promise.all([first, last]); await previews.close(); }
+  assert.deepEqual(calls, ['first', 'last']);
+});
