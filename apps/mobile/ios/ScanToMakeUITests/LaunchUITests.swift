@@ -2114,6 +2114,22 @@ final class LayoutParityUITests: XCTestCase {
         teal.tap()
         XCTAssertTrue(teal.isSelected)
         XCTAssertFalse(note.exists)
+        let received = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Printing from A3.")).firstMatch
+        XCTAssertTrue(received.waitForExistence(timeout:10), "The companion received the chosen spool’s full identity and returned its preview.")
+    }
+
+    func testFilamentReadFailureWaitsForRetryBeforeSlicing() {
+        let app = launch(set:"retry-spools", screen:"print-one")
+        let retry = app.buttons["Read Again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout:20))
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        let onScreen = app.descendants(matching:.any)
+        XCTAssertFalse(onScreen.matching(NSPredicate(format:"label CONTAINS %@", "Slicing")).firstMatch.exists)
+        XCTAssertFalse(onScreen.matching(NSPredicate(format:"label CONTAINS %@", "Couldn't slice")).firstMatch.exists)
+        if !retry.isHittable { app.swipeUp() }
+        retry.tap()
+        let ready = XCTNSPredicateExpectation(predicate:NSPredicate(format:"isEnabled == true"), object:app.buttons["print-now"])
+        XCTAssertEqual(XCTWaiter().wait(for:[ready], timeout:15), .completed)
     }
 
     func testBusyMonitorSkipsPrintOptionsAndLetsMeChooseAnotherPrinter() {

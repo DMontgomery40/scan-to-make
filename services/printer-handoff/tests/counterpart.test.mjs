@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  PrinterSession, detectCapabilities, readPrintReport, readPrinterInfo, readiness, updateCommand, readPrintRecordFrames, submitPrintAssessment,
+  PrinterHandoffRunner, PrinterSession, detectCapabilities, readPrintReport, readPrinterInfo, readiness, updateCommand, readPrintRecordFrames, submitPrintAssessment,
 } from '../dist/index.js';
 
 const at = new Date('2026-11-01T18:00:00.000Z');
@@ -199,4 +199,20 @@ test('diagnostics asks for configuration only when the MCP advertises it (#815)'
     assert.equal((await readPrinterInfo(session)).live, false);
     assert.equal(Object.hasOwn(calls[1].args, 'configured_only'), false);
   }
+});
+
+test('filament inventory and proposal use the same configured printer route as dispatch', async () => {
+  const calls = [], properties = {type:{}, host:{}, port:{}, filaments:{}, single:{}, nozzle_diameter:{}};
+  const config = {...generic, selection: {printerType:'klipper', host:'second.local', port:'7125', nozzleDiameterMm:0.6}};
+  const session = {connect: async () => {}, hold: () => () => {}, hasTool: () => true, getTool: name => tool(name, properties),
+    call: async (name, args) => { calls.push([name,args]); return {structuredContent:{},content:[]}; }};
+  const runner = new PrinterHandoffRunner(config, {session});
+  await runner.filaments();
+  await runner.proposeFilaments({filaments:[],single:{}});
+  const route = {type:'klipper', host:'second.local', port:'7125', nozzle_diameter:'0.6'};
+  assert.deepEqual(calls, [['get_printer_filaments',route], ['counterpart_propose_filaments',{...route,filaments:[],single:{}}]]);
+  delete properties.host;
+  await assert.rejects(runner.filaments(), e => e.code === 'filament-inventory-unavailable');
+  await assert.rejects(runner.proposeFilaments({filaments:[],single:{}}), e => e.code === 'filament-proposal-unavailable');
+  assert.equal(calls.length, 2, "never silently ask the server's default printer");
 });

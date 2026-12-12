@@ -1559,6 +1559,7 @@ class HomeLayoutTests {
     }
 
     @Test fun aMultiColourModelShowsEachPartsSpoolAsTheMcpProposesIt() {
+        lateinit var transport: FakeTransport
         val tray = { slot: Int, label: String, name: String, colour: String ->
             mapOf("slot" to slot, "colour" to colour, "material" to "PLA", "name" to name, "filamentId" to "GFA00", "destinationId" to "p1s", "label" to label, "feed" to "ams") }
         multiColourSheet { id -> FakeTransport { request, _ -> when {
@@ -1567,10 +1568,14 @@ class HomeLayoutTests {
                     mapOf("index" to 2, "name" to "markings", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",
                         "note" to "White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.")),
                 "trays" to listOf(tray(0, "A1", "Black PLA Basic", "#000000"), tray(1, "A2", "Sunflower Yellow PLA Basic", "#FEC600")), "modelVersion" to "v1"))
-            request.url.endsWith("/v1/objects/$id/filaments") -> json(200, mapOf("filaments" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$id/filaments") -> json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Single spool unavailable")))
+            request.url.endsWith("/v1/objects/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
             else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
-        } } }
+        } }.also { transport = it } }
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("markings")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
+        val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
+        org.junit.Assert.assertTrue(WireJson.parseToJsonElement(String(preview.body!!)).jsonObject.containsKey("filaments"))
         compose.onNodeWithText("Colours").assertExists()
         compose.onNodeWithText("body").assertExists()
         compose.onNodeWithText("  A1 · Black PLA Basic").assertExists()

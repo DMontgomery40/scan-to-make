@@ -718,20 +718,10 @@ public extension PrintSettings {
                   strength: saved?.strength.flatMap(Strength.init(rawValue:)) ?? .standard, colour: colour, copies: saved?.copies)
     }
 
-    /// The spool the last print used: the same slot when it is the same printer, or a loaded spool of the material it
-    /// was sliced for (the suggested one first). Nil for the suggestion again, or when nothing loaded matches.
-    static func lastSlot(_ colour: Colour?, lastPrinter: String?, printer: String?, in filaments: [PrinterFilament]) -> Int? {
-        let samePrinter = lastPrinter != nil && lastPrinter == printer
-        switch colour {
-        case .amsSlot(let slot)? where samePrinter: return filaments.first { $0.slot == slot && !$0.external }?.slot
-        case .external? where samePrinter:
-            let matches = filaments.filter(\.external)
-            return matches.count == 1 ? matches[0].slot : nil
-        case .material(let material)?:
-            let matching = filaments.filter { $0.material.caseInsensitiveCompare(material) == .orderedSame }
-            return (matching.first { $0.suggested == true } ?? (matching.count == 1 ? matching.first : nil))?.slot
-        default: return nil
-        }
+    /// A slot number saved before a spool change is not a selection. The MCP rechecks the identity.
+    static func suggestedSlot(_ reported: [PrinterFilament], for printer: String?) -> Int? {
+        let matches = reported.filter { $0.suggested == true && $0.destinationId == printer }
+        return matches.count == 1 ? matches.first?.slot : nil
     }
 }
 

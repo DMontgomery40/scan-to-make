@@ -19,6 +19,7 @@ enum Fixtures {
     static var set: String { UserDefaults.standard.string(forKey: "CounterpartFixtureSet") ?? "all" }
     /// The mic mount's printer: the print sheet's selection, and what `-CounterpartScreen print-noams` starts on.
     nonisolated(unsafe) static var printer = "current"
+    nonisolated(unsafe) static var missedFilamentRead = false
     /// The `away-after-list` switch has let its one list through.
     nonisolated(unsafe) static var listedOnce = false
     /// `supported` or `unsupported`: the mic mount is waiting on its printer's own question.
@@ -1207,7 +1208,13 @@ struct FixtureTransport: HTTPTransport {
                 return json(["object": made], 201)
             }
             if parts[3] == "make-from-scan" { return json(["error": ["code": "invalid-state", "message": "This project has no scan to make something from."]], 409) }
-            if parts[3] == "filaments" { return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")]) }
+            if parts[3] == "filaments" {
+                if Fixtures.set == "retry-spools", !Fixtures.missedFilamentRead {
+                    Fixtures.missedFilamentRead = true
+                    return json(["error": ["code": "invalid-state", "message": "Couldn't read the loaded spools."]], 409)
+                }
+                return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")])
+            }
             if parts[3] == "colour-mapping" {
                 // A two-colour pick, as the printer MCP proposes it: body on the black spool, letters on the closest yellow.
                 return json(["filaments": [["index": 1, "name": "body", "colour": "#111111", "material": "PLA", "slot": 0, "distance": 0.04, "verdict": "same-colour"],
@@ -1233,6 +1240,13 @@ struct FixtureTransport: HTTPTransport {
                              "preview": ["sha256": sha, "views": [
                                 ["name": "top", "label": "Top, as it sits on the bed", "png": png, "width": 1, "height": 1],
                                 ["name": "bed_side", "label": "Bed side, turned over toward you", "png": png, "width": 1, "height": 1]]]]
+                if let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
+                   let spool = body["filament"] as? [String: Any], body["colour"] == nil,
+                   spool["slot"] as? Int == 2, spool["material"] as? String == "PETG",
+                   spool["colour"] as? String == "#BFEBDB", spool["filamentId"] as? String == "GFG00",
+                   spool["destinationId"] as? String == destination {
+                    answer["spoolNote"] = "Printing from A3."
+                }
                 if destination == "mcp-garage" {
                     answer["spoolNote"] = "Check the loaded spool against the preset."
                     answer["slicerWarning"] = "Review the overhang."

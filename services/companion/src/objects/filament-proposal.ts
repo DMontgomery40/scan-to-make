@@ -26,7 +26,10 @@ const singleSpool = z.object({
     amsSlots: z.array(slot).length(1).optional(), autoMatchAms: z.literal(false).optional()}).optional(),
   profile: z.string().startsWith('/').max(4096).optional(), colour: colour.optional(),
 });
-export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | 'selectedSlot' | 'reason' | 'note'>;
+export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | 'selectedSlot' | 'reason' | 'note'> & {
+  /** Only an explicit spool, never the path to its slicing profile. The print records its destination. */
+  chosen?: {index: number; slot: number; colour: string; material: string; filamentId: string};
+};
 export const FilamentProposalSchema = z.object({
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),

@@ -740,6 +740,9 @@ class PrinterFormSerialTests {
     }
 
     @org.junit.Test fun discoveryLabelsComeFromTheCompanion() {
+        val printer = com.scantomake.counterpart.api.PrinterDestination("maker", "Maker", backend = "a-new-mcp", mcpLabel = "Workshop service")
+        org.junit.Assert.assertEquals("Workshop service", printer.via)
+        org.junit.Assert.assertEquals("a-new-mcp", printer.copy(mcpLabel = null).via)
         val found = com.scantomake.counterpart.api.PrinterDiscovery(labels = mapOf("mcp-3d-printer-server" to "mcp-3D-printer-server"))
         org.junit.Assert.assertEquals("mcp-3D-printer-server", found.label("mcp-3d-printer-server"))
         org.junit.Assert.assertEquals("an MCP the companion didn't name keeps its own name", "some-new-mcp", found.label("some-new-mcp"))

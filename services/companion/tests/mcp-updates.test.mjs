@@ -2427,6 +2427,7 @@ test('an idle Mac relaunch holds a first download too, even with no printer ids 
   const gate = new PrintGate();
   const f = await updater(t, {profiles: [], gate});
   assert.equal(gate.prepareRestart(), true);
+  assert.throws(() => gate.hold('current'), /Counterpart is restarting/);
   await assert.rejects(f.updates.download('bambu-printer-mcp'), /restarting/);
   assert.equal(f.updates.busy(), false);
 });

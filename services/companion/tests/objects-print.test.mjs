@@ -292,13 +292,15 @@ test('phone inventory and print route preserve filament selection and printer sc
   assert.equal(filament.colour, '#FEC600');
   assert.equal('profile' in filament, false);
   const send = body => fetch(endpoint + '/print', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)});
-  assert.equal((await send({filament:{...filament, slot:999}})).status, 400);
+  assert.equal((await send({filament:{...filament, slot:4096}})).status, 400, 'outside the protocol range');
+  assert.equal((await send({filament:{...filament, slot:999}})).status, 409, 'valid slot number, absent from this inventory');
+  assert.equal(runs.length, 0);
   const result = await send({checked:false, filament});
   assert.equal(result.status, 200);
   const started = (await result.json()).object;
   assert.deepEqual((await bundles.read(started.print.bundleId)).selection.amsSlots, [1]);
   assert.equal(runs[0].options.slicer.filamentColours, '#FEC600');
-  assert.deepEqual(scopes, ['printer-handoff:use', 'printer-handoff:use', 'printer-handoff:use']);
+  assert.deepEqual(scopes, Array(4).fill('printer-handoff:use'));
   await approve(service, object.id);
   await service.settled(object.id);
 });
@@ -984,4 +986,67 @@ test('an absent single-colour capability or an old multi-only response asks for 
     await assert.rejects(service.estimate(object.id, {colour:{auto:true}}), /Update/);
   }
   assert.equal(runs.length,0);
+});
+
+test('no selectable feed is an empty list, including while a new printer answers its first capability read', async () => {
+  const f = await setup({inventory: loadedSpools()});
+  f.runner.proposeFilaments = async () => assert.fail('no choices to propose');
+  f.printers.capabilities = () => ({filaments:'none',contract:true});
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  f.printers.capabilities = () => undefined;
+  f.printers.capabilitiesForPrint = async () => ({filaments:'single',contract:true});
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  f.printers.capabilitiesForPrint = async () => undefined;
+  await assert.rejects(f.service.filaments(f.object.id), /unavailable|try again/i);
+});
+
+test('Print and Estimate reject conflicting colour choices and accept the same tray range as a proposal', async () => {
+  const {parameters} = await import('../dist/local-control-protocol.js');
+  const {service, object:{id}, runs} = await setup({inventory: loadedSpools()});
+  const [filament] = await service.filaments(id);
+  const conflict = {filament, colour:{auto:true}};
+  for (const method of ['print', 'estimate']) {
+    const schema = parameters['objects.' + method];
+    assert.equal(schema.safeParse({id, ...conflict}).success, false);
+    assert.equal(schema.safeParse({id, filament:{...filament, slot:4095}}).success, true);
+    assert.equal(schema.safeParse({id, filament:{...filament, slot:4096}}).success, false);
+    await assert.rejects(service[method](id, conflict), /one colour/);
+  }
+  assert.equal(runs.length, 0);
+});
+
+test('Print Another rechecks the chosen spool on its own printer, including the side of an external pair', async () => {
+  for (const slot of [2, 255]) {
+    const inventory = loadedSpools();
+    if (slot === 255) {
+      inventory.trays[1].slot = slot;
+      inventory.trays.push({...inventory.trays[0], slot:254});
+    }
+    const {service, object, runner, store} = await setup({inventory});
+    const chosen = (await service.filaments(object.id)).find(t => t.slot === slot);
+    await service.print(object.id, {filament:chosen});
+    await approve(service, object.id);
+    await service.settled(object.id);
+    const proposed = runner.proposeFilaments.bind(runner);
+    let sent;
+    runner.proposeFilaments = input => { sent = input; return proposed(input); };
+    const suggested = async () => (await service.filaments(object.id)).filter(t => t.suggested).map(t => t.slot);
+    assert.deepEqual(await suggested(), [slot], 'restore only the exact choice that the server verifies');
+    assert.deepEqual(sent.chosen, [{index:1, slot, colour:'#77EDD7', material:'PETG', filamentId:'GFG01'}]);
+    assert.ok(!JSON.stringify((await service.get(object.id)).print.spoolDecision).includes('/profiles/'));
+    inventory.trays[1].tray_info_idx = 'DIFFERENT';
+    assert.deepEqual(await suggested(), [], 'a replaced spool needs a new choice, even when the colour still matches');
+    await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'a-different-printer'}}));
+    assert.deepEqual(await suggested(), [0]);
+    assert.equal(sent.chosen, undefined, 'never replay the choice on a different printer');
+  }
+});
+
+test('Print Another gets a fresh suggestion for legacy slot-only history and honours explicit project preferences', async () => {
+  const {service, object, store} = await setup();
+  await store.update(object.id, o => ({...o, print:{bundleId:'old',destinationId:'default',settings:{colour:{amsSlot:2}}}}));
+  const suggested = async () => (await service.filaments(object.id)).filter(t => t.suggested).map(t => t.slot);
+  assert.deepEqual(await suggested(), [0]);
+  await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:2}}}}));
+  assert.deepEqual(await suggested(), [2]);
 });

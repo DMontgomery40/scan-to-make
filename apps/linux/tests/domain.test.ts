@@ -1794,13 +1794,14 @@ test("#631: the print sheet explains the proposed spool and re-slices with the c
   const { act } = await import("react");
   const { PrintSheet } = await import("../src/PrintSheet.tsx");
   const inventory = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/single-spool-print.json", import.meta.url), "utf8"));
-  const saved = {...project, printerDestinationId:"p1s"};
-  const printers = [{id:"p1s", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
+  const saved = {...project, printerDestinationId:"previous-profile"};
+  const printers = [{id:"p1s", aliases:["previous-profile"], name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
   const seen: unknown[] = [];
   await withDesktop((method,params) => {
     if (method === "objects.filaments") return inventory;
     if (method === "objects.colourMapping") return {filaments:[], trays:[]};
     if (method === "objects.estimate") {
+      assert.equal(params.destinationId, "p1s");
       seen.push((params.filament as {filamentId?:string} | undefined)?.filamentId);
       return {destinationId:"p1s",slicerWarning:"Review the overhang.",spoolNote:"The preview uses the selected spool."};
     }
@@ -1849,6 +1850,7 @@ test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's
     const retry = [...page.querySelectorAll("button")].find(el => el.textContent === "Read Again");
     assert.ok(retry);
     await act(async () => { retry.click(); });
+    assert.match(page.textContent!,/Check the loaded spool/);
     await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
     assert.equal(estimates,1);
     assert.match(page.textContent!,/Check the loaded spool against the preset/);

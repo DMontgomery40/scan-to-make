@@ -293,20 +293,16 @@ final class PrintSettingsTests: XCTestCase {
         let spools = [PrinterFilament(slot: 1, colour: "#fff", material: "PLA", name: "White", filamentId: "a", destinationId: "x1c", suggested: true),
                       PrinterFilament(slot: 3, colour: "#000", material: "PETG", name: "Black", filamentId: "b", destinationId: "x1c"),
                       PrinterFilament(slot: 254, colour: "#f00", material: "TPU", name: "Red", filamentId: "c", destinationId: "x1c", feed: "external")]
-        XCTAssertEqual(PrintSettings.lastSlot(.amsSlot(3), lastPrinter: "x1c", printer: "x1c", in: spools), 3)
-        XCTAssertEqual(PrintSettings.lastSlot(.external, lastPrinter: "x1c", printer: "x1c", in: spools), 254)
-        let both = spools + [PrinterFilament(slot:255, colour:"#ddd", material:"PLA", name:"Gray", filamentId:"d", destinationId:"x1c",feed:"external")]
-        XCTAssertNil(PrintSettings.lastSlot(.external, lastPrinter:"x1c", printer:"x1c", in:both))
-        let routed = PrintSettings(colour:.tray(both[3])).params
+        XCTAssertEqual(PrintSettings.suggestedSlot(spools, for: "x1c"), 1, "the MCP's suggestion wins over an old slot number")
+        XCTAssertNil(PrintSettings.suggestedSlot(spools, for: "a1"))
+        XCTAssertNil(PrintSettings.suggestedSlot(Array(spools.dropFirst()), for: "x1c"), "a changed spool requires an explicit choice")
+        let both = Array(spools.dropFirst()) + [PrinterFilament(slot:255, colour:"#ddd", material:"PLA", name:"Gray", filamentId:"d", destinationId:"x1c", suggested:true, feed:"external")]
+        XCTAssertEqual(PrintSettings.suggestedSlot(both, for:"x1c"), 255)
+        XCTAssertNil(PrintSettings.suggestedSlot(both + spools, for:"x1c"), "ambiguous suggestions")
+        let routed = PrintSettings(colour:.tray(both[2])).params
         XCTAssertNil(routed["colour"])
         guard case let .object(tray) = routed["filament"] else { return XCTFail("Missing the selected spool") }
         XCTAssertEqual(tray["slot"], .number(255))
-        XCTAssertNil(PrintSettings.lastSlot(.amsSlot(3), lastPrinter: "x1c", printer: "a1", in: spools), "slots belong to their printer")
-        XCTAssertNil(PrintSettings.lastSlot(.amsSlot(4), lastPrinter: "x1c", printer: "x1c", in: spools), "that spool is gone")
-        XCTAssertNil(PrintSettings.lastSlot(.auto, lastPrinter: "x1c", printer: "x1c", in: spools), "the suggestion again")
-        XCTAssertEqual(PrintSettings.lastSlot(.material("petg"), lastPrinter: "x1c", printer: "a1", in: spools), 3,
-                       "the material it was sliced for, on any printer, never the PLA suggestion")
-        XCTAssertNil(PrintSettings.lastSlot(.material("ASA"), lastPrinter: "x1c", printer: "x1c", in: spools), "nothing loaded matches")
         let petg = try JSONDecoder().decode(Project.Print.self, from: Data(#"{"bundleId":"b","settings":{"colour":{"material":"PETG"}}}"#.utf8))
         XCTAssertEqual(PrintSettings(last: petg).colour, .material("PETG"))
     }

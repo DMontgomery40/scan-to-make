@@ -1,6 +1,6 @@
 /** A printer MCP operation cannot start while its install is being updated. */
 export class PrinterUpdatingError extends Error {
-  constructor() { super("The printer's software is updating. Try again in a minute."); this.name = 'PrinterUpdatingError'; }
+  constructor(message = "The printer's software is updating. Try again in a minute.") { super(message); this.name = 'PrinterUpdatingError'; }
 }
 
 /**
@@ -28,7 +28,8 @@ export class PrintGate {
 
   /** MCP work is starting for this destination. Throws when its install is updating. */
   hold(destinationId: string): () => void {
-    if (this.restarting() || this.#updating.has(destinationId)) throw new PrinterUpdatingError();
+    if (this.restarting()) throw new PrinterUpdatingError('Counterpart is restarting. Try again in a moment.');
+    if (this.#updating.has(destinationId)) throw new PrinterUpdatingError();
     this.#holds.set(destinationId, (this.#holds.get(destinationId) ?? 0) + 1);
     let released = false;
     return () => {

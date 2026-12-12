@@ -373,6 +373,14 @@ interface JobColour {
   spoolSlots?: SpoolSlot[];
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
+function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour']): NonNullable<FilamentProposalInput['single']> {
+  return {
+    ...(preferredMaterial ? {preferredMaterial} : {}),
+    ...(colour && 'material' in colour ? {material:colour.material.trim()} : {}),
+    ...(colour && 'external' in colour ? {feed:'external'} : {}),
+    ...(colour && 'amsSlot' in colour ? {feed:'ams', slot:colour.amsSlot} : {}),
+  };
+}
 function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, index = 1) {
   return {index, slot, colour, material, filamentId};
 }
@@ -510,9 +518,10 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
  */
 function printOptions(object: StmObject, options: PrintOptions, ownSettings: boolean): PrintOptions {
   const {pauseBeforeLayers: _savedPauses, ...defaults} = {...object.preferences?.printDefaults};
-  if (isMultipart(object)) delete defaults.colour;
+  if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
+  if (isMultipart(object) || options.filament) delete defaults.colour;
   if (ownSettings) { delete defaults.quality; delete defaults.strength; }
-  return {...defaults, ...options, ...(options.filament ? {colour: undefined} : {})};
+  return {...defaults, ...options};
 }
 
 /** The same project on another printer: whether its file prints with its own settings is asked again there. */
@@ -1299,16 +1308,25 @@ export class ObjectService {
   async filaments(id: string): Promise<FilamentChoice[]> {
     const object = await this.get(id);
     const target = this.#destinationId(object);
-    if (await this.#monitoring(target)) return [];
-    // A fixed feed still gets a fresh proposal when slicing. It has no selectable tray to show.
-    if (target && this.#deps.printers?.capabilities(target)?.filaments === 'single') return [];
-    if (!this.#amsAvailable(object)) throw new InvalidStateError('Filament choices are unavailable for this printer. Open the model in your slicer to choose a material.');
+    const capabilities = await this.#printCapabilities(target);
+    // A fixed feed still gets a fresh proposal at slice time. No feed has no trays either.
+    if (capabilities?.statusOnly || capabilities?.filaments === 'single' || capabilities?.filaments === 'none') return [];
+    if (capabilities?.filaments !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
-    const {proposal, destinationId} = await this.#proposal(object, {filaments: [], single: preferredMaterial ? {preferredMaterial} : {}});
+    const saved = object.preferences?.printDefaults;
+    const recorded = object.print?.destinationId ?? object.print?.destination?.id;
+    const lastPrinter = recorded && (this.#deps.printerCatalog?.canonical(recorded) ?? recorded);
+    // Never turn an old slot number into a spool choice. Send the previous full identity back
+    // to the MCP for this printer. A replacement leaves the sheet waiting for a new choice.
+    const previous = !saved && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const {proposal, destinationId} = await this.#proposal(object, {filaments: [],
+      single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})});
     const pick = proposal.single!;
+    const suggested = !pick.needsChoice && !proposal.problems.length && (!previous || pick.selectedSlot === previous.slot)
+      ? pick.selectedSlot : undefined;
     return proposal.trays.map(tray => {
       const {profile: _profile, ...choice} = ObjectService.#choice(tray, destinationId);
-      return {...choice, ...(tray.slot === pick.proposedSlot && !pick.needsChoice ? {suggested:true, suggestion:pick.note} : {})};
+      return {...choice, ...(tray.slot === suggested ? {suggested:true, suggestion:pick.note} : {})};
     });
   }
 
@@ -2055,12 +2073,16 @@ export class ObjectService {
     });
   }
 
-  async #monitoring(destinationId?: string): Promise<boolean> {
+  async #printCapabilities(destinationId?: string) {
     const directory = this.#deps.printers;
-    if (!destinationId || !directory) return false;
+    if (!destinationId || !directory) return undefined;
     const current = directory.capabilities(destinationId);
-    if (current?.statusOnly || current?.contract) return current.statusOnly === true;
-    return (await directory.capabilitiesForPrint?.(destinationId))?.statusOnly === true;
+    if (current?.statusOnly || current?.contract) return current;
+    return await directory.capabilitiesForPrint?.(destinationId) ?? current;
+  }
+
+  async #monitoring(destinationId?: string): Promise<boolean> {
+    return (await this.#printCapabilities(destinationId))?.statusOnly === true;
   }
 
   // Check before asking about plates or using a kept preview, including on a cold session.
@@ -2084,7 +2106,6 @@ export class ObjectService {
     this.#publishedSettings(object, options);
     if (object.state === 'touching-up' || object.state === 'printing') throw new InvalidStateError('Wait until the current step finishes.');
     if (plateNeedsPrinterCheck(object) && !options.checked) throw new InvalidStateError("The printer may already be printing this. Check the printer, then print again if it isn't.");
-    if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
     const configured = this.#deps.print;
     if (!configured || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
     const catalog = this.#deps.printerCatalog;
@@ -2117,9 +2138,7 @@ export class ObjectService {
         || (overrides.pauseAtLayers?.length && !capabilities.layerPauses)))
       throw new InvalidStateError(settingsUnsupported(runner.backend, options));
     // Keep the choice the person sent, scoped to this printer. An automatic proposal is recorded separately.
-    const requestedSpool = options.filament && single?.tray;
-    const savedColour = options.colour ?? (requestedSpool?.feed === 'ams' ? {amsSlot:requestedSpool.slot}
-      : requestedSpool?.feed === 'external' ? {external:true as const} : undefined);
+    const savedColour = options.colour;
     const settings: PrintSettings = {...(options.quality ? {quality: options.quality} : {}), ...(options.strength ? {strength: options.strength} : {}),
       ...(savedColour ? {colour: savedColour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
       ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})};
@@ -2279,17 +2298,12 @@ export class ObjectService {
     }
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
     const colour = options.colour, choice = options.filament;
-    const feed = destinationId ? this.#deps.printers?.capabilities(destinationId)?.filaments : undefined;
+    const feed = (await this.#printCapabilities(destinationId))?.filaments;
     // A destination without a feed (for example a file export) supplies no spool choices.
     if (!choice && !colour && (!feed || feed === 'none')) return selection ? {selection} : {};
     if (choice && choice.destinationId !== (destinationId ?? 'default'))
       throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
-    const single: NonNullable<FilamentProposalInput['single']> = {
-      ...(selection?.material ? {preferredMaterial:selection.material} : {}),
-      ...(colour && 'material' in colour ? {material:colour.material.trim()} : {}),
-      ...(colour && 'external' in colour ? {feed:'external'} : {}),
-      ...(colour && 'amsSlot' in colour ? {feed:'ams', slot:colour.amsSlot} : {}),
-    };
+    const single = singleRequest(selection?.material, colour);
     const update = () => new McpUpdateNeeded(filamentProposalUnavailable(backend));
     const query = async (chosen?: FilamentChoice) => {
       const {proposal, destinationId: target} = await this.#proposal(object, {single, filaments: [],
@@ -2327,7 +2341,8 @@ export class ObjectService {
     return {selection:{...printer, ...plan.selection},
       ...(plan.profile ? {slicer:{loadFilaments:plan.profile,
         ...(plan.colour ? {filamentColours:plan.colour.slice(0,7).toUpperCase()} : {})}} : {}),
-      single:{decision:{proposedSlot,selectedSlot,reason,note}, ...(plan.tray ? {tray:plan.tray} : {}),
+      single:{decision:{proposedSlot,selectedSlot,reason,note,
+        ...(choice && plan.tray ? {chosen:chosenIdentity(plan.tray)} : {})}, ...(plan.tray ? {tray:plan.tray} : {}),
         spoolId:plan.spoolId, useSlicerDefault:plan.useSlicerDefault, recheck}};
   }
 
@@ -2975,7 +2990,6 @@ export class ObjectService {
     const options = printOptions(object, choices, await this.#ownSettingsOn(object, sliceFor(object)));
     if (!object.current) throw new InvalidStateError('There is no model to print yet.');
     this.#publishedSettings(object, options);
-    if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
     if (!this.#deps.print || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
     const catalog = this.#deps.printerCatalog;
     const destinationId = requested ? catalog?.canonical(requested) : this.#destinationId(object);

@@ -64,7 +64,7 @@ export function PrintSheet({
     }
   };
   const initial = startingChoices(project);
-  const [destination, setDestination] = useState(
+  const [requestedDestination, setDestination] = useState(
     project.printerDestinationId ?? "",
   );
   const [quality, setQuality] = useState(initial.quality ?? "standard");
@@ -100,7 +100,9 @@ export function PrintSheet({
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
   const sequence = useRef(0);
-  const printer = resolvedPrinter(printers, destination);
+  const printer = resolvedPrinter(printers, requestedDestination);
+  // A saved project may still name an alternate route to this printer.
+  const destination = printer?.id ?? requestedDestination;
   const monitoring = isMonitoring(printer);
   const canPrepare = !!printDestination(printers, destination);
   const caps = printer?.capabilities;
@@ -211,7 +213,9 @@ export function PrintSheet({
   const currentKey = useRef(key);
   currentKey.current = key;
   const shown = shownSlice(estimate);
-  const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote;
+  const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
+    (loadedFor === destination && !filaments.length && caps?.filaments === "single"
+      ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
   const ensureCurrent = async () => {
     const { object } = await call<{ object: Project }>("objects.get", {
       id: project.id,
@@ -223,7 +227,7 @@ export function PrintSheet({
       throw new Error(
         "This project already has an active print. Review its status first.",
       );
-    if (object.printerDestinationId !== destination)
+    if ((resolvedPrinter(printers, object.printerDestinationId)?.id ?? object.printerDestinationId) !== destination)
       throw new Error("The printer changed on another device. Reopen Print.");
     return object;
   };
@@ -369,7 +373,7 @@ export function PrintSheet({
           <label className="field">
             Printer
             <select
-              value={printer?.id ?? destination}
+              value={destination}
               disabled={changing}
               onChange={(e) => void changePrinter(e.target.value)}
             >
@@ -484,7 +488,7 @@ export function PrintSheet({
           </label>}
           {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
           {spoolNote && <p className="hint">{spoolNote}</p>}
-          {caps?.materialChoice === true && !filaments.length && (
+          {caps?.materialChoice === true && loadedFor === destination && !feedProblem && caps.filaments !== "ams" && !filaments.length && (
             <label className="field">
               What’s loaded?
               <select

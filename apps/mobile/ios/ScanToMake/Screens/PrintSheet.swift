@@ -160,7 +160,7 @@ struct PrintSheet: View {
 
     @ViewBuilder private var printOptions: some View {
         preview
-        if case .failed(let message) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
+        if previewWait == nil, case .failed(let message) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
             Label(message, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -226,6 +226,7 @@ struct PrintSheet: View {
                 .clipShape(.rect(cornerRadius: 24))
             HStack(spacing: 8) {
                 switch slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
+                case _ where previewWait != nil: EmptyView()
                 case .pending: Metric(symbol: "clock", text: "Slicing…")
                 case .failed: Metric(symbol: "exclamationmark.triangle", text: "Couldn't slice")
                 case .ready(let seconds, let grams, let layers):
@@ -263,7 +264,10 @@ struct PrintSheet: View {
     @ViewBuilder private var whatWillPrint: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("What will print").font(.headline)
-            if shownSlice != nil, let views = estimate?.preview?.views {
+            if let previewWait {
+                Text(previewWait).font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else if shownSlice != nil, let views = estimate?.preview?.views {
                 ForEach(views) { view in
                     VStack(alignment: .leading, spacing: 4) {
                         if let data = view.pngData, let image = UIImage(data: data) {
@@ -634,7 +638,7 @@ struct PrintSheet: View {
     }
 
     /// A multi-part model whose colours are known prints only once every colour has a spool.
-    /// While the mapping loads Print waits; when it can't be read, the companion's own matching applies.
+    /// Keep Print waiting until the sheet can show the complete choice.
     private var mappingReady: Bool {
         guard published else { return true }
         if mappingState != .done { return false }
@@ -695,7 +699,14 @@ struct PrintSheet: View {
         await loadFilaments()
     }
 
+    // Print Another comes back through the MCP. A local slot number cannot identify a spool.
+    static func suggestedSlot(_ reported: [PrinterFilament], for printer: String?) -> Int? {
+        let matches = reported.filter { $0.suggested == true && $0.destinationId == printer }
+        return matches.count == 1 ? matches.first?.slot : nil
+    }
+
     private func loadFilaments() async {
+        guard !published else { return }
         guard !destinationId.isEmpty else { problem = store.printerProblem ?? "No printer is set up on your Mac."; return }
         guard printer?.isMonitoring == false else { filaments = []; spool = nil; return }
         let id = destinationId
@@ -703,25 +714,11 @@ struct PrintSheet: View {
         defer { busy = nil }
         do {
             let reported = try await store.mac.filaments(projectId)
-            guard id == destinationId, printer?.isMonitoring == false else { return }
+            guard id == destinationId, !Task.isCancelled, printer?.isMonitoring == false else { return }
             feedState = .done
             filaments = reported
             spools[id] = reported
-            // The last print's spool on the same printer: the Mac's record (a tray, or the external spool), else the
-            // tray this phone sent; else the one the Mac suggests.
-            let recorded = project?.resolvedPrintDefaults(destinationId: id).colour?.object
-            let last: PrinterFilament? = if let slot = recorded?["amsSlot"]?.number {
-                reported.first { $0.slot == Int(saturating: slot) }
-            } else if recorded?["external"] == .bool(true) {
-                reported.filter { $0.isExternal }.count == 1 ? reported.first { $0.isExternal } : nil
-            } else if let material = recorded?["material"]?.string {
-                reported.first { $0.suggested == true && $0.material.caseInsensitiveCompare(material) == .orderedSame }
-            } else if project?.settings?.printDefaults != nil {
-                nil
-            } else {
-                LastTray.slot(projectId, destinationId: id).flatMap { slot in reported.first { $0.slot == slot } }
-            }
-            spool = (last ?? reported.first { $0.suggested == true })?.slot
+            spool = Self.suggestedSlot(reported, for: printer?.id)
         } catch let failure as CompanionError {
             guard id == destinationId, !Task.isCancelled else { return }
             feedState = .failed(failure.message)
@@ -764,23 +761,26 @@ struct PrintSheet: View {
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
-    /// The slice with exactly these settings (PR 2 of KAN-214). An older Mac keeps the pass's own estimate.
+    /// Only show a slicing wait or failure once an estimate could actually start.
+    private var previewWait: String? {
+        guard !destinationId.isEmpty, let printer, !printer.isMonitoring else { return "Choose a printer to see the preview." }
+        guard project?.current != nil else { return "Waiting for the model." }
+        switch published ? mappingState : feedState {
+        case .failed: return "Read the spools again to see the preview."
+        case .loading: return "Reading the printer’s spools…"
+        case .done: break
+        }
+        guard settled else { return "Reading the printer’s spools…" }
+        if !mappingReady { return "Check the spool for each colour to see the preview." }
+        if !published && filamentKind == "ams" && chosen == nil { return "Choose a spool to see the preview." }
+        return nil
+    }
+
     private func refreshEstimate() async {
-        guard !destinationId.isEmpty, printer != nil, project?.current != nil else { return }
+        guard previewWait == nil else { slice.forget(); return }
         let key = estimateKey
         slice.start(key)
-        if printer?.isMonitoring == true {
-            slice.fail(key, "This connection shows printer status only. Choose another printer to preview or print this model.")
-            return
-        }
-        // One slice for what the sheet settles on (Nov 6: opening Print on the Mac started four slices of one plate,
-        // one per setting as it loaded). The spools and a multi-colour model's mapping change the slice, so wait for
-        // them; a quick run of changes (copies, pause layers) then slices once.
-        guard settled else { return }
-        if !published && filamentKind == "ams" && chosen == nil {
-            slice.fail(key, "Choose a spool to see the preview.")
-            return
-        }
+        // Coalesce quick changes before asking the companion to slice.
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         do {
@@ -825,7 +825,6 @@ struct PrintSheet: View {
         do {
             let ticket = store.startRequest()
             store.replace(try await store.mac.client.print(projectId, choice: choice, overrideDefaults: true, expectedPlate: project?.selectedPlate?.id), ticket: ticket)
-            if case .tray(let tray)? = colour { LastTray.save(projectId, destinationId: destinationId, slot: tray.slot) }
             dismiss()
         } catch let failure as CompanionError {
             if failure.needsPairing { dismiss(); store.onPair(); return }
@@ -960,19 +959,6 @@ struct FlowRow: Layout {
             view.place(at: CGPoint(x: x, y: y), proposal: .unspecified)
             x += size.width + spacing; row = max(row, size.height)
         }
-    }
-}
-
-/// The tray this phone last printed a project with, so Print Another starts on it. The companion records a
-/// colour choice in `print.settings`, but not the tray a print was sent with.
-enum LastTray {
-    private static func key(_ projectId: String) -> String { "CounterpartLastTray." + projectId }
-    static func save(_ projectId: String, destinationId: String, slot: Int) {
-        UserDefaults.standard.set(["destinationId": destinationId, "slot": slot], forKey: key(projectId))
-    }
-    static func slot(_ projectId: String, destinationId: String) -> Int? {
-        guard let saved = UserDefaults.standard.dictionary(forKey: key(projectId)), saved["destinationId"] as? String == destinationId else { return nil }
-        return saved["slot"] as? Int
     }
 }
 

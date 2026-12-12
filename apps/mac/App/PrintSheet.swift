@@ -38,7 +38,7 @@ struct PrintSheet: View {
     /// `refused`: Bambu Studio refused this slice (its words); Print is held for it.
     enum Loading: Equatable { case idle, loading, done, failed(String), refused(String) }
 
-    /// The last print's colour, chosen again when its printer and spool are (Print Another, PRD §5.4).
+    /// The saved material for a fixed feed. The MCP verifies selectable spools on every open.
     private let lastColour: PrintSettings.Colour?
 
     init(opened: Project, model: ObjectsModel) {
@@ -61,7 +61,7 @@ struct PrintSheet: View {
     private var monitoring: Bool { printer?.isMonitoring == true }
     private var canPrepare: Bool { model.printDestination(for: object) != nil }
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
-    private var settled: Bool { filamentState == .done && (!published || mappingState == .done) }
+    private var settled: Bool { published ? mappingState == .done : filamentState == .done }
     private var needsSpool: Bool {
         !published && chosen == nil && (!filaments.isEmpty || printer?.capabilities?.filaments == "ams")
     }
@@ -452,6 +452,9 @@ struct PrintSheet: View {
                     }
                 }
                 Text("Drawn from the sliced file this button sends.").font(.caption2).foregroundStyle(.tertiary)
+            } else if settled && (needsSpool || !mappingReady) {
+                Text("Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 120)
             } else if estimateState == .loading {
                 HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Slicing it to show you…") }.font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 200)
@@ -476,7 +479,7 @@ struct PrintSheet: View {
     private var refused: Bool { if case .refused = estimateState { return true } else { return false } }
 
     /// A multi-part model whose colours are known prints only once every colour has a spool.
-    /// While the mapping loads Print waits; when it can't be read, the companion's own matching applies.
+    /// Wait for a complete mapping before requesting a preview.
     private var mappingReady: Bool {
         guard published else { return true }
         if mappingState != .done { return false }
@@ -515,25 +518,22 @@ struct PrintSheet: View {
 
     private func loadFilaments() async {
         guard canPrepare else { filaments = []; mapping = nil; mappingSlots = [:]; slot = nil; return }
-        filamentState = .loading; slot = nil
-        if published { mappingState = .loading; mapping = nil; mappingSlots = [:] }
+        filamentState = .loading; slot = nil; filaments = []
+        if published {
+            mappingState = .loading; mapping = nil; mappingSlots = [:]
+            await loadMapping()
+            return
+        }
         do {
             let list = try await model.filaments(object.id)
             guard !Task.isCancelled else { return }
             filaments = list
-            let suggested = list.first { $0.suggested == true }
-            if let last = PrintSettings.lastSlot(lastColour, lastPrinter: opened.settings?.printDefaults != nil ? (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) : (opened.print?.destinationId ?? opened.print?.destination?.id), printer: printer?.id, in: list) {
-                slot = last
-            } else {
-                slot = suggested?.slot
-            }
+            slot = PrintSettings.suggestedSlot(list, for: printer?.id)
             filamentState = .done
-            if published { await loadMapping() }
         } catch {
             guard !Task.isCancelled else { return }
             filaments = []
             filamentState = .failed((error as? ControlRemoteError)?.message.nilIfEmpty ?? "Couldn’t read the printer’s filament.")
-            if published { mappingState = filamentState }
         }
     }
 
@@ -555,19 +555,13 @@ struct PrintSheet: View {
     }
 
     private func loadEstimate() async {
-        guard canPrepare else { estimate = nil; estimateState = .idle; return }
-        guard settingsServed, object.modelURL != nil else { estimateState = .idle; return }
-        estimateState = .loading
-        // One slice for what the sheet settles on (Nov 6: opening Print started four slices of one plate, one per
-        // setting as it loaded). The printer, its spools and a multi-colour model's mapping each change the slice, so
-        // wait for them (`settled` is in this task's id, so it starts again when they arrive). A quick run of changes
-        // then slices once.
-        guard settled else { return }
-        if needsSpool {
-            estimate = nil
+        // An unreadable inventory or incomplete mapping waits for the person's choice, not a slice.
+        estimate = nil
+        guard canPrepare, settingsServed, object.modelURL != nil, settled, !needsSpool, mappingReady else {
             estimateState = .idle
             return
         }
+        estimateState = .loading
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         do {

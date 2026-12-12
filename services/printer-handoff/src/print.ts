@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
 import type {HandoffBundleStore} from './bundle.js';
 import {PrinterMcpError, toolResultJson, toolResultText, type McpProgress, type PrinterToolCatalog} from './mcp-client.js';
 import {PrinterSession} from './session.js';
-import {packageLabel, readPrinterInfo, statusOnlyPrinter} from './counterpart.js';
+import {packageLabel, readPrinterInfo, routeArgs, statusOnlyPrinter} from './counterpart.js';
 
 export const STATUS_ONLY_MESSAGE = 'This connection shows printer status only. Choose another printer to preview or print this model.';
 
@@ -333,16 +333,25 @@ export class PrinterHandoffRunner {
     return this.#use(session => session.connect(signal ? {signal} : {}));
   }
 
+  /** Inventory, spool checks and dispatch must all use the same destination. */
+  #filamentArgs(session: PrinterSession, name: 'get_printer_filaments' | 'counterpart_propose_filaments', input?: FilamentProposalInput) {
+    const unavailable = name === 'get_printer_filaments' ? 'filament-inventory-unavailable' : 'filament-proposal-unavailable';
+    if (!session.hasTool(name)) fail(unavailable);
+    const args = {...defined(routeArgs(this.#config)), ...input};
+    const advertised = session.getTool(name).inputSchema.properties ?? {};
+    // filtered() must never discard a destination override or a choice on an older server.
+    if (Object.keys(args).some(key => !Object.hasOwn(advertised, key))) fail(unavailable);
+    const selection = this.#config.selection;
+    return {...args, bambu_model: selection?.model,
+      nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm)};
+  }
+
   /** Read the printer's live material inventory without starting or uploading a print. */
   async filaments(signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      if (!session.hasTool('get_printer_filaments')) fail('filament-inventory-unavailable');
-      const selection = this.#config.selection;
-      return resultValue(await call(session, 'get_printer_filaments', {
-        bambu_model: selection?.model,
-        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
-      }, {...(signal ? {signal} : {}), failFast: shared}));
+      const args = this.#filamentArgs(session, 'get_printer_filaments');
+      return resultValue(await call(session, 'get_printer_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
     });
   }
 
@@ -354,16 +363,8 @@ export class PrinterHandoffRunner {
   async proposeFilaments(input: FilamentProposalInput, signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      if (!session.hasTool('counterpart_propose_filaments')) fail('filament-proposal-unavailable');
-      // filtered() would silently strip a new argument on an older server, losing the choice.
-      const advertised = session.getTool('counterpart_propose_filaments').inputSchema.properties ?? {};
-      if (Object.keys(input).some(key => !Object.hasOwn(advertised, key))) fail('filament-proposal-unavailable');
-      const selection = this.#config.selection;
-      return resultValue(await call(session, 'counterpart_propose_filaments', {
-        ...input,
-        bambu_model: selection?.model,
-        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
-      }, {...(signal ? {signal} : {}), failFast: shared}));
+      const args = this.#filamentArgs(session, 'counterpart_propose_filaments', input);
+      return resultValue(await call(session, 'counterpart_propose_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
     });
   }
 

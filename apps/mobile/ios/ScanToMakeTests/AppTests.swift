@@ -295,15 +295,13 @@ import CounterpartKit
                                          justPaired: false, notificationsUndecided: nil, askedNotifications: false), .welcome)
     }
 
-    /// Print Another starts on the tray this phone last printed with, on that printer only.
-    func testPrintAnotherRemembersTheTrayPerPrinter() {
-        let id = UUID().uuidString.lowercased()
-        XCTAssertNil(LastTray.slot(id, destinationId: "current"))
-        LastTray.save(id, destinationId: "current", slot: 2)
-        XCTAssertEqual(LastTray.slot(id, destinationId: "current"), 2)
-        XCTAssertNil(LastTray.slot(id, destinationId: "mcp-garage"), "another printer's trays are its own")
-        LastTray.save(id, destinationId: "current", slot: 254)
-        XCTAssertEqual(LastTray.slot(id, destinationId: "current"), 254)
+    func testPrintAnotherUsesOnlyTheRecheckedSpoolForThisPrinter() {
+        let replacement = PrinterFilament(slot: 2, colour: "#BB0000", material: "ABS", name: "Red", filamentId: "new", destinationId: "current")
+        let checked = PrinterFilament(slot: 255, colour: "#77EDD7", material: "PETG", name: "Teal", filamentId: "GFG01", destinationId: "current", suggested: true)
+        XCTAssertNil(PrintSheet.suggestedSlot([replacement], for: "current"))
+        XCTAssertEqual(PrintSheet.suggestedSlot([replacement, checked], for: "current"), 255)
+        XCTAssertNil(PrintSheet.suggestedSlot([checked], for: "garage"))
+        XCTAssertNil(PrintSheet.suggestedSlot([checked, checked], for: "current"))
     }
 
     func testRequestedSendSurvivesANewerDraftRefreshButNotAPairingReset() throws {

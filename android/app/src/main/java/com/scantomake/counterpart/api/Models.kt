@@ -362,6 +362,7 @@ data class PrinterDestination(
     val capabilities: Capabilities? = null, val mcpId: String? = null, val mcps: List<McpChoice>? = null,
     /** Other catalog ids that now stand for this same printer, as the Mac resolves them. Absent on older Macs. */
     val aliases: List<String>? = null,
+    val mcpLabel: String? = null,
 ) {
     @Serializable data class McpChoice(val backend: String, val destinationId: String)
     @Serializable
@@ -376,7 +377,7 @@ data class PrinterDestination(
     }
 
     val isMonitoring: Boolean get() = state == "monitoring" || capabilities?.statusOnly == true
-    val via: String get() = if (backend == "mcp-3d-printer-server") "mcp-3D-printer-server" else backend
+    val via: String get() = mcpLabel?.takeIf { it.isNotBlank() } ?: backend
     val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: false
     val canPause: Boolean get() = capabilities?.pause ?: false
     val canResume: Boolean get() = capabilities?.resume ?: false

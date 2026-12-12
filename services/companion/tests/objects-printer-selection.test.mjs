@@ -125,10 +125,10 @@ test('unknown printers and changes during a touch-up are rejected without changi
   assert.equal((await service.get(object.id)).printerDestinationId, undefined);
 });
 
-test('a printer without an inventory explains that material must be chosen in its slicer', async t => {
+test('missing printer capabilities are a failed read, never an instruction to choose material in another app', async t => {
   const {service, object} = await fixture(t);
   await service.selectPrinter(object.id, 'second');
-  await assert.rejects(service.filaments(object.id), /Open the model in your slicer/);
+  await assert.rejects(service.filaments(object.id), /Check the printer connection/);
 });
 
 test('changing printer after an uncertain print preserves the original printer warning', async t => {

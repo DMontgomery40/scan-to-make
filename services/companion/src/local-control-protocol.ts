@@ -43,7 +43,14 @@ const trayChoice = z.strictObject({
   destinationId: z.string().min(1).max(256), label: z.string().max(64).optional(), feed: z.string().max(32).optional(),
   suggested: z.boolean().optional(), suggestion: z.string().max(1024).optional(),
 });
-const oneSpool = trayChoice.extend({slot: z.number().int().min(0).max(255)});
+// The preview and dispatch accept exactly the same choices, including their slot range.
+const printChoices = {
+  id: z.uuid(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(),
+  colour: PrintColourSchema.optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers,
+  copies: z.number().int().min(1).max(64).optional(), filament: trayChoice.optional(),
+  filaments: z.array(trayChoice).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional(),
+};
+const oneColour = (args: {filament?: unknown; colour?: unknown}) => !(args.filament && args.colour);
 
 export const parameters = {
   'blender.status': empty,
@@ -97,13 +104,9 @@ export const parameters = {
     // `SizesAnswerSchema`).
     sizes: SizesAnswerSchema.shape.sizes.optional(), measured: SizesAnswerSchema.shape.measured}),
   'objects.answerReconstruction': z.strictObject({id: z.uuid(), reviewId: z.uuid(), answer: ReconstructionAnswerSchema}),
-  'objects.print': z.strictObject({id: z.uuid(), expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(), checked: z.boolean().optional(), filament: oneSpool.optional(), filaments: z.array(trayChoice).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(), colour: PrintColourSchema.optional(),
-    copies: z.number().int().min(1).max(64).optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers,
-    sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}),
-  // The print sheet's estimate takes every choice Print takes: it slices exactly what Print will send (Nov 5).
-  'objects.estimate': z.strictObject({id: z.uuid(), destinationId: z.string().min(1).max(256).optional(), quality: PrintQualitySchema.optional(), strength: PrintStrengthSchema.optional(),
-    colour: PrintColourSchema.optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers, filament: oneSpool.optional(),
-    copies: z.number().int().min(1).max(64).optional(), filaments: z.array(trayChoice).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional()}),
+  'objects.print': z.strictObject({...printChoices, expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
+    checked: z.boolean().optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
+  'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.pausePrint': z.strictObject({id: z.uuid()}),
   'objects.resumePrint': z.strictObject({id: z.uuid()}),
   'objects.cancelPrint': z.strictObject({id: z.uuid()}),
