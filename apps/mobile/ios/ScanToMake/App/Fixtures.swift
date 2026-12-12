@@ -570,7 +570,7 @@ enum Fixtures {
         // `dad-part-2.stl` and `dad-part.png` (the Mac's picture of it).
         if set == "parts-sign" {
             let ms = now.timeIntervalSince1970 * 1000
-            return [["id": ids.mic, "createdAtMs": ms - 600_000, "updatedAtMs": ms - 60_000, "state": "ready", "kind": "copy", "title": "DAD sign",
+            return [["id": ids.mic, "createdAtMs": ms - 600_000, "updatedAtMs": ms - 60_000, "state": "ready", "kind": "copy", "title": "DAD desk replica",
                      "instructions": "A replica of this DAD desk thing", "scan": "scan.usdz", "photos": [], "capture": ["0001.heic"], "messages": [],
                      "passes": [["startedAtMs": ms - 500_000, "endedAtMs": ms - 60_000, "status": "done", "trigger": "new"]],
                      "current": ["model": "current/model.3mf", "mergedMesh": "current/model.stl", "renders": [],

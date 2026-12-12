@@ -651,8 +651,13 @@ final class LayoutParityUITests: XCTestCase {
         guard views.waitForExistence(timeout: 20), size.waitForExistence(timeout: 20),
               print.waitForExistence(timeout: 10) else { return XCTFail(app.debugDescription) }
         let screen = app.windows.firstMatch.frame
+        // The bottom safe area belongs to the app bar, even when it looks empty. A clipped
+        // button can still be hittable and entirely inside the window (#848).
+        let scroll = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        XCTAssertTrue(scroll.exists)
+        let page = screen.intersection(scroll.frame)
         for button in [views, size, print] {
-            XCTAssertTrue(button.isHittable && screen.contains(button.frame), "First screen: \(button.identifier) \(button.frame) in \(screen)")
+            XCTAssertTrue(button.isHittable && page.contains(button.frame), "First screen: \(button.identifier) \(button.frame) in \(page)")
         }
         XCTAssertFalse(views.frame.intersects(size.frame))
         XCTAssertEqual(views.value as? String, "Your copy")

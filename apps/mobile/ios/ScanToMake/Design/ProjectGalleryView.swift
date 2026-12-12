@@ -351,10 +351,15 @@ struct ProjectGalleryView: View {
                             }
                         } label: {
                             HStack(spacing: 8) {
-                                Text(entry.label).multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                // Keep named plates and numbered scans distinct. The menu and VoiceOver
+                                // always give the complete name, including on the narrowest displays.
+                                ViewThatFits(in: .horizontal) {
+                                    Text(entry.label).fixedSize()
+                                    Text(entry.kind == .part ? entry.measures : entry.label)
+                                        .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                                }
                                 Spacer(minLength: 0)
-                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption2)
                             }
                             .frame(maxWidth: .infinity, minHeight: 44)
                         }
@@ -372,14 +377,15 @@ struct ProjectGalleryView: View {
                                 Label("Size", systemImage: "ruler").frame(maxWidth: .infinity, minHeight: 44)
                             }
                         }
-                        .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20))
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(choices.count > 1 ? .circle : .roundedRectangle(radius: 20))
                         .fixedSize(horizontal: choices.count > 1, vertical: true)
                         .accessibilityLabel(showingSize ? "Hide dimensions" : "Show dimensions")
                         .accessibilityValue(size)
                         .accessibilityIdentifier("gallery-size")
                     }
                 }
-                .font(.subheadline.weight(.semibold))
+                .font(.footnote.weight(.semibold))
                 if showingSize, let axes {
                     ForEach(Array(zip(["X", "Y", "Z"], axes)), id: \.0) { axis, value in
                         LabeledContent(axis) {
