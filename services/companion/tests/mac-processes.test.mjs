@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
-import {readFile, writeFile, readdir} from 'node:fs/promises';
+import {readFile, writeFile, readdir, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tempDir} from './support/temp.mjs';
@@ -78,3 +78,23 @@ for (const task of ['rebuild','stl']) {
     await check();
   });
 }
+
+test('companion shutdown stops active and queued gallery work and removes partial pictures', async t => {
+  const {helper, root, ready, check} = await fixture(t, 'wait');
+  const store = new ObjectStore(root);
+  for (let i=0;i<2;i++) {
+    const {id} = await store.create('test');
+    await mkdir(join(store.dir(id),'current'));
+    await writeFile(join(store.dir(id),'current','model.stl'), 'fixture');
+    await store.update(id, o => ({...o, current:{model:'current/model.stl', renders:[]}}));
+  }
+  const objects = new ObjectService({store, drawPicture:macDrawPicture(helper)});
+  const list = await objects.list();
+  await ready();
+  await objects.close();
+  await check();
+  for (const object of list) {
+    assert.deepEqual(await readdir(join(store.dir(object.id),'pictures')).catch(()=>[]), []);
+    assert.equal((await store.get(object.id)).pictureStates, undefined);
+  }
+});

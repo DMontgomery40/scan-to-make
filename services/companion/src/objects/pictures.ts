@@ -1,9 +1,10 @@
 import {projectPlates} from './plates.js';
 import {createHash} from 'node:crypto';
-import {execFile} from 'node:child_process';
-import {mkdir, readdir, rename, rm, stat} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {reapWorkerGroup} from '../worker-group.js';
+import {lstat, mkdir, readdir, rename, rm, stat} from 'node:fs/promises';
 import {join} from 'node:path';
-import {promisify} from 'node:util';
+import type {DesignVersion} from './versions.js';
 import type {StmObject} from './store.js';
 import {seatMatrix} from './seats.js';
 
@@ -43,7 +44,7 @@ export type PictureState = 'drawing' | 'failed';
 export type ProjectPictureStates = Partial<Record<PictureRole, PictureState>>;
 
 /** Draws `spec` (project paths resolved against `dir`) to `output`. False when it can't (no subject, nothing to draw). */
-export type DrawPicture = (dir: string, spec: PictureSpec, output: string) => Promise<boolean>;
+export type DrawPicture = (dir: string, spec: PictureSpec, output: string, signal?: AbortSignal) => Promise<boolean>;
 
 const hex = (value: string | undefined) => {
   const match = value ? /^#?([0-9A-Fa-f]{6})/.exec(value.trim()) : null;
@@ -154,170 +155,242 @@ export const ofOtherFiles = (old: string | undefined, wanted: string) => {
   return was !== undefined && was !== filesKey(wanted);
 };
 
-/**
- * Keeps each project's pictures current: draws one once when what it shows changes, one project at a time, and records
- * the names on the project (`pictures`, and `picture` for the lead one) and the roles with none (`pictureStates`).
- * - A picture only drawn in another colour stays until its new one is drawn, and stays if that redraw fails.
- * - A picture of an earlier file never stands for a new one (review S3 on #539: a 3MF's picture comes before its pass's
- *   render on every client): it is taken down as soon as the file changes, before the queue reaches the project, and
- *   the role says `drawing`; if the redraw fails, `failed`.
- * - What was tried is remembered: a drawing that failed (a photo whose subject can't be cut out) is not tried again,
- *   and nothing is written, until what the picture would show changes.
- * - Nothing is saved, and no event goes out, when the names didn't change.
- * Each project's work runs in one queue and reads the project afresh there, so two quick changes never save out of order.
- */
-export class ProjectPictures {
-  readonly #draw: DrawPicture | undefined;
-  readonly #save: (id: string, names: ProjectPictureNames, object: StmObject, states: ProjectPictureStates) => Promise<void>;
-  readonly #read: (id: string) => Promise<StmObject>;
-  /** Per project: the inputs last tried (role → name wanted), so `ensure` does nothing until they change. */
-  readonly #attempted = new Map<string, string>();
-  readonly #pending = new Set<string>();
-  /** Projects that changed while their pictures were being drawn: drawn again once that drawing ends (#858). */
-  readonly #again = new Set<string>();
-  #queue: Promise<unknown> = Promise.resolve();
-
-  constructor(draw: DrawPicture | undefined, save: (id: string, names: ProjectPictureNames, object: StmObject, states: ProjectPictureStates) => Promise<void>,
-      read?: (id: string) => Promise<StmObject>) {
-    this.#draw = draw; this.#save = save; this.#read = read ?? (async () => { throw new Error('no store'); });
-  }
-
-  /** Queues whatever of the project's pictures is missing or out of date. Never waits for the drawing. */
-  ensure(object: StmObject, dir: string): void {
-    const draw = this.#draw;
-    if (!draw) return;
-    // #858 (the DAD replay): parts that landed while the picture was drawn from the 3MF's one colour were never drawn.
-    if (this.#pending.has(object.id)) { this.#again.add(object.id); return; }
-    this.#pending.add(object.id);
-    // Takes down a picture of an earlier file at once, not when the queue reaches this project.
-    const takenDown = this.#takeDownStale(object, dir).catch(() => undefined);
-    this.#queue = this.#queue.then(async () => {
-      try {
-        await takenDown;
-        // Again here: a project already queued when its file changed skipped the early take-down.
-        await this.#takeDownStale(await this.#read(object.id).catch(() => object), dir).catch(() => undefined);
-        const fresh = await this.#read(object.id).catch(() => object);
-        const {specs, wanted} = await this.#wanted(fresh, dir);
-        const have = fresh.pictures ?? {}, haveStates = fresh.pictureStates ?? {};
-        const key = JSON.stringify(wanted);
-        const same = sameNames(have, wanted) && fresh.picture === leadPicture(wanted, fresh) && !Object.keys(haveStates).length;
-        if (same) { this.#attempted.set(object.id, key); return; }
-        // Tried with these very inputs already (and a drawing failed): nothing to do until they change. With every
-        // picture already there, only the record is out of date (a `drawing` left by a companion that stopped).
-        const allThere = (await Promise.all(Object.values(wanted).map(name => exists(dir, name)))).every(Boolean);
-        if (this.#attempted.get(object.id) === key && !allThere) return;
-        this.#attempted.set(object.id, key);
-        await mkdir(join(dir, 'pictures'), {recursive: true});
-        const drawn: ProjectPictureNames = {}, states: ProjectPictureStates = {};
-        for (const [role, name] of Object.entries(wanted) as [PictureRole, string][]) {
-          if (await exists(dir, name)) { drawn[role] = name; continue; }
-          const temp = join(dir, `${name}.drawing.png`);
-          if (await draw(dir, specs[role]!, temp).catch(() => false)) { await rename(temp, join(dir, name)); drawn[role] = name; continue; }
-          await rm(temp, {force: true});
-          // The redraw failed: a picture of these same files (another colour) stays; one of other files never does.
-          if (have[role] && !ofOtherFiles(have[role], name) && await exists(dir, have[role]!)) drawn[role] = have[role];
-          else states[role] = 'failed';
-        }
-        // Only the pictures in use are kept.
-        const keep = new Set(Object.values(drawn));
-        for (const file of await readdir(join(dir, 'pictures')).catch(() => [] as string[]))
-          if (!keep.has(`pictures/${file}`) && !file.endsWith('.drawing.png')) await rm(join(dir, 'pictures', file), {force: true});
-        if (sameNames(have, drawn) && sameNames(haveStates, states) && fresh.picture === leadPicture(drawn, fresh)) return;
-        await this.#save(object.id, drawn, fresh, states);
-      } finally {
-        this.#pending.delete(object.id);
-        if (this.#again.delete(object.id)) { const latest = await this.#read(object.id).catch(() => undefined); if (latest) this.ensure(latest, dir); }
-      }
-    }).catch(() => undefined);
-  }
-
-  async #wanted(object: StmObject, dir: string) {
-    const specs = pictureSpecs(object), wanted: ProjectPictureNames = {};
-    for (const [role, spec] of Object.entries(specs) as [PictureRole, PictureSpec][]) {
-      const name = await pictureName(dir, role, spec);
-      if (name) wanted[role] = name;
-    }
-    return {specs, wanted};
-  }
-
-  /** Removes from the project each picture of an earlier file than its role now shows, and marks that role `drawing`. */
-  async #takeDownStale(object: StmObject, dir: string): Promise<void> {
-    const have = object.pictures ?? {};
-    if (!Object.keys(have).length) return;
-    const {wanted} = await this.#wanted(object, dir);
-    const names: ProjectPictureNames = {...have}, states: ProjectPictureStates = {...object.pictureStates};
-    let changed = false;
-    for (const role of Object.keys(have) as PictureRole[]) {
-      const name = wanted[role];
-      if (name && ofOtherFiles(have[role], name) && !(await exists(dir, name))) { delete names[role]; states[role] = 'drawing'; changed = true; }
-    }
-    if (changed) await this.#save(object.id, names, object, states);
-  }
-
-  /** Waits for every queued drawing, and any it queued again (tests, shutdown). */
-  async idle(): Promise<void> {
-    for (let i = 0; i < 3; i++) { await new Promise(resolve => setTimeout(resolve, 10)); await this.#queue; }
-    for (let queue = this.#queue; ; queue = this.#queue) { await queue; await new Promise(resolve => setTimeout(resolve, 10)); if (queue === this.#queue) return; }
-  }
-}
-
-const exists = async (dir: string, file: string) => stat(join(dir, file)).then(info => info.size > 0, () => false);
-
-const sameNames = (a: Partial<Record<PictureRole, string>>, b: Partial<Record<PictureRole, string>>) =>
-  (Object.keys(a) as PictureRole[]).every(role => a[role] === b[role]) && (Object.keys(b) as PictureRole[]).every(role => a[role] === b[role]);
-
 /** The Mac's drawing: `mac-reconstruct picture` (SceneKit and Vision on this Mac). */
 export function macDrawPicture(binary: string): DrawPicture {
-  const run = promisify(execFile);
-  return async (dir, spec, output) => {
+  return async (dir, spec, output, signal) => {
+    if (signal?.aborted) return false;
     const args = ['picture', output, '--pixels', '720'];
     if (spec.parts?.length) args.push(...(spec.zUp ? ['--z-up'] : []), ...spec.parts.flatMap(part => ['--part', join(dir, part.mesh), ...(part.colour ? ['--part-tint', part.colour.slice(1)] : [])]));
     else if (spec.model) args.push('--model', join(dir, spec.model), ...(spec.zUp ? ['--z-up'] : []), ...(spec.tint ? ['--tint', spec.tint.slice(1)] : []));
     if (spec.object && spec.seats?.length) args.push('--object', join(dir, spec.object), ...spec.seats.flatMap(matrix => ['--seat', matrix.map(value => Number(value.toFixed(6))).join(',')]));
     else if (spec.photo) args.push('--photo', join(dir, spec.photo));
-    try { await run(binary, args, {timeout: 120_000}); return (await stat(output)).size > 0; }
-    catch { return false; }
+    const child = spawn(binary, args, {detached:true, stdio:'ignore', timeout:120_000, signal, killSignal:'SIGKILL'});
+    reapWorkerGroup(child);
+    // An abort reports an error before the writer has stopped. Wait to unlink.
+    const ok = await new Promise<boolean>(resolve => {
+      child.on('error', () => { if (!child.pid) resolve(false); });
+      child.once('close', code => resolve(code === 0));
+    });
+    return ok && !signal?.aborted && await exists(output);
   };
 }
 
+const exists = async (path: string) => lstat(path).then(info => info.isFile() && info.size > 0, () => false);
+const directory = async (path: string) => lstat(path).then(info => info.isDirectory(), () => false);
+const sameNames = (a: ProjectPictureNames, b: ProjectPictureNames) =>
+  (Object.keys(a) as PictureRole[]).every(role => a[role] === b[role]) && (Object.keys(b) as PictureRole[]).every(role => a[role] === b[role]);
+const versionKey = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+const owned = /^(?:part|together|scan|photo)-[a-f0-9]{8}-[a-f0-9]{8}\.png(?:\.drawing\.png)?$/;
 
-/** Sealed designs draw from their own files and attempts. No pruning can remove an earlier design's picture. */
-export class VersionPictures {
-  #queue: Promise<unknown> = Promise.resolve();
+// The queue owns only its generated names. Never recursively remove a folder,
+// follow a link into another project or recreate a deleted project's parents.
+async function prune(folder: string, ...keep: ProjectPictureNames[]) {
+  if (!await directory(folder)) return;
+  const names = new Set(keep.flatMap(item => Object.values(item)).map(path => path.split('/').at(-1)));
+  for (const file of await readdir(folder, {withFileTypes:true})) {
+    if (file.isFile() && owned.test(file.name) && !names.has(file.name))
+      await rm(join(folder,file.name), {force:true});
+  }
+}
+
+function viewOf(object: StmObject, versionId?: string): StmObject | undefined {
+  if (!versionId) return object;
+  const version = object.versions?.find(v => v.id === versionId);
+  if (!version) return undefined;
+  const print = object.prints?.filter(p => p.versionId === versionId && p.dispatchedAt).at(-1);
+  return {...object, current:version.result, print, pictures:version.pictures, picture:version.picture, pictureStates:version.pictureStates};
+}
+
+function specsFor(view: StmObject, sealed: boolean) {
+  const specs = pictureSpecs(view);
+  if (sealed) { delete specs.photo; delete specs.scan; }
+  return specs;
+}
+
+async function wantedFor(dir: string, specs: ReturnType<typeof pictureSpecs>, versionId?: string) {
+  const wanted: ProjectPictureNames = {};
+  for (const [role, spec] of Object.entries(specs) as [PictureRole, PictureSpec][]) {
+    const name = await pictureName(dir, role, spec);
+    if (name) wanted[role] = versionId ? `versions/${versionId}/${name}` : name;
+  }
+  return wanted;
+}
+
+type SavePictures = (id: string, names: ProjectPictureNames, states: ProjectPictureStates,
+  matches: (object: StmObject) => boolean, versionId?: string) => Promise<boolean>;
+
+/**
+ * One queue for current pictures, one for sealed designs. A cheap check of
+ * the incoming snapshot handles unchanged lists without rereading object.json.
+ * Changes while pending schedule one last check, including an empty version list.
+ */
+export class ProjectPictures {
+  readonly #stop = new AbortController();
   readonly #pending = new Set<string>();
   readonly #again = new Set<string>();
   readonly #attempted = new Map<string, string>();
+  readonly #swept = new Map<string, string>();
+  #queue: Promise<void> = Promise.resolve();
+
   constructor(private draw: DrawPicture | undefined, private read: (id: string) => Promise<StmObject>,
-    private save: (id: string, versionId: string, names: ProjectPictureNames, states: ProjectPictureStates) => Promise<void>) {}
+      private save: SavePictures, private sealed = false) {}
+
   ensure(object: StmObject, dir: string): void {
-    if (!this.draw || !object.versions?.length) return;
-    // #858: a sealed design whose parts landed while its picture was drawn is drawn again, part by part.
-    if (this.#pending.has(object.id)) { this.#again.add(object.id); return; }
-    this.#pending.add(object.id);
+    if (!this.draw || this.#stop.signal.aborted) return;
+    const id = object.id;
+    if (this.#pending.has(id)) { this.#again.add(id); return; }
+    if (this.sealed && !object.versions?.length && this.#swept.get(id) === '') return;
+    this.#pending.add(id);
+    // Take down a stale current picture before a long drawing ahead of it
+    // finishes. A later pass may replace the file again while we are queued.
+    const check = this.sealed ? undefined : this.#check(object, dir).catch(() => false);
     this.#queue = this.#queue.then(async () => {
-      const fresh = await this.read(object.id);
-      for (const version of fresh.versions ?? []) {
-        const print = fresh.prints?.filter(p => p.versionId === version.id && p.dispatchedAt).at(-1);
-        const view: StmObject = {...fresh, current: version.result, print, pictures: version.pictures, picture: version.picture};
-        const specs = pictureSpecs(view), names: ProjectPictureNames = {}, states: ProjectPictureStates = {};
-        for (const role of ['part', 'together'] as const) {
-          const spec = specs[role]; if (!spec) continue;
-          const name = await pictureName(dir, role, spec); if (!name) continue;
-          const path = `versions/${version.id}/${name}`, key = `${object.id}:${version.id}:${role}`;
-          await mkdir(join(dir, 'versions', version.id, 'pictures'), {recursive: true});
-          if (await exists(dir, path)) { names[role] = path; continue; }
-          if (this.#attempted.get(key) === path) { states[role] = 'failed'; continue; }
-          this.#attempted.set(key, path);
-          const temp = `${path}.drawing.png`;
-          if (await this.draw!(dir, spec, join(dir, temp)).catch(() => false)) { await rename(join(dir, temp), join(dir, path)); names[role] = path; }
-          else { await rm(join(dir, temp), {force: true}); states[role] = 'failed'; }
-        }
-        if (!sameNames(version.pictures ?? {}, names) || !sameNames(version.pictureStates ?? {}, states)) await this.save(object.id, version.id, names, states);
+      const same = await check;
+      if (this.#stop.signal.aborted) return;
+      if (!this.sealed && same && !this.#again.has(id) && this.#swept.has(id)) {
+        this.#attempted.delete(id);
+        return;
+      }
+      // The sealed check can use this list's record. Read afresh before
+      // pruning (first use, or a changed set), and whenever it lost a race.
+      const known = this.#swept.get(id);
+      const stable = this.sealed && known === (object.versions ?? []).map(v => v.id).join(',');
+      if (!stable && !await directory(dir)) return;
+      const fresh = stable && !this.#again.has(id) ? object : await this.read(id);
+      if (this.sealed) await this.#versions(fresh, dir);
+      else {
+        await this.#render(fresh, dir);
+        if (!this.#again.has(id)) this.#swept.set(id, '');
       }
     }).catch(() => undefined).finally(async () => {
-      this.#pending.delete(object.id);
-      if (this.#again.delete(object.id)) { const latest = await this.read(object.id).catch(() => undefined); if (latest) this.ensure(latest, dir); }
+      if (this.#again.delete(id) && !this.#stop.signal.aborted) {
+        const latest = await this.read(id).catch(() => undefined);
+        this.#pending.delete(id);
+        if (latest) this.ensure(latest, dir);
+      } else this.#pending.delete(id);
     });
   }
-  async idle(): Promise<void> { for (let queue = this.#queue; ; queue = this.#queue) { await queue; await new Promise(resolve => setTimeout(resolve, 10)); if (queue === this.#queue) return; } }
+
+  async #versions(fresh: StmObject, dir: string) {
+    const versions = fresh.versions ?? [];
+    const ids = new Set(versions.map(v => v.id));
+    const key = [...ids].join(',');
+    const sweep = this.#swept.get(fresh.id) !== key;
+    if (sweep) {
+      const root = join(dir, 'versions');
+      if (await directory(root)) for (const entry of await readdir(root, {withFileTypes:true})) {
+        if (!entry.isDirectory() || !versionKey.test(entry.name) || ids.has(entry.name)) continue;
+        await prune(join(root,entry.name,'pictures'), {});
+        this.#attempted.delete(fresh.id + ':' + entry.name);
+      }
+    }
+    for (const version of versions) {
+      if (this.#stop.signal.aborted) return;
+      await this.#render(fresh, dir, version, sweep);
+    }
+    if (!this.#again.has(fresh.id)) this.#swept.set(fresh.id, key);
+  }
+
+  async #check(view: StmObject, dir: string) {
+    const specs = specsFor(view, false), wanted = await wantedFor(dir,specs);
+    if (sameNames(view.pictures ?? {}, wanted) && !Object.keys(view.pictureStates ?? {}).length &&
+        view.picture === leadPicture(wanted,view) && (await Promise.all(Object.values(wanted).map(name => exists(join(dir,name))))).every(Boolean)) return true;
+    await this.#takeDown(view, dir, wanted, specs);
+    return false;
+  }
+
+  async #takeDown(view: StmObject, dir: string, wanted: ProjectPictureNames, specs: ReturnType<typeof pictureSpecs>) {
+    const names = {...view.pictures}, states = {...view.pictureStates};
+    let changed = false;
+    for (const role of Object.keys(names) as PictureRole[]) {
+      const name = wanted[role];
+      if (name && ofOtherFiles(names[role], name) && !await exists(join(dir,name))) {
+        delete names[role]; states[role] = 'drawing'; changed = true;
+      }
+    }
+    if (changed && !this.#stop.signal.aborted)
+      await this.save(view.id, names, states, o => sameNames(o.pictures ?? {},view.pictures ?? {}) && JSON.stringify(pictureSpecs(o)) === JSON.stringify(specs));
+  }
+
+  async #render(object: StmObject, dir: string, version?: DesignVersion, sweep = !this.#swept.has(object.id)) {
+    const id = object.id, versionId = version?.id;
+    if (version && !versionKey.test(version.id)) return;
+    const view = viewOf(object, versionId)!;
+    const specs = specsFor(view, !!version), wanted = await wantedFor(dir,specs,versionId);
+    const have = view.pictures ?? {}, haveStates = view.pictureStates ?? {};
+    const folder = version ? join(dir,'versions',version.id,'pictures') : join(dir,'pictures');
+    const target = version ? id + ':' + version.id : id;
+    const key = JSON.stringify(wanted);
+    const allThere = (await Promise.all(Object.values(wanted).map(name => exists(join(dir,name))))).every(Boolean);
+    const lead = (names: ProjectPictureNames) => version ? names.part : leadPicture(names,view);
+    if (sweep) {
+      if (version && (!await directory(join(dir,'versions')) || !await directory(join(dir,'versions',version.id)))) return;
+      // A crash after rename and before save can leave the wanted file.
+      await prune(folder, have, wanted);
+    }
+    if (allThere && sameNames(have,wanted) && view.picture === lead(wanted) && !Object.keys(haveStates).length) {
+      this.#attempted.delete(target);
+      return;
+    }
+    if (this.#attempted.get(target) === key && !allThere) return;
+    if (!version) await this.#takeDown(view,dir,wanted,specs);
+    const drawn: ProjectPictureNames = {}, states: ProjectPictureStates = {};
+    if (!allThere) {
+      if (version && (!await directory(join(dir,'versions')) || !await directory(join(dir,'versions',version.id)))) return;
+      await mkdir(folder).catch(error => { if (error.code !== 'EEXIST') throw error; });
+      if (!await directory(folder)) return;
+    }
+    for (const [role, name] of Object.entries(wanted) as [PictureRole,string][]) {
+      if (this.#stop.signal.aborted) return;
+      const output = join(dir,name);
+      if (allThere || await exists(output)) { drawn[role] = name; continue; }
+      const temp = output + '.drawing.png';
+      // A renderer must not write through a pre-existing symbolic link.
+      if (await lstat(temp).then(s => !s.isFile(), () => false)) return;
+      try {
+        if (await this.draw!(dir,specs[role]!,temp,this.#stop.signal).catch(() => false) && !this.#stop.signal.aborted) {
+          await rename(temp,output);
+          drawn[role] = name;
+          continue;
+        }
+      } finally { await rm(temp, {force:true}); }
+      if (!version && have[role] && !ofOtherFiles(have[role],name) && await exists(join(dir,have[role]!))) drawn[role] = have[role];
+      else states[role] = 'failed';
+    }
+    if (this.#stop.signal.aborted) return;
+    // Gate both the bytes (a pass may reuse a name) and, inside the write
+    // queue, the current model, selected plate, tint, seats and parts.
+    const matches = (latest: StmObject) => {
+      const current = viewOf(latest,versionId);
+      return !this.#stop.signal.aborted && !!current && JSON.stringify(specsFor(current,!!version)) === JSON.stringify(specs);
+    };
+    if (!sameNames(wanted, await wantedFor(dir,specs,versionId)) ||
+        !await this.save(id,drawn,states,matches,versionId)) {
+      this.#again.add(id);
+      this.#swept.delete(id);
+      return;
+    }
+    if (Object.keys(states).length || !sameNames(drawn, wanted)) this.#attempted.set(target,key);
+    else this.#attempted.delete(target);
+    await prune(folder,drawn);
+  }
+
+  forget(id: string) {
+    this.#swept.delete(id);
+    this.#again.delete(id);
+    for (const key of this.#attempted.keys()) if (key === id || key.startsWith(id + ':')) this.#attempted.delete(key);
+  }
+
+  async idle(): Promise<void> {
+    for (;;) {
+      const queue = this.#queue;
+      await queue;
+      if (queue === this.#queue) return;
+    }
+  }
+
+  close(): Promise<void> {
+    this.#stop.abort();
+    return this.idle();
+  }
 }

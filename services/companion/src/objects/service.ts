@@ -41,7 +41,7 @@ import {EstimateSupersededError, InvalidStateError, SlicerRefusedError} from './
 import type {TouchupInput} from '../touchup/touchup.js';
 import {carriedSeats, scanBoundsFromObj, seatsProblem, stlBounds, stlFileBounds, type Bounds, type Seat} from './seats.js';
 import {convertScanMesh, createCaptureConverter} from '../capture-converter.js';
-import {ProjectPictures, VersionPictures, leadPicture, type DrawPicture} from './pictures.js';
+import {ProjectPictures, leadPicture, type DrawPicture} from './pictures.js';
 import {NO_PRINTER, NO_SOFTWARE_FOR_DESIGN} from '../no-printer.js';
 import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type TouchupResult} from '../touchup/runner.js';
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
@@ -637,26 +637,32 @@ export class ObjectService {
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
-    this.#versionPictures = new VersionPictures(deps.drawPicture, id => deps.store.snapshot(id), async (id, versionId, names, states) => {
-      const updated = await deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id !== versionId ? v : {...v, pictures: names, picture: names.part, pictureStates: states})}), {keepUpdatedAt: true});
-      deps.onChange?.(updated);
-      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
-    });
-    this.#pictures = new ProjectPictures(deps.drawPicture, async (id, names, _object, states) => {
-      // A redrawn picture is not news: the project keeps its place on Home and in the sidebar.
-      const updated = await deps.store.update(id, o => {
-        const {pictureStates: _old, ...rest} = o;
-        return {...rest, pictures: names, picture: leadPicture(names, o), ...(Object.keys(states).length ? {pictureStates: states} : {})};
-      }, {keepUpdatedAt: true}).catch(() => undefined);
-      if (!updated) return;
-      deps.onChange?.(updated);
-      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['picture']}});
-    }, id => deps.store.snapshot(id));
+    const pictures = (sealed: boolean) => new ProjectPictures(deps.drawPicture, id => deps.store.snapshot(id),
+      async (id, names, states, matches, versionId) => {
+        const superseded = new Error('Picture inputs changed');
+        const updated = await deps.store.update(id, o => {
+          if (this.#closed || !matches(o)) throw superseded;
+          if (versionId) return {...o, versions:o.versions?.map(v => v.id !== versionId ? v :
+            {...v, pictures:names, picture:names.part, pictureStates:states})};
+          const {pictureStates: _old, ...rest} = o;
+          return {...rest, pictures:names, picture:leadPicture(names,o), ...(Object.keys(states).length ? {pictureStates:states} : {})};
+        }, {keepUpdatedAt:true}).catch(error => {
+          if (error !== superseded) throw error;
+          return undefined;
+        });
+        if (!updated) return false;
+        deps.onChange?.(updated);
+        await this.#emit({id: randomUUID(), type:'project.updated', projectId:id, data:{keys:[versionId ? 'versions' : 'picture']}});
+        return true;
+      }, sealed);
+    this.#pictures = pictures(false);
+    this.#versionPictures = pictures(true);
   }
   readonly #pictures: ProjectPictures;
-  readonly #versionPictures: VersionPictures;
-  /** Waits for the pictures being drawn (tests). */
-  picturesDrawn(): Promise<void> { return this.#pictures.idle(); }
+  readonly #versionPictures: ProjectPictures;
+  async picturesDrawn(): Promise<void> {
+    await Promise.all([this.#pictures.idle(), this.#versionPictures.idle()]);
+  }
 
   #gate<T>(id: string, action: () => Promise<T>): Promise<T> {
     const next = (this.#gates.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => {
@@ -672,6 +678,7 @@ export class ObjectService {
   async close(): Promise<void> {
     this.#closed = true;
     this.#deps.camera?.close();
+    const pictures = Promise.all([this.#pictures.close(), this.#versionPictures.close()]);
     for (const controller of this.#controllers.values()) controller.abort();
     // #874 re-check P2-2: part-mesh jobs stop and are waited for; the next start makes them again.
     for (const stop of this.#partsStops) stop.abort();
@@ -680,7 +687,7 @@ export class ObjectService {
     for (const monitor of this.#monitors.values()) monitor.controller.abort();
     await Promise.allSettled([...this.#monitors.values()].map(monitor => monitor.done));
     for (const confirmation of this.#confirmations.values()) confirmation.printing.services.relay.respond(confirmation.pending.id, {action: 'cancel'});
-    await Promise.allSettled([...this.#gates.values(), ...this.#running.values()]);
+    await Promise.allSettled([pictures, ...this.#gates.values(), ...this.#running.values()]);
   }
 
   /** Print settings, controls and the monitor need the printers' sessions. */
@@ -2047,6 +2054,8 @@ export class ObjectService {
       throw new InvalidStateError('Wait until the current step finishes.');
     this.#partsWanted.delete(id);
     await this.#deps.store.remove(id);
+    this.#pictures.forget(id);
+    this.#versionPictures.forget(id);
     await this.#emit({id: randomUUID(), type: 'project.deleted', projectId: id, ...(by ? {data: {by: by.slice(0, 128)}} : {}),
       detail: {title: projectTitle(object)}});
   }
