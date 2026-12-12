@@ -13,7 +13,8 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 ## December 11 Mac refresh and cleanup
 
-- Five paired 80-project runs (#894) measured unchanged lists 6.1× faster and live monitor refreshes 5.4× faster. One persisted edit was 4.1× faster and first load 1.6×. The headless 300-project test retained about 10 MiB more after garbage collection. See [the benchmark and its limits](../../apps/mac/Benchmarks/README.md). No whole-app 15× claim.
+- In [the integrated Mac comparison](../../apps/mac/Benchmarks/README.md), unchanged 80-project refreshes took 1.49 ms instead of 19.93 ms. CPU fell 25.55× on that path. A first list improved 1.54× and a saved update 7.01×. The cache retained about 9 MiB more live heap at 300 projects. [GPU results](../../apps/mac/Benchmarks/GPU.md) include faster loading, mixed orbit timings and measured residency after hiding. There is no general 15× result (#894).
+- [iPhone and iPad checks](../mobile-energy.md) cover repeated release, idle rendering and reduced motion and transfer work (#895, #659). The same initial allocations were flagged after 80 visits. Device energy, heat and attribution of the startup allocations remain open.
 - The signed supervisor runs the companion in one Node process. Dedicated workers retire their own groups and both drawing queues drain at shutdown (#876). On a generated scan ten Release STL exports were byte-identical. Check the installed app after landing.
 - Project progress must leave static artwork and completed 3MF assemblies alone. After a restart, unfinished originals retry individually. A version change can retry a missing result using the local install version before the printer connects.
 

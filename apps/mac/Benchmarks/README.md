@@ -1,10 +1,24 @@
 # Mac resource and lifetime measurements · #894 and #876
 
-Measured on Apple silicon, macOS 27.2 (26B123), Node 22.22.0, release Swift. The comparison runs from train `3d3aa5c4` to `58d8bcc5`. All data, sockets, logins, monitors and helper trees are disposable fixtures. No running app, registered agent, Keychain credential, LAN service, live printer or cloud account participates.
+Measured on Apple silicon, macOS 27.2 (26B123), Node 22.22.0, release Swift. The first study compares train `3d3aa5c4` with `58d8bcc5`. All data, sockets, logins, monitors and helper trees are disposable fixtures. No running app, registered agent, Keychain credential, LAN service, live printer or cloud account participates.
 
 The [Mac GPU comparison](GPU.md) measures the real offscreen stage, gallery renderer, interaction, release and thumbnail decoding separately.
 
-## Results
+## Integrated app results
+
+After the first refresh study, the app also reused gallery checks and raised its snapshot limit to 512 small records, still capped at 8 MiB of source data. [The integrated results](gallery-refresh.csv) compare the same `3d3aa5c4` baseline to `8f4d15c8`. The 80-project figures are medians from five pairs with alternating order. Each warm phase contains 12 reads. CPU sums Node and Swift milliseconds per read. The full study includes 226 rows.
+
+| 80 projects | Elapsed ms | Speedup | CPU ms | CPU reduction factor |
+| --- | ---: | ---: | ---: | ---: |
+| First list after recovery | 26.38 → 17.10 | 1.54× | 72.16 → 51.80 | 1.39× |
+| Visible window, unchanged | 19.93 → 1.49 | 13.35× | 68.75 → 2.69 | 25.55× |
+| Relay | 18.35 → 0.95 | 19.35× | 62.65 → 1.96 | 31.96× |
+| One persisted change | 19.92 → 2.84 | 7.01× | 65.22 → 6.41 | 10.18× |
+| Live monitor | 19.49 → 1.94 | 10.02× | 63.83 → 3.39 | 18.80× |
+
+Visible refreshes issued 960 file operations across 12 reads, down from 14,076. Cold reads still did more file work, 1,328 operations compared with 1,173. In one 300-project pair an unchanged read went from 70.16 to 5.17 ms, with CPU falling from 226.55 to 12.16 ms. A separate 300-project run with Node garbage collection forced after each hidden interval ended with 28.0 → 36.9 MiB of live heap and 278.7 → 149.8 MiB resident. The cache retains more live data. RSS is sensitive to allocator behavior and timing. The sample does not establish a general memory or energy reduction factor.
+
+## First study
 
 **The 5–10× speed target holds for several recurring reads.** The measurements fall short of a 15× CPU or memory reduction. Reducing object.json reads by more than 15× on some workloads did not reduce the remaining work by the same factor.
 
