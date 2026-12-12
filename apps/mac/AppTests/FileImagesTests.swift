@@ -5,8 +5,51 @@ import CounterpartKit
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Block only the test's synchronous decode closures, and release all their slots together.
+private final class DecodeGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var open = false
+
+    func wait() {
+        let deadline = Date().addingTimeInterval(5)
+        condition.lock()
+        defer { condition.unlock() }
+        while !open {
+            guard condition.wait(until: deadline) else { XCTFail("decoder was never released"); return }
+        }
+    }
+
+    func release() {
+        condition.lock()
+        open = true
+        condition.broadcast()
+        condition.unlock()
+    }
+}
+
 /// PRD §9.6: pictures are decoded at the size they are shown, upright, and the cache is limited by bytes.
 final class FileImagesTests: XCTestCase {
+    @MainActor func testFixedStageShowsCachedPixelsAtOnceAndOnlyRetriesTheCurrentRevision() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data([1]).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 10)], ofItemAtPath: url.path)
+        let first = FileImages.stage(url, version: 1, loaded: nil)
+        XCTAssertNil(first.decoded)
+        let picture = NSImage(size: NSSize(width: 128, height: 64))
+        FileImages.store(picture, first.key, bytes: 32_768)
+        let cached = FileImages.stage(url, version: 1, loaded: nil)
+        XCTAssertTrue(cached.image === picture)
+        XCTAssertEqual(cached.decoded, true)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 20)], ofItemAtPath: url.path)
+        let next = FileImages.stage(url, version: 2, loaded: (first.key, picture))
+        XCTAssertNotEqual(next.key, first.key)
+        XCTAssertNil(next.image)
+        XCTAssertNil(next.decoded)
+        XCTAssertEqual(FileImages.stage(url, version: 2, loaded: (next.key, nil)).decoded, false)
+        XCTAssertNil(FileImages.stage(nil, version: 2, loaded: (first.key, picture)).image)
+    }
+
     @MainActor func testResizeKeepsOnlyTheSameFileVersionUntilTheNewPixelsAreReady() {
         let source = "\(UUID().uuidString)#1"
         let small = NSImage(size: NSSize(width: 16, height: 16))
@@ -63,10 +106,10 @@ final class FileImagesTests: XCTestCase {
         let key = UUID().uuidString
         let item = SendableImage(image: NSImage(size: NSSize(width: 12, height: 12)), bytes: 576)
         let start = expectation(description: "reading")
-        let gate = DispatchSemaphore(value: 0)
+        let gate = DecodeGate()
         let owner = Task { await FileImages.load(key) {
             start.fulfill()
-            _ = gate.wait(timeout: .now() + 5)
+            gate.wait()
             return item
         } }
         await fulfillment(of: [start], timeout: 3)
@@ -78,7 +121,7 @@ final class FileImagesTests: XCTestCase {
         let abandoned = await owner.value
         XCTAssertNil(abandoned)
         XCTAssertEqual(FileImages.waiterCount(key), 1)
-        gate.signal()
+        gate.release()
         let loaded = await joined.value
         XCTAssertTrue(loaded === item.image)
         XCTAssertTrue(FileImages.cached(key) === item.image)
@@ -89,12 +132,12 @@ final class FileImagesTests: XCTestCase {
         let key = UUID().uuidString
         let start = expectation(description: "reading cancelled picture")
         let end = expectation(description: "late answer released")
-        let gate = DispatchSemaphore(value: 0)
+        let gate = DecodeGate()
         let old = SendableImage(image: NSImage(size: NSSize(width: 12, height: 12)), bytes: 576)
         let new = SendableImage(image: NSImage(size: NSSize(width: 16, height: 16)), bytes: 1024)
         let owner = Task { await FileImages.load(key) {
             start.fulfill()
-            _ = gate.wait(timeout: .now() + 5)
+            gate.wait()
             end.fulfill()
             return old
         } }
@@ -108,7 +151,7 @@ final class FileImagesTests: XCTestCase {
         XCTAssertNil(failed)
         let retried = await FileImages.load(key) { new }
         XCTAssertTrue(retried === new.image)
-        gate.signal()
+        gate.release()
         await fulfillment(of: [end], timeout: 3)
         let another = await FileImages.load(UUID().uuidString) { old }
         XCTAssertTrue(another === old.image)
@@ -118,11 +161,11 @@ final class FileImagesTests: XCTestCase {
     @MainActor func testClosingAQueuedThumbnailSkipsItsDecoder() async {
         let running = expectation(description: "ImageIO slots in use")
         running.expectedFulfillmentCount = 2
-        let gate = DispatchSemaphore(value: 0)
+        let gate = DecodeGate()
         let owners = (0..<2).map { _ in
             Task { await FileImages.load(UUID().uuidString) {
                 running.fulfill()
-                _ = gate.wait(timeout: .now() + 5)
+                gate.wait()
                 return nil
             } }
         }
@@ -136,7 +179,7 @@ final class FileImagesTests: XCTestCase {
         let image = await queued.value
         XCTAssertNil(image)
         XCTAssertEqual(FileImages.waiterCount(key), 0)
-        for _ in owners { gate.signal() }
+        gate.release()
         for owner in owners { _ = await owner.value }
         _ = await FileImages.load(UUID().uuidString) { nil }
     }

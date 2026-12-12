@@ -990,11 +990,8 @@ struct StageStill: View {
     @State private var loaded: (key: String, image: NSImage?)?
     @State private var attempt = 0
 
-    private var key: String { file.map { "\($0.path)#\(FileVersion.of($0, else: version))@stage\(scale)" } ?? "" }
-    private var image: NSImage? { loaded?.key == key ? loaded?.image : nil }
-    private var decoded: Bool? { loaded?.key == key ? loaded?.image != nil : nil }
-
     var body: some View {
+        let (key, image, decoded) = FileImages.stage(file, version: version, loaded: loaded)
         let shows = StageStillState.shows(still, file: file, decoded: decoded, label: label, unavailableLine: unavailableLine)
         ZStack {
             StageBackground()
@@ -1021,13 +1018,13 @@ struct StageStill: View {
         .accessibilityValue(shows == .shown ? "shown" : { if case .loading = shows { "loading" } else { "not available" } }())
         .accessibilityIdentifier("project-stage-picture")
         .task(id: "\(key)#\(attempt)") {
-            guard let file else { return }
-            let key = key, pixels = 2400, scale = scale
-            if let cached = FileImages.cached(key) { loaded = (key, cached); return }
+            guard let file, !Task.isCancelled else { return }
+            if let image { loaded = (key, image); return }
+            let pixels = 2400, scale = scale
             loaded = nil
-            let image = await FileImages.load(key, maxPixels: pixels) { FileImages.decode(file, maxPixels: pixels, scale: scale) }
+            let result = await FileImages.load(key, maxPixels: pixels) { FileImages.decode(file, maxPixels: pixels, scale: scale) }
             guard !Task.isCancelled else { return }
-            loaded = (key, image)
+            loaded = (key, result)
         }
     }
 }
