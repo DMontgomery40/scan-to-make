@@ -152,7 +152,7 @@ final class FileImagesTests: XCTestCase {
         """.write(to: file, atomically: true, encoding: .utf8)
     }
 
-    func testBatchPreservesMaterialOrderAndFileBoundsAndRejectsAnIncompleteSet() async throws {
+    func testBatchCombinesSeparatedOpaquePartsAndRejectsAnIncompleteSet() async throws {
         let folder = try fixture()
         let colors: [NSColor] = [.orange, .blue, .orange]
         let parts = try colors.enumerated().map { i, tint -> StageModel.Part in
@@ -166,9 +166,13 @@ final class FileImagesTests: XCTestCase {
         let mesh = try XCTUnwrap(model.mesh.lowLevelMesh)
         XCTAssertTrue(ModelEntityCache.hasGeometry(entity))
         XCTAssertEqual(model.materials.count, 2)
-        XCTAssertEqual(mesh.parts.map(\.materialIndex), [0, 1, 0])
-        XCTAssertEqual(mesh.parts.map(\.indexOffset), [0, 12, 24])
-        XCTAssertEqual(mesh.parts.map(\.indexCount), [3, 3, 3])
+        XCTAssertEqual(mesh.parts.map(\.materialIndex), [0, 1])
+        XCTAssertEqual(mesh.parts.map(\.indexOffset), [0, 24])
+        XCTAssertEqual(mesh.parts.map(\.indexCount), [6, 3])
+        XCTAssertEqual(mesh.parts[0].bounds.min.x, 0, accuracy: 1e-6)
+        XCTAssertEqual(mesh.parts[0].bounds.max.x, 0.05, accuracy: 1e-6)
+        XCTAssertEqual(mesh.parts[1].bounds.min.x, 0.02, accuracy: 1e-6)
+        XCTAssertEqual(mesh.parts[1].bounds.max.x, 0.03, accuracy: 1e-6)
         XCTAssertEqual(entity.visualBounds(relativeTo: nil).extents.x, 0.05, accuracy: 1e-6)
         mesh.withUnsafeIndices { bytes in
             XCTAssertEqual(Array(bytes.bindMemory(to: UInt32.self).prefix(9)), Array(0..<UInt32(9)))
@@ -176,10 +180,29 @@ final class FileImagesTests: XCTestCase {
         try FileManager.default.removeItem(at: parts[1].url)
         let incomplete = await StageModel.loadSTLs(parts)
         XCTAssertNil(incomplete, "One missing part must never turn into a successful partial drawing")
-        let cancelled = Task { await ModelMesh.readAll([parts[0].url]) }
+        let cancelled = Task { await ModelMesh.readAll([parts[0].url], materials: [0], opaque: true) }
         cancelled.cancel()
         let read = await cancelled.value
         XCTAssertNil(read)
+    }
+
+    func testTouchingOverlappingAndTranslucentPartsRetainDrawOrder() async throws {
+        let folder = try fixture()
+        let urls = (0..<3).map { folder.appendingPathComponent("\($0).stl") }
+        try triangle(urls[0], x: 0)
+        try triangle(urls[1], x: 20)
+        for (x, alpha) in [(30, 1.0), (24, 1.0), (20, 1.0), (40, 0.5)] {
+            try triangle(urls[2], x: x)
+            let result = await StageModel.loadSTLs([
+                .init(url: urls[0], version: 1, tint: .orange),
+                .init(url: urls[1], version: 1, tint: .blue.withAlphaComponent(alpha)),
+                .init(url: urls[2], version: 1, tint: .orange)
+            ])
+            let mesh = try XCTUnwrap((result as? ModelEntity)?.model?.mesh.lowLevelMesh)
+            XCTAssertEqual(mesh.parts.map(\.materialIndex), [0, 1, 0])
+            XCTAssertEqual(mesh.parts.map(\.indexOffset), [0, 12, 24])
+            XCTAssertEqual(mesh.parts.map(\.indexCount), [3, 3, 3])
+        }
     }
 
     func testReopenRetainsDimensionsButNoMeshAndChangingAnotherFileInvalidatesThePoster() async throws {

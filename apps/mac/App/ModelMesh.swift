@@ -47,34 +47,61 @@ struct ModelMesh: Sendable, Equatable {
         return stl(data)
     }
 
-    /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
-    static func readAll(_ urls: [URL]) async -> [ModelMesh]? {
-        guard !Task.isCancelled else { return nil }
-        let worker = Task.detached(priority: .userInitiated) { () -> [ModelMesh]? in
-            var meshes: [ModelMesh] = []
-            for url in urls {
-                guard let mesh = read(url) else { return nil }
-                meshes.append(mesh)
+    typealias Piece = (mesh: ModelMesh, material: Int)
+
+    /// A plate of separate objects can draw all its red pieces, then all the blue ones, etc.
+    /// Preserve input order for touching or overlapping boxes, where order can affect visible faces.
+    private static func separated(_ pieces: [Piece]) -> Bool {
+        let sorted = pieces.sorted { $0.mesh.low.x < $1.mesh.low.x }
+        for (index, piece) in sorted.enumerated() {
+            if Task.isCancelled { return false }
+            let a = piece.mesh
+            for next in sorted[(index + 1)...] {
+                let b = next.mesh
+                if b.low.x > a.high.x { break }
+                if b.low.y <= a.high.y, b.high.y >= a.low.y, b.low.z <= a.high.z, b.high.z >= a.low.z { return false }
             }
-            return meshes
+        }
+        return true
+    }
+
+    /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
+    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool) async -> [Piece]? {
+        guard !Task.isCancelled, urls.count == materials.count else { return nil }
+        let worker = Task.detached(priority: .userInitiated) { () -> [Piece]? in
+            var pieces: [Piece] = []
+            for (url, material) in zip(urls, materials) {
+                guard let mesh = read(url) else { return nil }
+                pieces.append((mesh, material))
+            }
+            if opaque, Set(materials).count < materials.count, separated(pieces) {
+                pieces.sort { $0.material < $1.material }
+            }
+            return pieces
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         return Task.isCancelled ? nil : result
     }
 
-    @MainActor func resource() async -> MeshResource? { await Self.resource([self], materialIndices: [0]) }
+    @MainActor func resource() async -> MeshResource? { await Self.resource([(self, 0)]) }
 
     /// All the STLs in a design share one coordinate system. Use LowLevelMesh parts for distinct materials
     /// instead of paying for a separate mesh resource and entity hierarchy per STL on every frame.
-    @MainActor static func resource(_ meshes: [ModelMesh], materialIndices: [Int]) async -> MeshResource? {
-        guard meshes.count == materialIndices.count, !meshes.isEmpty, !Task.isCancelled else { return nil }
+    @MainActor static func resource(_ pieces: [Piece]) async -> MeshResource? {
+        guard !pieces.isEmpty, !Task.isCancelled else { return nil }
         var count = 0
         var parts: [LowLevelMesh.Part] = []
-        for (mesh, material) in zip(meshes, materialIndices) {
+        for (mesh, material) in pieces {
             let length = mesh.vertices.count
             guard length > 0, length.isMultiple(of: 3), length <= Int(UInt32.max) - count else { return nil }
-            parts.append(.init(indexOffset: count * MemoryLayout<UInt32>.stride, indexCount: length,
-                               materialIndex: material, bounds: .init(min: mesh.low, max: mesh.high)))
+            if var last = parts.last, last.materialIndex == material {
+                last.indexCount += length
+                last.bounds = .init(min: simd_min(last.bounds.min, mesh.low), max: simd_max(last.bounds.max, mesh.high))
+                parts[parts.count - 1] = last
+            } else {
+                parts.append(.init(indexOffset: count * MemoryLayout<UInt32>.stride, indexCount: length,
+                                   materialIndex: material, bounds: .init(min: mesh.low, max: mesh.high)))
+            }
             count += length
         }
         let descriptor = LowLevelMesh.Descriptor(vertexCapacity: count,
@@ -84,7 +111,7 @@ struct ModelMesh: Sendable, Equatable {
         guard let mesh = try? LowLevelMesh(descriptor: descriptor) else { return nil }
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { destination in
             var offset = 0
-            for part in meshes {
+            for (part, _) in pieces {
                 part.vertices.withUnsafeBytes { bytes in
                     destination.baseAddress!.advanced(by: offset).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
                     offset += bytes.count
@@ -237,7 +264,7 @@ struct ModelMesh: Sendable, Equatable {
     }
 
     static func loadSTLs(_ parts: [Part]) async -> Entity? {
-        guard let meshes = await ModelMesh.readAll(parts.map(\.url)), !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return nil }
         var palette: [NSColor: Int] = [:]
         var materials: [PhysicallyBasedMaterial] = []
         let indices = parts.map { part in
@@ -253,7 +280,9 @@ struct ModelMesh: Sendable, Equatable {
             palette[color] = index
             return index
         }
-        guard let resource = await ModelMesh.resource(meshes, materialIndices: indices), !Task.isCancelled else { return nil }
+        let opaque = parts.allSatisfy { ($0.tint?.alphaComponent ?? 1) == 1 }
+        guard let pieces = await ModelMesh.readAll(parts.map(\.url), materials: indices, opaque: opaque),
+              let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
         return ModelEntity(mesh: resource, materials: materials)
     }
 }
