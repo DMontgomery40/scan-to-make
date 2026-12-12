@@ -217,7 +217,7 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   const seconds = () => Math.round((Date.now() - started) / 1000);
   const publicText = (text: string) => publicTouchupText(text, {...inv.env, ...inv.mcpConfig.mcpServers.printer?.env, ...inv.redactionEnv});
   const child = spawn(inv.command, inv.args, {cwd: inv.cwd, env: inv.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
-  reapWorkerGroup(child);
+  const group = reapWorkerGroup(child);
   let toolCalls = 0, lastText: string | undefined, resultEvent: ResultEvent | undefined, stopReason: string | undefined, stderrTail = '';
   let worker: TouchupResult['worker'], sessionId: string | undefined, limit: WorkerLimit | undefined;
   let killTimer: NodeJS.Timeout | undefined;
@@ -225,8 +225,8 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   const stop = (reason: string) => {
     if (stopReason !== undefined || !child.pid) return;
     stopReason = reason;
-    try { process.kill(-child.pid, 'SIGTERM'); } catch { /* already gone */ }
-    killTimer = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already gone */ } }, KILL_GRACE_MS);
+    group('SIGTERM');
+    killTimer = setTimeout(() => { group('SIGKILL'); }, KILL_GRACE_MS);
   };
   const atLimit = (kind: WorkerLimit['kind'], value: number) => {
     if (stopReason !== undefined) return;

@@ -7,10 +7,16 @@ import type {ChildProcess} from 'node:child_process';
  * reaping it can deadlock. At 'exit' the leader is done with its cleanup.
  * Don't save a PID to signal later, when it might belong to another job.
  */
-export function reapWorkerGroup(child: ChildProcess): void {
-  if (process.platform === 'win32' || !child.pid || child.pid <= 1) return;
+export function reapWorkerGroup(child: ChildProcess): (signal: NodeJS.Signals) => void {
+  if (process.platform === 'win32' || !child.pid || child.pid <= 1) return () => {};
   const group = child.pid;
+  let owned = true;
+  const send = (signal: NodeJS.Signals) => {
+    if (owned) try { process.kill(-group, signal); } catch { /* empty */ }
+  };
   child.once('exit', () => {
-    try { process.kill(-group, 'SIGKILL'); } catch { /* group already empty */ }
+    send('SIGKILL');
+    owned = false; // A late abort or escalation timer no longer owns this ID.
   });
+  return send;
 }

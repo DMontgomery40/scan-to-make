@@ -5,7 +5,8 @@ import {readFile, writeFile, readdir, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tempDir} from './support/temp.mjs';
-import {macReconstructRunner, macScanToStl} from '../dist/objects/reconstruct.js';
+import {createScanRunner} from '../dist/scan-processing-runner.js';
+import {macReconstructRunner, macScanToStl, macQualifiedReconstructRunner, reconstructionReadiness, resetReconstructionReadiness, stopMacReadinessProbes} from '../dist/objects/reconstruct.js';
 import {macDrawPicture} from '../dist/objects/pictures.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -97,4 +98,46 @@ test('companion shutdown stops active and queued gallery work and removes partia
     assert.deepEqual(await readdir(join(store.dir(object.id),'pictures')).catch(()=>[]), []);
     assert.equal((await store.get(object.id)).pictureStates, undefined);
   }
+});
+
+test('Mac qualification abort waits for the writer and releases inherited pipes', async t => {
+  const {helper, root, ready, check} = await fixture(t, 'wait', true);
+  const controller = new AbortController();
+  await writeFile(join(root, 'apple-raw.usdz'), 'finished');
+  const pending = macQualifiedReconstructRunner(null, helper)({
+    scaleQualificationRequired:true, workDir:root, output:join(root,'result'), signal:controller.signal,
+  });
+  await ready();
+  controller.abort();
+  await assert.rejects(pending, {name:'AbortError'});
+  await check();
+});
+
+test('Mac launch probe reaps retained stdout before its deadline', {timeout:3000}, async t => {
+  const {helper, check} = await fixture(t, 'done', true);
+  t.after(resetReconstructionReadiness);
+  const result = await reconstructionReadiness('darwin', {
+    SCAN_TO_MAKE_MAC_RECONSTRUCT:helper, SCAN_TO_MAKE_LINUX_RECONSTRUCT:helper,
+  });
+  assert.equal(result.ok, false);
+  await check();
+});
+
+test('a finished scan tool cannot leave a retained pipe until the job deadline', async t => {
+  const {helper, root, check} = await fixture(t, 'done', true);
+  const runner = createScanRunner({python:helper, blender:helper, toolPath:helper, timeoutMs:2000});
+  await runner.run('measure', 'fixture', join(root,'out'), 'sidecar', new AbortController().signal);
+  await check();
+});
+
+test('shutdown stops a Mac readiness check while leaving its sibling alone', {timeout:3000}, async t => {
+  const {helper, ready, check} = await fixture(t, 'wait', true);
+  t.after(resetReconstructionReadiness);
+  const pending = reconstructionReadiness('darwin', {
+    SCAN_TO_MAKE_MAC_RECONSTRUCT:helper, SCAN_TO_MAKE_LINUX_RECONSTRUCT:helper,
+  });
+  await ready();
+  stopMacReadinessProbes();
+  assert.equal((await pending).ok, false);
+  await check();
 });
