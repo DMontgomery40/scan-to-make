@@ -72,6 +72,17 @@ struct SendableImage: @unchecked Sendable { let image: NSImage; let bytes: Int }
         return cached(key) ?? (loaded?.source == source ? loaded?.image : nil)
     }
 
+    /// The full stage always decodes the same pixels and fits their aspect ratio. Changing
+    /// screens needs no second copy. A cached picture can appear before the view's task starts.
+    static func stage(_ file: URL?, version: Double, loaded: (key: String, image: NSImage?)?)
+        -> (key: String, image: NSImage?, decoded: Bool?) {
+        guard let file else { return ("", nil, nil) }
+        let key = "\(file.path)#\(FileVersion.of(file, else: version))@stage"
+        let current = loaded?.key == key
+        let image = (current ? loaded?.image : nil) ?? cached(key)
+        return (key, image, image != nil ? true : (current ? false : nil))
+    }
+
     /// Decoded pictures, limited by their bytes rather than their number.
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
