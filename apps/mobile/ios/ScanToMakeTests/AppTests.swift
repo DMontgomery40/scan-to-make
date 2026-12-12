@@ -7,6 +7,27 @@ import CounterpartKit
 
 /// App-level checks that need the app target: links, routes and the pairing screen's starting state.
 @MainActor final class AppTests: XCTestCase {
+    func testOnlyTheSettledAnswerCanScrollTheStageUnderTheToolbar() {
+        let first = ProjectView.AnswerFit(stage: 300)
+        let final = ProjectView.AnswerFit(stage: ProjectView.stageFloor, cardFirst: true)
+        let stale = ProjectView.AnswerPlacement(key: "printed", fit: first, bottom: 750)
+        XCTAssertFalse(stale.requiresScroll(key: "printed", fit: final, viewport: 700))
+        var room = ProjectView.AnswerRoom(viewport: 700, request: 30)
+        XCTAssertTrue(room.measure(stale))
+        XCTAssertEqual(room.belowStage, 450)
+        let late = ProjectView.AnswerPlacement(key: "printed", fit: first, bottom: 794)
+        XCTAssertTrue(room.measure(late))
+        XCTAssertEqual(room.belowStage, 494)
+        XCTAssertFalse(room.measure(stale))
+        let settled = ProjectView.AnswerPlacement(key: "printed", fit: final, bottom: 624)
+        XCTAssertFalse(room.measure(settled))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: final, viewport: 700))
+        XCTAssertTrue(settled.requiresScroll(key: "printed", fit: final, viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: .init(stage: final.stage), viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "failed", fit: final, viewport: 620))
+        XCTAssertFalse(settled.requiresScroll(key: "printed", fit: final, viewport: 0))
+    }
+
     func testDemandQueuedWhileInactiveStartsWhenTheSceneActivates() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".usdz")
         try Data([1]).write(to: file)
@@ -254,6 +275,15 @@ import CounterpartKit
         XCTAssertNil(memory.image(key))
         XCTAssertNil(memory.anySize(project, path))
         XCTAssertNil(weakImage)
+    }
+
+    func testTurnTargetsTheVisiblePixelsAndRespondsToPowerAndHeat() {
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 224, scale: 3), 672)
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 273.3, scale: 2), 547)
+        XCTAssertEqual(PowerBudget.normal.turnPixels(shortEdge: 380, scale: 3), 1024)
+        XCTAssertEqual(PowerBudget.reduced.turnPixels(shortEdge: 380, scale: 3), 900)
+        XCTAssertEqual(PowerBudget.hot.turnPixels(shortEdge: 380, scale: 3), 600)
+        XCTAssertEqual(PowerBudget.hot.turnPixels(shortEdge: 138, scale: 3), 414)
     }
 
     func testCameraCadenceRespondsToPowerAndHeat() {
@@ -1008,7 +1038,8 @@ private actor HeldDownload {
             weak var app: AppModel?
             weak var photo: UIImage?
             weak var entity: AnyObject?
-            var released: Bool { app == nil && photo == nil && entity == nil }
+            weak var renderer: ModelPoster.TurnRenderer?
+            var released: Bool { app == nil && photo == nil && entity == nil && renderer == nil }
         }
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).stl")
         try Self.boxSTL().write(to: file)
@@ -1030,6 +1061,8 @@ private actor HeldDownload {
             }
             images.store(photo, "trial-\(n)", project: "test", path: "grid/\(n).jpg")
             let witness = Witness()
+            let renderer = ModelPoster.TurnRenderer(model: entity, yaw: 0.5, pitch: 0.2, fit: 0.2)
+            witness.renderer = renderer
             witness.app = app
             witness.entity = entity
             witness.photo = photo
@@ -1046,6 +1079,7 @@ private actor HeldDownload {
             XCTAssertNil(witness.app, "Retained AppModel from visit \(n)")
             XCTAssertNil(witness.photo, "Retained grid image from visit \(n)")
             XCTAssertNil(witness.entity, "Retained RealityKit model from visit \(n)")
+            XCTAssertNil(witness.renderer, "Retained turn renderer from visit \(n)")
         }
     }
 

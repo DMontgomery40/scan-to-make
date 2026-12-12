@@ -1,5 +1,6 @@
 import SwiftUI
 import RealityKit
+import Metal
 import simd
 import CounterpartKit
 
@@ -37,11 +38,9 @@ struct ModelStage: View {
     var traceOwner: String? = nil
 
     @State private var liveSession: PivotHolder?
-    @State private var turn: CGSize = .zero
-    @State private var settled: CGSize = .zero
-    @State private var zoom: Float = 1
-    @State private var settledZoom: Float = 1
-
+    @State private var lastTurn: TurnSurface?
+    @State private var motion = StageMotion()
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.projectBarEdge) private var barEdge
@@ -73,6 +72,7 @@ struct ModelStage: View {
     var body: some View {
         // #769: an instance SwiftUI has already sent `onDisappear` still draws, but runs no `.task`; on David's phone the
         // model reached such a stage and it never began (no still, no size). `body` starts the load as well, once per key.
+        let identity = self.identity
         let _ = traceURL()
         let _ = starts.on(startKey) { [self] in start() }
         ZStack {
@@ -82,23 +82,27 @@ struct ModelStage: View {
                 .accessibilityValue(stageState).accessibilityIdentifier("model-stage")
             // Live 3D needs the model, not this phone's own still of it (#606: 6e976504 had made it wait on that still,
             // so a model whose still failed never turned).
-            if let liveSession, scenePhase == .active && interactive {
+            if let lastTurn, wantedIdentity == identity, scenePhase == .active && interactive {
+                TurnDisplay(surface: lastTurn)
+                    .id(ObjectIdentifier(lastTurn))
+                    .allowsHitTesting(false)
+            }
+            if let liveSession, wantedIdentity == identity, scenePhase == .active && interactive && liveSession.fallback {
                 realityView(liveSession)
             }
-            // Leave the still visible until RealityKit has a frame.
-            if liveSession?.drawn != true { still }
+            if !interactive || wantedIdentity != identity || (lastTurn?.ready != true && liveSession?.drawn != true) { still }
             if failed, interactive, url != nil {
                 VStack {
                     Spacer()
                     Button("Try 3D Again") {
                         failed = false
-                        if meshReady { touch() } else { retryGeneration += 1 }
+                        if meshReady { touch(identity) } else { retryGeneration += 1 }
                     }.stageButton()
                 }.padding(16)
             }
             if interactive && url != nil && !live && !failed {
                 // #848: at accessibility sizes its symbol alone, named "Explore in 3D" for VoiceOver, not two lines over the model.
-                VStack { HStack { Spacer(); Button("Explore in 3D", systemImage: "rotate.3d") { touch() }
+                VStack { HStack { Spacer(); Button("Explore in 3D", systemImage: "rotate.3d") { touch(identity) }
                     .labelStyle(typeSize.isAccessibilitySize || barEdge != nil ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
                     .stageButton().controlSize(barEdge != nil && !typeSize.isAccessibilitySize ? .large : .regular)
                     .buttonBorderShape(barEdge != nil ? .circle : .automatic)
@@ -106,18 +110,23 @@ struct ModelStage: View {
             }
         }
         .contentShape(Rectangle())
+        .onGeometryChange(for: CGFloat.self) { min($0.size.width, $0.size.height) } action: { motion.shortEdge = $0 }
         .gesture(DragGesture(minimumDistance: 4)
-            .onChanged { value in touch(); turn = CGSize(width: settled.width + value.translation.width, height: settled.height + value.translation.height) }
-            .onEnded { _ in settled = turn; touch() }, isEnabled: interactive)
+            .onChanged { value in
+                motion.turn = CGSize(width: motion.settled.width + value.translation.width,
+                                     height: motion.settled.height + value.translation.height)
+                touch(identity)
+            }
+            .onEnded { _ in motion.settled = motion.turn; touch(identity) }, isEnabled: interactive)
         .simultaneousGesture(MagnifyGesture()
             .onChanged { value in
                 guard interactive && scenePhase == .active else { return }
-                touch()
-                zoom = min(3, max(0.5, settledZoom * Float(value.magnification)))
+                motion.zoom = min(3, max(0.5, motion.settledZoom * Float(value.magnification)))
+                touch(identity)
             }
             .onEnded { _ in
                 guard interactive && scenePhase == .active else { return }
-                settledZoom = zoom; touch()
+                motion.settledZoom = motion.zoom; touch(identity)
             }, isEnabled: interactive)
         // Once per key, never again on a re-appear: a second start for the same model cancels the load in flight, which then
         // returns nothing and would mark a good model failed.
@@ -133,9 +142,18 @@ struct ModelStage: View {
                 if session.idleUntil == deadline, liveSession === session { endLive(); return }
             }
         }
+        .task(id: liveSession.map(ObjectIdentifier.init)) {
+            if let session = liveSession { await drawTurns(session) }
+        }
+        .onChange(of: interactive) { _, enabled in
+            if !enabled { resetTurn() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            resetTurn()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
-                endLive()
+                resetTurn()
                 loadJob?.cancel()
                 wantedIdentity = nil
                 Self.cache.removeAll()
@@ -143,7 +161,7 @@ struct ModelStage: View {
             }
         }
         .onDisappear {
-            endLive()
+            resetTurn()
             MediaTrace.record("stage.disappear", ["stage": instance])
         }
         .onAppear { MediaTrace.record("stage.appear", ["stage": instance, "identity": tag(identity), "url": String(url != nil)]) }
@@ -166,14 +184,13 @@ struct ModelStage: View {
         guard scenePhase == .active else { return }
         let wanted = identity
         wantedIdentity = wanted
-        endLive()
+        resetTurn()
         failed = false; meshReady = false
         if posterIdentity != identity { poster = nil }
         // The still this phone already drew of this model: on the stage at once on a revisit (#720).
         if poster == nil, let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
             poster = hit; posterIdentity = wanted; MediaTrace.record("poster.hit", ["at": "stage-start"])
         }
-        turn = .zero; settled = .zero; zoom = 1; settledZoom = 1
         loadJob?.cancel()
         loadJob = nil
         guard let url, scenePhase == .active else { return }
@@ -247,7 +264,7 @@ struct ModelStage: View {
 
     private var cachedPoster: CGImage? { posterKey?.image }
 
-    /// Seconds after the last touch before the stage goes back to its still.
+    /// Seconds after the last touch before releasing the renderer and scene.
     private static var idle: Double {
         #if DEBUG
         // `-CounterpartStageIdle <seconds>` (UI tests): long enough for a test to read the live state after its drag.
@@ -267,15 +284,103 @@ struct ModelStage: View {
         } else if url != nil { ProgressView() }
     }
 
-    private func touch() {
+    private func touch(_ identity: String) {
         guard interactive && scenePhase == .active && url != nil && !failed else { return }
+        guard wantedIdentity == identity else { return }
         let session = liveSession ?? PivotHolder()
         session.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
         if !live { liveSession = session }
+        if session.fallback {
+            session.pivot?.orientation = orientation
+            session.pivot?.scale = SIMD3(repeating: motion.zoom)
+        } else {
+            let pixels = budget.turnPixels(shortEdge: motion.shortEdge, scale: displayScale)
+            session.changes.continuation.yield(pixels)
+        }
+    }
+
+    private func drawTurns(_ session: PivotHolder) async {
+        guard let url, scenePhase == .active, interactive else { return }
+        let current = identity
+        let model: Entity? = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
+            MediaTrace.record("stage.live", ["stage": instance])
+            #if DEBUG
+            if !simulatedLiveFailure && UserDefaults.standard.bool(forKey: "CounterpartFailFirstLive") {
+                simulatedLiveFailure = true
+                return nil
+            }
+            #endif
+            return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
+        }
+        func currentSession() -> Bool {
+            !Task.isCancelled && liveSession === session && wantedIdentity == current && scenePhase == .active
+        }
+        guard currentSession() else { return }
+        guard let model else {
+            endLive()
+            failed = true
+            return
+        }
+        func useLiveView() {
+            lastTurn = nil
+            session.model = model
+            session.fallback = true
+        }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "CounterpartFailMetal") { useLiveView(); return }
+        #endif
+        guard let renderer = ModelPoster.TurnRenderer(model: model, yaw: yaw, pitch: pitch, fit: fit),
+              let surface = lastTurn ?? TurnSurface() else { useLiveView(); return }
+        if lastTurn == nil { lastTurn = surface }
+
+        // Only the newest gesture sample matters. Idle time keeps the pixels
+        // on screen without ticking a scene or reading its texture back.
+        var previous: (SIMD4<Float>, Float)?
+        for await pixels in session.changes.stream {
+            guard currentSession() else { return }
+            if let previous, previous == (orientation.vector, motion.zoom) { continue }
+            // Resize only on the next requested frame. Keep the last image while
+            // the window moves, a keyboard opens or Low Power Mode changes.
+            surface.prepare(pixels)
+            let next = await Self.acquireDrawable(surface.layer)
+            guard currentSession() else { return }
+            guard let next else { useLiveView(); return }
+            let pose = orientation, scale = motion.zoom
+            let shown = await renderer.draw(next, rotation: pose, scale: scale)
+            guard currentSession() else { return }
+            guard shown else { useLiveView(); return }
+            previous = (pose.vector, scale)
+            if !surface.ready { surface.ready = true }
+            session.presented()
+        }
+    }
+
+    // The drawable pool can take up to a second to free a texture. Never
+    // block touches or the keyboard while the compositor catches up.
+    @concurrent private static func acquireDrawable(_ layer: CAMetalLayer) async -> CAMetalDrawable? {
+        guard !Task.isCancelled else { return nil }
+        return layer.nextDrawable()
+    }
+
+    private func resetTurn() {
+        endLive()
+        lastTurn = nil
+        clearPose()
+    }
+
+    private func clearPose() {
+        motion.turn = .zero
+        motion.settled = .zero
+        motion.zoom = 1
+        motion.settledZoom = 1
     }
 
     private func endLive() {
         guard let session = liveSession else { return }
+        // A fallback RealityView leaves the original poster behind. The
+        // next gesture must begin there, not at a now-invisible angle.
+        if session.fallback { clearPose() }
+        session.changes.continuation.finish()
         session.releaseScene()
         liveSession = nil
     }
@@ -283,47 +388,24 @@ struct ModelStage: View {
     private func realityView(_ holder: PivotHolder) -> some View {
         RealityView { [weak holder] content in
             content.camera = .virtual
-            let current = identity
-            if let url {
-                // Its own trace context (#769): a live load says which stage it came from.
-                let loaded: Entity? = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
-                    MediaTrace.record("stage.live", ["stage": instance])
-                    #if DEBUG
-                    if !simulatedLiveFailure && UserDefaults.standard.bool(forKey: "CounterpartFailFirstLive") {
-                        simulatedLiveFailure = true
-                        return nil
-                    }
-                    #endif
-                    return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
-                }
-                guard !Task.isCancelled, let holder, liveSession === holder, wantedIdentity == current, scenePhase == .active else { return }
-                guard let model = loaded else {
-                    endLive()
-                    failed = true
-                    return
-                }
+            if let session = holder, let model = session.model {
                 let scene = ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
-                holder.pivot = scene.pivot
-                holder.pivot?.orientation = orientation
-                holder.pivot?.scale = SIMD3(repeating: zoom)
+                session.pivot = scene.pivot
+                scene.pivot.orientation = orientation
+                scene.pivot.scale = SIMD3(repeating: motion.zoom)
                 content.add(scene.root)
-                // A cancelled load or delayed callback from a previous visit must
-                // never replace or release the new visit's scene.
-                holder.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak holder] _ in
+                session.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak holder = session] _ in
                     Task { @MainActor [weak holder] in holder?.didDraw() }
                 }
             }
-        } update: { [weak holder] _ in
-            holder?.pivot?.orientation = orientation
-            holder?.pivot?.scale = SIMD3(repeating: zoom)
         }
         .id(ObjectIdentifier(holder))
         .onDisappear { [weak holder] in holder?.releaseScene() }
     }
 
     private var orientation: simd_quatf {
-        let y = yaw + Float(turn.width) * 0.01
-        let p = max(-1.4, min(1.0, pitch + Float(turn.height) * 0.008))
+        let y = yaw + Float(motion.turn.width) * 0.01
+        let p = max(-1.4, min(1.0, pitch + Float(motion.turn.height) * 0.008))
         return simd_quatf(angle: p, axis: [1, 0, 0]) * simd_quatf(angle: y, axis: [0, 1, 0])
     }
 
@@ -405,12 +487,29 @@ struct StagePart: Equatable {
     static func key(_ parts: [StagePart]) -> String { parts.map { "\($0.url.absoluteString)@\($0.tint?.description ?? "neutral")" }.joined(separator: "|") }
 }
 
-/// Keeps the pivot between RealityView's make and update closures.
+/// Gesture samples drive the renderer directly. Observing them in SwiftUI would
+/// lay out the stage controls again for each small movement.
+@MainActor private final class StageMotion {
+    var turn: CGSize = .zero
+    var settled: CGSize = .zero
+    var zoom: Float = 1
+    var settledZoom: Float = 1
+    var shortEdge: CGFloat = 0
+}
+
+/// One visible interaction. The fallback keeps the pivot between gesture updates.
 @MainActor @Observable private final class PivotHolder {
     @ObservationIgnored var idleUntil = ContinuousClock.now
     @ObservationIgnored var pivot: Entity?
     @ObservationIgnored var firstFrame: EventSubscription?
     private(set) var drawn = false
+    @ObservationIgnored var model: Entity?
+    let changes = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    var fallback = false
+
+    func presented() {
+        if !drawn { drawn = true }
+    }
 
     func didDraw() {
         guard firstFrame != nil, pivot != nil else { return }
@@ -423,5 +522,50 @@ struct StagePart: Equatable {
         firstFrame?.cancel()
         firstFrame = nil
         pivot = nil
+        model = nil
+    }
+}
+
+@MainActor @Observable private final class TurnSurface {
+    let layer = CAMetalLayer()
+    var ready = false
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice() else { return nil }
+        layer.device = device
+        layer.isOpaque = false
+        layer.pixelFormat = .bgra8Unorm_srgb
+        // RealityRenderer uses the camera texture for more than a render attachment.
+        layer.framebufferOnly = false
+        // One drawable on display and one in flight. Gesture updates coalesce.
+        layer.maximumDrawableCount = 2
+        layer.contentsGravity = .resizeAspect
+    }
+
+    func prepare(_ pixels: Int) {
+        let size = CGSize(width: pixels, height: pixels)
+        if layer.drawableSize != size { layer.drawableSize = size }
+    }
+}
+
+private struct TurnDisplay: UIViewRepresentable {
+    let surface: TurnSurface
+    func makeUIView(context: Context) -> Host {
+        let view = Host()
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.canvas = surface.layer
+        view.layer.addSublayer(surface.layer)
+        return view
+    }
+    func updateUIView(_ view: Host, context: Context) {}
+    final class Host: UIView {
+        weak var canvas: CAMetalLayer?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            canvas?.frame = bounds
+            CATransaction.commit()
+        }
     }
 }

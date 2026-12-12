@@ -66,8 +66,7 @@ struct ProjectView: View {
     @State private var confirming: IdentifiedProject?
     /// What the page measured, for sizing the stage when a card has to be answered (board X80).
     @State private var answerRoom = AnswerRoom()
-    /// The answer card's bottom in the page's content (`pageSpace`), as it sits now.
-    @State private var cardBottom: CGFloat?
+    @State private var answerPlacement: AnswerPlacement?
     @FocusState private var writing: Bool
     /// Keep the insertion point with the note when the split editor becomes a compact page.
     @State private var noteSelection: TextSelection?
@@ -240,7 +239,10 @@ struct ProjectView: View {
 
     @ViewBuilder private func page(_ object: Project) -> some View {
         let words = store.words(object)
+        let key = answerKey(words)
         let fit = answerFit(words)
+        let needsAnswer = words.phase == .failed || words.actions.contains(.itWorks)
+        let mustScroll = needsAnswer && answerPlacement?.requiresScroll(key: key, fit: fit, viewport: answerRoom.viewport) == true
         let design = object.showingDesign(viewingDesign)
         let shownWords = viewingDesign == nil ? words : ProjectWords(design)
         // The Duo's short windows should open on the work that needs an answer. Keep the form itself
@@ -393,19 +395,11 @@ struct ProjectView: View {
                 stateCard(object, words).padding(.horizontal, 16)
                     .disabled(earlierShown || (away && !(words.phase == .preparing || words.phase == .printing || object.printConfirmation != nil)))
                     .id(Self.answerCard)
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.pageSpace)).maxY.rounded() } action: { bottom in
-                        // Where the card ends below the stage, in the order the card sits now under the title. Measured once
-                        // per state and text size (review S5): a line or row that appears later as things load does not
-                        // resize the stage under the person. Where it ends now is kept every time: a row that loads after the
-                        // measurement (the picture tabs, Make Something Else) can push it under the bar, and the page then
-                        // scrolls to it (`cardBelow`). The page space is the scroll's content, so scrolling doesn't move it.
-                        cardBottom = bottom
-                        let key = answerKey(store.words(object))
-                        guard answerRoom.belowStage == nil || answerRoom.measuredFor != key else { return }
-                        let now = answerFit(store.words(object))
-                        answerRoom.belowStage = bottom - now.stage + (now.cardFirst ? answerRoom.request : 0)
-                        answerRoom.measuredFor = key
-                        Self.lastRoom[key] = answerRoom
+                    .onGeometryChange(for: AnswerPlacement.self) {
+                        AnswerPlacement(key: key, fit: fit, bottom: $0.frame(in: .named(Self.pageSpace)).maxY.rounded())
+                    } action: { placement in
+                        answerPlacement = placement
+                        if answerRoom.measure(placement) { Self.lastRoom[placement.key] = answerRoom }
                     }
                 if stageAfter { model }
                 if fit.cardFirst || sizesFirst || draftFirst { requestText(object, words).padding(.horizontal, 20) }
@@ -452,7 +446,7 @@ struct ProjectView: View {
             .padding(.top, stageAfter ? 6 : 0)
             .coordinateSpace(.named(Self.pageSpace))
             // At large text sizes even the shortest stage can leave the card under the bar: the page opens scrolled to it.
-            .onChange(of: fit.cardBelow, initial: true) { _, below in
+            .onChange(of: mustScroll, initial: true) { _, below in
                 if below { withAnimation { reader.scrollTo(Self.answerCard, anchor: .bottom) } }
             }
             }
@@ -638,38 +632,64 @@ struct ProjectView: View {
         var request: CGFloat = 0
         /// The state and text size `belowStage` was measured for.
         var measuredFor: String?
+
+        // Content coordinates stay put when the user scrolls. A row arriving
+        // below the picture can still push the answers out. Make room once
+        // for that extra height, without bouncing when a row disappears.
+        @MainActor mutating func measure(_ placement: AnswerPlacement) -> Bool {
+            let needed = placement.bottom - placement.fit.stage + (placement.fit.cardFirst ? request : 0)
+            if measuredFor == placement.key, let belowStage {
+                guard needed > belowStage + 1, placement.bottom > viewport else { return false }
+            }
+            belowStage = needed
+            measuredFor = placement.key
+            return true
+        }
     }
 
     private func answerKey(_ words: ProjectWords) -> String { "\(words.phase)#\(typeSize)#\(String(describing: widthClass))#\(barEdge != nil)" }
 
-    private func answerFit(_ words: ProjectWords) -> (stage: CGFloat, cardFirst: Bool, cardBelow: Bool) {
-        let fit = cardFit(words)
-        guard barEdge != nil else { return fit }
-        let height = DuoPage.stageHeight(viewport: answerRoom.viewport, limit: fit.stage)
-        return (height, fit.cardFirst, fit.cardBelow)
+    struct AnswerFit: Equatable {
+        var stage: CGFloat
+        var cardFirst = false
     }
 
-    private func cardFit(_ words: ProjectWords) -> (stage: CGFloat, cardFirst: Bool, cardBelow: Bool) {
+    struct AnswerPlacement: Equatable {
+        let key: String
+        let fit: AnswerFit
+        let bottom: CGFloat
+
+        // #901: the first measurement is often for a taller picture or another card order.
+        // Scrolling on that frame hides Explore in 3D even though the next layout fits.
+        @MainActor func requiresScroll(key: String, fit: AnswerFit, viewport: CGFloat) -> Bool {
+            self.key == key && self.fit == fit && fit.stage <= ProjectView.stageFloor && viewport > 0 && bottom > viewport
+        }
+    }
+
+    private func answerFit(_ words: ProjectWords) -> AnswerFit {
+        var fit = cardFit(words)
+        if barEdge != nil { fit.stage = DuoPage.stageHeight(viewport: answerRoom.viewport, limit: fit.stage) }
+        return fit
+    }
+
+    private func cardFit(_ words: ProjectWords) -> AnswerFit {
         guard words.phase == .failed || words.actions.contains(.itWorks) else {
             let compact = typeSize.isAccessibilitySize && widthClass == .compact
-            return (compact ? 280 : Self.fullStage, false, false)
+            return AnswerFit(stage: compact ? 280 : Self.fullStage)
         }
         #if DEBUG
         // `-CounterpartStageHeight <points>`: a fixed stage, for choosing `recognisable` from real pictures.
         let forced = CGFloat(UserDefaults.standard.double(forKey: "CounterpartStageHeight"))
-        if forced > 0 { return (forced, false, false) }
+        if forced > 0 { return AnswerFit(stage: forced) }
         #endif
-        let room0 = answerRoom.belowStage == nil ? Self.lastRoom[answerKey(words)] : answerRoom
-        guard let room0, let below = room0.belowStage, room0.viewport > 0 else { return (300, false, false) }
-        let room = room0.viewport - Self.answerMargin - below
-        // The card as it sits now, after anything that loaded since the measurement: under the bar, the page scrolls to it.
-        let under = (cardBottom ?? 0) > room0.viewport - Self.answerMargin
-        // The card moves above the request before the stage would drop below a recognisable picture (review S5).
-        if room >= Self.recognisable || room0.request == 0 {
-            return (min(Self.fullStage, max(Self.stageFloor, room)), false, room < Self.stageFloor || under)
-        }
-        let moved = room + room0.request
-        return (min(Self.fullStage, max(Self.stageFloor, moved)), true, moved < Self.stageFloor || under)
+        let key = answerKey(words)
+        let room = answerRoom.measuredFor == key ? answerRoom : Self.lastRoom[key]
+        guard let room, let below = room.belowStage, room.viewport > 0 else { return AnswerFit(stage: 300) }
+        let available = room.viewport - Self.answerMargin - below
+        // Put the answer above the request before shrinking a recognisable picture.
+        let first = available < Self.recognisable && room.request > 0
+        let height = available + (first ? room.request : 0)
+        return AnswerFit(stage: min(Self.fullStage, max(Self.stageFloor, height)), cardFirst: first)
     }
 
     // MARK: Hero

@@ -178,6 +178,39 @@ extension StageMaterial {
         return (root, pivot, camera)
     }
 
+    #if os(iOS)
+    /// Draw only when the person moves the model. A completed layer keeps the
+    /// last pose after the client discards this renderer, scene and mesh.
+    @MainActor public final class TurnRenderer {
+        private let renderer: RealityRenderer
+        private let pivot: Entity
+
+        public init?(model: Entity, yaw: Float, pitch: Float, fit: Float) {
+            guard let renderer = try? ModelPoster.makeRenderer() else { return nil }
+            let scene = ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
+            renderer.entities.append(scene.root)
+            renderer.activeCamera = scene.camera
+            self.renderer = renderer
+            pivot = scene.pivot
+        }
+
+        public func draw(_ drawable: CAMetalDrawable, rotation: simd_quatf, scale: Float) async -> Bool {
+            guard !Task.isCancelled else { return false }
+            let completion = MediaCallback()
+            pivot.orientation = rotation
+            pivot.scale = SIMD3(repeating: scale)
+            do {
+                let target = try RealityRenderer.CameraOutput(.singleProjection(colorTexture: drawable.texture))
+                try renderer.updateAndRender(deltaTime: 0, cameraOutput: target,
+                    onComplete: { _ in completion.finish(true) })
+            } catch { return false }
+            guard await completion.wait(timeout: .seconds(2)), !Task.isCancelled else { return false }
+            drawable.present()
+            return true
+        }
+    }
+    #endif
+
     private static func render(model: Entity, yaw: Float, pitch: Float, fit: Float) async throws -> CGImage? {
         guard !Task.isCancelled else { return nil }
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }

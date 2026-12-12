@@ -1841,10 +1841,11 @@ final class LayoutParityUITests: XCTestCase {
                                                        ["gallery-ar", "gallery-photos", "gallery-locate", "gallery-model-retry", "gallery-stage-retry"]))
         let ids = (0..<entries.count).map { entries.element(boundBy: $0).identifier }
         XCTAssertTrue(ids.contains("gallery-result"), "\(ids)")
+        XCTAssertTrue(ids.contains("gallery-scan-0"), "Missing scan in \(ids)")
         for id in ids {
             app.buttons[id].tap()
             RunLoop.current.run(until: Date().addingTimeInterval(1))
-            if id == "gallery-scan" { XCTAssertTrue(ar.waitForExistence(timeout: 10), "the scan demand starts too, even when the gallery opens before scene activation") }
+            if id.hasPrefix("gallery-scan-") { XCTAssertTrue(ar.waitForExistence(timeout: 10), "the scan demand starts too, even when the gallery opens before scene activation") }
             XCTAssertLessThanOrEqual(app.buttons.matching(identifier: "gallery-ar").count, 1, "one AR control on \(id)")
             XCTAssertLessThanOrEqual(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "in your space")).count, 0)
             if id == "gallery-together" || id.hasPrefix("gallery-plate-") { XCTAssertFalse(ar.exists, "no AR on \(id)") }
@@ -1903,7 +1904,11 @@ final class LayoutParityUITests: XCTestCase {
         try checkDragTurnsThePart(posterFails: false, firstLiveFails: true)
     }
 
-    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false) throws {
+    func testDragStillWorksWhenTheMetalSurfaceIsUnavailable() throws {
+        try checkDragTurnsThePart(posterFails: false, fallback: true)
+    }
+
+    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false, fallback: Bool = false) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1912,6 +1917,7 @@ final class LayoutParityUITests: XCTestCase {
         // Give XCUITest time to observe the first frame, then verify a second visit after idle.
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage", "-CounterpartScreen", "printed",
                                "-CounterpartStageIdle", posterFails || firstLiveFails ? "30" : "8"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+        if fallback { app.launchArguments += ["-CounterpartFailMetal", "YES"] }
         if firstLiveFails { app.launchArguments += ["-CounterpartFailFirstLive", "YES"] }
         app.launch()
         let result = app.buttons["gallery-result"]
@@ -1923,6 +1929,18 @@ final class LayoutParityUITests: XCTestCase {
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value IN %@", ["still", "failed"]), object: stage)
         XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 40), .completed, "the model loaded: \(String(describing: stage.value))")
         XCTAssertEqual(stage.value as? String, "still", "a model that loaded is never called failed because its off-screen still failed")
+        func checkExplore() {
+            let more = app.buttons["More"].firstMatch
+            let explore = app.buttons["Explore in 3D"].firstMatch
+            guard more.exists, explore.waitForExistence(timeout: 5) else { return XCTFail("Missing More or Explore in 3D") }
+            let ask = app.descendants(matching: .any)["ask-for-changes"].firstMatch
+            let changes = app.buttons["needs-changes"].firstMatch
+            XCTAssertTrue(explore.isHittable)
+            XCTAssertGreaterThanOrEqual(explore.frame.minY, more.frame.maxY - 1,
+                                        "Explore \(explore.frame) clears More \(more.frame), stage \(stage.frame)")
+            XCTAssertLessThanOrEqual(changes.frame.maxY, ask.frame.minY + 1)
+        }
+        if !posterFails && !firstLiveFails { checkExplore() }
         let area = stage.frame
         XCTAssertGreaterThan(area.height, 100, "\(area)")
         let origin = app.coordinate(withNormalizedOffset: .zero)
@@ -1943,6 +1961,11 @@ final class LayoutParityUITests: XCTestCase {
         if !posterFails && !firstLiveFails {
             let still = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "still"), object: stage)
             XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 15), .completed, "idle releases the live renderer")
+            let resting = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            resting.name = fallback ? "fallback-at-rest" : "turned-at-rest"
+            resting.lifetime = .keepAlways
+            add(resting)
+            checkExplore()
             to.press(forDuration: 0.05, thenDragTo: from)
             let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
             XCTAssertEqual(XCTWaiter().wait(for: [reopened], timeout: 30), .completed, "the new scene draws a fresh frame")

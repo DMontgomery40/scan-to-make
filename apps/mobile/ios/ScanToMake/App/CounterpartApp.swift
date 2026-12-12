@@ -2,7 +2,7 @@ import SwiftUI
 import UserNotifications
 import CounterpartKit
 
-/// Leave requests the person made alone. Only speculative transfers and camera cadence change.
+/// Keep the person’s requests. Adapt speculative downloads, camera cadence and live rendering.
 enum PowerBudget: Equatable, Sendable {
     case normal, reduced, hot
     static func budget(thermal: ProcessInfo.ThermalState, lowPower: Bool) -> Self {
@@ -21,6 +21,12 @@ enum PowerBudget: Equatable, Sendable {
         }
     }
     var pictureLimit: Int { switch self { case .normal: .max; case .reduced: 900; case .hot: 600 } }
+    /// The model is projected into a square and aspect-fitted into the visible stage.
+    func turnPixels(shortEdge: CGFloat, scale: CGFloat) -> Int {
+        let cap = min(1024, pictureLimit)
+        guard shortEdge > 0, scale > 0 else { return cap }
+        return Int(min(CGFloat(cap), (shortEdge * scale).rounded(.up)))
+    }
     func wantsOutline(last: TimeInterval?, now: TimeInterval) -> Bool {
         switch self {
         case .normal: true
