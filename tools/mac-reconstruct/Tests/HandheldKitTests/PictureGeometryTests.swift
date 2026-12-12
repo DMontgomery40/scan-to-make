@@ -4,6 +4,25 @@ import XCTest
 @testable import HandheldKit
 
 final class PictureGeometryTests: XCTestCase {
+    func testSingleMaterialMeshesDrawOnlyTheirOwnRangeWhenTheIndexBufferIsShared() throws {
+        let counts = [3, 1, 4, 2]
+        let meshes = counts.map { count in
+            ThreeMF.Mesh(name: nil, positions: [.zero, [1, 0, 0], [0, 1, 0]],
+                         triangles: Array(repeating: [0, 1, 2], count: count), colours: [])
+        }
+        let node = try threeMFNode(ThreeMF(meshes: meshes), tint: .blue)
+        XCTAssertEqual(node.childNodes.count, counts.count)
+        for (child, count) in zip(node.childNodes, counts) {
+            let geometry = try XCTUnwrap(child.geometry)
+            XCTAssertEqual(geometry.materials.count, 1)
+            XCTAssertEqual(geometry.elements.count, 1)
+            let element = try XCTUnwrap(geometry.elements.first)
+            XCTAssertEqual(element.primitiveCount, count)
+            XCTAssertEqual(element.bytesPerIndex, 4)
+            XCTAssertEqual(geometry.sources(for: .vertex).first?.vectorCount, count * 3)
+        }
+    }
+
     func testPackedGeometryKeepsWindingNormalsAndNonconsecutiveColours() throws {
         let red: SIMD4<Float> = [1, 0, 0, 1], blue: SIMD4<Float> = [0, 0, 1, 1]
         let mesh = ThreeMF.Mesh(name: "corner", positions: [.zero, [1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -66,6 +85,9 @@ final class PictureGeometryTests: XCTestCase {
         try data.write(to: url)
         XCTAssertNil(try unlitSTL(url, tint: nil, limits: limits))
         put(0, at: 134 + 8)
+        put(.nan, at: 134 + 12)
+        try data.write(to: url)
+        XCTAssertThrowsError(try unlitSTL(url, tint: nil))
         try data.dropLast().write(to: url)
         XCTAssertNil(try unlitSTL(url, tint: nil))
     }

@@ -46,13 +46,40 @@ private func stage(_ size: Int) -> CGContext? {
 
 private func neutral() -> NSColor { NSColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1) }
 
-/// A 3MF's objects as they sit in its build (millimetres, Z up), each triangle in the colour the file gives it (the 3MF
-/// materials extension), else the spool's colour or neutral. Flat-shaded, as a printed part's facets read.
-func threeMFNode(_ url: URL, tint: NSColor?) throws -> SCNNode {
-    try threeMFNode(ThreeMF.read(url), tint: tint)
+/// One device per picture. A flat, single-colour mesh draws its corners in order, so those
+/// meshes can share one read-only index buffer, even when their triangle counts differ.
+final class PictureBuffers {
+    let device = MTLCreateSystemDefaultDevice()
+    private var sequential: MTLBuffer?
+
+    func make(_ length: Int) throws -> MTLBuffer {
+        guard let device, length > 0, length <= device.maxBufferLength,
+              let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
+            throw HandheldError.io("couldn't allocate the picture mesh")
+        }
+        return buffer
+    }
+
+    func triangles(corners: Int) throws -> SCNGeometryElement {
+        let length = corners * MemoryLayout<UInt32>.stride
+        let buffer: MTLBuffer
+        if let sequential, sequential.length >= length {
+            buffer = sequential
+        } else {
+            buffer = try make(length)
+            let values = buffer.contents().bindMemory(to: UInt32.self, capacity: corners)
+            for i in 0..<corners { values[i] = UInt32(i) }
+            sequential = buffer
+        }
+        return SCNGeometryElement(buffer: buffer, primitiveType: .triangles, primitiveCount: corners / 3,
+                                  bytesPerIndex: MemoryLayout<UInt32>.stride)
+    }
 }
 
-func threeMFNode(_ model: ThreeMF, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits()) throws -> SCNNode {
+/// A 3MF's objects as they sit in its build (millimetres, Z up), each triangle in the colour the file gives it (the 3MF
+/// materials extension), else the spool's colour or neutral. Flat-shaded, as a printed part's facets read.
+func threeMFNode(_ model: ThreeMF, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(),
+                 buffers: PictureBuffers = PictureBuffers()) throws -> SCNNode {
     // Refuse the entire scene before allocating any expanded geometry or SceneKit-owned copies.
     var budget = ThreeMFPlacementBudget(limits: limits)
     var materials = 0
@@ -70,7 +97,7 @@ func threeMFNode(_ model: ThreeMF, tint: NSColor?, limits: ThreeMFLimits = Three
     }
     let holder = SCNNode()
     for mesh in model.meshes where !mesh.triangles.isEmpty {
-        let node = try flatNode(name: mesh.name, count: mesh.triangles.count, tint: tint) { i in
+        let node = try flatNode(name: mesh.name, count: mesh.triangles.count, tint: tint, buffers: buffers) { i in
             let t = mesh.triangles[i]
             guard Int(t.x) < mesh.positions.count, Int(t.y) < mesh.positions.count, Int(t.z) < mesh.positions.count else { return nil }
             return (mesh.positions[Int(t.x)], mesh.positions[Int(t.y)], mesh.positions[Int(t.z)], mesh.colours[safe: i] ?? nil)
@@ -84,15 +111,13 @@ private typealias Facet = (SIMD3<Float>, SIMD3<Float>, SIMD3<Float>, SIMD4<Float
 
 /// Write position and face normal straight into one interleaved Float buffer. The input order
 /// fixes both winding and first appearance of each colour, including the nil (spool) material.
-private func flatNode(name: String?, count: Int, tint: NSColor?, facet: (Int) -> Facet?) throws -> SCNNode {
+private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: PictureBuffers,
+                      facet: (Int) -> Facet?) throws -> SCNNode {
     let stride = 6 * MemoryLayout<Float>.stride
     // Giving the same Data to two sources uploads it twice. Both attributes must share
     // the actual Metal allocation. SceneKit also needs explicit bounds for buffer-backed sources.
     let length = count * 3 * stride
-    guard let device = MTLCreateSystemDefaultDevice(),
-          let buffer = device.makeBuffer(length: length, options: .storageModeShared) else {
-        throw HandheldError.io("couldn't allocate the picture mesh")
-    }
+    let buffer = try buffers.make(length)
     var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
     var groups: [SIMD4<Float>?: Int] = [:]
     var colours: [SIMD4<Float>?] = []
@@ -103,8 +128,15 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, facet: (Int) ->
     for i in 0..<count {
         guard let (a, b, c, colour) = facet(i) else { continue }
         let normal = simd_normalize(simd_cross(b - a, c - a))
-        let face = normal.x.isFinite ? normal : SIMD3<Float>(0, 0, 1)
-        if colours.isEmpty || colour != colours[group] {
+        let face = (normal.x.isFinite && normal.y.isFinite && normal.z.isFinite) ? normal : SIMD3<Float>(0, 0, 1)
+        if colours.isEmpty {
+            colours.append(colour)
+        } else if colour != colours[group] {
+            if indices.isEmpty {
+                // Allocate per-colour indices only once a second material actually occurs.
+                groups[colours[0]] = 0
+                indices = [Array(0..<UInt32(corners))]
+            }
             if let found = groups[colour] {
                 group = found
             } else {
@@ -114,12 +146,17 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, facet: (Int) ->
                 indices.append([])
             }
         }
-        let base = UInt32(corners)
-        indices[group].append(base)
-        indices[group].append(base + 1)
-        indices[group].append(base + 2)
+        if !indices.isEmpty {
+            let base = UInt32(corners)
+            indices[group].append(base)
+            indices[group].append(base + 1)
+            indices[group].append(base + 2)
+        }
         for k in 0..<3 {
             let p = k == 0 ? a : k == 1 ? b : c
+            guard p.x.isFinite, p.y.isFinite, p.z.isFinite else {
+                throw HandheldError.io("non-finite picture vertex")
+            }
             low = simd_min(low, p); high = simd_max(high, p)
             let v = corners * 6
             vertices[v] = p.x; vertices[v + 1] = p.y; vertices[v + 2] = p.z
@@ -132,8 +169,10 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, facet: (Int) ->
         SCNGeometrySource(buffer: buffer, vertexFormat: .float3, semantic: semantic, vertexCount: corners,
                           dataOffset: offset, dataStride: stride)
     }
+    let elements = indices.isEmpty ? [try buffers.triangles(corners: corners)]
+        : indices.map { SCNGeometryElement(indices: $0, primitiveType: .triangles) }
     let geometry = SCNGeometry(sources: [source(.vertex, 0), source(.normal, 3 * MemoryLayout<Float>.stride)],
-                               elements: indices.map { SCNGeometryElement(indices: $0, primitiveType: .triangles) })
+                               elements: elements)
     geometry.boundingBox = (SCNVector3(low.x, low.y, low.z), SCNVector3(high.x, high.y, high.z))
     geometry.materials = colours.map { colour in
         let m = SCNMaterial()
@@ -150,15 +189,15 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, facet: (Int) ->
 }
 
 /// The model's nodes, turned Y up, with one material for an STL (its spool, or neutral) and a scan's own textures.
-private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool) throws -> SCNNode {
+private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers: PictureBuffers) throws -> SCNNode {
     if url.pathExtension.lowercased() == "3mf" {
-        let node = try threeMFNode(url, tint: tint)
+        let node = try threeMFNode(ThreeMF.read(url), tint: tint, buffers: buffers)
         if zUp { node.eulerAngles.x = -.pi / 2 }
         return node
     }
     // An STL whose facet normals are all zero (exporters needn't write them) drew black: it is drawn flat from its faces'
     // winding, as a 3MF's meshes are. A file's own normals are kept.
-    if url.pathExtension.lowercased() == "stl", let node = try unlitSTL(url, tint: tint) {
+    if url.pathExtension.lowercased() == "stl", let node = try unlitSTL(url, tint: tint, buffers: buffers) {
         if zUp { node.eulerAngles.x = -.pi / 2 }
         return node
     }
@@ -187,7 +226,8 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool) throws -
 
 /// Only files with no authored normals need flat shading. Check the entire file before allocating
 /// any expanded arrays so even a single authored normal at the end still takes the Model I/O path.
-func unlitSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits()) throws -> SCNNode? {
+func unlitSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(),
+              buffers: PictureBuffers = PictureBuffers()) throws -> SCNNode? {
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 84 else { return nil }
     let count = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 80, as: UInt32.self).littleEndian })
     guard count > 0, data.count >= 84 + count * 50 else { return nil }
@@ -201,7 +241,7 @@ func unlitSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(
         var budget = ThreeMFPlacementBudget(limits: limits)
         try budget.consume(vertices: count * 3, triangles: count)
         guard limits.materials > 0 else { throw ThreeMFError.budget("rendered materials") }
-        return try flatNode(name: url.deletingPathExtension().lastPathComponent, count: count, tint: tint) { i in
+        return try flatNode(name: url.deletingPathExtension().lastPathComponent, count: count, tint: tint, buffers: buffers) { i in
             let at = 84 + i * 50
             return (point(at + 12), point(at + 24), point(at + 36), nil)
         }
@@ -248,24 +288,25 @@ public func renderPicture(_ spec: PictureSpec, to output: URL) throws {
     let size = spec.pixels
     guard let context = stage(size) else { throw HandheldError.io("no drawing context") }
     if let model = spec.parts.first?.url ?? spec.model {
+        let buffers = PictureBuffers()
         let scene = SCNScene()
         scene.background.contents = NSColor.clear
         let own = spec.parts.isEmpty && !spec.zUp && spec.tint == nil
         let root = SCNNode()
         let part: SCNNode
         if spec.parts.isEmpty {
-            part = try loadNode(model, zUp: false, tint: spec.tint, own: own)
+            part = try loadNode(model, zUp: false, tint: spec.tint, own: own, buffers: buffers)
         } else {
             // #691: each part in its own colour, where it sits in the build.
             part = SCNNode()
-            for each in spec.parts { part.addChildNode(try loadNode(each.url, zUp: false, tint: each.tint, own: false)) }
+            for each in spec.parts { part.addChildNode(try loadNode(each.url, zUp: false, tint: each.tint, own: false, buffers: buffers)) }
         }
         let frame = SCNNode()
         frame.addChildNode(part)
         if let object = spec.object, !spec.seats.isEmpty {
             // The scan's frame (metres, Y up) into the part's frame (millimetres, Z up), then each seat.
             let toSeatFrame = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
-            let scan = try loadNode(object, zUp: false, tint: nil, own: true)
+            let scan = try loadNode(object, zUp: false, tint: nil, own: true, buffers: buffers)
             for seat in spec.seats where seat.count == 16 {
                 let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
                 let placed = scan.clone()
@@ -283,7 +324,7 @@ public func renderPicture(_ spec: PictureSpec, to output: URL) throws {
         let centre = SIMD3<Double>(Double(lowW.x + highW.x) / 2, Double(lowW.y + highW.y) / 2, Double(lowW.z + highW.z) / 2)
         let radius = simd_length(SIMD3<Double>(Double(highW.x - lowW.x), Double(highW.y - lowW.y), Double(highW.z - lowW.z))) / 2
         guard radius.isFinite, radius > 0 else { throw HandheldError.io("\(model.lastPathComponent) has nothing to draw") }
-        guard let device = MTLCreateSystemDefaultDevice() else { throw HandheldError.unsupported("no Metal device to draw with") }
+        guard let device = buffers.device else { throw HandheldError.unsupported("no Metal device to draw with") }
         let renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.autoenablesDefaultLighting = own
