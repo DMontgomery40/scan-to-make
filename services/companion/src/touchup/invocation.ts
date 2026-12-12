@@ -171,7 +171,8 @@ Settle the sizes the part must fit in this order, before modelling anything that
  * others combine one STL per colour with counterpart_make_3mf. Either way they end as out/touched.3mf.
  */
 const COLOUR_RULES = (code: boolean, coloured: boolean) => `${RULE_SECTIONS.colours}
-- Make the model in more than one colour when the person asks for colours. A copy is also made as the original is, without being asked: when its photos plainly show it made of more than one material or colour (black letters standing in a wooden base, a red cap on a clear bottle), make it in those colours, one part per colour. Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised. When the photos leave it unclear, make it in one colour.
+- The person's latest colour request takes priority over the photos and earlier passes. For one colour, keep the whole shape in one STL and omit the 3MF and the parts list. This includes a request to make a previous multicolour design in one colour. The remaining instructions apply only to designs in several colours.
+- Make the model in more than one colour when the person asks for colours. When the person leaves the colours up to you, match a copy to its original. When its photos plainly show it made of more than one material or colour (black letters standing in a wooden base, a red cap on a clear bottle), make it in those colours, one part per colour. Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised. When the photos leave it unclear, make it in one colour.
 - Check the printer MCP’s guidance on using several colours before promising a multicolour part. Follow its instructions for this printer.
 ${code
     ? coloured

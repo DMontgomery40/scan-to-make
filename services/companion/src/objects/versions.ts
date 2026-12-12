@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
-import {cp, mkdir, readFile, readdir, rename, rm, stat, statfs} from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {cp, mkdir, readdir, rename, rm, stat, statfs} from 'node:fs/promises';
 import {basename, dirname, join, relative, resolve} from 'node:path';
 import type {StmObject} from './store.js';
 import {printedOut} from '../events/words.js';
@@ -19,7 +20,21 @@ export interface DesignVersion {
 }
 export type PrintAttempt = NonNullable<StmObject['print']> & {id: string; startedAtMs: number; versionId?: string};
 export const restoredWords = "Earlier designs restored from this Mac's records, so what you printed stays printed.";
-const hash = async (file: string) => createHash('sha256').update(await readFile(file)).digest('hex');
+async function hash(file: string): Promise<string> {
+  const digest = createHash('sha256');
+  for await (const chunk of createReadStream(file)) digest.update(chunk);
+  return digest.digest('hex');
+}
+
+/** A worker compares the merged STL. Adding, replacing or removing a colour
+ * project can change what prints without changing a single triangle. */
+export async function colourFileChanged(previous: DesignVersion | undefined, threeMF: string | undefined): Promise<boolean> {
+  if (!previous) return false;
+  const hadColours = previous.result.model.toLowerCase().endsWith('.3mf');
+  if (!threeMF || !hadColours) return hadColours !== !!threeMF;
+  return await hash(threeMF) !== previous.modelSha256;
+}
+
 const exists = async (file: string) => stat(file).then(s => s.isFile(), () => false);
 const inside = (root: string, file: string) => { const path = relative(resolve(root), resolve(file)); return path !== '..' && !path.startsWith('../') && !path.startsWith('/'); };
 

@@ -350,7 +350,9 @@ test('a copy is made in the colours its photos show, and the code engine makes t
   for (const engine of ['blender', 'fusion', 'code']) {
     const rules = systemRules({kind: 'copy', engine});
     const colours = rules.slice(rules.indexOf(`\n\n${S.colours}\n`)).split(/\n\n(?=\S)/)[1];
-    assert.match(colours, /A copy is also made as the original is, without being asked: when its photos plainly show it made of more than one material or colour/, engine);
+    assert.match(colours, /When the person leaves the colours up to you, match a copy to its original\. When its photos plainly show it made of more than one material or colour/, engine);
+    assert.match(colours, /latest colour request takes priority over the photos and earlier passes/, engine);
+    assert.match(colours, /For one colour, keep the whole shape in one STL and omit the 3MF and the parts list/, engine);
     assert.match(colours, /one part per colour/, engine);
     assert.match(colours, /guidance on using several colours/, `${engine}: the printer's judgement is the MCP's`);
     assert.match(colours, /"Made as the original is: black letters in a wood-colour base\. Prints as one piece in two colours\."/, engine);

@@ -48,7 +48,7 @@ import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type To
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
-import {printedAt, sealVersion} from './versions.js';
+import {colourFileChanged, printedAt, sealVersion} from './versions.js';
 import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mergeCheckedSizes, sizesMessage, sizesNote, withCheckedSizes} from './asks.js';
 /** An answer to an open question: photos, words, Best Guess, and for a sizes question its numbers with `measured`,
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
@@ -4174,6 +4174,14 @@ export class ObjectService {
         renders.push(join('current', 'renders', basename(render)));
       }
       const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl')).catch(() => undefined);
+      const before = await store.get(id);
+      const sameShape = result.status === 'unchanged';
+      const threeMF = join(currentDir, 'model.3mf');
+      if (result.parts) await copyFile(result.parts, threeMF);
+      else await rm(threeMF, {force: true});
+      if (sameShape && await colourFileChanged(before.versions?.at(-1), result.parts ? threeMF : undefined)) {
+        result = {...result, status: 'done'};
+      }
       const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
@@ -4190,12 +4198,9 @@ export class ObjectService {
         // PRD §8.9: the script and its parameters are the project's design source, as design.f3d is for Fusion.
         design = relativeDesign(dir, await copyDesign(result.design, join(currentDir, 'design')));
       }
-      if (result.parts) await copyFile(result.parts, join(currentDir, 'model.3mf'));
-      else await rm(join(currentDir, 'model.3mf'), {force: true});
-      // Where the scanned object sits: stated by this pass, or kept from a model this pass didn't change; never guessed.
-      const before = await store.get(id);
+      // A colour change alone does not move the scanned object inside the part.
       if (passKind(before) === 'fit' && before.scan) {
-        seats = carriedSeats(before.current?.seats, result.seats, result.status === 'unchanged');
+        seats = carriedSeats(before.current?.seats, result.seats, sameShape);
         const problem = result.seats?.length ? await this.#seatsProblem(before, result.seats, join(currentDir, 'model.stl')) : undefined;
         if (problem) { seats = undefined; seatNote = problem; }
       }

@@ -35,7 +35,7 @@ async function setup(t, outcomes) {
     const model = join(out, 'touched.stl');
     await writeFile(model, outcome.stl ?? STL);
     let parts;
-    if (outcome.parts) { parts = join(out, 'touched.3mf'); await writeFile(parts, Buffer.from('PK\x03\x04 two parts')); }
+    if (outcome.parts) { parts = join(out, 'touched.3mf'); await writeFile(parts, Buffer.from('PK\x03\x04 ' + (outcome.palette ?? 'two parts'))); }
     let design;
     if (outcome.engine === 'fusion') {
       await writeFile(join(out, 'touched.f3d'), 'f3d'); await writeFile(join(out, 'touched.parameters.json'), '{"width":40}');
@@ -407,6 +407,39 @@ test('a pass that reports done but returns the same model bytes seals no new des
   await f.service.correct(object.id, 'Does it still fit?');
   const kept = await f.service.settled(object.id);
   assert.deepEqual([kept.state, kept.outcome, kept.versions.length, kept.versions[0].outcome], ['confirmed', 'works', 1, 'works']);
+});
+
+test('changing just the colours makes a new printable version even when the STL stays identical (#858)', async t => {
+  const colours = [{name: 'Base', colour: '#C9A26B'}, {name: 'Letters', colour: '#1A1A1A'}];
+  const f = await setup(t, [
+    {parts: true, result: {partColours: colours}},
+    {status: 'unchanged', result: {summary: 'One colour now.'}},
+    {status: 'unchanged', parts: true, result: {partColours: colours}},
+    {status: 'unchanged', parts: true, palette: 'blue letters', result: {partColours: [colours[0], {...colours[1], colour: '#0000FF'}]}},
+    {status: 'unchanged', parts: true, palette: 'blue letters', result: {partColours: [colours[0], {...colours[1], colour: '#0000FF'}]}},
+  ]);
+  const {id} = await f.service.create('A replica of this desk sign', 'copy');
+  await f.service.start(id);
+  const first = (await f.service.settled(id)).versions[0];
+  await f.service.setStatus(id, 'works');
+  const revise = async note => { await f.service.correct(id, note); return f.service.settled(id); };
+  const mono = await revise('Make it one colour');
+  assert.equal(mono.current.model, 'current/model.stl');
+  assert.equal(mono.current.filaments, undefined);
+  assert.deepEqual([mono.state, mono.outcome, mono.passes.at(-1).status], ['ready', undefined, 'done']);
+  assert.equal(mono.versions.length, 2);
+  assert.equal(mono.versions[0].id, first.id);
+  assert.equal(mono.versions[0].outcome, 'works');
+  assert.deepEqual(mono.versions[0].result.filaments, colours);
+  assert.equal(mono.versions[1].result.filaments, undefined);
+  assert.equal(await readFile(join(f.store.dir(id), mono.versions[1].result.model), 'utf8'), STL);
+  assert.equal((await revise('Put the original colours back')).versions.length, 3);
+  const blue = await revise('Make the letters blue');
+  assert.equal(blue.versions.length, 4);
+  assert.equal(blue.versions.at(-1).result.filaments[1].colour, '#0000FF');
+  const same = await revise('Check the size');
+  assert.deepEqual(same.versions.map(v => v.id), blue.versions.map(v => v.id));
+  assert.equal(same.passes.at(-1).status, 'unchanged');
 });
 
 test('a correction that changes nothing keeps a Done project Done', async t => {
