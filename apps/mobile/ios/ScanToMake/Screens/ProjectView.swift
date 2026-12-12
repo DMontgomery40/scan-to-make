@@ -1637,7 +1637,7 @@ enum ARModel {
                 once.install(continuation)
                 let timer = Task {
                     do { try await Task.sleep(for: deadline) } catch { return }
-                    if once.finish(.failure(Deadline())) { work.cancel() }
+                    once.finish(.failure(Deadline())) { work.cancel() }
                 }
                 Task {
                     let result: Result<T, Error>
@@ -1659,14 +1659,16 @@ enum ARModel {
             lock.lock()
             if let result { lock.unlock(); continuation.resume(with: result) } else { self.continuation = continuation; lock.unlock() }
         }
-        @discardableResult func finish(_ value: Result<T, Error>) -> Bool {
+        func finish(_ value: Result<T, Error>, beforeResuming: () -> Void = {}) {
             lock.lock()
-            guard result == nil else { lock.unlock(); return false }
+            guard result == nil else { lock.unlock(); return }
             result = value
             let continuation = continuation; self.continuation = nil
             lock.unlock()
+            // Claim the timeout before cancelling. Cancellation handlers may reenter and must run
+            // outside the lock, but the caller must already see cancellation when it gets Deadline.
+            beforeResuming()
             continuation?.resume(with: value)
-            return true
         }
     }
 

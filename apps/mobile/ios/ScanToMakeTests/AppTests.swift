@@ -1153,6 +1153,7 @@ private actor HeldDownload {
         waiter.cancel()
         do { _ = try await waiter.value; XCTFail("a cancelled caller gets no result") } catch { XCTAssertTrue(error is CancellationError, "\(error)") }
         XCTAssertLessThan(ContinuousClock.now - cancelledAt, .seconds(2))
+        XCTAssertTrue(slow.isCancelled)
     }
 
     // MARK: A scan stopped after it kept photos (#791)
