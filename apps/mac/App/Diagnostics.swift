@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 #if canImport(ControlKit)
 import ControlKit
 #endif
@@ -19,6 +20,8 @@ enum Diagnostics {
     /// Secrets recognisable by their shape alone, whatever they're labelled: URL credentials, authorization schemes in any
     /// case, PEM blocks, JSON web tokens, keys with a known prefix, a pairing link, email addresses, and home folders
     /// (this Mac's reads `~`, anyone else's `/Users/<user>`). Linux runs the same pass (`diagnostics.rs`).
+    // Match an address and a named value from their first character only. Starting again at
+    // every byte of one long token made a single 4 MiB log line monopolize a core.
     static let valueRules: [(NSRegularExpression, String)] = [
         // PEM blocks first: a header line or scheme rule must never eat a block's BEGIN marker.
         (#"-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(-----END [A-Z0-9 ]+-----|$)"#, "<removed PEM block>"),
@@ -27,7 +30,7 @@ enum Diagnostics {
         (#"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+"#, "<removed token>"),
         (#"\b((sk|pk|rk)-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|A(KIA|SIA)[0-9A-Z]{16}\b|AIza[0-9A-Za-z_-]{30,}|hf_[A-Za-z0-9]{20,})"#, "<removed key>"),
         (#"scantomake://pair\?[^\s"]+"#, "scantomake://pair?<removed>"),
-        (#"[A-Za-z0-9._%+-]+(@|%40)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"#, "<removed email>"),
+        (#"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+(@|%40)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"#, "<removed email>"),
     ].map { (try! NSRegularExpression(pattern:$0.0), $0.1) }
     static let homeRules: [(NSRegularExpression, String)] = [
         (#"(\\?/)(Users)(\\?/)(?!<user>)([^/\\\s"'<>:]+)"#, "$1$2$3<user>"),
@@ -58,10 +61,36 @@ enum Diagnostics {
         }.joined(separator:"\n")
     }
 
+    /// Read a bounded snapshot of a regular log. Keep one byte before the tail to distinguish
+    /// a line starting exactly at the cut from an unlabelled fragment of an earlier value.
+    static func logTail(_ url: URL, limit: Int = 4 * 1024 * 1024) throws -> String {
+        let flags = O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+        let parent = open(url.deletingLastPathComponent().path, flags | O_DIRECTORY)
+        guard parent >= 0 else { throw CocoaError(.fileReadUnknown) }
+        defer { close(parent) }
+        let fd = openat(parent, url.lastPathComponent, flags)
+        guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let end = try handle.seekToEnd()
+        let count = min(end, UInt64(limit + 1))
+        try handle.seek(toOffset: end - count)
+        var data = try handle.read(upToCount: Int(count)) ?? Data()
+        if end > UInt64(limit) {
+            guard let newline = data.firstIndex(of: 0x0a) else { return "" }
+            data = data[data.index(after: newline)...]
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Log lines: `NAME=value` or `"name": "value"` for a secret-looking name, and every value-shaped secret, are removed.
     static func redact(log text: String) -> String {
         var out = scrub(text)
-        let named = try! NSRegularExpression(pattern:#"(?i)("?[A-Za-z0-9_.-]*(?:token|key|secret|password|pass(?![a-z])|access_code|accesscode|auth|credential|session|cookie)[A-Za-z0-9_.-]*"?\s*[=:]\s*)("[^"]*"|[^\s,}]+)"#)
+        let named = try! NSRegularExpression(pattern:#"(?i)(?<![A-Za-z0-9_.-])("?[A-Za-z0-9_.-]*(?:token|key|secret|password|pass(?![a-z])|access_code|accesscode|auth|credential|session|cookie)[A-Za-z0-9_.-]*"?\s*[=:]\s*)("[^"]*"|[^\s,}]+)"#)
         out = named.stringByReplacingMatches(in:out, range:NSRange(out.startIndex..., in:out), withTemplate:"$1<removed>")
         return out
     }
@@ -130,12 +159,10 @@ enum Diagnostics {
             do {
                 try fm.createDirectory(at:folder, withIntermediateDirectories:true)
                 for name in (try? fm.contentsOfDirectory(atPath:state.appendingPathComponent("logs").path)) ?? [] where name.hasSuffix(".log") {
-                    let data = (try? Data(contentsOf:state.appendingPathComponent("logs/\(name)"))) ?? Data()
-                    // The last 4 MB, from its first whole line: a cut after a label would leave a secret unlabelled.
-                    var tail = data.suffix(4 * 1024 * 1024)
-                    if tail.count < data.count, let newline = tail.firstIndex(of:0x0A) { tail = tail[tail.index(after:newline)...] }
-                    let text = String(decoding:tail, as:UTF8.self)
-                    save("logs/\(name)") { try redact(log:text).write(to:$0, atomically:true, encoding:.utf8) }
+                    save("logs/\(name)") { destination in
+                        let text = try logTail(state.appendingPathComponent("logs/\(name)"))
+                        try redact(log:text).write(to:destination, atomically:true, encoding:.utf8)
+                    }
                 }
                 if let env = try? String(contentsOf:state.appendingPathComponent("companion.env"), encoding:.utf8) {
                     save("companion.env") { try redact(env:env).write(to:$0, atomically:true, encoding:.utf8) }

@@ -177,6 +177,37 @@ final class DiagnosticsTests: XCTestCase {
         XCTAssertFalse(log.contains("hunter22") || log.contains("hunter33"), log)
     }
 
+    func testLogTailPreservesAWholeBoundaryAndDiscardsUnlabelledValues() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let log = folder.appendingPathComponent("agent.log")
+        func tail(_ content: String, _ limit: Int) throws -> String {
+            try Data(content.utf8).write(to: log)
+            return try Diagnostics.logTail(log, limit: limit)
+        }
+        XCTAssertEqual(try tail("", 8), "")
+        XCTAssertEqual(try tail("ok", 2), "ok")
+        XCTAssertEqual(try tail("label token=do-not-share", 8), "")
+        XCTAssertEqual(try tail("label token=do-not-share\nhealthy\n", 8), "healthy\n")
+        XCTAssertEqual(try tail("old value\nhealthy\n", 10), "healthy\n")
+        XCTAssertThrowsError(try Diagnostics.logTail(folder))
+        let alias = folder.appendingPathComponent("foreign.log")
+        try fm.createSymbolicLink(at: alias, withDestinationURL: log)
+        XCTAssertThrowsError(try Diagnostics.logTail(alias))
+        let logs = folder.appendingPathComponent("logs")
+        try fm.createSymbolicLink(at: logs, withDestinationURL: folder)
+        XCTAssertThrowsError(try Diagnostics.logTail(logs.appendingPathComponent("agent.log")))
+    }
+
+    func testLongUnbrokenLogTextDoesNotHideTheNextCredential() {
+        let text = String(repeating: ".", count: 96 * 1024)
+        let cleaned = Diagnostics.redact(log: text + "\nBAMBU_TOKEN=hidden\nmail person%40example.com")
+        XCTAssertTrue(cleaned.hasPrefix(text))
+        XCTAssertFalse(cleaned.contains("hidden") || cleaned.contains("person"))
+    }
+
     /// #813 re-review N10: the Mac's own log, cut to its last 4 MB, starts at a whole line.
     func testATruncatedLogStartsAtAWholeLine() async throws {
         let fm = FileManager.default
