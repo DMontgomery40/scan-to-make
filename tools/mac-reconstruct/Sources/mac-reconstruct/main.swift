@@ -379,6 +379,7 @@ do {
             break
         }
     }
+    fail("Reconstruction ended before processing completed.")
 } catch {
     fail(String(describing: error))
 }

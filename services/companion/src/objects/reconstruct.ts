@@ -217,7 +217,9 @@ function macReconstructAttempt(binary: string | null, scratchRoot: string) {
     });
     child.on('error', failure => {
       spawnFailure ??= failure.name === 'AbortError' ? failure : new Error(NOT_INSTALLED);
-      if (failure.name === 'AbortError' && child.pid && child.exitCode === null) child.kill('SIGKILL');
+      // A failed spawn has no process and could not have created a checkpoint.
+      if (!child.pid) { reject(spawnFailure); return; }
+      if (failure.name === 'AbortError' && child.exitCode === null) child.kill('SIGKILL');
     });
     child.once('close', async (code, signal) => {
       // Wait for the writer to exit, including when spawn's abort signal killed
