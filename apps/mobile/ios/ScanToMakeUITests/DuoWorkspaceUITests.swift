@@ -31,10 +31,15 @@ extension LayoutParityUITests {
         let app = try duoApp(set: "all", screen: "ready")
         let share = app.buttons["Share"].firstMatch
         let settings = app.buttons["Settings"].firstMatch
+        let more = app.buttons["More"].firstMatch
         XCTAssertTrue(share.waitForExistence(timeout: 20))
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         XCTAssertTrue(share.isHittable && settings.isHittable)
-        XCTAssertGreaterThan(settings.frame.midY - share.frame.midY, 80, "project and app controls occupy separate groups")
+        XCTAssertTrue(more.isHittable)
+        let projectSpacing = more.frame.midY - share.frame.midY
+        XCTAssertGreaterThanOrEqual(projectSpacing, 44)
+        XCTAssertGreaterThan(share.frame.midY - settings.frame.midY, projectSpacing + 3,
+                             "there is a visible break before the project group")
         XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.exists, "the badge has a spoken name")
         XCTAssertTrue(app.descendants(matching: .any)["ask-for-changes"].exists)
         XCTAssertTrue(app.buttons["print"].isEnabled)
@@ -69,6 +74,17 @@ extension LayoutParityUITests {
         XCTAssertLessThan(title.frame.maxY, field.frame.minY)
         XCTAssertTrue(send.isHittable)
         XCTAssertEqual(field.value as? String, note)
+        if try !duoInner() {
+            // With the cover keyboard up, only Back, Done and the native overflow button fit.
+            XCTAssertTrue(app.buttons["Done"].firstMatch.isHittable)
+            app.buttons["More"].firstMatch.tap()
+            let settings = app.buttons["Settings"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.exists)
+            XCTAssertTrue(app.buttons["Share"].firstMatch.exists)
+            stage.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.3)).tap()
+            XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        }
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, note)
