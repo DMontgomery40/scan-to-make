@@ -101,6 +101,40 @@ final class PictureGeometryTests: XCTestCase {
         }
     }
 
+    func testAuthoredSTLKeepsZeroAreaExportFacetsAndRejectsMissingNormalsOnVisibleFaces() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).stl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var data = Data(count: 84 + 5 * 50)
+        data[80] = 5
+        func put(_ value: Float, face: Int, offset: Int) {
+            let at = 84 + face * 50 + offset
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { data.replaceSubrange(at..<at + 4, with: $0) }
+        }
+        for i in [1, 3] {
+            put(-1, face: i, offset: 8)
+            put(1, face: i, offset: 24)
+            put(1, face: i, offset: 40)
+        }
+        // Three collinear corners, including one outside the visible triangle.
+        put(2, face: 2, offset: 24)
+        put(3, face: 2, offset: 36)
+        try data.write(to: url)
+        let geometry = try XCTUnwrap(packedSTL(url, tint: .gray)?.geometry)
+        XCTAssertEqual(geometry.elements.first?.primitiveCount, 5)
+        XCTAssertEqual(geometry.boundingBox.max.x, 3)
+        let normals = try XCTUnwrap(geometry.sources(for: .normal).first)
+        for i in 0..<15 {
+            XCTAssertEqual(read(normals, i), (i / 3).isMultiple(of: 2) ? .zero : [0, 0, -1])
+        }
+        data[84 + 48] = 1
+        try data.write(to: url)
+        XCTAssertNil(try packedSTL(url, tint: nil))
+        data[84 + 48] = 0
+        put(1, face: 2, offset: 40)
+        try data.write(to: url)
+        XCTAssertNil(try packedSTL(url, tint: nil))
+    }
+
     func testSTLLateNormalAndTruncationTakeTheNativePathAndBudgetIsCheckedBeforeDrawing() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).stl")
         defer { try? FileManager.default.removeItem(at: url) }

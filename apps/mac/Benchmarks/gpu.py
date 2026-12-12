@@ -56,6 +56,12 @@ def authored(folder, binary):
         direction = (0, 1, 0) if i % 2 else (0, 0, -1)
         struct.pack_into("<3f", directed, 84 + 50 * i, *direction)
     (folder / "directed.stl").write_bytes(directed)
+    # Simulate the exporter's zero normal on collapsed faces before, among and after valid ones.
+    collapsed = bytearray(data)
+    for i in (0, count // 2, count - 1):
+        at = 84 + 50 * i
+        collapsed[at:at + 48] = bytes(12) + data[at + 12:at + 24] * 3
+    (folder / "collapsed.stl").write_bytes(collapsed)
     # One scan divided along triangle boundaries, with every original corner retained.
     for i in range(93):
         start, end = i * count // 93, (i + 1) * count // 93
@@ -165,7 +171,8 @@ def cli(binary, root, job, out, env):
             command.extend(["--part", root / f"{prefix}{i}.stl", "--part-tint", palette[i % 6]])
     else:
         model = {"3mf": "part.3mf", "components": "components.3mf", "stl": "large.stl",
-                 "authored": "authored.stl", "authored-directions": "directed.stl"}[name]
+                 "authored": "authored.stl", "authored-directions": "directed.stl",
+                 "authored-degenerate": "collapsed.stl"}[name]
         command.extend(["--model", root / model])
     start = time.monotonic()
     with subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL) as child:
@@ -230,9 +237,10 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--frames", type=int, default=120)
     parser.add_argument("--iterations", type=int, default=12)
-    parser.add_argument("--jobs", nargs="+", default=[*STAGES, "stl", "gallery", "3mf", "overview", "thumbnails",
-                                                       "cli-stl", "cli-gallery", "cli-3mf", "cli-components",
-                                                       "cli-authored", "cli-authored-gallery", "cli-authored-directions", "lifetime"])
+    jobs = [*STAGES, *EXTRA_STAGES, "stl", "gallery", "3mf", "overview", "thumbnails",
+            "cli-stl", "cli-gallery", "cli-3mf", "cli-components", "cli-authored",
+            "cli-authored-gallery", "cli-authored-directions", "cli-authored-degenerate"]
+    parser.add_argument("--jobs", nargs="+", choices=jobs, default=jobs)
     args = parser.parse_args()
     if min(args.frames, args.iterations, args.rounds) < 1:
         parser.error("frames, iterations and rounds must be positive")

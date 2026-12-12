@@ -117,21 +117,29 @@ final class ZipEntries {
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
         var data = Data()
-        var overflow = false
-        while true {
-            // Read at most one byte beyond the allowance, never a whole inflated part before checking.
-            let chunk = out.fileHandleForReading.readData(ofLength: min(64 * 1024, maxBytes - data.count + 1))
-            if chunk.isEmpty { break }
-            guard chunk.count <= maxBytes - data.count else {
-                overflow = true
-                if process.isRunning { process.terminate() }
-                break
+        var failure: ThreeMFError?
+        let output = out.fileHandleForReading
+        do {
+            // Read at most one byte beyond the allowance. A failed read must also
+            // close the pipe and reap the private extractor before the caller retries.
+            while true {
+                let remaining = maxBytes - data.count
+                let size = remaining < 64 * 1024 ? remaining + 1 : 64 * 1024
+                guard let chunk = try output.read(upToCount: size), !chunk.isEmpty else { break }
+                guard chunk.count <= remaining else {
+                    failure = .budget(reason)
+                    break
+                }
+                data.append(chunk)
             }
-            data.append(chunk)
+        } catch {
+            failure = .unreadable("could not read unzip output")
         }
-        try? out.fileHandleForReading.close()
-        exited.wait()
-        if overflow { throw ThreeMFError.budget(reason) }
+        if failure != nil, process.isRunning { process.terminate() }
+        try? output.close()
+        withExtendedLifetime(process) { exited.wait() }
+        if let failure { throw failure }
+        guard process.terminationReason == .exit else { throw ThreeMFError.unreadable("unzip signal \(process.terminationStatus)") }
         guard process.terminationStatus == 0 else { throw ThreeMFError.unreadable("unzip \(process.terminationStatus)") }
         return data
     }

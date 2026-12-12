@@ -51,7 +51,8 @@ struct ModelStage: View {
     @State private var visibility = StageVisibility()
     @State private var hovering = false
     @State private var scrollMonitor: Any?
-    @State private var failed = false
+    @State private var failedStill: String?
+    @State private var failedLive = false
 
     private var showsLive: Bool { visibility.visible && interactive && live }
     var source: StageModel {
@@ -63,6 +64,7 @@ struct ModelStage: View {
         let imageIdentity = "\(source.modelKey)#\(yaw)#\(pitch)#\(fit)"
         let request = visibility.revision
         let current = stillIdentity == imageIdentity ? still : nil
+        let failed = showsLive ? failedLive : failedStill == imageIdentity
         return ZStack {
             if let backdrop { backdrop } else { StageBackground() }
             if showsLive {
@@ -100,12 +102,12 @@ struct ModelStage: View {
             let requestedIdentity = imageIdentity
             // Uncovering a window does not need a GPU model when its still is
             // already current. File-version/framing changes must still reload.
+            failedStill = nil
             if stillIdentity == requestedIdentity, still != nil { return }
-            failed = false
             let image = await source.prepareStill(yaw: yaw, pitch: pitch, fit: fit, measured: measured)
             guard !Task.isCancelled, visibility.accepts(request) else { return }
             still = image; stillIdentity = requestedIdentity
-            failed = image == nil && poster == nil
+            if image == nil && poster == nil { failedStill = requestedIdentity }
         }
         .onChange(of: imageIdentity) { _, _ in live = false }
         .onHover { hovering = $0 }
@@ -132,6 +134,8 @@ struct ModelStage: View {
 
     private func wake() {
         guard interactive, visibility.visible else { return }
+        // A failed live import must neither cover a valid still nor survive a fresh attempt.
+        if !live { failedLive = false }
         live = true
         touch()
     }
@@ -153,9 +157,10 @@ struct ModelStage: View {
             content.camera = .virtual
             let loaded = await source.cached()
             guard !Task.isCancelled, showsLive, visibility.accepts(request) else { return }
+            failedLive = loaded == nil
             if let model = loaded {
                 content.add(ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit).root)
-            } else { failed = true }
+            }
         }
         .realityViewCameraControls(interactive ? .orbit : .none)
         .allowsHitTesting(interactive)

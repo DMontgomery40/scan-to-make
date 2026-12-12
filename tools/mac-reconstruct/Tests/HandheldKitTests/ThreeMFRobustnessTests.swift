@@ -3,6 +3,17 @@ import Foundation
 @testable import HandheldKit
 
 extension ThreeMFTests {
+    func testZeroAndBoundarySizedPartsDrainWithoutReadingPastTheLimit() throws {
+        for bytes in [0, 65_535, 65_536, 65_537, 131_072] {
+            let name = "3D/part.model"
+            let content = String(repeating: "x", count: bytes)
+            let url = try package("boundary-\(bytes)", [name: content])
+            let archive = try ZipEntries(url)
+            XCTAssertEqual(archive.sizes[name], bytes)
+            XCTAssertEqual(try archive.data(name), Data(content.utf8))
+        }
+    }
+
     func testManyQuickUnzipExitsPreserveBytesAndALaterFailedExitIsReported() throws {
         let files = Dictionary(uniqueKeysWithValues: (0..<32).map { ("3D/\($0).model", "member \($0)") })
         let url = try package("quick-exits", files)

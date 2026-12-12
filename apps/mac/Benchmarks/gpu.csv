@@ -1547,3 +1547,99 @@ initial-sustained,1,after,parts,metal-zoom,600,Apple M4 Pro,727.666958,191.05199
 initial-sustained,1,after,parts,release,1,Apple M4 Pro,5.41375,5.5499999999999545,,323567616,501089384,503661672,157188096,13,,,,,,,1,False
 initial-sustained,1,after,parts,hidden,1,Apple M4 Pro,1058.896916,0.26400000000001,,307544064,447235176,503661672,157188096,13,,,,,,,1,False
 initial-sustained,1,after,parts,hidden-10s,1,Apple M4 Pro,10400.155166,2.048999999999978,,305446912,228967528,503661672,157188096,13,,2,61,2,False,False,1,False
+followup,1,before,cli-authored-degenerate,process,1,,145.2735000057146,66.68099999999998,,,,,143622144,,,,,,,,0,True
+followup,1,after,cli-authored-degenerate,process,1,,184.8412910476327,53.565000000000005,,,,,59047936,,,,,,,,0,True
+followup,1,before,cli-authored,process,1,,120.42895797640085,61.96699999999999,,,,,143425536,,,,,,,,0,True
+followup,1,after,cli-authored,process,1,,102.1002089837566,54.847,,,,,59228160,,,,,,,,0,True
+followup,1,before,cli-authored-directions,process,1,,122.92162503581494,60.447,,,,,143736832,,,,,,,,0,True
+followup,1,after,cli-authored-directions,process,1,,109.63316704146564,54.163999999999994,,,,,58687488,,,,,,,,0,True
+followup,1,before,cli-authored-gallery,process,1,,179.87379105761647,102.39899999999999,,,,,149815296,,,,,,,,0,True
+followup,1,after,cli-authored-gallery,process,1,,116.67266604490578,63.38099999999999,,,,,61456384,,,,,,,,0,True
+followup,1,before,cli-stl,process,1,,134.21420799568295,76.951,,,,,133562368,,,,,,,,0,True
+followup,1,after,cli-stl,process,1,,114.71891705878079,53.102999999999994,,,,,58687488,,,,,,,,0,True
+followup,1,before,cli-3mf,process,1,,1012.2727080015466,761.9240000000001,,,,,169082880,,,,,,,,0,True
+followup,1,after,cli-3mf,process,1,,705.062749912031,656.233,,,,,138772480,,,,,,,,0,True
+followup,1,before,cli-components,process,1,,2702.9974999604747,321.323,,,,,73433088,,,,,,,,0,True
+followup,1,after,cli-components,process,1,,318.24004102963954,266.90099999999995,,,,,63455232,,,,,,,,0,True
+followup,2,before,cli-authored-degenerate,process,1,,126.36866595130414,60.763999999999996,,,,,143425536,,,,,,,,0,True
+followup,2,after,cli-authored-degenerate,process,1,,101.00362496450543,52.341,,,,,58621952,,,,,,,,0,True
+followup,2,before,cli-authored,process,1,,123.45137493684888,61.248,,,,,142901248,,,,,,,,0,True
+followup,2,after,cli-authored,process,1,,99.98908394481987,54.4,,,,,58720256,,,,,,,,0,True
+followup,2,before,cli-authored-directions,process,1,,114.52000006102026,61.82,,,,,143278080,,,,,,,,0,True
+followup,2,after,cli-authored-directions,process,1,,93.06308394297957,52.474,,,,,59015168,,,,,,,,0,True
+followup,2,before,cli-authored-gallery,process,1,,163.86325005441904,99.854,,,,,150568960,,,,,,,,0,True
+followup,2,after,cli-authored-gallery,process,1,,112.58950002957135,60.972,,,,,61571072,,,,,,,,0,True
+followup,2,before,cli-stl,process,1,,119.45083399768919,74.783,,,,,132317184,,,,,,,,0,True
+followup,2,after,cli-stl,process,1,,94.53066706191748,55.20399999999999,,,,,58916864,,,,,,,,0,True
+followup,2,before,cli-3mf,process,1,,986.1292910063639,753.2209999999999,,,,,170835968,,,,,,,,0,True
+followup,2,after,cli-3mf,process,1,,717.6382089965045,674.497,,,,,139739136,,,,,,,,0,True
+followup,2,before,cli-components,process,1,,2712.6011670334265,333.736,,,,,72499200,,,,,,,,0,True
+followup,2,after,cli-components,process,1,,312.3884170781821,260.015,,,,,63537152,,,,,,,,0,True
+followup,3,before,cli-authored-degenerate,process,1,,118.98400005884469,61.123999999999995,,,,,143392768,,,,,,,,0,True
+followup,3,after,cli-authored-degenerate,process,1,,97.61487494688481,52.80500000000001,,,,,58671104,,,,,,,,0,True
+followup,3,before,cli-authored,process,1,,112.75754205416888,61.544999999999995,,,,,143130624,,,,,,,,0,True
+followup,3,after,cli-authored,process,1,,101.30920796655118,53.021,,,,,59146240,,,,,,,,0,True
+followup,3,before,cli-authored-directions,process,1,,121.40787509270012,63.81,,,,,143458304,,,,,,,,0,True
+followup,3,after,cli-authored-directions,process,1,,97.91795804630965,54.334999999999994,,,,,59031552,,,,,,,,0,True
+followup,3,before,cli-authored-gallery,process,1,,163.3033329853788,101.865,,,,,150487040,,,,,,,,0,True
+followup,3,after,cli-authored-gallery,process,1,,105.41687498334795,62.111,,,,,60882944,,,,,,,,0,True
+followup,3,before,cli-stl,process,1,,117.52141697797924,73.325,,,,,131072000,,,,,,,,0,True
+followup,3,after,cli-stl,process,1,,94.44050001911819,53.517999999999994,,,,,59211776,,,,,,,,0,True
+followup,3,before,cli-3mf,process,1,,1005.1940829725936,764.088,,,,,169508864,,,,,,,,0,True
+followup,3,after,cli-3mf,process,1,,702.4383749812841,655.06,,,,,141983744,,,,,,,,0,True
+followup,3,before,cli-components,process,1,,2720.8190839737654,340.27,,,,,73416704,,,,,,,,0,True
+followup,3,after,cli-components,process,1,,304.0306660113856,257.219,,,,,62701568,,,,,,,,0,True
+followup,4,before,cli-authored-degenerate,process,1,,123.84570902213454,64.164,,,,,143097856,,,,,,,,0,True
+followup,4,after,cli-authored-degenerate,process,1,,95.23416601587087,53.517999999999994,,,,,58671104,,,,,,,,0,True
+followup,4,before,cli-authored,process,1,,118.62079193815589,64.60099999999998,,,,,143704064,,,,,,,,0,True
+followup,4,after,cli-authored,process,1,,91.30641596857458,55.300000000000004,,,,,58851328,,,,,,,,0,True
+followup,4,before,cli-authored-directions,process,1,,117.41841700859368,60.882,,,,,143196160,,,,,,,,0,True
+followup,4,after,cli-authored-directions,process,1,,98.54620799887925,54.152,,,,,59179008,,,,,,,,0,True
+followup,4,before,cli-authored-gallery,process,1,,159.52058299444616,98.04899999999999,,,,,149585920,,,,,,,,0,True
+followup,4,after,cli-authored-gallery,process,1,,107.10004100110382,61.266999999999996,,,,,61767680,,,,,,,,0,True
+followup,4,before,cli-stl,process,1,,132.62587506324053,75.28299999999999,,,,,132956160,,,,,,,,0,True
+followup,4,after,cli-stl,process,1,,94.9929169146344,53.035,,,,,58589184,,,,,,,,0,True
+followup,4,before,cli-3mf,process,1,,1001.5887089539319,761.5209999999998,,,,,167411712,,,,,,,,1,False
+followup,4,after,cli-3mf,process,1,,705.925332964398,653.607,,,,,139788288,,,,,,,,1,False
+followup,4,before,cli-components,process,1,,2703.9448330178857,323.193,,,,,72810496,,,,,,,,0,True
+followup,4,after,cli-components,process,1,,321.11758296377957,267.09,,,,,63815680,,,,,,,,0,True
+followup,5,before,cli-authored-degenerate,process,1,,125.2491669729352,64.346,,,,,143884288,,,,,,,,0,True
+followup,5,after,cli-authored-degenerate,process,1,,102.06424992065877,56.501999999999995,,,,,58802176,,,,,,,,0,True
+followup,5,before,cli-authored,process,1,,124.5334999402985,65.60199999999999,,,,,143343616,,,,,,,,0,True
+followup,5,after,cli-authored,process,1,,98.84341608267277,55.035999999999994,,,,,59244544,,,,,,,,0,True
+followup,5,before,cli-authored-directions,process,1,,116.06329202186316,64.74,,,,,142934016,,,,,,,,1,False
+followup,5,after,cli-authored-directions,process,1,,106.94741597399116,54.402,,,,,59162624,,,,,,,,1,False
+followup,5,before,cli-authored-gallery,process,1,,173.80787490401417,106.175,,,,,150011904,,,,,,,,0,True
+followup,5,after,cli-authored-gallery,process,1,,102.72450000047684,62.56,,,,,61505536,,,,,,,,0,True
+followup,5,before,cli-stl,process,1,,123.06458305101842,75.734,,,,,132005888,,,,,,,,0,True
+followup,5,after,cli-stl,process,1,,108.58354205265641,56.073,,,,,59342848,,,,,,,,0,True
+followup,5,before,cli-3mf,process,1,,1013.5736659867689,766.1940000000001,,,,,173522944,,,,,,,,1,False
+followup,5,after,cli-3mf,process,1,,700.0124159967527,664.0999999999999,,,,,139575296,,,,,,,,1,False
+followup,5,before,cli-components,process,1,,2702.15166604612,321.015,,,,,74465280,,,,,,,,0,True
+followup,5,after,cli-components,process,1,,324.2065419908613,270.16499999999996,,,,,62586880,,,,,,,,0,True
+smoke,1,before,touching,first,1,Apple M4 Pro,3087.989958,502.355,,325746688,409814048,410059808,115113984,13,,,,,,,1,False
+smoke,1,before,touching,reopen,2,Apple M4 Pro,5683.237916,506.631,,341753856,234226744,412451872,134709248,13,,,,,,,1,False
+smoke,1,before,touching,mesh,1,Apple M4 Pro,2876.653334,278.71299999999997,,360038400,251331640,412451872,151797760,13,,,,,,,1,False
+smoke,1,before,touching,poses,2,Apple M4 Pro,67.217125,71.79200000000014,,326909952,433800272,434046032,154779648,13,,,,,,,1,False
+smoke,1,before,touching,orbit,120,Apple M4 Pro,310.085667,83.4559999999999,,324042752,438649936,438649936,154779648,13,,,,,,,1,False
+smoke,1,before,touching,markers,120,Apple M4 Pro,11.995292,5.710999999999785,0.6009588250890374,324042752,441058384,443401296,154779648,13,,,,,,,1,False
+smoke,1,before,touching,metal-orbit,120,Apple M4 Pro,199.51775,99.21000000000004,128.68358322884887,324042752,441435216,443401296,154779648,13,,,,,,,1,False
+smoke,1,before,touching,metal-zoom,120,Apple M4 Pro,340.525209,98.73199999999997,269.25891754217446,324042752,474989648,474989648,154779648,13,,,,,,,1,False
+smoke,1,before,touching,release,1,Apple M4 Pro,7.408167,8.304999999999836,,323895296,474842192,477365328,154779648,13,,,,,,,1,False
+smoke,1,before,touching,hidden,1,Apple M4 Pro,1062.499416,1.2609999999999673,,305610752,456508472,477365328,154779648,13,,4,3,3,False,False,1,False
+smoke,1,after,touching,first,1,Apple M4 Pro,200.019583,177.16099999999997,,323485696,413156408,413156408,119799808,13,,,,,,,1,False
+smoke,1,after,touching,reopen,2,Apple M4 Pro,0.503083,0.5849999999999795,,323485696,415777848,418104376,124895232,13,,,,,,,1,False
+smoke,1,after,touching,mesh,1,Apple M4 Pro,37.421709,20.814999999999998,,323158016,434062416,434062416,143163392,13,,,,,,,1,False
+smoke,1,after,touching,poses,2,Apple M4 Pro,25.799083,23.77000000000001,,326746112,448152656,448152656,143245312,13,,,,,,,1,False
+smoke,1,after,touching,orbit,120,Apple M4 Pro,174.259125,60.12100000000001,,326090752,456655976,456655976,143245312,13,,,,,,,1,False
+smoke,1,after,touching,markers,120,Apple M4 Pro,18.111333,8.759999999999991,1.1576245306059718,326090752,459654248,461997160,144703488,13,,,,,,,1,False
+smoke,1,after,touching,metal-orbit,120,Apple M4 Pro,229.051584,80.55499999999995,171.54954094439745,326090752,459981928,461997160,144932864,13,,,,,,,1,False
+smoke,1,after,touching,metal-zoom,120,Apple M4 Pro,296.073625,93.423,231.43929173238575,326090752,494879848,494879848,144965632,13,,,,,,,1,False
+smoke,1,after,touching,release,1,Apple M4 Pro,6.571084,6.6170000000000755,,323584000,494584936,497255528,147341312,13,,,,,,,1,False
+smoke,1,after,touching,hidden,1,Apple M4 Pro,1066.836709,0.48500000000001364,,307544064,284984400,497255528,147341312,13,,2,3,2,False,False,1,False
+smoke,1,before,lifetime,draw-and-hide,2,Apple M4 Pro,290.147417,236.599,,326287360,470991952,471237712,160202752,13,,,,,,,0,True
+smoke,1,before,lifetime,release,1,Apple M4 Pro,0.075083,0.08800000000002228,,309067776,473580624,473580624,160202752,13,,,,,,,0,True
+smoke,1,before,lifetime,hidden,1,Apple M4 Pro,1060.821708,0.30400000000000205,,309051392,456361040,473580624,160202752,13,,2,2,2,,,0,True
+smoke,1,after,lifetime,draw-and-hide,2,Apple M4 Pro,263.656916,196.57999999999998,,326434816,449102880,449102880,138117120,13,,,,,,,0,True
+smoke,1,after,lifetime,release,1,Apple M4 Pro,5.185583,5.279000000000025,,309067776,451462176,454018080,138117120,13,,,,,,,0,True
+smoke,1,after,lifetime,hidden,1,Apple M4 Pro,1047.474584,0.4660000000000082,,309051392,348259360,454018080,138117120,13,,2,2,2,,,0,True
