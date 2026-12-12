@@ -167,6 +167,7 @@ struct RootView: View {
         .onChange(of: app.needsMac) { wasUnpaired, unpaired in if wasUnpaired && !unpaired { justPaired = true } }
         .task { notificationsUndecided = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined }
         #if DEBUG
+        .modifier(FixtureWindowChecks())
         .onChange(of: app.debugFirstRun, initial: true) { _, step in
             switch step {
             case "welcome": debugWelcome = true
@@ -177,3 +178,46 @@ struct RootView: View {
         #endif
     }
 }
+
+#if DEBUG
+/// The iPad tests change the split width behind an open sheet without relaunching.
+/// Each window records its identity and size class so a link that opens another
+/// window instead of reusing this one is visible to the test.
+private struct FixtureWindowChecks: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var window = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: width, initial: true) { _, size in
+                guard AppModel.layoutTesting, let folder = Fixtures.folder, let size else { return }
+                let record = folder.appendingPathComponent("window-\(ProcessInfo.processInfo.processIdentifier)-\(window)")
+                try? (size == .compact ? "compact" : "regular").write(to: record, atomically: true, encoding: .utf8)
+            }
+            .task {
+                guard AppModel.layoutTesting, let folder = Fixtures.folder else { return }
+                let fd = Darwin.open(folder.path, O_EVTONLY)
+                guard fd >= 0 else { return }
+                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+                let (events, changes) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                source.setCancelHandler { Darwin.close(fd) }
+                source.setEventHandler { changes.yield(()) }
+                source.activate()
+                defer { source.cancel() }
+                changes.yield(())
+                let command = folder.appendingPathComponent("fixture-action")
+                for await _ in events {
+                    guard let action = try? String(contentsOf: command, encoding: .utf8) else { continue }
+                    try? FileManager.default.removeItem(at: command)
+                    if let project = UUID(uuidString: action),
+                       let url = URL(string: "counterpart://project/\(project.uuidString.lowercased())") {
+                        _ = await UIApplication.shared.open(url)
+                        continue
+                    }
+                    guard action == "compact" || action == "regular" else { continue }
+                    AppModel.setFixtureWidth(action == "compact" ? .compact : .regular)
+                }
+            }
+    }
+}
+#endif

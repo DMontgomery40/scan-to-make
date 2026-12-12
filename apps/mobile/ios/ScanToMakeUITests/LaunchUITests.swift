@@ -1677,10 +1677,65 @@ final class LayoutParityUITests: XCTestCase {
         if print.exists { XCTAssertTrue(print.isEnabled) }
     }
 
-    // A fold, an unfold and an iPad resize with a project or the print sheet open are unit tests of the navigation
-    // value now (CounterpartKit `ProjectsNavigationTests`): XCTest has no hinge API and could not drive them here.
-    // The hinge itself is looked at on the iPhone Duo simulator with `agent-device fold open|closed`, and
-    // `scantomake://fixture-width/<compact|regular>` (with `-CounterpartLayoutTesting YES`) still resizes a fixture run.
+    private func iPadWindow() throws -> (XCUIApplication, URL, URL) {
+        try XCTSkipUnless(regular, "Requires the iPad's side-by-side split")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartLayoutTesting", "YES"]
+        app.launch()
+        XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 20))
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let window = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix("window-") })
+        XCTAssertEqual(try String(contentsOf: window, encoding: .utf8), "regular")
+        return (app, folder, window)
+    }
+
+    /// #618: exercise the actual split and its presented sheet. The navigation value alone
+    /// can't tell us whether UIKit dismissed the sheet or SwiftUI recreated the detail.
+    func testAProjectAndItsPrintSheetSurviveAResizeOnTheRealView() throws {
+        let (app, folder, window) = try iPadWindow()
+        func resize(_ width: String) throws {
+            try width.write(to: folder.appendingPathComponent("fixture-action"), atomically: true, encoding: .utf8)
+            let changed = NSPredicate { _, _ in (try? String(contentsOf: window, encoding: .utf8)) == width }
+            let observed = XCTNSPredicateExpectation(predicate: changed, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [observed], timeout: 10), .completed, "Window did not become \(width)")
+        }
+        let row = app.descendants(matching: .any)["sidebar-project-6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.tap()
+        let printAction = app.buttons["print"]
+        XCTAssertTrue(printAction.waitForExistence(timeout: 10))
+        try resize("compact")
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+        XCTAssertFalse(app.buttons["new-project"].isHittable)
+        printAction.tap()
+        let send = app.buttons["print-now"]
+        XCTAssertTrue(send.waitForExistence(timeout: 10))
+        for width in ["regular", "compact"] {
+            try resize(width)
+            XCTAssertTrue(send.isHittable, "Print must still be open at \(width) width")
+        }
+        app.buttons["Close"].tap()
+        XCTAssertTrue(printAction.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+        try resize("regular")
+        XCTAssertTrue(app.buttons["new-project"].isHittable)
+        XCTAssertEqual(app.buttons["project-title"].label, "Mic mount")
+    }
+
+    func testAProjectLinkReusesTheRunningIPadWindow() throws {
+        let (app, folder, window) = try iPadWindow()
+        // XCUIApplication.open relaunches the target. Ask the foreground app to open
+        // its custom scheme through UIKit, so the running window receives the event.
+        try "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01".write(
+            to: folder.appendingPathComponent("fixture-action"), atomically: true, encoding: .utf8)
+        XCTAssertTrue(app.buttons["project-title"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.buttons["project-title"].firstMatch.label, "Mic mount")
+        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(files.filter { $0.hasPrefix("window-") }, [window.lastPathComponent])
+    }
 
     /// David's iPad, Nov 10: every row under Needs you began "Needs you · " and was cut off before the question. The
     /// row shows the Mac's own detail for it, whole, and never its section's heading again.
