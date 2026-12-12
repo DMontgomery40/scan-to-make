@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 import UniformTypeIdentifiers
 import CounterpartKit
 import RealityKit
@@ -1468,6 +1469,36 @@ private func project(_ item: [String: Any]) throws -> Project {
                           "the file chooser offers .\(ext)")
         }
         XCTAssertNil(ObjectsModel.fileKind(URL(fileURLWithPath: "/a/b.obj")), "OBJ isn't one New Project takes")
+    }
+
+    /// A Finder event reaches a running window while the inbox is publishing. The subscriber must
+    /// get the new batch, in order, once, even when it drains the inbox immediately (#884).
+    func testOpeningModelsWithProjectsPresentDeliversTheWholeDraftOnce() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("existing", "ready")])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        XCTAssertEqual(model.objects.first?.id, "existing")
+        let first = URL(fileURLWithPath:"/tmp/first.3mf")
+        let second = URL(fileURLWithPath:"/tmp/second.3mf")
+        for launch in [false, true] {
+            let inbox = OpenedFiles()
+            let files = [first, second, first]
+            if launch { XCTAssertTrue(inbox.receive(files)) }
+            var received: [[URL]] = []
+            let subscription = inbox.arrivals.sink { waiting in
+                guard !waiting.isEmpty else { return }
+                received.append(inbox.take())
+            }
+            defer { subscription.cancel() }
+            if !launch { XCTAssertTrue(inbox.receive(files)) }
+            XCTAssertEqual(received, [[first, second]])
+            XCTAssertEqual(NewProjectDraft.from(try XCTUnwrap(received.first))?.files, [first, second])
+            XCTAssertTrue(inbox.waiting.isEmpty)
+            XCTAssertTrue(inbox.receive([second]))
+            XCTAssertEqual(received, [[first, second], [second]])
+            XCTAssertTrue(inbox.waiting.isEmpty)
+        }
     }
 
     /// H1, H2 (Nov 11): a file opened with Counterpart (Open With, a double-click, the Dock icon, `open -a`) or from

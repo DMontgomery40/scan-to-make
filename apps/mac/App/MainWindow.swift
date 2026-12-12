@@ -14,7 +14,7 @@ struct MainWindow: View {
     @ObservedObject var model: ObjectsModel
     /// The AI choice, for what the start page says is still missing (#827).
     @ObservedObject var ai: ModelAccessModel = AppModels.modelAccess
-    @ObservedObject private var opened = OpenedFiles.shared
+    private let opened = OpenedFiles.shared
     @ObservedObject private var localNetwork = AppModels.localNetwork
     @State private var inspector = true
     @State private var deleting: Project?
@@ -513,15 +513,16 @@ enum ModelEditor {
 /// already open, the pane takes it as a drop on its drop zone. Files it can't use are named: in the drop zone beside
 /// the ones it took, or alone in an alert.
 private struct OpenedFilesHandler: ViewModifier {
-    @ObservedObject var opened: OpenedFiles
+    let opened: OpenedFiles
     let composing: Bool
     @Binding var refusal: String?
     let start: (NewProjectDraft) -> Void
     func body(content: Content) -> some View {
         content
-            .onReceive(opened.$waiting) { waiting in
+            .onReceive(opened.arrivals) { waiting in
                 guard !waiting.isEmpty, !composing else { return }
                 let urls = opened.take()
+                guard !urls.isEmpty else { return }
                 if let draft = NewProjectDraft.from(urls) { start(draft) } else { refusal = ObjectsModel.refusal(for: urls) }
             }
             .alert("Couldn’t Open That File", isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })) {

@@ -1092,14 +1092,25 @@ struct NewProjectDraft: Identifiable, Equatable {
 /// Files opened with Counterpart (Finder Open With, a double-click, the Dock icon, `open -a`) and File ▸ Open…, held
 /// as they came until the window takes them into New Project exactly as a drop on it does (H1, H2, Nov 11). Files it
 /// can't use are kept too, so the window comes forward and names them (review of #582: never refuse in silence).
-@MainActor final class OpenedFiles: ObservableObject {
+@MainActor final class OpenedFiles {
     static let shared = OpenedFiles()
-    @Published private(set) var waiting: [URL] = []
-    /// Keeps the opened files, once each; true when there was one.
+    // The window drains the queue synchronously. @Published sends from willSet, so it used to
+    // read the previous selection and leave the Finder file waiting for the next open (#884).
+    private let pending = CurrentValueSubject<[URL], Never>([])
+    var waiting: [URL] { pending.value }
+    var arrivals: AnyPublisher<[URL], Never> { pending.eraseToAnyPublisher() }
+
     @discardableResult func receive(_ urls: [URL]) -> Bool {
-        var added = false
-        for url in urls where url.isFileURL && !waiting.contains(url) { waiting.append(url); added = true }
-        return added
+        var batch = waiting
+        for url in urls where url.isFileURL && !batch.contains(url) { batch.append(url) }
+        guard batch.count != waiting.count else { return false }
+        pending.send(batch)
+        return true
     }
-    func take() -> [URL] { defer { waiting = [] }; return waiting }
+
+    func take() -> [URL] {
+        let batch = waiting
+        if !batch.isEmpty { pending.send([]) }
+        return batch
+    }
 }
