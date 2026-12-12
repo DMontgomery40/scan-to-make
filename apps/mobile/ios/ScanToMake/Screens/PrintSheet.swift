@@ -14,6 +14,7 @@ struct PrintSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var destinationId = ""
     @State private var filaments: [PrinterFilament] = []
+    @State private var feedState: MappingState = .loading
     @State private var spool: Int?
     @State private var quality = PrintQuality.standard
     @State private var strength = PrintStrength.standard
@@ -163,7 +164,19 @@ struct PrintSheet: View {
             Label(message, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        Group { if published { multiColours } else { colourSection } }
+        if let warning = estimate?.slicerWarning, !warning.isEmpty {
+            Label(warning, systemImage: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        Group {
+            if published { multiColours }
+            else if case .failed(let message) = feedState {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(message).font(.subheadline).foregroundStyle(.secondary)
+                    Button("Read Again") { Task { await loadFilaments() } }.buttonStyle(.glass)
+                }
+            } else { colourSection }
+        }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassEffect(.regular, in: .rect(cornerRadius: 24))
@@ -286,7 +299,7 @@ struct PrintSheet: View {
                         SpoolDot(color: chosen.color, size: 34)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(chosen.title).font(.body.weight(.medium))
-                            Text([Format.grams(estimate?.grams), chosen.suggested == true ? "suggested by your Mac" : nil].compactMap { $0 }.joined(separator: " · "))
+                            Text([Format.grams(estimate?.grams), chosen.suggestion ?? estimate?.spoolNote].compactMap { $0 }.joined(separator: " · "))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -313,7 +326,8 @@ struct PrintSheet: View {
                         }
                     }
                 } else {
-                    Text(busy == "load" ? "Reading \(name)'s filament…" : "\(name) didn't report its filament.").font(.subheadline).foregroundStyle(.secondary)
+                    Text(estimate?.spoolNote ?? "Check the loaded spool against the slicer’s preset before printing.")
+                        .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Label("Want a different one? Change the spool on \(name) before you print.", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -623,14 +637,14 @@ struct PrintSheet: View {
     /// While the mapping loads Print waits; when it can't be read, the companion's own matching applies.
     private var mappingReady: Bool {
         guard published else { return true }
-        if mappingState == .loading { return false }
+        if mappingState != .done { return false }
         guard let mapping, !mapping.filaments.isEmpty else { return true }
         return chosenSpoolPerColour != nil && !mixedFeedSources
     }
 
     private var canPrint: Bool {
         // Nothing goes to a Mac that isn't answering (X100): the sheet says so above, and Print waits.
-        guard busy == nil, !choosingPlate, !store.away, printer != nil, printer?.isOffline != true, printer?.isMonitoring != true else { return false }
+        guard busy == nil, settled, !choosingPlate, !store.away, printer != nil, printer?.isOffline != true, printer?.isMonitoring != true else { return false }
         // Only the file shown above prints.
         if shownSlice == nil { return false }
         if uncertain && !checked { return false }
@@ -685,11 +699,12 @@ struct PrintSheet: View {
         guard !destinationId.isEmpty else { problem = store.printerProblem ?? "No printer is set up on your Mac."; return }
         guard printer?.isMonitoring == false else { filaments = []; spool = nil; return }
         let id = destinationId
-        busy = "load"; filaments = []; spool = nil
+        busy = "load"; filaments = []; spool = nil; feedState = .loading
         defer { busy = nil }
         do {
             let reported = try await store.mac.filaments(projectId)
             guard id == destinationId, printer?.isMonitoring == false else { return }
+            feedState = .done
             filaments = reported
             spools[id] = reported
             // The last print's spool on the same printer: the Mac's record (a tray, or the external spool), else the
@@ -698,19 +713,22 @@ struct PrintSheet: View {
             let last: PrinterFilament? = if let slot = recorded?["amsSlot"]?.number {
                 reported.first { $0.slot == Int(saturating: slot) }
             } else if recorded?["external"] == .bool(true) {
-                reported.first { $0.isExternal }
+                reported.filter { $0.isExternal }.count == 1 ? reported.first { $0.isExternal } : nil
             } else if let material = recorded?["material"]?.string {
-                reported.first { $0.material.caseInsensitiveCompare(material) == .orderedSame }
+                reported.first { $0.suggested == true && $0.material.caseInsensitiveCompare(material) == .orderedSame }
             } else if project?.settings?.printDefaults != nil {
                 nil
             } else {
                 LastTray.slot(projectId, destinationId: id).flatMap { slot in reported.first { $0.slot == slot } }
             }
-            spool = (last ?? reported.first { $0.suggested == true } ?? reported.first { !$0.isExternal } ?? reported.first)?.slot
+            spool = (last ?? reported.first { $0.suggested == true })?.slot
         } catch let failure as CompanionError {
-            // A printer that doesn't report filament still prints; you pick the material.
-            if !failure.isUnsupported { problem = failure.message }
-        } catch { problem = CompanionError.unreachable.message }
+            guard id == destinationId, !Task.isCancelled else { return }
+            feedState = .failed(failure.message)
+        } catch {
+            guard id == destinationId, !Task.isCancelled else { return }
+            feedState = .failed(CompanionError.unreachable.message)
+        }
     }
 
     /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes.
@@ -759,6 +777,10 @@ struct PrintSheet: View {
         // one per setting as it loaded). The spools and a multi-colour model's mapping change the slice, so wait for
         // them; a quick run of changes (copies, pause layers) then slices once.
         guard settled else { return }
+        if !published && filamentKind == "ams" && chosen == nil {
+            slice.fail(key, "Choose a spool to see the preview.")
+            return
+        }
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         do {
@@ -782,7 +804,7 @@ struct PrintSheet: View {
     }
 
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
-    private var settled: Bool { busy != "load" && !(published && mappingState == .loading) }
+    private var settled: Bool { busy != "load" && (published ? mappingState == .done : feedState == .done) }
 
     private func print() async {
         guard canPrint else { return }
@@ -869,7 +891,7 @@ struct SpoolPickerRow: View {
                         } else {
                             SpoolDot(color: spool.color, size: 34, selected: selected == spool.slot)
                         }
-                        Text(spool.isExternal ? "External" : "\(spool.slotLabel) \(spool.material)").font(.caption2).foregroundStyle(.secondary)
+                        Text(spool.isExternal ? spool.slotLabel : "\(spool.slotLabel) \(spool.material)").font(.caption2).foregroundStyle(.secondary)
                     }
                 }
                 .buttonStyle(.plain)

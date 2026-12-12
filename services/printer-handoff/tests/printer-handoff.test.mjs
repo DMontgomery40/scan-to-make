@@ -136,13 +136,15 @@ test('a selected colour and profile reach slicing and its AMS slot reaches print
   const store = new HandoffBundleStore(join(f.root, 'selected-filament'));
   const manifest = await store.create({stl, prompt:'', backend:'bambu-printer-mcp',
     selection:{...selection, useAms:true, amsSlots:[1], autoMatchAms:false}});
-  await f.runner.runBundle(store, manifest.id, {slicer:{loadFilaments:'/profiles/pla.json', filamentColours:'#FEC600'}});
+  const runner = new PrinterHandoffRunner({...f.config, selection: {...selection, amsMapping:[3,2]}}, {relay:f.relay});
+  await runner.runBundle(store, manifest.id, {slicer:{loadFilaments:'/profiles/pla.json', filamentColours:'#FEC600'}});
   const calls = await f.calls();
   const slice = calls.find(call => call.tool === 'slice_stl');
   const print = calls.find(call => call.tool === 'print_3mf');
   assert.equal(slice.arguments.load_filaments, '/profiles/pla.json');
   assert.equal(slice.arguments.filament_colours, '#FEC600');
   assert.deepEqual(print.arguments.ams_slots, [1]);
+  assert.equal(print.arguments.ams_mapping, undefined, 'a saved per-part mapping must not override the selected spool');
   assert.equal(print.arguments.auto_match_ams, false);
 });
 

@@ -1031,6 +1031,9 @@ public struct SliceEstimate: Codable, Equatable, Sendable {
     public var preview: PrintPreviewImages?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.
     public var ownSettingsUpdate: String?
+    /// The printer's reason for the selection and the slicer's warning belong to the preview.
+    public var spoolNote: String?
+    public var slicerWarning: String?
 }
 
 /// What will print, drawn by the printer MCP from the exact sliced G-code (never a thumbnail or a design render).

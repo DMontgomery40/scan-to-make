@@ -1,0 +1,26 @@
+{
+  "filaments": [
+    {
+      "slot": 0,
+      "colour": "#000000",
+      "material": "PLA",
+      "name": "Black PLA",
+      "filamentId": "GFA00",
+      "destinationId": "p1s",
+      "label": "A1",
+      "feed": "ams",
+      "suggested": true,
+      "suggestion": "A1 · Black PLA is feeding the printer now."
+    },
+    {
+      "slot": 2,
+      "colour": "#77EDD7",
+      "material": "PETG",
+      "name": "Teal PETG",
+      "filamentId": "GFG01",
+      "destinationId": "p1s",
+      "label": "A3",
+      "feed": "ams"
+    }
+  ]
+}

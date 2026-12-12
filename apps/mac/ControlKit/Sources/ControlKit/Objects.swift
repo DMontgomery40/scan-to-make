@@ -4,23 +4,23 @@ import CounterpartKit
 public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
     public let slot: Int
     public let colour: String, material: String, name: String, filamentId: String, destinationId: String
-    /// The one tray the companion preselects, matching the profile's material (`printSettings`).
+    /// The printer service’s proposed spool and its explanation.
     public let suggested: Bool?
+    public let suggestion: String?
     /// Where the spool sits and which spools feed one print together, in the printer MCP's own words.
     public let label: String?, feed: String?
     public var id: Int { slot }
-    /// Slots 254 and 255 are the external spool on a Bambu printer.
-    public var external: Bool { slot >= 254 }
+    public var external: Bool { feed == "external" }
     /// "<label> · <name>", both the printer MCP's (its name already says the material); from an older companion, material and name.
     public var title: String { label.map { "\($0) · \(name)" } ?? "\(material) \(name)" }
     public init(slot: Int, colour: String, material: String, name: String, filamentId: String, destinationId: String, suggested: Bool? = nil,
                 label: String? = nil, feed: String? = nil) {
         self.slot = slot; self.colour = colour; self.material = material; self.name = name
-        self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.label = label; self.feed = feed
+        self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.suggestion = nil; self.label = label; self.feed = feed
     }
     // label and feed are display: Print sends a tray back with only the identity the companion checks.
     private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId }
-    private enum DisplayKeys: String, CodingKey { case label, feed }
+    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         slot = try values.decode(Int.self, forKey: .slot)
@@ -31,6 +31,7 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
         destinationId = try values.decode(String.self, forKey: .destinationId)
         suggested = try? decoder.container(keyedBy: SuggestedKey.self).decodeIfPresent(Bool.self, forKey: .suggested)
         let display = try? decoder.container(keyedBy: DisplayKeys.self)
+        suggestion = try? display?.decodeIfPresent(String.self, forKey: .suggestion)
         label = try? display?.decodeIfPresent(String.self, forKey: .label)
         feed = try? display?.decodeIfPresent(String.self, forKey: .feed)
     }
@@ -97,7 +98,7 @@ public struct ColourMapping: Codable, Sendable, Equatable {
 public struct PrintSettings: Sendable, Equatable {
     public enum Quality: String, Sendable, CaseIterable { case draft, standard, fine }
     public enum Strength: String, Sendable, CaseIterable { case standard, strong, max }
-    public enum Colour: Sendable, Equatable { case auto, amsSlot(Int), external, material(String) }
+    public enum Colour: Sendable, Equatable { case auto, amsSlot(Int), external, material(String), tray(PrinterFilament) }
     public var quality: Quality
     public var strength: Strength
     public var colour: Colour?
@@ -118,6 +119,7 @@ public struct PrintSettings: Sendable, Equatable {
         if quality != .standard { params["quality"] = .string(quality.rawValue) }
         if strength != .standard { params["strength"] = .string(strength.rawValue) }
         switch colour {
+        case .tray(let tray)?: params["filament"] = ControlClient.value(tray)
         case .auto?: params["colour"] = .object(["auto": .bool(true)])
         case .amsSlot(let slot)?: params["colour"] = .object(["amsSlot": .number(Double(slot))])
         case .external?: params["colour"] = .object(["external": .bool(true)])
@@ -146,6 +148,8 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     /// Bambu Studio's own warning on this slice, word for word (KAN-224), such as a floating cantilever. Print still
     /// goes ahead: the run asks "Print anyway" with the same words.
     public let slicerWarning: String?
+    /// The printer's reason for the spool or preset used by this preview.
+    public let spoolNote: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintSettings.sliceSha256`) and prints exactly that file.
     public let sliceSha256: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
@@ -154,10 +158,11 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     public let ownSettingsUpdate: String?
 
     public init(destinationId: String, quality: String, strength: String, seconds: Double? = nil, grams: Double? = nil, layers: Int? = nil,
-                layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil,
+                layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil, spoolNote: String? = nil,
                 sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil) {
         self.destinationId = destinationId; self.quality = quality; self.strength = strength; self.seconds = seconds; self.grams = grams
         self.layers = layers; self.layerHeightMm = layerHeightMm; self.infillPercent = infillPercent; self.wallLoops = wallLoops
+        self.spoolNote = spoolNote
         self.slicerWarning = slicerWarning; self.sliceSha256 = sliceSha256; self.preview = preview; self.ownSettingsUpdate = ownSettingsUpdate
     }
 }
@@ -371,7 +376,7 @@ public extension ControlClient {
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }
-    private static func value(_ filament: PrinterFilament) -> JSONValue {
+    fileprivate static func value(_ filament: PrinterFilament) -> JSONValue {
         .object(["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
             "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
     }
@@ -719,10 +724,12 @@ public extension PrintSettings {
         let samePrinter = lastPrinter != nil && lastPrinter == printer
         switch colour {
         case .amsSlot(let slot)? where samePrinter: return filaments.first { $0.slot == slot && !$0.external }?.slot
-        case .external? where samePrinter: return filaments.first(where: \.external)?.slot
+        case .external? where samePrinter:
+            let matches = filaments.filter(\.external)
+            return matches.count == 1 ? matches[0].slot : nil
         case .material(let material)?:
             let matching = filaments.filter { $0.material.caseInsensitiveCompare(material) == .orderedSame }
-            return (matching.first { $0.suggested == true } ?? matching.first)?.slot
+            return (matching.first { $0.suggested == true } ?? (matching.count == 1 ? matching.first : nil))?.slot
         default: return nil
         }
     }

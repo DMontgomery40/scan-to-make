@@ -54,7 +54,7 @@ import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mer
 export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string[]; sizes?: {id: string; mm: number}[]; measured?: string[]};
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
 import {lastDesignPass, passResume, withPassEnded, type PassEnd} from './pass-end.js';
-import {readFilamentProposal, type FilamentProposal, type ProposalTray} from './filament-proposal.js';
+import {readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision} from './filament-proposal.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
@@ -363,9 +363,19 @@ export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, Confi
 /** A loaded spool. `label` ("A2", "External") and `name` ("Sunflower Yellow PLA Basic") are the printer MCP's words for it. */
 export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
   /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
-  feed?: string; suggested?: boolean}
+  feed?: string; suggested?: boolean; suggestion?: string}
 /** A loaded tray; `profile` is absent when the MCP resolves no slicer profile for it (usable for a sliced file, not for slicing). */
 type LiveFilament = FilamentChoice & {profile?: string};
+interface JobColour {
+  selection?: PrinterSelection;
+  slicer?: PrinterSlicer;
+  chosenTrays?: LiveFilament[];
+  spoolSlots?: SpoolSlot[];
+  single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
+}
+function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, index = 1) {
+  return {index, slot, colour, material, filamentId};
+}
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
  * in afterwards (PRD §5.4). `index` is the model's 1-based filament for a multi-part model; absent for one spool.
@@ -406,7 +416,6 @@ async function defaultScanBounds(path: string): Promise<Bounds | undefined> {
 
 /** Which tray each of the print's filaments comes from (`index` for a multi-part model): read again when the print is sent. */
 export interface SpoolSlot {slot: number; index?: number}
-const withSpool = (tray: FilamentChoice): {spoolSlots: SpoolSlot[]} => ({spoolSlots: [{slot: tray.slot}]});
 const spools = (list: (PrintSpool | undefined)[]): PrintSpool[] | undefined => list.length && list.every(Boolean) ? list as PrintSpool[] : undefined;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** The installed MCP lacks a capability this needs: the person is asked to update it, never given a fallback. */
@@ -486,11 +495,13 @@ interface ShownSliceShape {recipe: string; previewed: boolean; previewSupported:
 const NOTHING_TO_PREVIEW = "Counterpart couldn't draw what this file would print, so it won't send it. Nothing was sent to the printer.";
 
 /** One string for a print's model, destination, selection and slicer arguments: equal only when the slice would be. */
-function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer}, model: Buffer): string {
+function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer; single?: JobColour['single']}, model: Buffer): string {
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
     : value;
-  return createHash('sha256').update(JSON.stringify(canonical({model: createHash('sha256').update(model).digest('hex'), destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced}))).digest('hex');
+  return createHash('sha256').update(JSON.stringify(canonical({model: createHash('sha256').update(model).digest('hex'), destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
+    ...(recipe.single?.tray ? {spool:chosenIdentity(recipe.single.tray)} : {}),
+    spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
 /**
@@ -893,13 +904,13 @@ export class ObjectService {
    * its own recipe is the same (`recipeKey`).
    */
   async #sliceRecipe(id: string, object: StmObject, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'], destination?: {destinationId?: string}) {
-    const {selection: colourSelection, slicer, chosenTrays, spoolSlots} = await this.#colour(id, options, selection, backend, destination);
+    const {selection: colourSelection, slicer, chosenTrays, spoolSlots, single} = await this.#colour(id, options, selection, backend, destination);
     const selected = object.publishedSelection ? {...colourSelection, plateIndex: object.publishedSelection.plateIndex} : colourSelection;
     const overrides = object.publishedSelection?.sliced
       ? {repetitions: 1, ...(options.pauseBeforeLayers?.length ? {pauseAtLayers: options.pauseBeforeLayers} : {})}
       : sliceOverrides(options);
     const sliced = {...slicer, ...overrides, ...designedSupports(object)};
-    return {selected, overrides, sliced, ...(chosenTrays ? {chosenTrays} : {}), ...(spoolSlots ? {spoolSlots} : {})};
+    return {selected, overrides, sliced, ...(single ? {single} : {}), ...(chosenTrays ? {chosenTrays} : {}), ...(spoolSlots ? {spoolSlots} : {})};
   }
 
   /**
@@ -1245,22 +1256,6 @@ export class ObjectService {
     return defaults;
   }
 
-  /** A filament profile path mcp-3D-printer-server reports for a loaded material (`slots[].profile`), if any. */
-  async #genericProfile(id: string, material: string): Promise<string | undefined> {
-    const object = await this.get(id);
-    const destinationId = this.#destinationId(object);
-    const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    if (!services?.runner.filaments || await this.#monitoring(destinationId)) return undefined;
-    const inventory = await services.runner.filaments().catch(() => undefined);
-    const slots = record(inventory) && Array.isArray(inventory.slots) ? inventory.slots : [];
-    for (const slot of slots) {
-      if (!record(slot) || typeof slot.material !== 'string' || slot.material.toLowerCase() !== material.toLowerCase()) continue;
-      const path = typeof slot.profile === 'string' ? slot.profile : typeof slot.resolved_profile_path === 'string' ? slot.resolved_profile_path : undefined;
-      if (path && path.startsWith('/')) return path;
-    }
-    return undefined;
-  }
-
   private async liveFilaments(id: string, override?: {destinationId?: string}): Promise<LiveFilament[]> {
     const object = await this.get(id), configured = this.#deps.print;
     // An estimate may name a different printer from the project's saved one: its spools are that printer's.
@@ -1300,14 +1295,21 @@ export class ObjectService {
     });
   }
 
-  /** Live filaments; `suggested` marks the preselected one: the configured material's first loaded tray, else the first tray.
-   * Single-colour choices slice with the spool's profile, so profile-less trays are not offered here. */
+  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
   async filaments(id: string): Promise<FilamentChoice[]> {
-    const live = (await this.liveFilaments(id)).filter(item => item.profile), object = await this.get(id);
-    const destinationId = this.#destinationId(object);
-    const material = (destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services)?.selection?.material?.toLowerCase();
-    const pick = live.find(item => material && item.profile && item.material.toLowerCase() === material) ?? live.find(item => item.profile) ?? live[0];
-    return live.map(({profile: _profile, ...choice}) => ({...choice, ...(choice === pick || (pick && choice.slot === pick.slot) ? {suggested: true} : {})}));
+    const object = await this.get(id);
+    const target = this.#destinationId(object);
+    if (await this.#monitoring(target)) return [];
+    // A fixed feed still gets a fresh proposal when slicing. It has no selectable tray to show.
+    if (target && this.#deps.printers?.capabilities(target)?.filaments === 'single') return [];
+    if (!this.#amsAvailable(object)) throw new InvalidStateError('Filament choices are unavailable for this printer. Open the model in your slicer to choose a material.');
+    const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
+    const {proposal, destinationId} = await this.#proposal(object, {filaments: [], single: preferredMaterial ? {preferredMaterial} : {}});
+    const pick = proposal.single!;
+    return proposal.trays.map(tray => {
+      const {profile: _profile, ...choice} = ObjectService.#choice(tray, destinationId);
+      return {...choice, ...(tray.slot === pick.proposedSlot && !pick.needsChoice ? {suggested:true, suggestion:pick.note} : {})};
+    });
   }
 
   /**
@@ -1398,7 +1400,7 @@ export class ObjectService {
       throw new InvalidStateError('Couldn’t read the printer’s filament. Check its connection and try again.');
     }
     const proposal = readFilamentProposal(value);
-    if (!proposal) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (!proposal || (input.single && !proposal.single)) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
     return {proposal, destinationId: destinationId ?? 'default'};
   }
 
@@ -2099,23 +2101,27 @@ export class ObjectService {
     const printDestination = destination ? {id: destination.id, name: destination.name} : undefined;
     const {store: bundles, relay, runner} = printing.services;
     const recipe = await this.#sliceRecipe(id, object, options, services.selection, runner.backend);
-    const {selected, overrides, sliced, chosenTrays, spoolSlots} = recipe;
+    const {selected, overrides, sliced, chosenTrays, spoolSlots, single} = recipe;
     // Slicing and confirmation can take minutes: re-read the spools at dispatch, so a spool
     // swapped in between can't silently take the mapping (the MCPs check material, not colour).
-    const recheckTrays = chosenTrays?.length ? async () => {
+    const recheckTrays = single?.recheck ?? (chosenTrays?.length ? async () => {
       const live = await this.liveFilaments(id);
       const rgb = (colour: string) => colour.slice(0, 7).toUpperCase();
       for (const tray of chosenTrays) if (!live.some(item => item.slot === tray.slot && rgb(item.colour) === rgb(tray.colour)
         && item.material === tray.material && item.filamentId === tray.filamentId && item.destinationId === tray.destinationId))
         throw new InvalidStateError('A chosen spool changed before printing started. Nothing was sent — open the print sheet and check the colours.');
-    } : undefined;
+    } : undefined);
     const capabilities = destinationId ? this.#deps.printers?.capabilities(destinationId) : undefined;
     if (capabilities && (('quality' in overrides && !capabilities.quality) || ('strength' in overrides && !capabilities.strength)
         || (overrides.repetitions !== undefined && overrides.repetitions > 1 && !capabilities.copies)
         || (overrides.pauseAtLayers?.length && !capabilities.layerPauses)))
       throw new InvalidStateError(settingsUnsupported(runner.backend, options));
+    // Keep the choice the person sent, scoped to this printer. An automatic proposal is recorded separately.
+    const requestedSpool = options.filament && single?.tray;
+    const savedColour = options.colour ?? (requestedSpool?.feed === 'ams' ? {amsSlot:requestedSpool.slot}
+      : requestedSpool?.feed === 'external' ? {external:true as const} : undefined);
     const settings: PrintSettings = {...(options.quality ? {quality: options.quality} : {}), ...(options.strength ? {strength: options.strength} : {}),
-      ...(options.colour ? {colour: options.colour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
+      ...(savedColour ? {colour: savedColour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
       ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})};
     // What prints is what the sheet showed (Nov 5): the estimate's own sliced file, never a fresh slice nobody saw.
     // The shown file for this model and these settings: a correction or a changed setting since the sheet finds none.
@@ -2143,7 +2149,7 @@ export class ObjectService {
         : {...(o.versions?.length ? (({outcome: _outcome, ...rest}) => rest)(o) : o), versions: [...(o.versions ?? []), sealed]}, {keepUpdatedAt: true});
       design = sealed;
     }
-    const print = {bundleId: manifest.id, printId, ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
+    const print = {bundleId: manifest.id, printId, ...(single ? {spoolDecision:single.decision} : {}), ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
       ...(Object.keys(settings).length ? {settings} : {})};
     // PRD §8.10: held from here until the dispatch ends, so the printer's MCP isn't updated under it.
     let release: () => void = () => undefined;
@@ -2189,10 +2195,11 @@ export class ObjectService {
       if (logged && upload !== undefined) refreshedAtMs = Date.now();
     };
     if (recheckTrays) this.#dispatchRechecks.set(id, recheckTrays);
-    // The spools it prints from, read again from the printer MCP as the print is sent: a spool swapped while the sheet
-    // or the printer's question waited is the colour that prints. Recorded only once the print is known to be sent.
+    // The MCP verifies the chosen spool before dispatch and at confirmation. Keep the verified
+    // colour, even if a later inventory update arrives while the app waits for acceptance.
     let sentSpools: PrintSpool[] | undefined, spoolsRead = false;
     const readSpools = async () => {
+      if (single?.tray) return spools([spool(single.tray)]);
       if (!spoolSlots?.length) return undefined;
       const live = await this.liveFilaments(id).catch(() => [] as LiveFilament[]);
       return spools(spoolSlots.map(({slot, index}) => { const tray = live.find(item => item.slot === slot); return tray ? spool(tray, index) : undefined; }));
@@ -2257,66 +2264,71 @@ export class ObjectService {
     return this.#changed(started);
   }
 
-  /** The print sheet's colour, as the MCP's own selection and slicing options (PRD §8.5 colour v1). */
-  async #colour(id: string, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'], destination?: {destinationId?: string})
-    : Promise<{selection?: PrinterSelection; slicer?: PrinterSlicer; chosenTrays?: LiveFilament[]; spoolSlots?: SpoolSlot[]}> {
+  /** Route each type of model to the MCP. It owns selection, mapping, profiles and refusal text. */
+  async #colour(id: string, options: PrintOptions, selection: PrinterSelection | undefined, backend: PrinterHandoffConfig['backend'],
+      destination?: {destinationId?: string}): Promise<JobColour> {
     const object = await this.get(id);
-    // Per-colour choices for a model that is no longer a multi-part 3MF are stale, never ignored.
     if (options.filaments?.length && !isMultipart(object))
       throw new InvalidStateError('The model changed since you chose its spools. Reopen the print sheet and check the colours.');
     if (isMultipart(object)) {
-      // A 3MF owns its per-part filaments: map each to a spool, never one spool for the whole model.
       const multipart = await this.#multipartColour(object, options, selection, backend, destination);
       if (multipart) return multipart;
+      if (options.filament || (options.colour && !('auto' in options.colour)))
+        throw new InvalidStateError('This file has its own colours. Reopen Print and choose its spools.');
+      return selection ? {selection} : {};
     }
-    if (options.filament) {
-      const choice = options.filament;
-      const live = (await this.liveFilaments(id, destination)).find(item => item.slot === choice.slot && item.colour === choice.colour
-        && item.material === choice.material && item.filamentId === choice.filamentId && item.destinationId === choice.destinationId);
-      if (!live) throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
-      if (!live.profile) throw new InvalidStateError('That spool has no slicing profile on this Mac. Choose another spool.');
-      return {selection: {...selection, material:live.material, useAms:live.slot !== 254 && live.slot !== 255, amsSlots:[live.slot], amsMapping:undefined, autoMatchAms:false},
-        slicer: {loadFilaments:live.profile, filamentColours:live.colour}, ...withSpool(live)};
-    }
-    const colour = options.colour;
-    if (!colour) return {...(selection ? {selection} : {})};
-    // Trays are the MCP's to report (counterpart_printer_info `filaments: "ams"`), not one package's.
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
-    const ams = !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
-    if ('auto' in colour) return ams
-      ? {selection: {...selection, useAms: true, autoMatchAms: true, amsSlots: undefined, amsMapping: undefined}} : {...(selection ? {selection} : {})};
-    if ('material' in colour) {
-      // "What's loaded?" (PRD §8.4–8.5): the person says which material is in the printer.
-      const material = colour.material.trim();
-      if (ams) {
-        const live = await this.liveFilaments(id, destination).catch(() => [] as LiveFilament[]);
-        const match = live.find(item => item.profile && item.material.toLowerCase() === material.toLowerCase());
-        // A loaded spool of that material: print from it with its own profile.
-        if (match) return {selection: {...selection, material: match.material, useAms: match.slot !== 254 && match.slot !== 255,
-          amsSlots: [match.slot], amsMapping: undefined, autoMatchAms: false}, slicer: {loadFilaments: match.profile!, filamentColours: match.colour}, ...withSpool(match)};
-        // No spool reports it (the external spool counts once the printer knows its type): there is no profile to
-        // slice it with, and slicing with the preset's filament would print the wrong material's settings.
-        throw new InvalidStateError(`The printer doesn't report a ${material} spool. Set the external spool to ${material} on the printer, or load ${material} in the AMS, then try again.`);
+    const colour = options.colour, choice = options.filament;
+    const feed = destinationId ? this.#deps.printers?.capabilities(destinationId)?.filaments : undefined;
+    // A destination without a feed (for example a file export) supplies no spool choices.
+    if (!choice && !colour && (!feed || feed === 'none')) return selection ? {selection} : {};
+    if (choice && choice.destinationId !== (destinationId ?? 'default'))
+      throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
+    const single: NonNullable<FilamentProposalInput['single']> = {
+      ...(selection?.material ? {preferredMaterial:selection.material} : {}),
+      ...(colour && 'material' in colour ? {material:colour.material.trim()} : {}),
+      ...(colour && 'external' in colour ? {feed:'external'} : {}),
+      ...(colour && 'amsSlot' in colour ? {feed:'ams', slot:colour.amsSlot} : {}),
+    };
+    const update = () => new McpUpdateNeeded(filamentProposalUnavailable(backend));
+    const query = async (chosen?: FilamentChoice) => {
+      const {proposal, destinationId: target} = await this.#proposal(object, {single, filaments: [],
+        ...(chosen ? {chosen: [chosenIdentity(chosen)]} : {})}, destinationId ? {destinationId} : {});
+      const answer = proposal.single!;
+      if (proposal.problems.length || answer.needsChoice)
+        throw new InvalidStateError(proposal.problems[0]?.message ?? answer.note);
+      if (answer.useSlicerDefault) {
+        // Only the printer service can authorize an unqualified, fixed-feed preset.
+        if (feed !== 'single' || chosen || Object.keys(single).length || answer.selection || answer.profile
+            || answer.colour || answer.spoolId !== undefined || answer.selectedSlot !== undefined || proposal.trays.length)
+          throw update();
+        return {...answer, tray:undefined};
       }
-      // A single-spool printer: sliced with the profile its filament report gives for that material. Without one,
-      // only the configured material (what the MCP's own preset is for) can be declared without a profile.
-      const profile = await this.#genericProfile(id, material);
-      if (profile) return {selection: {...selection, material}, slicer: {loadFilaments: profile}};
-      const configured = selection?.material?.trim();
-      if (configured && configured.toLowerCase() === material.toLowerCase()) return {selection: {...selection, material: configured}};
-      throw new InvalidStateError(`${packageLabel(backend)} doesn't give a slicing profile for ${material} on this printer, so Counterpart can't slice for it. ${configured ? `Choose ${configured}, the configured material, or update` : 'Update'} ${packageLabel(backend)}.`);
-    }
-    const live = await this.liveFilaments(id, destination);
-    if ('external' in colour) {
-      const tray = live.find(item => item.slot === 254 || item.slot === 255);
-      return {selection: {...selection, useAms: false, amsSlots: undefined, amsMapping: undefined, autoMatchAms: false, ...(tray ? {material: tray.material} : {})},
-        ...(tray?.profile ? {slicer: {loadFilaments: tray.profile, filamentColours: tray.colour}} : {}), ...(tray ? withSpool(tray) : {})};
-    }
-    const tray = live.find(item => item.slot === colour.amsSlot);
-    if (!tray) throw new InvalidStateError('That AMS slot is empty now. Choose a loaded spool and try again.');
-    if (!tray.profile) throw new InvalidStateError('That spool has no slicing profile on this Mac. Choose another spool.');
-    return {selection: {...selection, material: tray.material, useAms: true, amsSlots: [tray.slot], amsMapping: undefined, autoMatchAms: false},
-      slicer: {loadFilaments: tray.profile, filamentColours: tray.colour}, ...withSpool(tray)};
+      const tray = proposal.trays.find(t => t.slot === answer.selectedSlot);
+      if (!answer.selection || !answer.profile || (chosen && chosen.slot !== answer.selectedSlot)
+          || (feed === 'ams' && !tray)
+          || (answer.selectedSlot !== undefined && (!tray || !tray.sliceable || answer.profile !== tray.profile
+            || answer.selection.amsSlots?.[0] !== tray.slot || answer.selection.autoMatchAms !== false))) throw update();
+      return {...answer, tray:tray && ObjectService.#choice(tray, target)};
+    };
+    const plan = await query(choice);
+    const {proposedSlot, selectedSlot, reason, note} = plan;
+    const recheck = async () => {
+      // Re-submit the complete spool identity, even for a default picked by the service.
+      // A fixed feed has no tray. The job must still refer to the same material and profile.
+      const now = await query(plan.tray);
+      if (now.profile !== plan.profile || now.selection?.material !== plan.selection?.material
+          || now.colour !== plan.colour || now.selection?.useAms !== plan.selection?.useAms
+          || now.spoolId !== plan.spoolId || now.useSlicerDefault !== plan.useSlicerDefault
+          || now.selectedSlot !== plan.selectedSlot)
+        throw new InvalidStateError('The filament or its slicing profile changed. Reopen Print and check the preview.');
+    };
+    const {material: _material, useAms: _useAms, amsSlots: _slots, amsMapping: _mapping, autoMatchAms: _auto, ...printer} = selection ?? {};
+    return {selection:{...printer, ...plan.selection},
+      ...(plan.profile ? {slicer:{loadFilaments:plan.profile,
+        ...(plan.colour ? {filamentColours:plan.colour.slice(0,7).toUpperCase()} : {})}} : {}),
+      single:{decision:{proposedSlot,selectedSlot,reason,note}, ...(plan.tray ? {tray:plan.tray} : {}),
+        spoolId:plan.spoolId, useSlicerDefault:plan.useSlicerDefault, recheck}};
   }
 
   /**
@@ -3043,7 +3055,8 @@ export class ObjectService {
     }
     // An MCP that can't say whether this file prints with its own settings: the person updates it (AGENTS.md).
     const update = await this.#ownSettingsUnsupported(object, sliceFor(object)) ? {ownSettingsUpdate: ownSettingsUnavailable(services.runner.backend)} : {};
-    try { return {...structuredClone(await running), ...update}; }
+    // A cached preview can still have a new explanation, e.g. a proposed spool the person then chose.
+    try { return {...structuredClone(await running), ...update, ...(recipe.single ? {spoolNote:recipe.single.decision.note} : {})}; }
     catch (error) {
       // Already a sentence for the person: a newer estimate replaced this one, or the slice ran out of time.
       if (error instanceof InvalidStateError) throw error;

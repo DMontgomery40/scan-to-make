@@ -1789,3 +1789,68 @@ test("#893: the sidebar shows current jobs without requesting finished work", as
     assert.deepEqual(requests, ["jobs.active"]);
   });
 });
+
+test("#631: the print sheet explains the proposed spool and re-slices with the chosen spool identity", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const inventory = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/single-spool-print.json", import.meta.url), "utf8"));
+  const saved = {...project, printerDestinationId:"p1s"};
+  const printers = [{id:"p1s", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams"}}];
+  const seen: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return inventory;
+    if (method === "objects.colourMapping") return {filaments:[], trays:[]};
+    if (method === "objects.estimate") {
+      seen.push((params.filament as {filamentId?:string} | undefined)?.filamentId);
+      return {destinationId:"p1s",slicerWarning:"Review the overhang.",spoolNote:"The preview uses the selected spool."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    assert.match(page.textContent!,/Black PLA is feeding the printer now/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    const option = [...page.querySelectorAll<HTMLOptionElement>("option")].find(el => el.textContent?.includes("Teal PETG"))!;
+    await act(async () => {
+      option.selected = true;
+      option.closest("select")!.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.doesNotMatch(page.textContent!,/Black PLA is feeding the printer now/);
+    assert.deepEqual(seen,["GFA00","GFG01"]);
+    assert.match(page.textContent!,/The preview uses the selected spool/);
+    assert.match(page.textContent!,/Review the overhang/);
+  });
+});
+
+test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's preset reminder", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const saved = {...project, printerDestinationId:"studio"};
+  const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"single"}}];
+  let read = 0;
+  let estimates = 0;
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") {
+      if (++read === 1) throw new Error("The inventory could not be read.");
+      return {filaments:[]};
+    }
+    if (method === "objects.colourMapping") return {filaments:[], trays:[]};
+    if (method === "objects.estimate") {
+      ++estimates;
+      assert.equal(params.filament,undefined);
+      return {destinationId:"studio",spoolNote:"Check the loaded spool against the preset."};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.equal(estimates,0);
+    assert.match(page.textContent!,/inventory could not be read/);
+    const retry = [...page.querySelectorAll("button")].find(el => el.textContent === "Read Again");
+    assert.ok(retry);
+    await act(async () => { retry.click(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.equal(estimates,1);
+    assert.match(page.textContent!,/Check the loaded spool against the preset/);
+  });
+});

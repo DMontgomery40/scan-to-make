@@ -3,7 +3,7 @@ import {link, lstat, mkdir, readFile, rename, rm, unlink, writeFile} from 'node:
 import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
-import {PrinterMcpClient, advertisesPartMeshes, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
+import {PrinterMcpClient, readDesignInfo, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
 import {defaultBlenderLaunch, ensureBlenderMcp, resetBlenderScene, stopOwnedBlender} from './blender.js';
 import {prepareTouchupPass, type TouchupPass} from './inputs.js';
 import {buildTouchupInvocation, type DesignEngine, type DesignGuidance, type ScanFrame, type TouchupInvocation} from './invocation.js';
@@ -68,7 +68,7 @@ export interface TouchupDeps {
   stopBlender?: typeof stopOwnedBlender;
   client?: (handoff: PrinterHandoffConfig) => Pick<PrinterMcpClient, 'connect' | 'callTool' | 'close' | 'hasTool' | 'getTool'>;
   prepare?: typeof prepareTouchupPass;
-  /** The printer MCP's own design and slicing guidance for this pass (its `fdm_design` and `fdm_slicing` prompts), if it serves them. */
+  /** The printer MCP's own design and slicing guidance for this pass, if it serves them. */
   guidance?: (handoff: PrinterHandoffConfig, signal?: AbortSignal) => Promise<DesignGuidance | undefined>;
   run?: (inv: TouchupInvocation, pass: TouchupPass, opts: Parameters<typeof runTouchupWorker>[2]) => Promise<TouchupResult>;
   lockPath?: string;
@@ -131,12 +131,12 @@ export async function acquireBlenderLock(lockPath = BLENDER_LOCK_PATH, opts: {po
   }
 }
 
-/** The pass's refusal when the installed MCP serves no fdm_slicing prompt. */
+/** The pass's refusal when the installed MCP serves no slicing guidance. */
 export function slicingGuidanceUnavailable(backend: string): string {
   return `Update ${mcpPackageName(backend)} in Settings → Printers so Counterpart can plan how this prints. Nothing was changed.`;
 }
 
-/** The pass's refusal when the printer MCP's code engine is ready but it serves no cad_design prompt to design with. */
+/** The pass's refusal when the printer MCP's code engine is ready but it serves no code design instructions to design with. */
 export function codeGuidanceUnavailable(backend: string): string {
   return `Update ${mcpPackageName(backend)} in Settings → Printers so Counterpart can design with its code engine. Nothing was changed.`;
 }
@@ -148,20 +148,23 @@ export function slicingGuidanceUnreachable(backend: string): string {
 
 /**
  * The printer MCP's manufacturing and slicing guidance. Undefined when the MCP couldn't be reached; an MCP that
- * answers without fdm_slicing is refused by the pass (slicingGuidanceUnavailable).
+ * answers without slicing guidance is refused by the pass (slicingGuidanceUnavailable).
  */
 export async function printerDesignGuidance(handoff: PrinterHandoffConfig, signal?: AbortSignal): Promise<DesignGuidance | undefined> {
   const client = new PrinterMcpClient(handoff);
   try {
     await client.connect(signal);
     const options = signal ? {signal} : {};
-    const design = await client.prompt('fdm_design', options);
-    const slicing = await client.prompt('fdm_slicing', options);
-    // The code engine's own rules (PRD §8.9): how its scripts look, run and are checked are the MCP's to say.
-    const cad = client.hasTool('cad_run') ? await client.prompt('cad_design', options) : undefined;
-    // #858: an MCP that takes each part's colour says so (capabilities.partMeshes); the colour rules then name it.
-    const partColours = await advertisesPartMeshes(client, handoff, signal);
-    return {...(design ? {design} : {}), ...(slicing ? {slicing} : {}), ...(cad ? {cad} : {}), ...(partColours ? {partColours} : {})};
+    const info = await readDesignInfo(client, handoff, signal);
+    const names = info?.designPrompts;
+    if (!names || (names.onDemand.length && !client.hasTool(names.onDemandTool))) return {};
+    const design = await client.prompt(names.design, options);
+    const slicing = await client.prompt(names.slicing, options);
+    if (!design?.trim() || !slicing?.trim()) return {};
+    const cad = names.cad && client.hasTool('cad_run') ? await client.prompt(names.cad, options) : undefined;
+    return {design, slicing, ...(cad ? {cad} : {}),
+      ...(info.capabilities.partMeshes === true ? {partColours:true} : {}),
+      ...(names.onDemand.length ? {onDemandTool:names.onDemandTool, onDemand:names.onDemand} : {})};
   } catch (error) {
     if (signal?.aborted) throw error;
     return undefined;
@@ -447,7 +450,7 @@ async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: Eng
   // A connection blip gets one more try; the pass never starts without the MCP's guidance.
   const guidance = await fetchGuidance(input.handoff, input.signal) ?? await fetchGuidance(input.handoff, input.signal);
   // PRD §8.0 #10: how the slicer orients, supports and checks a slice comes only from the MCP. An MCP that couldn't
-  // be reached, or that answers without fdm_slicing (it predates it), means the pass doesn't start.
+  // be reached, or that answers without slicing guidance (it predates it), means the pass doesn't start.
   if (!guidance) {
     return {status: 'failed', reason: slicingGuidanceUnreachable(input.handoff.backend), renders: [], checkpoints: [], stats: {seconds: 0, toolCalls: 0}, passDir: pass.dir};
   }
@@ -455,7 +458,7 @@ async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: Eng
     return {status: 'failed', reason: slicingGuidanceUnavailable(input.handoff.backend), renders: [], checkpoints: [], stats: {seconds: 0, toolCalls: 0}, passDir: pass.dir};
   }
   const code = choice.engine === 'code';
-  // The code engine's rules are its MCP's: without its cad_design prompt the pass doesn't start.
+  // The code engine's rules are its MCP's: without its code design instructions the pass doesn't start.
   if (code && !guidance.cad?.trim()) {
     return {status: 'failed', reason: codeGuidanceUnavailable(input.handoff.backend), renders: [], checkpoints: [], stats: {seconds: 0, toolCalls: 0}, passDir: pass.dir};
   }

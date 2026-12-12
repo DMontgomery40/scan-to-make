@@ -217,6 +217,8 @@ export const PrintEstimateSchema = z.strictObject({
   copies: z.number().int().min(1).max(64).optional(),
   /** Bambu Studio's own warning on this slice, verbatim (KAN-223), e.g. a floating cantilever. Print asks before sending. */
   slicerWarning: text(2000).optional(),
+  /** The printer MCP's explanation of this slice's spool choice or unverified preset. */
+  spoolNote: text(1024).optional(),
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it, in its own words. */
   ownSettingsUpdate: text(500).optional(),
   slicedAt: iso,

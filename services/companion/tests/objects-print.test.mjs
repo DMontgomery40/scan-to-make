@@ -19,7 +19,7 @@ const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\n
 // The advertised Bambu hardware-confirmation schema (including its unchecked default).
 const CONFIRM = {type: 'object', properties: {confirmed: {type: 'boolean', title: 'I checked the printer and confirm this operation', default: false}}, required: ['confirmed']};
 
-async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory, progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
+async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs = 0, schema = CONFIRM, mode = 'form', timeoutMs = 5000, inventory = loadedSpools(), progressUpdates, printerReport, relayExpiresEarlyMs, runTouchup} = {}) {
   const root = await tempDir('objects-print-');
   const store = new ObjectStore(join(root, 'objects'));
   const relay = new InMemoryElicitationRelay({timeoutMs});
@@ -243,14 +243,15 @@ test('chosen live filament sets slicing profile and AMS slot; a changed spool is
   const {service, object, runs, bundles} = await setup({inventory:{trays:[tray]}});
   const [choice] = await service.filaments(object.id);
   // The spool in the MCP's words (spool_name, label), never its raw display string (Nov 2–3 review: "A1 · PLA PLA Basic PLA #000000").
-  assert.deepEqual(choice, {slot:1, colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic', label:'A2', filamentId:'GFA00', destinationId:'default', suggested:true});
+  assert.deepEqual(choice, {slot:1, colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic', label:'A2', filamentId:'GFA00', destinationId:'default', feed:'ams', suggested:true,
+    suggestion:'A2 · Sunflower Yellow PLA Basic is the first loaded spool with a slicing profile.'});
   delete tray.spool_name; delete tray.label;
   const [older] = await service.filaments(object.id);
   assert.equal(older.name, 'PLA', 'an MCP without spool names shows the material, not its display string');
   tray.spool_name = 'Sunflower Yellow PLA Basic'; tray.label = 'A2';
   await assert.rejects(service.print(object.id, {filament:{...choice, destinationId:'other-printer'}}), /filament changed/);
   tray.tray_color = '000000FF';
-  await assert.rejects(service.print(object.id, {filament:choice}), /filament changed/);
+  await assert.rejects(service.print(object.id, {filament:choice}), /chosen spool changed/);
   assert.equal(runs.length, 0);
   tray.tray_color = 'FEC600FF';
   const started = await service.print(object.id, {filament:choice});
@@ -823,7 +824,7 @@ test("the designer's supports choice reaches the slicer as it is, and an MCP tha
   assert.deepEqual(old.tools, []);
 });
 
-test('a print keeps the colour of the spool it was sent with, as the MCP reported it; with the MCP choosing, none', async () => {
+test('the print records the spool the MCP verified, including a default the MCP selected', async () => {
   // Lead review, Nov 10: a printed part is drawn in the colour it was printed in, recorded when it is sent; with no
   // record it is neutral, never the colour of whatever spool is loaded later.
   const trays = [{slot:2, loaded:true, tray_color:'5B6579FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Blue Gray PLA Basic', label:'A3', resolved_profile_path:'/profiles/blue-gray.json'}];
@@ -837,14 +838,14 @@ test('a print keeps the colour of the spool it was sent with, as the MCP reporte
   assert.deepEqual(auto.print.spools, sent.print.spools, 'until this print is sent, the part keeps the colour it was printed in');
   await approve(service, object.id);
   const done = await service.settled(object.id);
-  assert.equal(done.print.spools, undefined, 'the MCP choosing the tray records no spool: nothing is guessed');
+  assert.deepEqual(done.print.spools, sent.print.spools, 'the MCP proposed and verified the same blue-grey spool');
   // Swapping the loaded spool afterwards changes nothing about what was printed.
   trays[0].tray_color = 'FFFFFFFF';
-  assert.equal((await service.get(object.id)).print.spools, undefined);
+  assert.deepEqual((await service.get(object.id)).print.spools, sent.print.spools);
   assert.equal(done.print.printId, auto.print.printId);
 });
 
-test("a print that never goes out leaves the part's colour alone; a spool swapped while it waited is the colour recorded", async () => {
+test("a print that never goes out leaves the part's colour alone; a spool swapped during confirmation stops the job", async () => {
   // Review of #451, blocker 2: refused, timed out at the printer's question, or declined: nothing printed, so the part
   // keeps the colour of the last print that was sent. And the tray is read again as the print goes out.
   const trays = [{slot:1, loaded:true, tray_color:'FEC600FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Sunflower Yellow PLA Basic', label:'A2', resolved_profile_path:'/profiles/yellow.json'},
@@ -878,16 +879,18 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
     const after = await service.settled(object.id);
     assert.deepEqual(after.print.spools, previous, 'declined: still the colour it was printed in');
   }
-  // The blue-grey spool was swapped for a white one of the same material while the question waited: white prints.
+  // Even a swap to another colour of the same material invalidates the preview.
   {
     const live = trays.map(tray => ({...tray}));
-    const {service, object} = await setup({inventory:{trays:live}});
-    await service.print(object.id, {colour:{amsSlot:2}});
+    const {service, object, store, answers} = await setup({inventory:{trays:live}});
+    await store.update(object.id, sentBefore);
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
     const question = await until(async () => (await service.get(object.id)).printConfirmation);
     live[1].tray_color = 'FFFFFFFF'; live[1].spool_name = 'Jade White PLA Basic';
-    await service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}});
+    await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}}), /chosen spool changed/);
     const after = await service.settled(object.id);
-    assert.deepEqual(after.print.spools, [{colour:'#FFFFFF', material:'PLA', name:'Jade White PLA Basic'}], 'the tray as it was when the print went out');
+    assert.equal(answers.at(-1).result.action, 'decline');
+    assert.deepEqual(after.print.spools, previous);
   }
 });
 
@@ -910,4 +913,75 @@ test('switching to a monitoring connection rejects even a kept slice and leaves 
   await assert.rejects(f.service.print(f.object.id, {sliceSha256:estimate.sliceSha256}), /status only/i);
   assert.equal((await f.service.get(f.object.id)).state, 'ready');
   assert.equal(f.runs.length, 0);
+});
+
+test('a single-spool request never gets filtered into an ordinary proposal by an older tool schema', async () => {
+  const calls = [], properties = {filaments:{}};
+  const session = {connect: async () => {}, hold: () => () => {}, hasTool: () => true,
+    getTool: name => ({name,inputSchema:{type:'object',properties}}),
+    call:async (name,args) => { calls.push(args); return {structuredContent:{ok:true},content:[]}; }};
+  const runner = new PrinterHandoffRunner({backend:'bambu-printer-mcp',process:{command:'/usr/bin/true'}}, {session});
+  const input = {single:{preferredMaterial:'PLA'},filaments:[],chosen:[{index:1,slot:2,material:'PETG',colour:'#77EDD7',filamentId:'GFG01'}]};
+  for (const key of ['single','chosen']) {
+    await assert.rejects(runner.proposeFilaments(input), e => e.code === 'filament-proposal-unavailable');
+    assert.deepEqual(calls, []);
+    properties[key] = {};
+  }
+  await runner.proposeFilaments(input);
+  assert.deepEqual(calls, [input]);
+});
+
+function loadedSpools() {
+  return {current_slot:0, trays:[
+    {slot:0, loaded:true, tray_color:'000000FF', tray_type:'PLA', tray_info_idx:'GFA00', spool_name:'Black PLA', label:'A1', resolved_profile_path:'/profiles/black.json'},
+    {slot:2, loaded:true, tray_color:'77EDD7FF', tray_type:'PETG', tray_info_idx:'GFG01', spool_name:'Teal PETG', label:'A3', resolved_profile_path:'/profiles/teal.json'},
+  ]};
+}
+
+test('a single-colour job distinguishes the proposed black spool from the selected teal one and checks it at confirmation', async () => {
+  const inventory = loadedSpools();
+  const {service, object, runner, runs, bundles, answers} = await setup({inventory});
+  const seen = [], propose = runner.proposeFilaments.bind(runner);
+  runner.proposeFilaments = async input => { seen.push(input); return propose(input); };
+  const [black, teal] = await service.filaments(object.id);
+  assert.equal(black.suggested, true);
+  assert.match(black.suggestion, /feeding the printer/);
+  assert.ok(!teal.suggested);
+  assert.ok(!JSON.stringify([black,teal]).includes('/profiles/'));
+  const started = await service.print(object.id, {filament:teal});
+  assert.deepEqual((await bundles.read(started.print.bundleId)).selection, {material:'PETG', useAms:true, amsSlots:[2], autoMatchAms:false});
+  assert.deepEqual(runs[0].options.slicer, {loadFilaments:'/profiles/teal.json', filamentColours:'#77EDD7'});
+  assert.deepEqual(seen.at(-1).chosen, [{index:1,slot:2,material:'PETG',colour:'#77EDD7',filamentId:'GFG01'}]);
+  assert.equal(started.print.spoolDecision.proposedSlot, 0);
+  assert.equal(started.print.spoolDecision.selectedSlot, 2);
+  assert.equal(started.print.spoolDecision.reason, 'chosen');
+  assert.ok(!JSON.stringify(started.print.spoolDecision).includes('/profiles/'));
+  inventory.trays[1].tray_info_idx = 'DIFFERENT';
+  const question = await until(async () => (await service.get(object.id)).printConfirmation);
+  await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept',content:{confirmed:true}}), /spool changed/);
+  await service.settled(object.id);
+  assert.equal(answers.at(-1).result.action, 'decline');
+  assert.equal(seen.at(-1).chosen[0].filamentId, 'GFG01');
+});
+
+test('a default single-colour print pins the MCP proposal, including the identity behind a reused slot', async () => {
+  const inventory = loadedSpools();
+  inventory.current_slot = 2;
+  const {service, object, runs} = await setup({inventory});
+  const choices = await service.filaments(object.id);
+  assert.deepEqual(choices.filter(t => t.suggested).map(t => t.slot), [2]);
+  const estimate = await service.estimate(object.id);
+  inventory.trays[1].tray_info_idx = 'OTHER_ID';
+  await assert.rejects(service.print(object.id, {sliceSha256:estimate.sliceSha256}), /preview|changed/);
+  assert.equal(runs.length, 0);
+});
+
+test('an absent single-colour capability or an old multi-only response asks for an update, without slicing', async () => {
+  const {service, object, runner, runs} = await setup({inventory:loadedSpools()});
+  for (const proposal of [undefined, async () => ({contract:'counterpart/1',trays:[],proposal:[],problems:[]})]) {
+    runner.proposeFilaments = proposal;
+    await assert.rejects(service.filaments(object.id), /Update/);
+    await assert.rejects(service.estimate(object.id, {colour:{auto:true}}), /Update/);
+  }
+  assert.equal(runs.length,0);
 });

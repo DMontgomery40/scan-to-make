@@ -17,7 +17,18 @@ export const ProposalTraySchema = z.object({
   sliceable: z.boolean(),
   profile: z.string().startsWith('/').max(4096).optional(),
 });
+const slot = z.number().int().min(0).max(4095);
+const singleSpool = z.object({
+  proposedSlot: slot.optional(), selectedSlot: slot.optional(),
+  useSlicerDefault: z.literal(true).optional(), spoolId: z.number().int().positive().optional(),
+  reason: z.string().min(1).max(64), note: z.string().min(1).max(1024), needsChoice: z.boolean(),
+  selection: z.object({material: z.string().trim().min(1).max(128), useAms: z.boolean().optional(),
+    amsSlots: z.array(slot).length(1).optional(), autoMatchAms: z.literal(false).optional()}).optional(),
+  profile: z.string().startsWith('/').max(4096).optional(), colour: colour.optional(),
+});
+export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | 'selectedSlot' | 'reason' | 'note'>;
 export const FilamentProposalSchema = z.object({
+  single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),
   trays: z.array(ProposalTraySchema).max(256),
   proposal: z.array(z.object({

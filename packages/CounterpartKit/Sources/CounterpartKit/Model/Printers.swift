@@ -173,8 +173,9 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var name: String
     public var filamentId: String
     public var destinationId: String
-    /// The one tray the Mac preselects (PR 2).
+    /// The printer service’s proposal and its explanation. Display only.
     public var suggested: Bool?
+    public var suggestion: String?
     /// Where the spool sits, in the printer MCP's own words; nil from an older Mac.
     public var label: String?
     /// Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them.
@@ -187,7 +188,7 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
         self.destinationId = destinationId; self.suggested = suggested; self.label = label; self.feed = feed
     }
 
-    public var isExternal: Bool { slot >= 254 }
+    public var isExternal: Bool { feed == "external" }
     /// The printer MCP's label for the spool; its material from an older Mac that doesn't send one.
     public var slotLabel: String { label ?? material }
     /// The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic"), which already says its material.

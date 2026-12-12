@@ -61,7 +61,11 @@ struct PrintSheet: View {
     private var monitoring: Bool { printer?.isMonitoring == true }
     private var canPrepare: Bool { model.printDestination(for: object) != nil }
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
-    private var settled: Bool { filamentState != .loading && !(published && mappingState == .loading) }
+    private var settled: Bool { filamentState == .done && (!published || mappingState == .done) }
+    private var needsSpool: Bool {
+        !published && chosen == nil && (!filaments.isEmpty || printer?.capabilities?.filaments == "ams")
+    }
+    private var spoolNote: String? { chosen?.suggestion ?? (estimateState == .done ? estimate?.spoolNote : nil) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
     private var words: ObjectWords { object.words }
     private var uncertain: Bool { object.printNeedsCheck }
@@ -210,8 +214,19 @@ struct PrintSheet: View {
                 Button("Try Again") { Task { await loadFilaments() } }
             }
         default:
-            if filaments.isEmpty {
-                Text({ if case .material(let material)? = colour { return "Uses \(material), saved in Project Settings. Load it on the printer before printing." }; return "Uses the loaded filament. Change it on the printer if you need to." }()).foregroundStyle(.secondary)
+            if filaments.isEmpty && needsSpool {
+                HStack {
+                    Text("No loaded spools were reported.").foregroundStyle(.secondary)
+                    Button("Read Again") { Task { await loadFilaments() } }
+                }
+            } else if filaments.isEmpty {
+                if let spoolNote {
+                    Text(spoolNote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if case .material(let material)? = colour {
+                    Text("Uses \(material), saved in Project Settings. Load it on the printer before printing.").foregroundStyle(.secondary)
+                } else {
+                    Text("Check the loaded spool against the slicer’s preset before printing.").foregroundStyle(.secondary)
+                }
             } else {
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.5)).frame(width: 18, height: 18)
@@ -229,6 +244,9 @@ struct PrintSheet: View {
                         }
                     }
                     .menuStyle(.borderlessButton).fixedSize()
+                }
+                if let note = spoolNote {
+                    Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             }
         }
@@ -461,13 +479,13 @@ struct PrintSheet: View {
     /// While the mapping loads Print waits; when it can't be read, the companion's own matching applies.
     private var mappingReady: Bool {
         guard published else { return true }
-        if mappingState == .loading { return false }
+        if mappingState != .done { return false }
         guard let mapping, !mapping.filaments.isEmpty else { return true }
         return chosenSpoolPerColour != nil && !mixedFeedSources
     }
 
     private var canPrint: Bool {
-        canPrepare && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
+        canPrepare && settled && !needsSpool && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
             && (words.actions.contains(.print) || words.actions.contains(.printChecked))
             && (settingsServed || chosen != nil || (filamentState == .done && filaments.isEmpty))
             && !(offersPauses && (layerCount.map { count in pauses.contains { $0 > count } } ?? false))
@@ -479,7 +497,7 @@ struct PrintSheet: View {
             if case .material? = lastColour, (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) == printer?.id { return lastColour }
             return nil
         }
-        return chosen.external ? .external : .amsSlot(chosen.slot)
+        return .tray(chosen)
     }
 
     private func send() {
@@ -507,7 +525,7 @@ struct PrintSheet: View {
             if let last = PrintSettings.lastSlot(lastColour, lastPrinter: opened.settings?.printDefaults != nil ? (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) : (opened.print?.destinationId ?? opened.print?.destination?.id), printer: printer?.id, in: list) {
                 slot = last
             } else {
-                slot = suggested?.slot ?? (list.count == 1 ? list[0].slot : nil)
+                slot = suggested?.slot
             }
             filamentState = .done
             if published { await loadMapping() }
@@ -545,6 +563,11 @@ struct PrintSheet: View {
         // wait for them (`settled` is in this task's id, so it starts again when they arrive). A quick run of changes
         // then slices once.
         guard settled else { return }
+        if needsSpool {
+            estimate = nil
+            estimateState = .idle
+            return
+        }
         try? await Task.sleep(for: .milliseconds(600))
         guard !Task.isCancelled else { return }
         do {

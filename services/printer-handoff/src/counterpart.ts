@@ -2,7 +2,7 @@ import {basename} from 'node:path';
 import type {Tool} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import type {PrinterBackend, PrinterHandoffConfig, PrinterSelection} from './config.js';
-import {PrinterMcpError, toolResultJson, type PrinterToolCatalog} from './mcp-client.js';
+import {PrinterMcpError, toolResultJson, type PrinterMcpClient, type PrinterToolCatalog} from './mcp-client.js';
 import type {PrinterSession, SessionCallOptions} from './session.js';
 
 /**
@@ -12,11 +12,18 @@ import type {PrinterSession, SessionCallOptions} from './session.js';
  * newer MCP are dropped.
  */
 
+const promptName = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
 const printerKinds = ['bambu', 'octoprint', 'klipper', 'prusa', 'duet', 'repetier', 'creality'] as const;
 export const counterpartPrinterInfoSchema = z.object({
   contract: z.literal('counterpart/1'),
   /** Configuration alone is usable now, but the next refresh should ask again for live capabilities. */
   live: z.boolean().optional().catch(undefined),
+  /** Only pass workers require these names. A missing declaration must leave monitoring available. */
+  designPrompts: z.object({
+    design: promptName, slicing: promptName, cad: promptName.optional(),
+    onDemandTool: z.literal('design_guidance'),
+    onDemand: z.array(z.object({name: promptName, when: z.string().trim().min(1).max(512)})).max(64),
+  }).optional().catch(undefined),
   server: z.object({name: z.string().max(128), version: z.string().max(64)}),
   printer: z.object({
     kind: z.enum(printerKinds), model: z.string().max(64).optional(), serial: z.string().max(64).optional(),
@@ -217,21 +224,18 @@ export async function readPrinterInfo(session: PrinterSession, {configuredOnly, 
   return parsed.success ? parsed.data : undefined;
 }
 
-/**
- * #858: whether the printer MCP advertises `capabilities.partMeshes` (its release that takes each part's colour), read
- * through any connected client. False when it has no `counterpart_printer_info`, doesn't answer, or says otherwise.
+/** One offline lookup on the worker’s existing MCP connection supplies the prompt names and part colours.
+ * An absent declaration means update the MCP. A connection failure can be retried by the caller.
  */
-export async function advertisesPartMeshes(client: {hasTool(name: string): boolean; getTool(name: string): Tool;
-  callTool(name: string, args?: Record<string, unknown>, options?: {signal?: AbortSignal; timeoutMs?: number}): Promise<unknown>}, config: PrinterHandoffConfig, signal?: AbortSignal): Promise<boolean> {
-  if (!client.hasTool('counterpart_printer_info')) return false;
-  try {
-    const result = await client.callTool('counterpart_printer_info', printerInfoArgs(client.getTool('counterpart_printer_info'), config, true), {timeoutMs: 15000, ...(signal ? {signal} : {})});
-    const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result as Parameters<typeof toolResultJson>[0]));
-    return parsed.success && parsed.data.capabilities.partMeshes === true;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    return false;
-  }
+export async function readDesignInfo(client: Pick<PrinterMcpClient, 'hasTool' | 'getTool' | 'callTool'>,
+  config: PrinterHandoffConfig, signal?: AbortSignal): Promise<CounterpartPrinterInfo | undefined> {
+  if (!client.hasTool('counterpart_printer_info')) return undefined;
+  const tool = client.getTool('counterpart_printer_info');
+  if (!Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only')) return undefined;
+  const result = await client.callTool('counterpart_printer_info', printerInfoArgs(tool, config, true),
+    {timeoutMs: 15000, ...(signal ? {signal} : {})});
+  const parsed = counterpartPrinterInfoSchema.safeParse(toolResultJson(result));
+  return parsed.success ? parsed.data : undefined;
 }
 
 /**

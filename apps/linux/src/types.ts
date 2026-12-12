@@ -329,6 +329,7 @@ export interface Filament {
   /** Which spools can feed one print together, as the printer MCP groups them. */
   feed?: string;
   suggested?: boolean;
+  suggestion?: string;
 }
 /** `objects.colourMapping`: a multi-colour model's parts, and the spool the printer MCP proposes for each. */
 export interface ColourMapping {
@@ -371,6 +372,8 @@ export interface Estimate {
   };
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it. */
   ownSettingsUpdate?: string;
+  spoolNote?: string;
+  slicerWarning?: string;
 }
 export interface HostStatus {
   configured: boolean;

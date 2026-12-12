@@ -686,6 +686,35 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual((PrintChoice(colour: nil, pauseBeforeLayers: Array(2...40)).body["pauseBeforeLayers"] as? [Int])?.count, PrintChoice.maxPauses)
     }
 
+    func testSingleSpoolProposalAndSelectionAreDistinctInPreviewAndPrint() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let reply = try Data(contentsOf: root.appendingPathComponent("contracts/fixtures/single-spool-print.json"))
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
+        let fake = FakeTransport { request, _ in
+            switch request.url?.lastPathComponent {
+            case "filaments": return HTTPReply(status:200, body:reply)
+            case "estimate": return json(200, ["destinationId":"p1s","quality":"standard","strength":"standard","seconds":40,"spoolNote":"Printing from A3.","slicerWarning":"Review the overhang."])
+            default: return json(200, ["object":["id":id,"createdAtMs":1,"updatedAtMs":2,"state":"printing","kind":"fit","photos":[],"title":"Clip","instructions":"Clip"]])
+            }
+        }
+        let mac = try client(fake)
+        let trays = try await mac.filaments(id)
+        XCTAssertEqual(trays.first { $0.suggested == true }?.suggestion, "A1 · Black PLA is feeding the printer now.")
+        let chosen = try XCTUnwrap(trays.first { $0.slot == 2 })
+        let estimate = try await mac.estimate(id, destinationId:"p1s", quality:.standard, strength:.standard, colour:.tray(chosen))
+        XCTAssertEqual(estimate.spoolNote, "Printing from A3.")
+        XCTAssertEqual(estimate.slicerWarning, "Review the overhang.")
+        _ = try await mac.print(id, choice:PrintChoice(colour:.tray(chosen)))
+        for call in fake.calls.dropFirst() {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: call.request.httpBody!) as? [String:Any])
+            let spool = try XCTUnwrap(body["filament"] as? [String:Any])
+            XCTAssertEqual(spool["slot"] as? Int, 2)
+            XCTAssertEqual(spool["filamentId"] as? String, "GFG01")
+            XCTAssertNil(body["colour"])
+        }
+    }
+
     func testColourMappingDecodesAndChosenSpoolsReachEstimateAndPrintInOrder() async throws {
         let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
         let black: [String: Any] = ["slot": 0, "colour": "#000000", "material": "PETG", "name": "Black PETG", "filamentId": "GFG00", "destinationId": "p1s"]

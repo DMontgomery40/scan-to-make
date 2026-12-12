@@ -351,11 +351,12 @@ final class PrintScreensUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["copies"].exists, "bambu-printer-mcp makes copies: the stepper is offered")
     }
 
-    func testAPrinterWithoutAnAMSUsesTheLoadedFilament() {
+    func testAPrinterWithoutASensorShowsThePresetReminderAndSlicerWarning() {
         let app = launch("print-noams")
         XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 20))
         XCTAssertFalse(app.descendants(matching: .any)["copies"].exists, "an MCP that would slice one copy isn't offered Copies")
-        XCTAssertTrue(app.staticTexts["Uses the loaded filament: PLA Galaxy Black"].exists)
+        XCTAssertTrue(app.staticTexts["Check the loaded spool against the preset."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Review the overhang."].exists)
     }
 
     func testAPrinterThatDoesntSayAsksWhatsLoaded() {
@@ -2101,6 +2102,18 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed, "the approved key filled the field")
         add.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added")).firstMatch.waitForExistence(timeout: 10))
+    }
+
+    func testSuggestedSpoolExplainsWhyUntilAnotherIsSelectedWithProjectsPresent() {
+        let app = launch(screen:"print-one")
+        let note = app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "Black PLA is feeding the printer now.")).firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout:20))
+        let teal = app.buttons.matching(NSPredicate(format:"label BEGINSWITH %@", "A3,")).firstMatch
+        XCTAssertTrue(teal.waitForExistence(timeout:5))
+        if !teal.isHittable { app.swipeUp() }
+        teal.tap()
+        XCTAssertTrue(teal.isSelected)
+        XCTAssertFalse(note.exists)
     }
 
     func testBusyMonitorSkipsPrintOptionsAndLetsMeChooseAnotherPrinter() {

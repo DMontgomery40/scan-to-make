@@ -285,6 +285,8 @@ export interface StmObject {
      * one for a one-spool print, one per model filament (`index`) for a multi-part model. The result is drawn in them.
      */
     spools?: import('./service.js').PrintSpool[];
+    /** The printer service’s proposal and the resulting job choice, without local paths. */
+    spoolDecision?: import('./filament-proposal.js').SpoolDecision;
     /** The latest report of this print's job (PRD §8.6). */
     live?: PrintLive;
     monitor?: PrintMonitor;

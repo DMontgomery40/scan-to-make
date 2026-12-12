@@ -407,8 +407,8 @@ data class PrinterFilament(val slot: Int, val colour: String = "#888888", val ma
                            /** Where the spool sits, in the printer MCP's own words. */
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
-                           val feed: String? = null) {
-    val isExternal: Boolean get() = slot >= 254
+                           val feed: String? = null, val suggestion: String? = null) {
+    val isExternal: Boolean get() = feed == "external"
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
     /** The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic") once it sends a label. */
@@ -460,7 +460,7 @@ data class SliceEstimate(val destinationId: String = "", val quality: String = "
                          // The sliced file this estimate made, and the printer MCP's pictures of that exact file (Nov 5).
                          val sliceSha256: String? = null, val preview: SlicePreview? = null,
                          // The installed printer MCP can't say whether this 3MF prints with its own settings: update it.
-                         val ownSettingsUpdate: String? = null) {
+                         val ownSettingsUpdate: String? = null, val spoolNote: String? = null) {
     /** The slice Print may send: only one whose pictures are of that exact file. */
     val shownSlice: String? get() = sliceSha256?.takeIf { sha -> preview?.sha256 == sha && preview.views.isNotEmpty() }
 }

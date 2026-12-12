@@ -32,7 +32,6 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertAll
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
@@ -1478,6 +1477,52 @@ class HomeLayoutTests {
             """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"p1s"}""").jsonObject)))
         state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+    }
+
+    @Test fun oneColourSheetEstimatesTheSuggestedTrayThenTheExplicitChoiceWithProjectsPresent() {
+        lateinit var transport: FakeTransport
+        multiColourSheet { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/filaments") -> HttpReply(200, contractFixture("single-spool-print.json").readBytes())
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60, "spoolNote" to "The preview uses the selected spool."))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            } }.also { transport = it }
+        }
+        fun estimates() = transport.calls.filter { it.request.url.endsWith("/estimate") }.map {
+            WireJson.parseToJsonElement(String(it.request.body!!)).jsonObject["filament"]?.jsonObject?.get("filamentId")?.jsonPrimitive?.content
+        }
+        compose.waitUntil(10_000) { estimates().isNotEmpty() }
+        assertEquals("GFA00", estimates().last())
+        compose.onNodeWithText("Black PLA is feeding the printer now.", substring = true).assertExists()
+        compose.onNodeWithText("Teal PETG").performScrollTo().performClick()
+        compose.waitUntil(10_000) { estimates().lastOrNull() == "GFG01" }
+        compose.onNodeWithText("The preview uses the selected spool.").assertExists()
+        compose.onAllNodes(hasText("Black PLA is feeding the printer now.", substring = true)).assertCountEquals(0)
+    }
+
+    @Test fun failedFeedReadWaitsForRetryBeforeUsingThePresetWithProjectsPresent() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val estimates = java.util.concurrent.atomic.AtomicInteger()
+        multiColourSheet { id ->
+            FakeTransport { request, _ -> when {
+                request.url.endsWith("/$id/filaments") -> if (reads.incrementAndGet() == 1)
+                    json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Try reading the spool again.")))
+                else json(200, mapOf("filaments" to emptyList<Any>()))
+                request.url.endsWith("/$id/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/$id/estimate") -> {
+                    estimates.incrementAndGet()
+                    json(200, mapOf("destinationId" to "p1s", "seconds" to 60, "spoolNote" to "Check the loaded spool against the preset."))
+                }
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            } }
+        }
+        compose.waitUntil(10_000) { reads.get() == 1 }
+        compose.onNodeWithText("Read Again").performScrollTo().assertExists()
+        assertEquals(0, estimates.get())
+        compose.onNodeWithText("Read Again").performClick()
+        compose.waitUntil(10_000) { estimates.get() == 1 }
+        compose.onNodeWithText("Check the loaded spool against the preset.").assertExists()
     }
 
     @Test fun switchingFromABusyMonitorOnlyLoadsSpoolsForTheChosenPrinter() {

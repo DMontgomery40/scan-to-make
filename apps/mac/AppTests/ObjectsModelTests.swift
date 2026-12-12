@@ -1259,6 +1259,33 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertLessThanOrEqual(zip(oldBytes, newBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1, "Only GPU channel rounding may differ; keep geometry, lighting and transparency")
     }
 
+    func testSingleSpoolCarriesItsIdentityFromPreviewToPrintWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("clip", "ready"), item("other", "ready")])
+        let model = ObjectsModel(companion:companion)
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/single-spool-print.json"))
+        let source = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any]))
+        let trays = try await ControlClient(socketPath:source.path).filaments(clip.id)
+        XCTAssertEqual(trays.first { $0.suggested == true }?.suggestion, "A1 · Black PLA is feeding the printer now.")
+        let teal = try XCTUnwrap(trays.first { $0.slot == 2 })
+        let preview = try OneRequestSocket(reply:["destinationId":"p1s","quality":"standard","strength":"standard","seconds":48,"spoolNote":"Printing from A3."])
+        let estimate = try await ControlClient(socketPath:preview.path).estimate(clip.id, destinationId:"p1s", quality:.standard, strength:.standard, colour:.tray(teal))
+        XCTAssertEqual(estimate.spoolNote, "Printing from A3.")
+        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        _ = try await ControlClient(socketPath:send.path).printObject(clip.id, checked:false, settings:PrintSettings(colour:.tray(teal)))
+        for socket in [preview,send] {
+            let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
+            let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
+            XCTAssertEqual(spool["slot"] as? Int, 2)
+            XCTAssertEqual(spool["filamentId"] as? String, "GFG01")
+            XCTAssertNil(parameters["colour"])
+        }
+    }
+
     func testPrintSheetOnlyPreparesAfterSwitchingFromABusyMonitorWithProjectsPresent() async throws {
         let companion = FakeObjects()
         await companion.enableDiscovery()

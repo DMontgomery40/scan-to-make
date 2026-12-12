@@ -83,6 +83,9 @@ export function PrintSheet({
     initial.pauseBeforeLayers?.join(", ") ?? "",
   );
   const [filaments, setFilaments] = useState<Filament[]>([]);
+  const [loadedFor, setLoadedFor] = useState<string>();
+  const [feedProblem, setFeedProblem] = useState("");
+  const [feedAttempt, setFeedAttempt] = useState(0);
   // A multi-colour model: each part's spool, as the printer MCP proposes it (`objects.colourMapping`).
   const [mapping, setMapping] = useState<ColourMapping>();
   const [mappingSlots, setMappingSlots] = useState<Record<number, number>>({});
@@ -134,6 +137,8 @@ export function PrintSheet({
   useEffect(() => {
     let live = true;
     setFilaments([]);
+    setLoadedFor(undefined);
+    setFeedProblem("");
     setSlot("");
     setEstimate(undefined);
     if (destination && canPrepare)
@@ -146,18 +151,19 @@ export function PrintSheet({
               (f) => f.destinationId === destination,
             );
             setFilaments(matching);
+            setLoadedFor(destination);
             const suggested = matching.find((f) => f.suggested);
             if (suggested) setSlot(String(suggested.slot));
           }
         },
         (e) => {
-          if (live) setError(String(e));
+          if (live) setFeedProblem(String(e));
         },
       );
     return () => {
       live = false;
     };
-  }, [project.id, destination, canPrepare]);
+  }, [project.id, destination, canPrepare, feedAttempt, frozen]);
   const changePrinter = async (id: string) => {
     setChanging(true);
     setError("");
@@ -183,6 +189,7 @@ export function PrintSheet({
     pausesProblem = e instanceof Error ? e.message : String(e);
   }
   const offers = (choice: string) => !plate?.sliced && caps?.[choice] === true;
+  const selectedSpool = filaments.find((f) => f.destinationId === destination && String(f.slot) === slot);
   const choices = offeredChoices(
     {
       destinationId: destination,
@@ -191,7 +198,7 @@ export function PrintSheet({
       copies,
       ...(mapping
         ? { spools: chosenSpools(mapping, mappingSlots), modelVersion: mapping.modelVersion }
-        : { filament: filaments.find((f) => String(f.slot) === slot), material: material || undefined }),
+        : { filament: selectedSpool, material: material || undefined }),
       pauseBeforeLayers,
     },
     {
@@ -204,6 +211,7 @@ export function PrintSheet({
   const currentKey = useRef(key);
   currentKey.current = key;
   const shown = shownSlice(estimate);
+  const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote;
   const ensureCurrent = async () => {
     const { object } = await call<{ object: Project }>("objects.get", {
       id: project.id,
@@ -251,6 +259,7 @@ export function PrintSheet({
     !stale &&
     !(offers("layerPauses") && pausesProblem) &&
     mappingLoaded &&
+    (!!mapping || (loadedFor === destination && (selectedSpool != null || (!filaments.length && caps?.filaments !== "ams")))) &&
     // A multi-colour model prints only with a spool for every part, from one feed.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
@@ -349,6 +358,7 @@ export function PrintSheet({
                 ? "Slicing with the settings you chose…"
                 : "Choose a printer and settings to slice this plate."}
           </p>
+          {estimate?.slicerWarning && <p className="notice">{estimate.slicerWarning}</p>}
           {estimate?.warnings?.map((w) => (
             <p className="notice" key={w}>
               {w}
@@ -454,10 +464,16 @@ export function PrintSheet({
             </fieldset>
           )}
           {!mapping && (<>
-          <label className="field">
+          {(feedProblem || (loadedFor === destination && !filaments.length && caps?.filaments === "ams")) && (
+            <div className="notice">
+              <p>{feedProblem || "No loaded spools were reported."}</p>
+              <button type="button" onClick={() => setFeedAttempt(n => n + 1)}>Read Again</button>
+            </div>
+          )}
+          {!!filaments.length && <label className="field">
             Loaded filament
             <select value={slot} onChange={(e) => setSlot(e.target.value)}>
-              <option value="">Use printer profile</option>
+              <option value="">Choose a spool</option>
               {filaments.map((f) => (
                 <option key={f.slot} value={f.slot}>
                   {/* The printer MCP's words: "A2 · Sunflower Yellow PLA Basic". */}
@@ -465,16 +481,9 @@ export function PrintSheet({
                 </option>
               ))}
             </select>
-          </label>
-          {slot && (
-            <div
-              className="swatch"
-              style={{
-                backgroundColor: filaments.find((f) => String(f.slot) === slot)
-                  ?.colour,
-              }}
-            />
-          )}
+          </label>}
+          {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
+          {spoolNote && <p className="hint">{spoolNote}</p>}
           {caps?.materialChoice === true && !filaments.length && (
             <label className="field">
               What’s loaded?

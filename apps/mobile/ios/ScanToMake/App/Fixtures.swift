@@ -896,18 +896,17 @@ enum Fixtures {
         ["deviceId": "2b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a97", "deviceName": "iPhone", "legacy": true],
     ]
 
-    /// What each printer reports: the P1S's AMS, the MK4's one spool, nothing from the Ender.
+    /// Only the printer with selectable spools offers trays in the sheet.
     static func filaments(for destination: String) -> [[String: Any]] {
         switch destination {
-        case "mcp-garage": [["slot": 0, "colour": "#2B2B38", "material": "PLA", "name": "Galaxy Black", "filamentId": "", "destinationId": "mcp-garage"]]
-        case "mcp-ender": []
+        case "mcp-garage", "mcp-ender": []
         default: filaments
         }
     }
 
     static let filaments: [[String: Any]] = [
         // The printer MCP's words for each spool (label, name) and its feeds, as bambu-printer-mcp 1.1.63 reports them.
-        ["slot": 0, "colour": "#141414", "material": "PLA", "name": "Black PLA Basic", "filamentId": "GFA00", "destinationId": "current", "suggested": true, "label": "A1", "feed": "ams"],
+        ["slot": 0, "colour": "#141414", "material": "PLA", "name": "Black PLA Basic", "filamentId": "GFA00", "destinationId": "current", "suggested": true, "suggestion": "Black PLA is feeding the printer now.", "label": "A1", "feed": "ams"],
         ["slot": 1, "colour": "#FAC71A", "material": "PLA", "name": "Sunflower Yellow PLA Basic", "filamentId": "GFA00", "destinationId": "current", "label": "A2", "feed": "ams"],
         ["slot": 2, "colour": "#BFEBDB", "material": "PETG", "name": "Translucent Teal PETG Translucent", "filamentId": "GFG00", "destinationId": "current", "label": "A3", "feed": "ams"],
         ["slot": 3, "colour": "#6B7385", "material": "PLA", "name": "Blue Gray PLA Basic", "filamentId": "GFA00", "destinationId": "current", "label": "A4", "feed": "ams"],
@@ -1228,12 +1227,17 @@ struct FixtureTransport: HTTPTransport {
                 // drawn from that same file. Print sends only a slice whose pictures the sheet showed.
                 let sha = "f1c7e5a0b2d4c6e8f0a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1e3f5a7b9c1d3e5"
                 let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-                return json(["destinationId": destination, "quality": "standard", "strength": "standard", "seconds": seconds, "grams": 22, "layers": 212,
+                var answer: [String: Any] = ["destinationId": destination, "quality": "standard", "strength": "standard", "seconds": seconds, "grams": 22, "layers": 212,
                              "layerHeightMm": 0.2, "infillPercent": 15, "wallLoops": 2, "slicedAt": ISO8601DateFormatter().string(from: Date()),
                              "sliceSha256": sha,
                              "preview": ["sha256": sha, "views": [
                                 ["name": "top", "label": "Top, as it sits on the bed", "png": png, "width": 1, "height": 1],
-                                ["name": "bed_side", "label": "Bed side, turned over toward you", "png": png, "width": 1, "height": 1]]]])
+                                ["name": "bed_side", "label": "Bed side, turned over toward you", "png": png, "width": 1, "height": 1]]]]
+                if destination == "mcp-garage" {
+                    answer["spoolNote"] = "Check the loaded spool against the preset."
+                    answer["slicerWarning"] = "Review the overhang."
+                }
+                return json(answer)
             }
             if parts[3] == "passes" {
                 return json(["activity": [

@@ -74,7 +74,7 @@ const genericPrintProps = {
 const slicing = process.env.HANDOFF_FIXTURE_SLICING === 'none' ? undefined
   : process.env.HANDOFF_FIXTURE_SLICING ? JSON.parse(process.env.HANDOFF_FIXTURE_SLICING) : {supports: true, copies: true, orient: true};
 const tools = [
-  {name: 'counterpart_printer_info', inputSchema: {type: 'object', properties: {}}},
+  {name: 'counterpart_printer_info', inputSchema: {type: 'object', properties: {configured_only:{type:'boolean'}}}},
   {name: 'lay_flat', inputSchema: {type: 'object', additionalProperties: false, required: ['stl_path'], properties: {stl_path: string}}},
   {name: 'slice_stl', inputSchema: {type: 'object', additionalProperties: false, required: ['stl_path'], properties: sliceProps}},
   // list_3mf_plates, as both MCPs answer it since 1.1.69 / 1.2.49 (HANDOFF_FIXTURE_NO_PLATES: an older MCP).
@@ -109,11 +109,18 @@ const tools = [
 ];
 const text = value => ({content: [{type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value)}]});
 // HANDOFF_FIXTURE_PROMPTS=1 serves the MCPs' fdm_design and fdm_slicing prompts, as bambu-printer-mcp and mcp-3D-printer-server do.
-const prompts = process.env.HANDOFF_FIXTURE_PROMPTS === '1';
+const prompts = !!process.env.HANDOFF_FIXTURE_PROMPTS;
+const renamed = process.env.HANDOFF_FIXTURE_PROMPTS === 'renamed';
+const designPrompts = renamed
+  ? {design:'model_today', slicing:'slice_today', cad:'cad_today', onDemandTool:'design_guidance',
+      onDemand:[{name:'fit_today',when:'the box meets the lid'}, {name:'bending_today',when:'the clip has to flex'}]}
+  : {design:'fdm_design', slicing:'fdm_slicing', onDemandTool:'design_guidance', onDemand:[]};
+if (prompts) tools.push({name:'design_guidance', inputSchema:{type:'object', properties:{name:{type:'string'}}}});
+if (renamed) tools.push({name:'cad_run', inputSchema:{type:'object', properties:{}}});
 const server = new Server({name: `fixture-${mode}`, version: '0.0.0'}, {capabilities: {tools: {}, ...(prompts ? {prompts: {}} : {})}});
 server.setRequestHandler(ListToolsRequestSchema, async () => ({tools}));
 if (prompts) server.setRequestHandler(GetPromptRequestSchema, async request => {
-  const texts = {fdm_design: 'Design the finished object the user wants, with the manufacturing plan as part of the design.',
+  const texts = renamed ? {model_today:'MAKE IT FIT', slice_today:'PLAN THE SLICE', cad_today:'CHECK THE MODEL'} : {fdm_design: 'Design the finished object the user wants, with the manufacturing plan as part of the design.',
     fdm_slicing: 'How this printer MCP slices. Its slicer is the fixture slicer.'};
   if (!(request.params.name in texts)) throw new Error(`Unknown prompt: ${request.params.name}`);
   return {messages: [{role: 'user', content: {type: 'text', text: texts[request.params.name]}}]};
@@ -232,7 +239,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const {mode, type} = JSON.parse(process.env.HANDOFF_FIXTURE_ROUTE);
     return text({route: mode === 'bambu_network' && type === 'cloud' ? 'cloud' : 'lan', mode, type, choices: ['lan', 'cloud'], savedTo: null});
   }
+  if (name === 'counterpart_printer_info' && renamed && args.configured_only !== true) throw new Error('Do not contact an offline printer to start designing.');
   if (name === 'counterpart_printer_info') return text({contract: 'counterpart/1', server: {name: 'fixture', version: '0'},
+    ...(prompts && process.env.HANDOFF_FIXTURE_PROMPTS !== 'legacy' ? {designPrompts} : {}),
     printer: {kind: mode === 'bambu' ? 'bambu' : 'octoprint', host: '127.0.0.1'},
     capabilities: {progress: true, layers: true, camera: 'none', filaments: mode === 'bambu' ? 'ams' : 'single', pause: true, resume: true, cancel: true,
       // A route whose slice is a 3MF (Bambu, or mcp-3D's Bambu route) prints it with print_3mf.

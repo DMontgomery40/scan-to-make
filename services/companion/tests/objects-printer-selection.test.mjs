@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {proposeSingleSpool} from './fixtures/mcp-propose-filaments.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -178,27 +179,83 @@ test('a print recorded against a destination that became a duplicate still reads
   assert.equal(loaded.print.destination.id, 'old-duplicate', 'history is not rewritten');
 });
 
-test('on mcp-3D-printer-server the chosen material is sliced with the profile its filament report gives, or is the configured one', async t => {
-  const {service, object, calls, routes} = await fixture(t);
+function fixedPrinter() {
+  return {capabilities: () => ({filaments:'single'}), lastReport: () => undefined, session: () => undefined,
+    record() {}, refresh: async () => {}, printing: async () => false};
+}
+
+test('a fixed feed verifies a required material and supplies the profile for preferred and reported spools', async t => {
+  const {service, object, calls, routes} = await fixture(t, {printers:fixedPrinter()});
   await service.selectPrinter(object.id, 'second');
+  const route = routes.get('second');
+  const fixedFeeds = [];
+  route.runner.proposeFilaments = async input => proposeSingleSpool({...input, fixedFeeds, trays:[],
+    preferredProfile:input.single.preferredMaterial === 'PLA' ? '/profiles/pla.ini' : undefined}, 'counterpart/1');
   const answer = async () => {
     await until(async () => (await service.get(object.id)).printConfirmation);
     const question = (await service.get(object.id)).printConfirmation;
     await service.answerPrintConfirmation(object.id, question.id, {action: 'accept', content: {confirmed: true}});
     await service.settled(object.id);
   };
-  // No profile for it and not the configured material: refused, never sliced with the preset's filament.
-  await assert.rejects(service.print(object.id, {colour: {material: 'PETG'}}), /doesn't give a slicing profile for PETG on this printer.*Update mcp-3D-printer-server/);
+  await assert.rejects(service.print(object.id, {colour:{material:'PETG'}}), /cannot verify the requested material/);
+  route.selection = {...route.selection, material:'PLA'};
+  await assert.rejects(service.print(object.id, {colour:{material:'PLA'}}), /cannot verify the requested material/);
   assert.equal(calls.length, 0);
-  // The configured material needs no profile: the MCP's own preset is for it.
-  routes.get('second').selection = {...routes.get('second').selection, material: 'PLA'};
-  await service.print(object.id, {colour: {material: 'pla'}});
+  await service.print(object.id);
   await answer();
   assert.equal(calls.at(-1).selection.material, 'PLA');
-  assert.equal(calls.at(-1).slicer, undefined);
-  // A report with a profile for it: sliced with that profile.
-  routes.get('second').runner.filaments = async () => ({slots: [{id: 'ext', material: 'PETG', profile: '/profiles/petg.ini', source: 'spoolman'}]});
-  await service.print(object.id, {checked: true, colour: {material: 'petg'}});
+  assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/pla.ini'});
+  fixedFeeds.push({id:'ext', material:'PETG', source:'spoolman'});
+  await assert.rejects(service.print(object.id, {checked:true, colour:{material:'PETG'}}), /No matching slicing profile/);
+  fixedFeeds[0].profile = '/profiles/petg.ini';
+  await service.print(object.id, {checked:true, colour:{material:'petg'}});
   await answer();
-  assert.deepEqual(calls.at(-1).slicer, {loadFilaments: '/profiles/petg.ini'});
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/petg.ini'});
+});
+
+test('a fixed feed without a sensor keeps its normal preset and asks the user to check, without claiming a spool', async t => {
+  const {service, object, calls, routes} = await fixture(t, {printers:fixedPrinter()});
+  await service.selectPrinter(object.id, 'second');
+  const route = routes.get('second');
+  route.runner.proposeFilaments = async input => proposeSingleSpool({...input, fixedFeeds:[{source:'unknown'}], trays:[]}, 'counterpart/1');
+  assert.deepEqual(await service.filaments(object.id), []);
+  const preview = await service.estimate(object.id);
+  assert.match(preview.spoolNote, /Check the loaded spool/);
+  await service.print(object.id, {sliceSha256:preview.sliceSha256});
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const question = (await service.get(object.id)).printConfirmation;
+  await service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}});
+  const after = await service.settled(object.id);
+  assert.deepEqual(calls[0].selection, {host:'second.local'});
+  assert.equal(calls[0].slicer, undefined);
+  assert.equal(after.print.spools, undefined);
+  assert.equal(after.print.spoolDecision.reason, 'slicer-default');
+});
+
+test('identical fixed-feed spools have different identities during preview and at confirmation', async t => {
+  const {service, object, calls, routes, answers} = await fixture(t, {printers:fixedPrinter()});
+  await service.selectPrinter(object.id, 'second');
+  const spool = {id:'ext', source:'spoolman', spoolId:17, material:'PETG', color:'#77EDD7', profile:'/profiles/petg.ini'};
+  routes.get('second').runner.proposeFilaments = async input => proposeSingleSpool({...input, fixedFeeds:[spool], trays:[]}, 'counterpart/1');
+  const preview = await service.estimate(object.id);
+  spool.spoolId++;
+  await assert.rejects(service.print(object.id,{sliceSha256:preview.sliceSha256}), /preview|changed/);
+  assert.equal(calls.length,0);
+  await service.print(object.id);
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const question = (await service.get(object.id)).printConfirmation;
+  spool.spoolId++;
+  await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}}), /changed/);
+  await service.settled(object.id);
+  assert.equal(answers.at(-1).answer.action,'decline');
+});
+
+test('a default-preset reply cannot override a material request or a tray choice', async t => {
+  const {service, object, calls, routes} = await fixture(t, {printers:fixedPrinter()});
+  await service.selectPrinter(object.id, 'second');
+  routes.get('second').runner.proposeFilaments = async () => proposeSingleSpool({single:{},filaments:[],fixedFeeds:[{source:'unknown'}],trays:[]},'counterpart/1');
+  for (const colour of [{material:'PLA'}, {amsSlot:0}, {external:true}])
+    await assert.rejects(service.estimate(object.id, {colour}), /Update/);
+  assert.equal(calls.length, 0);
 });

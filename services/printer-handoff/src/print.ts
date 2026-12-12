@@ -90,6 +90,8 @@ export interface ProcessAndPrintInput {
 
 /** `counterpart_propose_filaments` arguments (docs/protocols/mcp-contract.md). */
 export interface FilamentProposalInput {
+  /** One unsliced model. A preference can be overridden. An explicit material or spool cannot. */
+  single?: {preferredMaterial?: string; material?: string; feed?: 'ams' | 'external'; slot?: number};
   filaments: {index: number; name?: string; colour?: string; material?: string}[];
   painted?: {index: number; colour?: string; material?: string; prints?: boolean}[];
   chosen?: {index: number; slot: number; colour?: string; material?: string; filamentId?: string}[];
@@ -353,6 +355,9 @@ export class PrinterHandoffRunner {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
       if (!session.hasTool('counterpart_propose_filaments')) fail('filament-proposal-unavailable');
+      // filtered() would silently strip a new argument on an older server, losing the choice.
+      const advertised = session.getTool('counterpart_propose_filaments').inputSchema.properties ?? {};
+      if (Object.keys(input).some(key => !Object.hasOwn(advertised, key))) fail('filament-proposal-unavailable');
       const selection = this.#config.selection;
       return resultValue(await call(session, 'counterpart_propose_filaments', {
         ...input,
@@ -448,6 +453,10 @@ export class PrinterHandoffRunner {
 
   async #run(session: PrinterSession, shared: boolean, input: PrintRunInput, accepted?: () => void): Promise<PrintRunResult> {
     const selection: PrinterSelection = {...this.#config.selection, ...input.selection};
+    // A bundle round trip drops undefined values. Keep the job's explicit route exclusive
+    // even if the printer config still has the other kind of mapping from a previous print.
+    if (input.selection?.amsSlots && !input.selection.amsMapping) delete selection.amsMapping;
+    if (input.selection?.amsMapping && !input.selection.amsSlots) delete selection.amsSlots;
     const threeMf = extname(input.stlPath).toLowerCase() === '.3mf';
     const slicer = runSlicer(this.#config.slicer, input.slicer, threeMf);
     // A chosen spool's profile (load_filaments) replaces the configured filament alias: MCPs refuse the two when they differ.

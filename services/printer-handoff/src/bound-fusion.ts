@@ -5,8 +5,8 @@ import {PrinterMcpClient, PrinterMcpError} from './mcp-client.js';
 import type {PrinterHandoffConfig} from './config.js';
 
 const FUSION_TOOLS = new Set(['fusion_mcp_status', 'fusion_mcp_call', 'fusion_mcp_export']);
-/** What a design pass reads to plan the print (the MCP's fdm_design guidance): the printer, its filaments and a check slice. */
-const PRINTER_TOOLS = new Set(['counterpart_printer_info', 'get_printer_filaments', 'get_slice_settings', 'slice_stl']);
+/** What a design pass reads to plan the print: the printer, its filaments and a check slice. */
+const PRINTER_TOOLS = new Set(['counterpart_printer_info', 'get_printer_filaments', 'get_slice_settings', 'slice_stl', 'design_guidance']);
 const TOOLS = new Set([...FUSION_TOOLS, ...PRINTER_TOOLS]);
 type Upstream = Pick<PrinterMcpClient, 'catalog' | 'callTool'>;
 
