@@ -90,6 +90,8 @@ final class ModelPosterTests: XCTestCase {
 
     @MainActor func testAllTransparentRendererOutputIsNotCachedAsSuccess() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        ModelPoster.deferPending()
+        defer { ModelPoster.deferPending() }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let trace = MediaTrace(url: folder.appendingPathComponent("media-trace.ndjson"))
@@ -99,6 +101,9 @@ final class ModelPosterTests: XCTestCase {
         let invisible = ModelEntity(mesh: .generateBox(size: 0.1), materials: [material])
         let results = await MediaTrace.$destination.withValue(trace) {
             await MediaTrace.$context.withValue(context) {
+                // A preceding opaque render must leave no pixels in a subsequent, fully transparent frame.
+                let first = await ModelPoster.image(key: UUID().uuidString, model: Self.box(), yaw: 0, pitch: 0, fit: 0.2)
+                XCTAssertNotNil(first)
                 let empty = await ModelPoster.image(key: "transparent-retry", model: invisible, yaw: 0, pitch: 0, fit: 0.2)
                 let repaired = await ModelPoster.image(key: "transparent-retry", model: Self.box(), yaw: 0, pitch: 0, fit: 0.2)
                 return (empty, repaired)
@@ -116,6 +121,59 @@ final class ModelPosterTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0["event"] == "poster.failed" })
         XCTAssertTrue(rows.contains { $0["event"] == "poster.ready" })
     }
+
+    @MainActor func testPriorReadbackRemainsImmutableAcrossConcurrentPosesAndDeferral() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { ModelPoster.deferPending(); try? FileManager.default.removeItem(at: folder) }
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        let key = UUID().uuidString
+        try await MediaTrace.$destination.withValue(trace) {
+            let model = Self.box()
+            let rendered = await ModelPoster.image(key: key, model: model, yaw: 0, pitch: 0, fit: 0.2)
+            let first = try XCTUnwrap(rendered)
+            let original = Array(try XCTUnwrap(first.dataProvider?.data) as Data)
+            let other = ModelEntity(mesh: .generateSphere(radius: 0.05), materials: [SimpleMaterial(color: .blue, isMetallic: false)])
+            let a = Task { await ModelPoster.image(key: key, model: model, yaw: 0.5, pitch: -0.25, fit: 0.2) }
+            let b = Task { await ModelPoster.image(key: key + "-blue", model: other, yaw: 0, pitch: 0, fit: 0.2) }
+            let next = await a.value, blue = await b.value
+            let second = try XCTUnwrap(next?.dataProvider?.data) as Data
+            let third = try XCTUnwrap(blue?.dataProvider?.data) as Data
+            XCTAssertNotEqual(second, third)
+            XCTAssertNotEqual(Data(original), second)
+            ModelPoster.deferPending()
+            XCTAssertTrue(first === ModelPoster.cached(key: key, yaw: 0, pitch: 0, fit: 0.2))
+            let current = try XCTUnwrap(first.dataProvider?.data) as Data
+            XCTAssertEqual(Data(original), current)
+        }
+    }
+
+    #if os(macOS)
+    @MainActor func testRendererIsLentOnlyUntilTheWindowHidesOrTheBurstEnds() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { ModelPoster.deferPending(); try? FileManager.default.removeItem(at: folder) }
+        let trace = MediaTrace(url: folder.appendingPathComponent("trace"))
+        ModelPoster.deferPending()
+        try await MediaTrace.$destination.withValue(trace) {
+            let key = UUID().uuidString, model = Self.box()
+            let first = await ModelPoster.image(key: key, model: model, yaw: 0, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(first)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            let next = await ModelPoster.image(key: key, model: model, yaw: 0.7, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(next)
+            XCTAssertTrue(try String(contentsOf: trace.url, encoding: .utf8).contains("poster.renderer-reused"))
+            ModelPoster.deferPending()
+            XCTAssertFalse(ModelPoster.hasIdleRenderer)
+            XCTAssertTrue(ModelPoster.cached(key: key, yaw: 0, pitch: 0, fit: 0.2) === first)
+            let reopened = await ModelPoster.image(key: key, model: model, yaw: 1, pitch: 0, fit: 0.2)
+            XCTAssertNotNil(reopened)
+            XCTAssertTrue(ModelPoster.hasIdleRenderer)
+            try await Task.sleep(for: .seconds(1))
+            await Self.waitUntil { !ModelPoster.hasIdleRenderer }
+        }
+    }
+    #endif
 
     @MainActor func testSceneDeferralOutsideTaskContextRetainsOperationCorrelation() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

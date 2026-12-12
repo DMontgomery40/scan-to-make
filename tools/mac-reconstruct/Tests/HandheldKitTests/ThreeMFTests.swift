@@ -151,6 +151,19 @@ final class ThreeMFTests: XCTestCase {
         XCTAssertEqual(read.meshes[0].colours.first ?? nil, SIMD4(1, 0, 0, 1), "the object's default colour")
     }
 
+    func testALateTriangleOverridePreservesDefaultColoursOnBothSides() throws {
+        let shape = box(1, "painted", extra: #"pid="9" pindex="0""#)
+            .replacingOccurrences(of: #"<triangle v1="1" v2="2" v3="6"/>"#, with: #"<triangle v1="1" v2="2" v3="6" p1="1"/>"#)
+        let part = model(##"<basematerials id="9"><base displaycolor="#FF0000"/><base displaycolor="#0000FF"/></basematerials>"## + shape,
+                         build: #"<item objectid="1"/>"#)
+        let url = try package("late", ["3D/3dmodel.model": part])
+        let mesh = try XCTUnwrap(ThreeMF.read(url).meshes.first)
+        XCTAssertEqual(mesh.colours.count, 12)
+        for (index, colour) in mesh.colours.enumerated() {
+            XCTAssertEqual(colour, index == 6 ? SIMD4(0, 0, 1, 1) : SIMD4(1, 0, 0, 1))
+        }
+    }
+
     func testATriangleColourGroupAndABrokenFileAreHandled() throws {
         let coloured = box(1, "two-tone").replacingOccurrences(of: "<triangle v1=\"0\" v2=\"2\" v3=\"1\"/>", with: "<triangle v1=\"0\" v2=\"2\" v3=\"1\" pid=\"7\" p1=\"0\"/>")
         let url = try package("group", ["3D/3dmodel.model": model(

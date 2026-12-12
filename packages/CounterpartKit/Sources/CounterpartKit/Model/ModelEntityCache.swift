@@ -31,7 +31,7 @@ import Foundation
             return entity.clone(recursive: true)
         }
         let entity = await storage.work.run(key: key) {
-            guard let entity = await operation(), Self.hasGeometry(entity), !Task.isCancelled else {
+            guard let entity = await operation(), !Task.isCancelled, Self.hasGeometry(entity) else {
                 MediaTrace.record("mesh.invalid")
                 return nil
             }
@@ -50,8 +50,15 @@ import Foundation
     /// Loads waiting for a slot (tests).
     var queuedLoads: Int { storage.work.queuedCount }
     public static func hasGeometry(_ entity: Entity) -> Bool {
-        if let model = entity.components[ModelComponent.self],
-           model.mesh.contents.models.contains(where: { $0.parts.contains(where: { ($0.triangleIndices?.count ?? 0) > 0 }) }) { return true }
+        if let model = entity.components[ModelComponent.self] {
+            // The stage's flat meshes already describe each draw in their part table. Asking for
+            // mesh.contents here and again when posting can materialise every vertex and index.
+            if #available(iOS 18, macOS 15, *), let mesh = model.mesh.lowLevelMesh {
+                if mesh.parts.contains(where: { ($0.topology == .triangle || $0.topology == .triangleStrip) && $0.indexCount >= 3 }) { return true }
+            } else if model.mesh.contents.models.contains(where: { $0.parts.contains(where: { ($0.triangleIndices?.count ?? 0) > 0 }) }) {
+                return true
+            }
+        }
         return entity.children.contains { hasGeometry($0) }
     }
 }

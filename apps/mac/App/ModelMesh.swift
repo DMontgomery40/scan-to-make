@@ -1,111 +1,310 @@
 import Foundation
 import simd
+import Metal
 import RealityKit
+import AppKit
+import CounterpartKit
 
-/// A triangle mesh read from an STL: exactly what will print. STL is Z-up millimetres (as slicers see
-/// it); RealityKit is Y-up metres, so every point is stood upright and scaled. Binary and ASCII STL both
-/// read; anything else (USDZ scans) goes to RealityKit's own loader.
-struct ModelMesh: Sendable, Equatable {
-    var positions: [SIMD3<Float>]
-    var normals: [SIMD3<Float>]
-    var triangleCount: Int { positions.count / 3 }
-
-    /// The axis-aligned box around every point, in RealityKit coordinates.
-    var bounds: (min: SIMD3<Float>, max: SIMD3<Float>) {
-        guard var low = positions.first else { return (.zero, .zero) }
-        var high = low
-        for p in positions { low = simd_min(low, p); high = simd_max(high, p) }
-        return (low, high)
+/// STL is Z-up millimetres. The stage is Y-up metres. Keep exactly the corners and flat face normals
+/// the GPU consumes, without also holding separate SIMD arrays and repacking them before upload.
+struct ModelMesh: Sendable {
+    private struct Vertex: Sendable {
+        let position, normal: MTLPackedFloat3
+        init(_ p: SIMD3<Float>, _ n: SIMD3<Float>) {
+            position = MTLPackedFloat3Make(p.x, p.y, p.z)
+            normal = MTLPackedFloat3Make(n.x, n.y, n.z)
+        }
     }
+    private var vertices: [Vertex] = []
+    private var low = SIMD3<Float>(repeating: .infinity)
+    private var high = SIMD3<Float>(repeating: -.infinity)
+    var triangleCount: Int { vertices.count / 3 }
+    var bounds: (min: SIMD3<Float>, max: SIMD3<Float>) { vertices.isEmpty ? (.zero, .zero) : (low, high) }
 
-    /// Nil when the data isn't an STL with at least one whole triangle.
+    // Inspection and comparison against a MeshDescriptor in the native-preview tests.
+    var positions: [SIMD3<Float>] { vertices.map { SIMD3($0.position.x, $0.position.y, $0.position.z) } }
+    init(positions: [SIMD3<Float>], normals: [SIMD3<Float>]) {
+        guard positions.count == normals.count else { return }
+        vertices.reserveCapacity(positions.count)
+        for i in positions.indices {
+            let p = positions[i]
+            low = simd_min(low, p); high = simd_max(high, p)
+            vertices.append(Vertex(p, normals[i]))
+        }
+    }
+    private init() {}
+
     static func stl(_ data: Data) -> ModelMesh? {
-        if let binary = binary(data) { return binary }
+        guard !Task.isCancelled else { return nil }
+        if data.count >= 84 {
+            let count = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 80, as: UInt32.self).littleEndian })
+            // An ASCII file can also start with "solid". A binary record is exactly 50 bytes.
+            if count > 0, data.count == 84 + count * 50 { return binary(data, count: count) }
+        }
         return ascii(data)
     }
 
     static func read(_ url: URL) -> ModelMesh? {
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        guard !Task.isCancelled, let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
         return stl(data)
     }
 
-    /// Feed RealityKit the exact preview triangles without its general-purpose
-    /// MeshDescriptor conversion retaining additional copies of a large scan.
-    @MainActor func resource() async -> MeshResource? {
-        let count = positions.count
-        guard count > 0, count.isMultiple(of: 3), count == normals.count, count <= Int(UInt32.max) else { return nil }
-        let prepared = await Task.detached(priority: .userInitiated) {
-            var vertices: [Float] = []
-            vertices.reserveCapacity(count * 6)
-            for i in 0..<count {
-                let p = positions[i], n = normals[i]
-                vertices.append(contentsOf: [p.x, p.y, p.z, n.x, n.y, n.z])
+    typealias Piece = (mesh: ModelMesh, material: Int)
+
+    /// A plate of separate objects can draw all its red pieces, then all the blue ones, etc.
+    /// Different materials must not be reordered across touching or overlapping boxes. Swift's
+    /// stable sort keeps the original triangle order among pieces that share a material.
+    private static func separated(_ pieces: [Piece]) -> Bool {
+        let sorted = pieces.sorted { $0.mesh.low.x < $1.mesh.low.x }
+        for (index, piece) in sorted.enumerated() {
+            if Task.isCancelled { return false }
+            let a = piece.mesh
+            for next in sorted[(index + 1)...] {
+                let b = next.mesh
+                if b.low.x > a.high.x { break }
+                if piece.material == next.material { continue }
+                if b.low.y <= a.high.y, b.high.y >= a.low.y, b.low.z <= a.high.z, b.high.z >= a.low.z { return false }
             }
-            return (vertices, bounds)
-        }.value
-        guard !Task.isCancelled else { return nil }
+        }
+        return true
+    }
+
+    /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
+    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool) async -> [Piece]? {
+        guard !Task.isCancelled, urls.count == materials.count else { return nil }
+        let worker = Task.detached(priority: .userInitiated) { () -> [Piece]? in
+            var pieces: [Piece] = []
+            for (url, material) in zip(urls, materials) {
+                guard let mesh = read(url) else { return nil }
+                pieces.append((mesh, material))
+            }
+            if opaque, !materials.isEmpty, !materials.allSatisfy({ $0 == materials[0] }),
+               Set(materials).count < materials.count, separated(pieces) {
+                pieces.sort { $0.material < $1.material }
+            }
+            return pieces
+        }
+        let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        return Task.isCancelled ? nil : result
+    }
+
+    @MainActor func resource() async -> MeshResource? { await Self.resource([(self, 0)]) }
+
+    /// All the STLs in a design share one coordinate system. Use LowLevelMesh parts for distinct materials
+    /// instead of paying for a separate mesh resource and entity hierarchy per STL on every frame.
+    @MainActor static func resource(_ pieces: [Piece]) async -> MeshResource? {
+        guard !pieces.isEmpty, !Task.isCancelled else { return nil }
+        var count = 0
+        var parts: [LowLevelMesh.Part] = []
+        for (mesh, material) in pieces {
+            let length = mesh.vertices.count
+            guard length > 0, length.isMultiple(of: 3), length <= Int(UInt32.max) - count else { return nil }
+            if var last = parts.last, last.materialIndex == material {
+                last.indexCount += length
+                last.bounds = .init(min: simd_min(last.bounds.min, mesh.low), max: simd_max(last.bounds.max, mesh.high))
+                parts[parts.count - 1] = last
+            } else {
+                parts.append(.init(indexOffset: count * MemoryLayout<UInt32>.stride, indexCount: length,
+                                   materialIndex: material, bounds: .init(min: mesh.low, max: mesh.high)))
+            }
+            count += length
+        }
+        guard let position = MemoryLayout<Vertex>.offset(of: \.position),
+              let normal = MemoryLayout<Vertex>.offset(of: \.normal) else { return nil }
         let descriptor = LowLevelMesh.Descriptor(vertexCapacity: count,
-            vertexAttributes: [.init(semantic: .position, format: .float3, offset: 0), .init(semantic: .normal, format: .float3, offset: 12)],
-            vertexLayouts: [.init(bufferIndex: 0, bufferStride: 24)], indexCapacity: count, indexType: .uint32)
+            vertexAttributes: [.init(semantic: .position, format: .float3, offset: position),
+                               .init(semantic: .normal, format: .float3, offset: normal)],
+            vertexLayouts: [.init(bufferIndex: 0, bufferStride: MemoryLayout<Vertex>.stride)], indexCapacity: count, indexType: .uint32)
         guard let mesh = try? LowLevelMesh(descriptor: descriptor) else { return nil }
         mesh.withUnsafeMutableBytes(bufferIndex: 0) { destination in
-            prepared.0.withUnsafeBytes { destination.copyMemory(from: $0) }
+            var offset = 0
+            for (part, _) in pieces {
+                part.vertices.withUnsafeBytes { bytes in
+                    destination.baseAddress!.advanced(by: offset).copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+                    offset += bytes.count
+                }
+            }
         }
         mesh.withUnsafeMutableIndices { bytes in
             let indices = bytes.bindMemory(to: UInt32.self)
             for i in 0..<count { indices[i] = UInt32(i) }
         }
-        mesh.parts.replaceAll([.init(indexCount: count, bounds: .init(min: prepared.1.min, max: prepared.1.max))])
+        mesh.parts.replaceAll(parts)
         return try? await MeshResource(from: mesh)
     }
 
     private static func upright(_ p: SIMD3<Float>) -> SIMD3<Float> { SIMD3(p.x, p.z, -p.y) * 0.001 }
 
-    private static func add(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, to mesh: inout ModelMesh) {
-        let pa = upright(a), pb = upright(b), pc = upright(c)
+    private mutating func add(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) {
+        let pa = Self.upright(a), pb = Self.upright(b), pc = Self.upright(c)
         let cross = simd_cross(pb - pa, pc - pa)
         let length = simd_length(cross)
-        guard length.isFinite, length > 0 else { return } // degenerate: nothing to draw
+        guard length.isFinite, length > 0 else { return }
         let n = cross / length
-        mesh.positions += [pa, pb, pc]
-        mesh.normals += [n, n, n]
+        low = simd_min(low, simd_min(pa, simd_min(pb, pc)))
+        high = simd_max(high, simd_max(pa, simd_max(pb, pc)))
+        vertices.append(Vertex(pa, n)); vertices.append(Vertex(pb, n)); vertices.append(Vertex(pc, n))
     }
 
-    /// 80-byte header, a triangle count, then 50 bytes per triangle. Its size must match the count exactly,
-    /// which is also how an ASCII file that happens to start with "solid" is told apart.
-    private static func binary(_ data: Data) -> ModelMesh? {
-        guard data.count >= 84 else { return nil }
-        let count = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 80, as: UInt32.self) }.littleEndian)
-        guard count > 0, data.count == 84 + count * 50 else { return nil }
-        var mesh = ModelMesh(positions: [], normals: [])
-        mesh.positions.reserveCapacity(count * 3)
-        mesh.normals.reserveCapacity(count * 3)
-        data.withUnsafeBytes { raw in
+    private static func binary(_ data: Data, count: Int) -> ModelMesh? {
+        guard count <= Int(UInt32.max) / 3 else { return nil }
+        var mesh = ModelMesh()
+        mesh.vertices.reserveCapacity(count * 3)
+        return data.withUnsafeBytes { raw in
             func v(_ offset: Int) -> SIMD3<Float> {
                 SIMD3(Float(bitPattern: raw.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian),
                       Float(bitPattern: raw.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self).littleEndian),
                       Float(bitPattern: raw.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self).littleEndian))
             }
             for i in 0..<count {
+                if i.isMultiple(of: 1024), Task.isCancelled { return nil }
                 let base = 84 + i * 50
-                add(v(base + 12), v(base + 24), v(base + 36), to: &mesh)
+                mesh.add(v(base + 12), v(base + 24), v(base + 36))
             }
+            return mesh.vertices.isEmpty ? nil : mesh
         }
-        return mesh.positions.isEmpty ? nil : mesh
     }
 
     private static func ascii(_ data: Data) -> ModelMesh? {
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
-              text.drop(while: { $0.isWhitespace }).lowercased().hasPrefix("solid") else { return nil }
-        var mesh = ModelMesh(positions: [], normals: [])
+              text.drop(while: { $0.isWhitespace }).prefix(5).lowercased() == "solid" else { return nil }
+        var mesh = ModelMesh()
         var corner: [SIMD3<Float>] = []
-        for line in text.split(whereSeparator: \.isNewline) {
+        text.enumerateLines { line, stop in
+            guard !Task.isCancelled else { stop = true; return }
             let words = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard words.first?.lowercased() == "vertex", words.count >= 4,
-                  let x = Float(words[1]), let y = Float(words[2]), let z = Float(words[3]) else { continue }
+                  let x = Float(words[1]), let y = Float(words[2]), let z = Float(words[3]) else { return }
             corner.append(SIMD3(x, y, z))
-            if corner.count == 3 { add(corner[0], corner[1], corner[2], to: &mesh); corner.removeAll(keepingCapacity: true) }
+            if corner.count == 3 { mesh.add(corner[0], corner[1], corner[2]); corner.removeAll(keepingCapacity: true) }
         }
-        return mesh.positions.isEmpty ? nil : mesh
+        return Task.isCancelled || mesh.vertices.isEmpty ? nil : mesh
+    }
+}
+
+/// SwiftUI may coalesce a hide and a show into one view update. Window cleanup cancels the
+/// underlying work immediately, so the old request must neither publish a failure nor prevent a retry.
+struct StageVisibility {
+    private(set) var visible = true
+    private(set) var revision = 0
+
+    mutating func set(_ shown: Bool) {
+        guard visible != shown else { return }
+        visible = shown
+        revision &+= 1
+    }
+
+    func accepts(_ request: Int) -> Bool { visible && revision == request }
+}
+
+/// One version of a complete gallery drawing. Pose is separate so turning the same model can share a mesh.
+@MainActor struct StageModel {
+    struct Part {
+        let url: URL
+        let version: Double
+        let tint: NSColor?
+    }
+    let url: URL
+    let version: Double
+    let tint: NSColor?
+    let object: URL?
+    let seats: [[Double]]
+    let parts: [Part]
+    let modelKey: String
+
+    /// The same versioned identity drives the still, dimensions, mesh and live view. A changed seat
+    /// or non-first part must invalidate all four, even when the first STL keeps its timestamp.
+    init(url: URL, version: Double, tint: NSColor? = nil, object: URL? = nil, objectVersion: Double? = nil,
+         seats: [[Double]] = [], parts: [Part] = []) {
+        self.url = url; self.version = version; self.tint = tint
+        self.object = object; self.seats = seats; self.parts = parts
+        var key = "\(url.absoluteString)#\(version)#\(tint?.description ?? "neutral")"
+        if let object {
+            key += "#\(object.absoluteString)#\(objectVersion ?? version)#\(seats)"
+        }
+        for part in parts {
+            key += "#\(part.url.absoluteString)#\(part.version)#\(part.tint?.description ?? "neutral")"
+        }
+        modelKey = key
+    }
+
+    private static let cache = ModelEntityCache(limit: 3)
+    private static let dimensions: NSCache<NSString, NSArray> = {
+        let cache = NSCache<NSString, NSArray>()
+        cache.countLimit = 16
+        return cache
+    }()
+
+    /// Only the main window owns a Mac stage. Let it drop GPU resources and outstanding demand
+    /// when hidden. Completed CGImages and their small measurements can still serve a reopen.
+    static func releaseCachedModels() {
+        cache.removeAll()
+        ModelPoster.deferPending()
+    }
+
+    func prepareStill(yaw: Float, pitch: Float, fit: Float, measured: (([Double]) -> Void)?) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let key = modelKey
+        if let image = ModelPoster.cached(key: key, yaw: yaw, pitch: pitch, fit: fit),
+           let size = Self.dimensions.object(forKey: key as NSString) as? [Double] {
+            measured?(size)
+            return image
+        }
+        guard let model = await cached(), !Task.isCancelled else { return nil }
+        let e = model.visualBounds(relativeTo: nil).extents
+        let size = [Double(e.x), Double(e.z), Double(e.y)].map { ($0 * 10_000).rounded() / 10 }
+        Self.dimensions.setObject(size as NSArray, forKey: key as NSString)
+        measured?(size)
+        return await ModelPoster.image(key: key, model: model, yaw: yaw, pitch: pitch, fit: fit)
+    }
+
+    func cached() async -> Entity? {
+        await Self.cache.load(key: modelKey) {
+            if !parts.isEmpty { return await Self.loadSTLs(parts) }
+            let model: Entity?
+            if url.pathExtension.lowercased() == "stl" {
+                model = await Self.loadSTLs([Part(url: url, version: version, tint: tint)])
+            } else { model = try? await Entity(contentsOf: url) }
+            guard let model, !Task.isCancelled else { return nil }
+            guard let object, !seats.isEmpty else { return model }
+            // Never publish a part-only image under the full assembly's key.
+            guard let scan = try? await Entity(contentsOf: object), !Task.isCancelled else { return nil }
+            // The scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's frame,
+            // then to the stage (metres, Y up) where the part's STL already is (docs/protocols/seats.md).
+            let toSeat = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
+            let toStage = simd_float4x4(rows: [SIMD4(0.001, 0, 0, 0), SIMD4(0, 0, 0.001, 0), SIMD4(0, -0.001, 0, 0), SIMD4(0, 0, 0, 1)])
+            let together = Entity()
+            together.addChild(model)
+            for seat in seats where seat.count == 16 {
+                let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
+                let placed = scan.clone(recursive: true)
+                placed.transform = Transform(matrix: toStage * m * toSeat)
+                together.addChild(placed)
+            }
+            return together
+        }
+    }
+
+    static func loadSTLs(_ parts: [Part]) async -> Entity? {
+        guard !Task.isCancelled else { return nil }
+        var palette: [NSColor: Int] = [:]
+        var materials: [PhysicallyBasedMaterial] = []
+        let indices = parts.map { part in
+            let color = part.tint ?? NSColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1)
+            if let index = palette[color] { return index }
+            var material = PhysicallyBasedMaterial()
+            material.baseColor = .init(tint: color)
+            material.roughness = 0.55
+            material.metallic = 0.0
+            material.faceCulling = .none // scans aren't always closed
+            let index = materials.count
+            materials.append(material)
+            palette[color] = index
+            return index
+        }
+        let opaque = palette.keys.allSatisfy { $0.usingColorSpace(.sRGB)?.alphaComponent == 1 }
+        guard let pieces = await ModelMesh.readAll(parts.map(\.url), materials: indices, opaque: opaque),
+              let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
+        return ModelEntity(mesh: resource, materials: materials)
     }
 }
