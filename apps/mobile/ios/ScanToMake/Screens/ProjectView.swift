@@ -222,9 +222,20 @@ struct ProjectView: View {
 
     // MARK: Page
 
+    private func projectTitle(_ words: ProjectWords) -> some View {
+        Button { projectName = words.title; renaming = true } label: {
+            Text(words.title).font(typeSize.isAccessibilitySize ? .headline : .largeTitle.bold()).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.plain).disabled(working || away || !store.projectRename)
+        .accessibilityIdentifier("project-title")
+        .accessibilityLabel(words.title).accessibilityHint("Rename project")
+    }
+
     @ViewBuilder private func page(_ object: Project) -> some View {
         let words = store.words(object)
         let fit = answerFit(words)
+        let leadWithPrint = typeSize.isAccessibilitySize && showsBar(object, words) &&
+            words.page.printInBar && words.page.printIsMain && !earlierShown
         // #769: an instance of this page can draw without running its `.task`s again; the model's download and its trace
         // start from `body` too, once per key.
         let _ = modelDemand.on(demandKey(object)) { [self] in demandModel(object) }
@@ -237,8 +248,16 @@ struct ProjectView: View {
             VStack(alignment: .leading, spacing: 18) {
                 hero(object.showingDesign(viewingDesign), viewingDesign == nil ? words : ProjectWords(object.showingDesign(viewingDesign)), stage: fit.stage)
                     .id(viewingDesign ?? "newest")
+                // At large sizes the next action belongs to the model, before its history, request
+                // and secondary controls. Keep it in the scroll so the keyboard never traps the page.
+                if typeSize.isAccessibilitySize {
+                    projectTitle(words).padding(.horizontal, 20)
+                    if leadWithPrint && !writing {
+                        printAction(object, words, stacked: true).padding(.horizontal, 20)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack {
+                    (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())) {
                         // The status is one tap away: the capsule opens the same choices as ••• → Status.
                         // An earlier design on the stage shows its own state; the project's status menu waits for the newest (#616).
                         if viewingDesign != nil {
@@ -258,15 +277,10 @@ struct ProjectView: View {
                             StatusCapsule(phase: words.phase, text: Project.DesignDraft.capsule(object, phase: words.phase),
                                               symbol: Project.DesignDraft.capsule(object, phase: words.phase) == nil ? nil : Project.DesignDraft.symbol)
                         }
-                        Spacer()
+                        if !typeSize.isAccessibilitySize { Spacer() }
                         Text(Format.when(object.updatedAt)).font(.caption).foregroundStyle(.secondary)
                     }
-                    Button { projectName = words.title; renaming = true } label: {
-                        Text(words.title).font(.largeTitle.bold()).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .buttonStyle(.plain).disabled(working || away || !store.projectRename)
-                    .accessibilityIdentifier("project-title")
-                    .accessibilityLabel(words.title).accessibilityHint("Rename project")
+                    if !typeSize.isAccessibilitySize { projectTitle(words) }
                     if let credit = object.credit?.object, let raw = credit["url"]?.string, let url = URL(string: raw), ["http", "https"].contains(url.scheme ?? "") {
                         Link("by \(credit["designer"]?.string ?? "the designer") on \(credit["site"]?.string ?? url.host ?? "the model page")", destination: url)
                             .font(.subheadline)
@@ -373,8 +387,9 @@ struct ProjectView: View {
                 // #848: at accessibility sizes a pinned bar (the field over a two-line Print Another) took a third of the
                 // screen and left a sliver of page between it and the stage. There it scrolls with the page, after the card.
                 if typeSize.isAccessibilitySize, showsBar(object, words) {
-                    bottomBar(object, words).disabled(earlierShown)
+                    bottomBar(object, words, separatePrint: leadWithPrint).disabled(earlierShown)
                 }
+                if typeSize.isAccessibilitySize { scanLineage(object.showingDesign(viewingDesign)) }
 
                 if let viewingDesign, let version = object.versions?.first(where: { $0.id == viewingDesign }) {
                     HStack {
@@ -397,7 +412,7 @@ struct ProjectView: View {
                 Picker("Section", selection: $section) {
                     ForEach(ProjectSection.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .pickerStyle(.segmented)
+                .projectSectionPicker(largeText: typeSize.isAccessibilitySize)
                 .padding(.horizontal, 16)
 
                 Group {
@@ -585,7 +600,10 @@ struct ProjectView: View {
     private func answerKey(_ words: ProjectWords) -> String { "\(words.phase)#\(typeSize)#\(String(describing: widthClass))" }
 
     private func answerFit(_ words: ProjectWords) -> (stage: CGFloat, cardFirst: Bool, cardBelow: Bool) {
-        guard words.phase == .failed || words.actions.contains(.itWorks) else { return (Self.fullStage, false, false) }
+        guard words.phase == .failed || words.actions.contains(.itWorks) else {
+            let compact = typeSize.isAccessibilitySize && widthClass == .compact
+            return (compact ? 280 : Self.fullStage, false, false)
+        }
         #if DEBUG
         // `-CounterpartStageHeight <points>`: a fixed stage, for choosing `recognisable` from real pictures.
         let forced = CGFloat(UserDefaults.standard.double(forKey: "CounterpartStageHeight"))
@@ -616,12 +634,13 @@ struct ProjectView: View {
             VStack(spacing: 6) {
                 if object.canMakeFromScan {
                     Button { makeFromScan(object.id) } label: {
-                        Label(ScanLineage.action, systemImage: "plus.square.on.square").font(.subheadline.weight(.semibold))
+                        Label(typeSize.isAccessibilitySize ? "Reuse scan" : ScanLineage.action, systemImage: "plus.square.on.square").font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(minHeight: 32)
                     }
                     .buttonStyle(.glass)
                     .disabled(working || away)
                     .accessibilityHint("A case, a holder or another copy, from this scan. No new scan; this project stays as it is.")
+                    .accessibilityLabel(ScanLineage.action)
                     .accessibilityIdentifier("make-from-scan")
                     if away {
                         Text(store.awayLine(object.id)).font(.footnote).foregroundStyle(.secondary)
@@ -677,7 +696,7 @@ struct ProjectView: View {
                 _ = scanKick.claim(scanKey); scanURL = object.current == nil ? store.mac.localScan(object.id) : nil
             }
             .ignoresSafeArea(edges: .top)
-            scanLineage(object)
+            if !typeSize.isAccessibilitySize { scanLineage(object) }
         }
     }
 
@@ -1074,12 +1093,42 @@ struct ProjectView: View {
         object.canAskForChanges || (words.phase != .needsYou && !(words.phase == .failed && object.current == nil))
     }
 
-    @ViewBuilder private func bottomBar(_ object: Project, _ words: ProjectWords) -> some View {
+    @ViewBuilder private func printAction(_ object: Project, _ words: ProjectWords, stacked: Bool) -> some View {
+        // The page's main action never truncates ("Print Ano…", lead review Nov 10): it keeps its whole
+        // label and the ask field gives way.
+        // On a phone's width a plain Print Another was as large as the card's own answer and read as
+        // the first thing to press (captures, Nov 10). There, when Print is not the page's main
+        // action, it is the printer symbol alone, named for VoiceOver by what it would print.
+        let quiet = widthClass == .compact && !words.page.printIsMain
+        let name = words.page.printWords ?? "Print"
+        Button { openPrint(object.id) } label: {
+            if quiet {
+                Image(systemName: "printer.fill").frame(width: 36, height: 36)
+            } else {
+                // Its own row at accessibility sizes: the whole name, on two lines if it must, never cut.
+                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(stacked ? 3 : 1)
+                    .fixedSize(horizontal: !stacked, vertical: true).padding(.horizontal, 8)
+                    .frame(height: stacked ? nil : 36).frame(minHeight: stacked ? 36 : nil)
+                    .frame(maxWidth: stacked ? .infinity : nil)
+            }
+        }
+        .mainAction(words.page.printIsMain)
+        .disabled(away)
+        .buttonBorderShape(quiet ? .circle : .capsule)
+        .controlSize(.large)
+        .fixedSize(horizontal: !stacked, vertical: true)
+        .layoutPriority(1)
+        .keyboardShortcut("p", modifiers: .command)
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("print")
+    }
+
+    @ViewBuilder private func bottomBar(_ object: Project, _ words: ProjectWords, separatePrint: Bool = false) -> some View {
         // While the Mac works, a change waits and goes in when this pass finishes.
         let canCorrect = object.canAskForChanges
         // Print is in the bar only where the page's one decision puts it there, and filled only when it leads
         // (`PageActions`): never beside a card that already offers it.
-        let canPrint = words.page.printInBar
+        let canPrint = words.page.printInBar && !separatePrint
         if canCorrect || canPrint {
             // #844: at accessibility sizes Print Another's whole name beside the field was wider than the phone, and the
             // bar took the page with it (614 pt on a 402 pt iPhone). There the field and Print each take a row.
@@ -1117,33 +1166,7 @@ struct ProjectView: View {
                         .glassEffect(.regular.interactive(), in: .capsule)
                     }
                     if canPrint && !writing {
-                        // The page's main action never truncates ("Print Ano…", lead review Nov 10): it keeps its whole
-                        // label and the ask field gives way.
-                        // On a phone's width a plain Print Another was as large as the card's own answer and read as
-                        // the first thing to press (captures, Nov 10). There, when Print is not the page's main
-                        // action, it is the printer symbol alone, named for VoiceOver by what it would print.
-                        let quiet = widthClass == .compact && !words.page.printIsMain
-                        let name = words.page.printWords ?? "Print"
-                        Button { openPrint(object.id) } label: {
-                            if quiet {
-                                Image(systemName: "printer.fill").frame(width: 36, height: 36)
-                            } else {
-                                // Its own row at accessibility sizes: the whole name, on two lines if it must, never cut.
-                                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(stacked ? 3 : 1)
-                                    .fixedSize(horizontal: !stacked, vertical: true).padding(.horizontal, 8)
-                                    .frame(height: stacked ? nil : 36).frame(minHeight: stacked ? 36 : nil)
-                                    .frame(maxWidth: stacked ? .infinity : nil)
-                            }
-                        }
-                        .mainAction(words.page.printIsMain)
-                        .disabled(away)
-                        .buttonBorderShape(quiet ? .circle : .capsule)
-                        .controlSize(.large)
-                        .fixedSize(horizontal: !stacked, vertical: true)
-                        .layoutPriority(1)
-                        .keyboardShortcut("p", modifiers: .command)
-                        .accessibilityLabel(name)
-                        .accessibilityIdentifier("print")
+                        printAction(object, words, stacked: stacked)
                     }
                 }
             }
@@ -1769,6 +1792,7 @@ private struct PhoneProjectSettings: View {
 
 /// "Did it fit?" after a finished print (PRD §5.4), on the project page and the finished Printing screen alike.
 struct DidItFitCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let project: Project
     let macName: String?
     let working: Bool
@@ -1781,16 +1805,19 @@ struct DidItFitCard: View {
             Text("Try it where it goes. Your answer stays with the project on \(macName ?? "your Mac").")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             GlassEffectContainer(spacing: 10) {
-                HStack(spacing: 10) {
+                let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     Button(action: itWorks) {
-                        Label("It Works", systemImage: "checkmark").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity).frame(height: 36)
+                        Label("It Works", systemImage: "checkmark").font(.subheadline.weight(.semibold))
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.glassProminent).tint(.okGreen)
                     .accessibilityIdentifier("it-works")
                     Button(action: needsChanges) {
-                        Label("Needs Changes", systemImage: "pencil").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                            .frame(maxWidth: .infinity).frame(height: 36)
+                        Label("Needs Changes", systemImage: "pencil").font(.subheadline.weight(.semibold))
+                            .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: 36)
                     }
                     .buttonStyle(.glass)
                     .accessibilityIdentifier("needs-changes")
@@ -1880,3 +1907,10 @@ private struct AskSizeNumber: View {
     }
 }
 
+
+private extension View {
+    @ViewBuilder func projectSectionPicker(largeText: Bool) -> some View {
+        if largeText { pickerStyle(.menu).buttonStyle(.glass) }
+        else { pickerStyle(.segmented) }
+    }
+}

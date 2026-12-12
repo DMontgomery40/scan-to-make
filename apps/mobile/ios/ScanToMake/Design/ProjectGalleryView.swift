@@ -28,6 +28,7 @@ struct ProjectGalleryView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var measured: [String: [Double]] = [:]
     @State private var showingPhotos = false
+    @State private var showingSize = false
     /// The part's AR file is being written (`ARModel.usdz`), or couldn't be.
     @State private var arPreparing = false
     @State private var arFailed = false
@@ -86,10 +87,9 @@ struct ProjectGalleryView: View {
                 .frame(height: height)
                 .clipped()
                 .overlay(alignment: .bottom) { controls }
-            // #848: at accessibility sizes the size line is under the stage, not a two-line chip over the model.
-            if typeSize.isAccessibilitySize, let entry { sizeLine(entry, under: true) }
+            if typeSize.isAccessibilitySize, let entry { pictureControls(entry) }
             if let entry { unavailable(entry) }
-            if gallery.entries.count > 1 { labels }
+            if !typeSize.isAccessibilitySize && gallery.entries.count > 1 { labels }
         }
         .onChange(of: "\(effectiveModelURL?.path ?? "")#\(project.spoolColour ?? "")") { cancelAR(); arFailed = false }
         .onChange(of: scenePhase) { _, phase in if phase != .active { cancelAR() } }
@@ -316,24 +316,82 @@ struct ProjectGalleryView: View {
                     .accessibilityHint("Your Mac works out where the scanned object sits in this part, without changing it")
             }
             if !stacked { Spacer(minLength: 0) }
-            if !typeSize.isAccessibilitySize { sizeLine(entry, under: false, stacked: stacked) }
+            if !typeSize.isAccessibilitySize { sizeChip(entry, stacked: stacked) }
         }
     }
 
-    /// The size of what is shown: a chip on the stage, or at accessibility sizes a line under it (#848).
-    @ViewBuilder private func sizeLine(_ entry: ProjectGallery.Entry, under: Bool, stacked: Bool = false) -> some View {
+    @ViewBuilder private func sizeChip(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
         if let size = entry.sizeText(measured[entry.id]) {
-            if under {
-                Text(size).font(.footnote.monospacedDigit().weight(.semibold)).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.horizontal, 16)
-                    .accessibilityLabel("\(entry.measures) size \(size)").accessibilityIdentifier("gallery-size")
-            } else {
-                // In a column a long size goes on to a second line rather than past the stage's edge (#844).
-                Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? 2 : 1).minimumScaleFactor(0.8)
-                    .fixedSize(horizontal: false, vertical: stacked)
-                    .padding(.horizontal, 12).padding(.vertical, 8).stageChip()
-                    .accessibilityLabel("\(entry.measures) size \(size)").accessibilityIdentifier("gallery-size")
+            Text(size).font(.caption.monospacedDigit().weight(.semibold)).lineLimit(stacked ? 2 : 1).minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: stacked)
+                .padding(.horizontal, 12).padding(.vertical, 8).stageChip()
+                .accessibilityLabel(size).accessibilityIdentifier("gallery-size")
+        }
+    }
+
+    /// A full-size selector instead of a strip of partly visible buttons. No range of sizes
+    /// can split a measurement between two lines. The ruler always names the selected view.
+    @ViewBuilder private func pictureControls(_ entry: ProjectGallery.Entry) -> some View {
+        let choices = gallery.entries
+        let axes = Format.dimensions(measured[entry.id] ?? entry.sizeMm)
+        if choices.count > 1 || axes != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    if choices.count > 1 {
+                        Menu {
+                            ForEach(choices) { item in
+                                Button {
+                                    selected = item.id
+                                    showingSize = false
+                                } label: {
+                                    if item.id == entry.id { Label(item.label, systemImage: "checkmark") }
+                                    else { Text(item.label) }
+                                }
+                                .accessibilityIdentifier("gallery-\(item.id)")
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(entry.label).multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20))
+                        .accessibilityLabel("View").accessibilityValue(entry.label)
+                        .accessibilityIdentifier("gallery-views")
+                    }
+                    if let size = entry.sizeText(measured[entry.id]) {
+                        Button {
+                            showingSize.toggle()
+                        } label: {
+                            if choices.count > 1 {
+                                Image(systemName: "ruler").frame(minWidth: 44, minHeight: 44)
+                            } else {
+                                Label("Size", systemImage: "ruler").frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                        }
+                        .buttonStyle(.glass).buttonBorderShape(.roundedRectangle(radius: 20))
+                        .fixedSize(horizontal: choices.count > 1, vertical: true)
+                        .accessibilityLabel(showingSize ? "Hide dimensions" : "Show dimensions")
+                        .accessibilityValue(size)
+                        .accessibilityIdentifier("gallery-size")
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                if showingSize, let axes {
+                    ForEach(Array(zip(["X", "Y", "Z"], axes)), id: \.0) { axis, value in
+                        LabeledContent(axis) {
+                            Text("\(value) mm").monospacedDigit().foregroundStyle(.primary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("gallery-size-\(axis)")
+                    }
+                    .font(.callout)
+                }
             }
+            .padding(.horizontal, 20)
         }
     }
 
@@ -465,11 +523,7 @@ struct ProjectGalleryView: View {
                     ForEach(gallery.entries) { item in
                         let chosen = item.id == entry?.id
                         Button { withAnimation(.snappy) { selected = item.id } } label: {
-                            // #844: at accessibility sizes one label ("What you scanned") was wider than the phone, so it
-                            // could never be seen whole even by scrolling: there each label has a width and two lines.
-                            Text(item.label).font(.subheadline.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                                .multilineTextAlignment(.center).minimumScaleFactor(0.8)
-                                .frame(width: typeSize.isAccessibilitySize ? 240 : nil)
+                            Text(item.label).font(.subheadline.weight(.semibold)).lineLimit(1)
                                 .padding(.horizontal, 14).padding(.vertical, 8)
                                 .foregroundStyle(chosen ? Color.black : Color.primary)
                                 .background(chosen ? Color.white : Color.white.opacity(0.10), in: .capsule)

@@ -1080,9 +1080,16 @@ private actor HeldDownload {
         let extents = drawn.visualBounds(relativeTo: nil).extents
         XCTAssertEqual(extents.y, 0.040, accuracy: 0.0005, "both, in one frame: the taller part's 40 mm")
 
+        let scan = folder.appendingPathComponent("seat.usdz")
+        let seat = [1.0, 0, 0, 20, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        let missing = await ModelStage.load(bar, tint: nil, twoTone: false, object: scan, seats: [seat], parts: parts)
+        XCTAssertNil(missing, "Never cache a part under the Together key while its scan is missing")
         let written = await ARModel.usdz(fromParts: [bar, letters], tints: ["#B0855D", nil])
         let made = try XCTUnwrap(written)
         XCTAssertTrue(PartUSDZ.isUSDZ(made))
+        try FileManager.default.copyItem(at: made, to: scan)
+        let retry = await ModelStage.load(bar, tint: nil, twoTone: false, object: scan, seats: [seat], parts: parts)
+        XCTAssertEqual(retry?.children.count, 2, "Retry includes both part and scan")
         XCTAssertEqual(made, ARModel.target(forParts: [bar, letters], tints: ["#B0855D", nil]))
         XCTAssertNotEqual(made, ARModel.target(forParts: [bar, letters], tints: ["#B0855D", "#111111"]), "a new colour writes a new file")
         let entity = try await Entity(contentsOf: made)

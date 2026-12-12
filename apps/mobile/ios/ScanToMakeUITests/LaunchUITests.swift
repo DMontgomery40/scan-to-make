@@ -596,7 +596,7 @@ final class LayoutParityUITests: XCTestCase {
 
     /// #848: at the largest text size the pinned bottom bar (the ask field over a two-line Print Another) took a third of
     /// the screen, and the stage's chips ("Explore in 3D", "AR", the size) were each two lines over the model. There the
-    /// bar scrolls with the page, the chips are their symbols (named as before), and the size is a line under the stage.
+    /// bar scrolls with the page, the chips are their symbols (named as before), and dimensions open below the stage.
     func testAtTheLargestTextSizeTheBarScrollsAndTheStageChipsStayOffTheModel() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -630,6 +630,53 @@ final class LayoutParityUITests: XCTestCase {
             .press(forDuration: 0.05, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
         RunLoop.current.run(until: Date().addingTimeInterval(1))
         XCTAssertGreaterThan(abs(print.frame.minY - before), 20, "the bar scrolls with the page: \(before) → \(print.frame.minY)")
+    }
+
+    /// #848: the DAD project had a clipped view strip, a wall of dimensions and Print on page four.
+    func testAtTheLargestTextSizeTheSignKeepsAllViewsDimensionsAndPrintReachable() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for name in ["dad-part-1.stl", "dad-part-2.stl"] {
+            try Self.boxSTL().write(to: folder.appendingPathComponent(name))
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "parts-sign",
+                               "-CounterpartOpen", "counterpart://project/6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let views = app.buttons["gallery-views"]
+        let size = app.buttons["gallery-size"]
+        let print = app.buttons["print"]
+        guard views.waitForExistence(timeout: 20), size.waitForExistence(timeout: 20),
+              print.waitForExistence(timeout: 10) else { return XCTFail(app.debugDescription) }
+        let screen = app.windows.firstMatch.frame
+        for button in [views, size, print] {
+            XCTAssertTrue(button.isHittable && screen.contains(button.frame), "First screen: \(button.identifier) \(button.frame) in \(screen)")
+        }
+        XCTAssertFalse(views.frame.intersects(size.frame))
+        XCTAssertEqual(views.value as? String, "Your copy")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "848 sign at largest"; shot.lifetime = .keepAlways; add(shot)
+        size.tap()
+        for axis in ["X", "Y", "Z"] {
+            let value = app.descendants(matching: .any)["gallery-size-\(axis)"]
+            XCTAssertTrue(value.waitForExistence(timeout: 5))
+            XCTAssertLessThanOrEqual(value.frame.maxX, screen.maxX)
+        }
+        size.tap()
+        views.tap()
+        let together = app.buttons["gallery-together"]
+        XCTAssertTrue(together.waitForExistence(timeout: 5), app.debugDescription)
+        together.tap()
+        XCTAssertEqual(views.value as? String, "Together")
+        views.tap()
+        let part = app.buttons["gallery-result"]
+        XCTAssertTrue(part.waitForExistence(timeout: 5))
+        part.tap()
+        XCTAssertEqual(views.value as? String, "Your copy")
+        print.tap()
+        XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", "Print ")).firstMatch.waitForExistence(timeout: 10), app.debugDescription)
     }
 
     /// Scrolls the project page until `element` is on screen, dragging from the page's lower edge. `app.swipeUp()` drags
@@ -1374,16 +1421,12 @@ final class LayoutParityUITests: XCTestCase {
         let fitShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         fitShot.name = "new-fit-chosen"; fitShot.lifetime = .keepAlways
         add(fitShot)
+        // #822: put iPadOS in hardware-keyboard mode before the text field
+        // gets focus. Switching keyboards mid-word can leave XCTest waiting
+        // for a predictive-text animation while the sheet is resizing.
+        if regular { app.typeKey("4", modifierFlags: []) }
         describe.tap()
-        // Exercise an attached keyboard on iPad so the floating number pad still has to clear the
-        // measurement message. Finish a number with the hardware key. Finishing a word instead can
-        // leave autocorrect showing a replacement and XCTest waiting for it to settle (#822).
-        if regular {
-            describe.typeText("A wall holder for shelf 4")
-            describe.typeKey("2", modifierFlags: [])
-        } else {
-            describe.typeText("A wall holder for shelf 42")
-        }
+        describe.typeText("A wall holder for shelf 42")
         let keyboardShot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         keyboardShot.name = "new-fit-keyboard-up"; keyboardShot.lifetime = .keepAlways
         add(keyboardShot)
@@ -1747,7 +1790,11 @@ final class LayoutParityUITests: XCTestCase {
     func testADragOnTheStageTurnsThePartInThreeD() throws { try checkDragTurnsThePart(posterFails: false) }
     func testADragOnTheStageTurnsThePartInThreeDWhenItsStillFails() throws { try checkDragTurnsThePart(posterFails: true) }
 
-    private func checkDragTurnsThePart(posterFails: Bool) throws {
+    func testFailedLiveLoadReturnsToTheStillAndRetriesImmediately() throws {
+        try checkDragTurnsThePart(posterFails: false, firstLiveFails: true)
+    }
+
+    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1755,7 +1802,8 @@ final class LayoutParityUITests: XCTestCase {
         let app = XCUIApplication()
         // Give XCUITest time to observe the first frame, then verify a second visit after idle.
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage", "-CounterpartScreen", "printed",
-                               "-CounterpartStageIdle", posterFails ? "30" : "8"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+                               "-CounterpartStageIdle", posterFails || firstLiveFails ? "30" : "8"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+        if firstLiveFails { app.launchArguments += ["-CounterpartFailFirstLive", "YES"] }
         app.launch()
         let result = app.buttons["gallery-result"]
         XCTAssertTrue(result.waitForExistence(timeout: 20))
@@ -1772,11 +1820,18 @@ final class LayoutParityUITests: XCTestCase {
         let from = origin.withOffset(CGVector(dx: area.midX - area.width * 0.2, dy: area.midY - area.height * 0.1))
         let to = origin.withOffset(CGVector(dx: area.midX + area.width * 0.2, dy: area.midY))
         from.press(forDuration: 0.05, thenDragTo: to)
+        if firstLiveFails {
+            let retry = app.buttons["Try 3D Again"].firstMatch
+            XCTAssertTrue(retry.waitForExistence(timeout: 8), "Keep the still and offer retry before the 30-second idle timeout")
+            XCTAssertEqual(stage.value as? String, "failed")
+            guard retry.exists else { return }
+            retry.tap()
+        }
         let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
         XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 40), .completed, "a drag opens the model in 3D: \(String(describing: stage.value))")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = posterFails ? "stage-live-still-failed" : "stage-live"; shot.lifetime = .keepAlways; add(shot)
-        if !posterFails {
+        if !posterFails && !firstLiveFails {
             let still = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "still"), object: stage)
             XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 15), .completed, "idle releases the live renderer")
             to.press(forDuration: 0.05, thenDragTo: from)
@@ -1848,7 +1903,7 @@ final class LayoutParityUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.scrollViews.firstMatch.waitForExistence(timeout: 30), "\(page.name): \(app.debugDescription)")
             if let tap = page.tap {
-                let entry = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", tap)).firstMatch
+                let entry = app.buttons["gallery-views"]
                 if entry.waitForExistence(timeout: 10) {
                     // At these sizes a page with "Did it fit?" opens scrolled to that card (#527 S5), the labels above it.
                     let scroll = app.scrollViews.firstMatch
@@ -1857,9 +1912,19 @@ final class LayoutParityUITests: XCTestCase {
                             .press(forDuration: 0.05, thenDragTo: scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
                     }
                     entry.tap()
-                } else { failures.append("\(page.name): no \(tap) to tap") }
+                    let scan = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", tap)).firstMatch
+                    if scan.waitForExistence(timeout: 5) { scan.tap() }
+                    else { failures.append("\(page.name): no \(tap) to tap") }
+                } else { failures.append("\(page.name): no view selector") }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(3))
+            if page.name == "the printed part's stage" {
+                let works = app.buttons["it-works"], change = app.buttons["needs-changes"]
+                XCTAssertTrue(works.exists && change.exists)
+                XCTAssertGreaterThanOrEqual(change.frame.minY, works.frame.maxY, "Full-size answers need their own rows")
+                let shot = XCTAttachment(screenshot: app.screenshot())
+                shot.name = "848 fit answers"; shot.lifetime = .keepAlways; add(shot)
+            }
             for screen in ["first screen", "scrolled"] {
                 let past = try overflowing(app)
                 if !past.isEmpty {
