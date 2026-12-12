@@ -700,3 +700,87 @@ test('#882: an STL first in a mixed kit leaves the 3MF available in AR on import
   await next.resume(); await next.partsMeshed(); await check(next);
   assert.equal(tool.calls(), 1);
 });
+
+test('#876: a transient read of a single import retries on the same software', async t => {
+  const f = await setup(t, {installedVersion: () => '3', runner: counted(new Error('offline'))});
+  const {id} = await f.service.create('Single file', 'published', LINK);
+  await f.service.addModelFile(id, 'first.3mf', importedModel('first'));
+  await f.service.partsMeshed();
+  const tool = counted([{id:'1/1', name:'Body'}]);
+  const again = await f.restart(tool);
+  await again.resume(); await again.partsMeshed();
+  assert.equal(tool.calls(), 1);
+  assert.equal((await again.get(id)).current.parts[0].name, 'Body');
+});
+
+for (const originallyMissing of ['first', 'second']) test('#876: an update fills an empty ' + originallyMissing + ' file once, keeping neighbouring meshes', async t => {
+  let version = '1';
+  const tool = counted(path => path.endsWith(originallyMissing+'.3mf') ? [] : [{id:'1/1', name:'Kept'}]);
+  const f = await setup(t, {installedVersion: () => version, runner: tool});
+  const {id} = await f.service.create('Several files', 'published', LINK);
+  for (const name of ['first','second']) {
+    await f.service.addModelFile(id, name+'.3mf', importedModel(name));
+    await f.service.partsMeshed();
+  }
+  version = '2';
+  const next = counted([{id:'1/1', name:'Recovered'}]);
+  const again = await f.restart(next);
+  await again.resume(); await again.partsMeshed();
+  assert.deepEqual(next.asked.map(path => path.endsWith(originallyMissing+'.3mf')), [true]);
+  const current = await again.get(id);
+  assert.equal((await f.store.get(id)).partsChecked.server, '2');
+  const parts = publicObject(current).current.parts;
+  assert.deepEqual(parts.map(p => p.name).sort(), ['Kept','Recovered']);
+  for (const p of parts) assert.equal(await readFile(join(f.store.dir(id), p.mesh),'utf8'), partStl(p.name));
+  await again.close();
+  const repeat = await f.restart(next);
+  await repeat.resume(); await repeat.partsMeshed();
+  assert.equal(next.calls(), 1);
+});
+
+test('#876: one capabilities check covers an unlisted kit and a later upgrade can mesh it', async t => {
+  let version = '1', probes = 0;
+  const old = {modelParts: async () => { probes++; return undefined; }};
+  const f = await setup(t, {installedVersion: () => version, runner: old});
+  const {id} = await f.service.create('Several files', 'published', LINK);
+  for (const name of ['first','second']) {
+    await f.service.addModelFile(id, name+'.3mf', importedModel(name));
+    await f.service.partsMeshed();
+  }
+  probes = 0;
+  const cold = await f.restart(old);
+  await cold.resume(); await cold.partsMeshed();
+  assert.equal(probes, 1);
+  await cold.close();
+  version = '2';
+  const next = await f.restart(counted(path => path.endsWith('first.3mf') ? [] : [{id:'1/1', name:'Other'}]));
+  await next.resume(); await next.partsMeshed();
+  const checked = (await f.store.get(id)).partsChecked;
+  assert.equal(checked.outcome,'none');
+  assert.equal(checked.server,'2');
+  assert.equal(publicObject(await next.get(id)).current.parts[0].name,'Other');
+});
+
+test('#876: repairing one interrupted kit removes only its superseded part meshes', async t => {
+  const f = await setup(t, {runner: counted(path => path.endsWith('first.3mf') ?
+    [{id:'1/1', name:'A'}, {id:'1/2', name:'B'}] : [{id:'1/1', name:'Kept'}])});
+  const {id} = await f.service.create('Kit', 'published', LINK);
+  for (const name of ['first','second']) {
+    await f.service.addModelFile(id, name + '.3mf', importedModel(name));
+    await f.service.partsMeshed();
+  }
+  const before = publicObject(await f.service.get(id)).current.parts;
+  const root = f.store.dir(id);
+  const folder = join(root, 'current/parts');
+  await rm(join(root, before.find(p => p.name === 'B').mesh));
+  await writeFile(join(folder,'unrelated.txt'), 'keep');
+  const next = counted([{id:'1/1', name:'New'}]);
+  const service = await f.restart(next);
+  await service.resume(); await service.partsMeshed();
+  assert.deepEqual(next.asked.map(path => path.endsWith('first.3mf')), [true]);
+  const after = publicObject(await service.get(id)).current.parts;
+  assert.deepEqual(after.map(p => p.name).sort(), ['Kept','New']);
+  for (const p of after) assert.equal(await readFile(join(root,p.mesh),'utf8'), partStl(p.name));
+  assert.equal(await readFile(join(folder,'unrelated.txt'),'utf8'),'keep');
+  assert.equal((await readdir(folder)).length, 3);
+});

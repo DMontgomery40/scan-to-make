@@ -2749,7 +2749,7 @@ export class ObjectService {
         await this.#gate(id, () => this.#landParts(id, model, built, newest, check));
         // A sliced-only file can lack geometry. Its neighbours can still be drawn.
         if (check && check.outcome !== 'unlisted' && newest() && !this.#closed)
-          await this.#otherFileParts(id, model, stop.signal, newest);
+          await this.#otherFileParts(id, model, stop.signal, newest, check.sha256);
       } finally {
         if (built) await rm(built.folder, {recursive: true, force: true});
         if (newest()) this.#partsWanted.delete(id);
@@ -2782,11 +2782,17 @@ export class ObjectService {
       // #874: only a design that changed, was never checked (an interrupted job, one from before the marker), met an MCP
       // without the tool (a cheap question, no meshing), or met another MCP version than the one now known.
       const checked = object.partsChecked, destination = this.#destinationId(object);
-      const incomplete = checked?.byFile && (object.files?.receipts?.length ?? 0) > 1
-        && object.files?.receipts?.some(file => file.format === '3mf' && !checked.byFile![file.sha256]);
-      // Tool upgrades can reveal missing parts. A completed assembly is independent of the package version.
-      if (incomplete) { again.push(object); continue; }
-      if (!upgrade && (object.current.parts || checked?.byFile?.[checked.sha256])) continue;
+      // On a kit one file can be finished while another is missing. Check the
+      // directory once. Only a missing mesh or a changed software version needs an MCP call.
+      if (checked?.byFile && (object.files?.receipts?.length ?? 0) > 1) {
+        const present = new Set(await readdir(join(current, 'parts')).catch(() => [] as string[]));
+        const originals = object.files!.receipts!.filter(file => file.format === '3mf');
+        if (originals.some(file => {
+          const parts = checked.byFile![file.sha256];
+          return !parts || parts.some(part => !present.has(basename(part.mesh)));
+        })) { again.push(object); continue; }
+        if (originals.every(file => checked.byFile![file.sha256]!.length)) continue;
+      } else if (!upgrade && object.current.parts) continue;
       if (destination && !installs.has(destination))
         installs.set(destination, this.#deps.printers?.capabilities(destination)?.server?.version ?? this.#deps.printers?.installedVersion?.(destination));
       const known = destination ? installs.get(destination) : undefined;
@@ -2794,7 +2800,7 @@ export class ObjectService {
       const sha256 = checked?.model === object.current.model
         ? await readFile(join(this.dir(object.id), object.current.model)).then(bytes => createHash('sha256').update(bytes).digest('hex'), () => undefined) : undefined;
       if (upgrade || !checked || checked.model !== object.current.model || checked.sha256 !== sha256 || checked.outcome === 'unlisted'
-        || differentServer) again.push(object);
+        || checked.outcome === 'retry' || differentServer) again.push(object);
     }
     void (async () => {
       for (const object of again) {
@@ -2836,7 +2842,9 @@ export class ObjectService {
       // A deleted project must stay deleted while the MCP is working. Only create direct children of a live folder.
       await mkdir(join(dir, 'current'), {mode: 0o700}).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; });
       await mkdir(staging, {mode: 0o700});
-      const listed = await runner.modelParts({modelPath: join(dir, model), outputDir: staging, signal: stop ? AbortSignal.any([AbortSignal.timeout(120_000), stop]) : AbortSignal.timeout(120_000)});
+      const listed = await runner.modelParts({modelPath: join(dir, model), outputDir: staging,
+        signal: stop ? AbortSignal.any([AbortSignal.timeout(120_000), stop]) : AbortSignal.timeout(120_000)})
+        .catch(error => { throw new PartsFailure(error, checked('retry')); });
       stop?.throwIfAborted();
       if (!listed) return {check: checked('unlisted')};
       // The tool can answer before the first capabilities probe, or after an MCP upgrade.
@@ -2872,67 +2880,111 @@ export class ObjectService {
       return {built: {folder, sha256, parts, bytes: total}, check: checked('parts')};
     } catch (error) {
       await rm(folder, {recursive: true, force: true});
-      if (stop?.aborted) throw error;
+      if (stop?.aborted || error instanceof PartsFailure) throw error;
       throw new PartsFailure(error, checked('none'));
     } finally { await rm(staging, {recursive: true, force: true}); }
   }
 
   /** #882: the selected file lands first. Ask for the others in the background. Only a completed check is
    * marked, so an interruption never leaves the other plates permanently without meshes. */
-  async #otherFileParts(id: string, model: string, signal: AbortSignal, newest: () => boolean): Promise<void> {
+  async #otherFileParts(id: string, model: string, signal: AbortSignal, newest: () => boolean, justTried?: string): Promise<void> {
     const object = await this.#deps.store.get(id).catch(() => undefined);
     const files = object?.files?.receipts, checked = object?.partsChecked;
     if (!object || !keptFile(object) || !files || files.length < 2 || object.current?.model !== model || checked?.model !== model) return;
-    const byFile = {...checked.byFile};
-    const dir = this.dir(id);
+    const dir = this.dir(id), folder = join(dir, 'current', 'parts');
     const live = () => newest() && !signal.aborted && !this.#closed;
+    const destination = this.#destinationId(object);
+    let server = (destination && (this.#deps.printers?.capabilities(destination)?.server?.version
+      ?? this.#deps.printers?.installedVersion?.(destination))) || checked.server;
+    const byFile = {...checked.byFile};
+    const names = new Set(await readdir(folder).catch(() => [] as string[]));
+    const incomplete = new Map<string, {mesh:string; dev:number; ino:number; size:number}[]>();
     let count = 0, total = 0;
-    for (const part of Object.values(byFile).flat()) {
-      const info = await lstat(join(dir, part.mesh));
-      if (!info.isFile()) return;
-      count++;
-      total += info.size;
+    for (const [hash, parts] of Object.entries(byFile)) {
+      // Keep the old record until its replacement lands. A different file
+      // may finish first or a failed read may need another try next launch.
+      const found = [];
+      for (const {mesh} of parts) {
+        if (!/^current\/parts\/part-\d+\.stl$/.test(mesh)) continue;
+        const info = await lstat(join(dir, mesh)).catch(() => undefined);
+        if (info?.isFile()) found.push({mesh,dev:info.dev,ino:info.ino,size:info.size});
+      }
+      if (found.length !== parts.length || (!parts.length && server !== checked.server && hash !== justTried)) {
+        incomplete.set(hash, found);
+        // Expired empty entries have no bytes to retain. A partial
+        // upgrade must leave them eligible for retry on the next start.
+        if (!parts.length) delete byFile[hash];
+      } else {
+        count += found.length;
+        for (const file of found) total += file.size;
+      }
     }
+    const attempted = new Set(justTried ? [justTried] : []);
     for (const file of files) {
       if (!live()) return;
-      if (file.format !== '3mf' || byFile[file.sha256] || count >= 256 || total >= PART_MESHES_LIMIT) continue;
+      const hash = file.sha256;
+      if (file.format !== '3mf' || attempted.has(hash) || (byFile[hash] && !incomplete.has(hash)) || count >= 256 || total >= PART_MESHES_LIMIT) continue;
+      attempted.add(hash);
       const extra = await this.#buildParts(id, file.path, undefined, signal).catch(() => undefined);
-      const other = extra?.built;
-      if (!other) {
-        if (extra?.check?.outcome === 'none' && extra.check.sha256 === file.sha256) byFile[file.sha256] = [];
+      if (extra?.check?.outcome === 'unlisted') break; // One missing tool covers every file.
+      if (!extra?.check || extra.check.sha256 !== hash) {
+        if (extra?.built) await rm(extra.built.folder, {recursive: true, force: true});
         continue;
       }
+      const other = extra.built;
       try {
-        if (other.sha256 !== file.sha256 || count + other.parts.length > 256 || total + other.bytes > PART_MESHES_LIMIT) continue;
+        if (other && (count + other.parts.length > 256 || total + other.bytes > PART_MESHES_LIMIT)) continue;
+        server = extra.check.server ?? server;
+        // Commit one original at a time. A later cancellation or plate
+        // switch must leave every file already moved onto disk reachable.
         await this.#gate(id, async () => {
           if (!live()) return;
           const current = await this.#deps.store.get(id);
           if (current.current?.model !== model || current.partsChecked?.sha256 !== checked.sha256) return;
-          if (createHash('sha256').update(await readFile(join(dir, file.path))).digest('hex') !== other.sha256) return;
-          if (!count) await mkdir(join(dir, 'current', 'parts'), {mode: 0o700}).catch(error => { if (error.code !== 'EEXIST') throw error; });
-          const parts: ModelParts = [];
-          for (const part of other.parts) {
-            const mesh = join('current', 'parts', 'part-' + (++count) + '.stl');
-            await rename(join(other.folder, basename(part.mesh)), join(dir, mesh));
-            parts.push({...part, mesh});
+          if (createHash('sha256').update(await readModelFile(join(dir, file.path))).digest('hex') !== hash) return;
+          const staged: string[] = [], parts: ModelParts = [];
+          try {
+            if (other) {
+              await mkdir(folder, {mode: 0o700}).catch(error => { if (error.code !== 'EEXIST') throw error; });
+              if (!(await lstat(folder)).isDirectory()) return;
+              let index = 0;
+              for (const part of other.parts) {
+                let name: string;
+                do { name = 'part-' + (++index) + '.stl'; } while (names.has(name));
+                const mesh = join('current', 'parts', name);
+                await copyFile(join(other.folder, basename(part.mesh)), join(dir, mesh), fsConstants.COPYFILE_EXCL);
+                staged.push(join(dir, mesh));
+                names.add(name);
+                parts.push({...part, mesh});
+              }
+            }
+            if (!live()) return;
+            byFile[hash] = parts;
+            const selected = byFile[checked.sha256];
+            const outcome = selected?.length ? 'parts' : selected ? 'none' : 'retry';
+            const updated = await this.#deps.store.update(id, o => ({...o,
+              current: {...o.current!, parts: selected?.length ? selected : undefined},
+              partsChecked: {...o.partsChecked!, outcome, server, byFile: {...byFile}}}), {keepUpdatedAt: true});
+            staged.length = 0;
+            // Only retire a file we previously published, after the new
+            // record is durable and only if nobody replaced it meanwhile.
+            for (const old of incomplete.get(hash) ?? []) {
+              if (Object.values(byFile).some(list => list.some(p => p.mesh === old.mesh))) continue;
+              const target = join(dir, old.mesh);
+              const info = await lstat(target).catch(() => undefined);
+              if (info?.isFile() && info.dev === old.dev && info.ino === old.ino)
+                await rm(target, {force:true}).catch(() => undefined);
+            }
+            count += parts.length;
+            total += other?.bytes ?? 0;
+            this.#changed(updated);
+            await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
+          } finally {
+            for (const path of staged) await rm(path, {force: true});
           }
-          total += other.bytes;
-          byFile[file.sha256] = parts;
         });
-      } finally { await rm(other.folder, {recursive: true, force: true}); }
+      } finally { if (other) await rm(other.folder, {recursive: true, force: true}); }
     }
-    await this.#gate(id, async () => {
-      if (!live()) return;
-      const current = await this.#deps.store.get(id);
-      if (current.current?.model !== model || current.partsChecked?.sha256 !== checked.sha256) return;
-      if (Object.keys(byFile).length === Object.keys(checked.byFile ?? {}).length) return;
-      const selected = byFile[checked.sha256];
-      const updated = await this.#deps.store.update(id, o => ({...o,
-        ...(selected?.length ? {current: {...o.current!, parts: selected}} : {}),
-        partsChecked: {...o.partsChecked!, ...(selected?.length ? {outcome: 'parts' as const} : {}), byFile}}), {keepUpdatedAt: true});
-      this.#changed(updated);
-      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
-    });
   }
 
   /**

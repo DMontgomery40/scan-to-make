@@ -265,7 +265,7 @@ export interface StmObject {
    * version when known), so a start only asks the MCP again about a design that changed, was never checked, met an MCP
    * without the tool, or had no meshes on an older MCP. Store only: never sent to clients.
    */
-  partsChecked?: {model: string; sha256: string; outcome: 'parts' | 'none' | 'unlisted'; server?: string;
+  partsChecked?: {model: string; sha256: string; outcome: 'parts' | 'none' | 'unlisted' | 'retry'; server?: string;
     /** #845, #882: keep the MCP's local plate numbers by original file hash. Each empty array means a checked file with no parts. An absent hash can be retried. */
     byFile?: Record<string, NonNullable<NonNullable<StmObject['current']>['parts']>>};
   /** The last print; `uncertain` when it may have reached the printer and must not be sent again by itself. */
