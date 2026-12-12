@@ -50,6 +50,34 @@ final class FileImagesTests: XCTestCase {
         XCTAssertNil(FileImages.stage(nil, version: 2, loaded: (first.key, picture)).image)
     }
 
+    @MainActor func testCorruptModelPosterWaitsForTheMeshThenOffersRetryAndRecovers() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([0, 1]).write(to: file)
+        let key = FileImages.stage(file, version: 1, loaded: nil).key
+        func state(_ decoded: Bool?, rendering: Bool) -> StageStillState {
+            StageStillState.shows(.picture(file.lastPathComponent), file: file, decoded: decoded, label: "Plate",
+                                  unavailableLine: "Unavailable", renderingModel: rendering)
+        }
+        let loading = StageStillState.loading("Plate: coming from this Mac")
+        XCTAssertEqual(state(nil, rendering: false), loading)
+        let bad = await FileImages.load(key) { FileImages.decode(file, maxPixels: 2400, scale: 1) }
+        XCTAssertNil(bad)
+        let failed = FileImages.stage(file, version: 1, loaded: (key, bad))
+        XCTAssertEqual(state(failed.decoded, rendering: true), loading)
+        XCTAssertEqual(state(failed.decoded, rendering: false), .notAvailable("This picture couldn’t be opened.", retry: true))
+
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(bitmap.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        // A retry must work even if the file timestamp has not changed.
+        let retry = await FileImages.load(key) { FileImages.decode(file, maxPixels: 2400, scale: 1) }
+        XCTAssertNotNil(retry)
+        XCTAssertEqual(state(retry != nil, rendering: true), .shown)
+    }
+
     @MainActor func testResizeKeepsOnlyTheSameFileVersionUntilTheNewPixelsAreReady() {
         let source = "\(UUID().uuidString)#1"
         let small = NSImage(size: NSSize(width: 16, height: 16))
@@ -354,5 +382,17 @@ final class FileImagesTests: XCTestCase {
         }
         XCTAssertNil(image)
         XCTAssertNil(ModelPoster.cached(key: source.modelKey, yaw: 0.6, pitch: -0.35, fit: 0.15))
+
+        let other = folder.appendingPathComponent("other.stl")
+        try triangle(other, x: 40)
+        let multipart = StageModel(url: url, version: 1, object: scan, objectVersion: 2, seats: [matrix, matrix],
+                                   parts: [.init(url: url, version: 1, tint: .blue), .init(url: other, version: 1, tint: .red)])
+        let partial = await multipart.cached()
+        XCTAssertNil(partial, "A packed mesh is only the part of this assembly")
+        try await Task.detached {
+            try PartUSDZ.write([(.zero, SIMD3(2, 0, 0), SIMD3(0, 3, 0))], srgb: .one, to: scan)
+        }.value
+        let retry = await multipart.cached()
+        XCTAssertEqual(retry?.children.count, 3, "Recover the two placements without changing the cache key")
     }
 }

@@ -31,6 +31,9 @@ struct ModelStage: View {
     var accessibilityText = "The model. Drag to turn it, scroll or pinch to zoom."
     /// Optional companion still while the local model poster loads.
     var poster: URL? = nil
+    var posterVersion: Double? = nil
+    var posterLabel = "Preview"
+    @State private var retry = 0
     /// The spool an STL prints in (PRD §5.4); nil draws the neutral material.
     var tint: NSColor? = nil
     /// Together (docs/protocols/seats.md): the scan in its own colours at each seat (row-major 4×4, the part's millimetres).
@@ -64,7 +67,9 @@ struct ModelStage: View {
         let imageIdentity = "\(source.modelKey)#\(yaw)#\(pitch)#\(fit)"
         let request = visibility.revision
         let current = stillIdentity == imageIdentity ? still : nil
-        let failed = showsLive ? failedLive : failedStill == imageIdentity
+        let modelFailed = failedStill == imageIdentity
+        let showingPoster = !showsLive && current == nil && poster != nil
+        let failed = showsLive ? failedLive : (modelFailed && poster == nil)
         return ZStack {
             if let backdrop { backdrop } else { StageBackground() }
             if showsLive {
@@ -77,7 +82,9 @@ struct ModelStage: View {
                     .gesture(DragGesture(minimumDistance: 2).onChanged { _ in wake() })
                     .simultaneousGesture(MagnifyGesture().onChanged { _ in wake() })
             } else if let poster {
-                FileImage(url: poster, version: version, contentMode: .fit).padding(40)
+                StageStill(still: .picture(poster.lastPathComponent), file: poster, version: posterVersion ?? version,
+                           label: posterLabel, unavailableLine: "This preview couldn’t be shown.",
+                           renderingModel: !modelFailed, retryModel: { retry += 1 })
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 2).onChanged { _ in wake() })
                     .simultaneousGesture(MagnifyGesture().onChanged { _ in wake() })
@@ -97,7 +104,7 @@ struct ModelStage: View {
                 Text("This model couldn't be shown.").font(.callout).foregroundStyle(.secondary)
             }
         }
-        .task(id: "\(imageIdentity)#\(request)") {
+        .task(id: "\(imageIdentity)#\(request)#\(retry)") {
             guard visibility.accepts(request) else { return }
             let requestedIdentity = imageIdentity
             // Uncovering a window does not need a GPU model when its still is
@@ -107,7 +114,7 @@ struct ModelStage: View {
             let image = await source.prepareStill(yaw: yaw, pitch: pitch, fit: fit, measured: measured)
             guard !Task.isCancelled, visibility.accepts(request) else { return }
             still = image; stillIdentity = requestedIdentity
-            if image == nil && poster == nil { failedStill = requestedIdentity }
+            if image == nil { failedStill = requestedIdentity }
         }
         .onChange(of: imageIdentity) { _, _ in live = false }
         .onHover { hovering = $0 }
@@ -127,7 +134,7 @@ struct ModelStage: View {
                 if activity.deadline <= .now { live = false; return }
             }
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: showingPoster ? .contain : .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityAction(named: "Explore in 3D") { wake() }
     }

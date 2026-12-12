@@ -260,28 +260,13 @@ struct StageVisibility {
 
     func cached() async -> Entity? {
         await Self.cache.load(key: modelKey) {
-            if !parts.isEmpty { return await Self.loadSTLs(parts) }
             let model: Entity?
-            if url.pathExtension.lowercased() == "stl" {
+            if !parts.isEmpty {
+                model = await Self.loadSTLs(parts)
+            } else if url.pathExtension.lowercased() == "stl" {
                 model = await Self.loadSTLs([Part(url: url, version: version, tint: tint)])
             } else { model = try? await Entity(contentsOf: url) }
-            guard let model, !Task.isCancelled else { return nil }
-            guard let object, !seats.isEmpty else { return model }
-            // Never publish a part-only image under the full assembly's key.
-            guard let scan = try? await Entity(contentsOf: object), !Task.isCancelled else { return nil }
-            // The scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's frame,
-            // then to the stage (metres, Y up) where the part's STL already is (docs/protocols/seats.md).
-            let toSeat = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
-            let toStage = simd_float4x4(rows: [SIMD4(0.001, 0, 0, 0), SIMD4(0, 0, 0.001, 0), SIMD4(0, -0.001, 0, 0), SIMD4(0, 0, 0, 1)])
-            let together = Entity()
-            together.addChild(model)
-            for seat in seats where seat.count == 16 {
-                let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
-                let placed = scan.clone(recursive: true)
-                placed.transform = Transform(matrix: toStage * m * toSeat)
-                together.addChild(placed)
-            }
-            return together
+            return await ModelEntityCache.assembled(model, object: object, seats: seats)
         }
     }
 

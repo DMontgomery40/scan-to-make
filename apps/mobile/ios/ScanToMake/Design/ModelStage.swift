@@ -48,6 +48,9 @@ struct ModelStage: View {
     private var live: Bool { liveSession != nil }
     @Environment(\.powerBudget) private var budget
     @State private var failed = false
+    #if DEBUG
+    @State private var simulatedLiveFailure = false
+    #endif
     @State private var posterIdentity: String?
     @State private var retryGeneration = 0
     /// The model for this identity loaded with geometry (the stage's state for VoiceOver and UI tests).
@@ -80,15 +83,17 @@ struct ModelStage: View {
             // so a model whose still failed never turned).
             if let liveSession, scenePhase == .active && interactive {
                 realityView(liveSession)
-            } else if let poster = poster ?? cachedPoster {
-                Image(decorative: poster, scale: 1).resizable().scaledToFit()
-            } else if let placeholder {
-                placeholder
-            } else if failed {
-                Text("This model couldn't be shown.").font(.footnote).foregroundStyle(.secondary)
-            } else if url != nil { ProgressView() }
-            if failed, placeholder != nil {
-                VStack { Spacer(); Button("Try 3D Again") { retryGeneration += 1 }.stageButton() }.padding(16)
+            }
+            // Leave the still visible until RealityKit has a frame.
+            if liveSession?.drawn != true { still }
+            if failed, interactive, url != nil {
+                VStack {
+                    Spacer()
+                    Button("Try 3D Again") {
+                        failed = false
+                        if meshReady { touch() } else { retryGeneration += 1 }
+                    }.stageButton()
+                }.padding(16)
             }
             if interactive && url != nil && !live && !failed {
                 // #848: at accessibility sizes its symbol alone, named "Explore in 3D" for VoiceOver, not two lines over the model.
@@ -238,8 +243,18 @@ struct ModelStage: View {
         return 3
     }
 
+    @ViewBuilder private var still: some View {
+        if let poster = poster ?? cachedPoster {
+            Image(decorative: poster, scale: 1).resizable().scaledToFit()
+        } else if let placeholder {
+            placeholder
+        } else if failed {
+            Text("This model couldn't be shown.").font(.footnote).foregroundStyle(.secondary)
+        } else if url != nil { ProgressView() }
+    }
+
     private func touch() {
-        guard interactive && scenePhase == .active else { return }
+        guard interactive && scenePhase == .active && url != nil && !failed else { return }
         let session = liveSession ?? PivotHolder()
         session.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
         if !live { liveSession = session }
@@ -257,12 +272,22 @@ struct ModelStage: View {
             let current = identity
             if let url {
                 // Its own trace context (#769): a live load says which stage it came from.
-                let loaded = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
+                let loaded: Entity? = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
                     MediaTrace.record("stage.live", ["stage": instance])
+                    #if DEBUG
+                    if !simulatedLiveFailure && UserDefaults.standard.bool(forKey: "CounterpartFailFirstLive") {
+                        simulatedLiveFailure = true
+                        return nil
+                    }
+                    #endif
                     return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
                 }
                 guard !Task.isCancelled, liveSession === holder, wantedIdentity == current, scenePhase == .active else { return }
-                guard let model = loaded else { failed = true; return }
+                guard let model = loaded else {
+                    endLive()
+                    failed = true
+                    return
+                }
                 let scene = ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
                 holder.pivot = scene.pivot
                 holder.pivot?.orientation = orientation
@@ -307,20 +332,7 @@ struct ModelStage: View {
                 default: model = nil
                 }
             }
-            guard let model, let object, !seats.isEmpty, let scan = try? await Entity(contentsOf: object) else { return model }
-            // Together: the scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's
-            // frame, then back to the stage (metres, Y up), where the part already is (docs/protocols/seats.md).
-            let toSeat = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
-            let toStage = simd_float4x4(rows: [SIMD4(0.001, 0, 0, 0), SIMD4(0, 0, 0.001, 0), SIMD4(0, -0.001, 0, 0), SIMD4(0, 0, 0, 1)])
-            let together = Entity()
-            together.addChild(model)
-            for seat in seats where seat.count == 16 {
-                let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
-                let placed = scan.clone(recursive: true)
-                placed.transform = Transform(matrix: toStage * m * toSeat)
-                together.addChild(placed)
-            }
-            return together
+            return await ModelEntityCache.assembled(model, object: object, seats: seats)
         }
     }
 

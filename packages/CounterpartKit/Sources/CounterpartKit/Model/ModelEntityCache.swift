@@ -1,6 +1,7 @@
 #if canImport(RealityKit)
 import RealityKit
 import Foundation
+import simd
 
 /// Shares parsing and GPU mesh creation between a poster and interaction. (AR writes its own USDZ: `PartUSDZ`.)
 /// Callers receive separate entity hierarchies; mesh resources remain shared.
@@ -47,6 +48,34 @@ import Foundation
         guard !Task.isCancelled else { return nil }
         return entity?.clone(recursive: true)
     }
+
+    /// Build the same complete, cacheable assembly for the Mac and mobile stages.
+    @available(iOS 18, macOS 15, *)
+    public static func assembled(_ model: Entity?, object: URL?, seats: [[Double]]) async -> Entity? {
+        guard let model, !Task.isCancelled else { return nil }
+        guard let object, !seats.isEmpty else { return model }
+        // Never publish a part-only image under the full assembly's key.
+        guard seats.allSatisfy({ $0.count == 16 && $0.allSatisfy { Float($0).isFinite } }),
+              let scan = try? await Entity(contentsOf: object), !Task.isCancelled,
+              hasGeometry(scan) else { return nil }
+        // The scan (metres, Y up) into the seat frame (millimetres, Z up), placed by each seat in the part's frame,
+        // then to the stage (metres, Y up) where the part's STL already is (docs/protocols/seats.md).
+        let toSeat = simd_float4x4(rows: [SIMD4(1000, 0, 0, 0), SIMD4(0, 0, -1000, 0), SIMD4(0, 1000, 0, 0), SIMD4(0, 0, 0, 1)])
+        let toStage = simd_float4x4(rows: [SIMD4(0.001, 0, 0, 0), SIMD4(0, 0, 0.001, 0), SIMD4(0, -0.001, 0, 0), SIMD4(0, 0, 0, 1)])
+        let together = Entity()
+        together.addChild(model)
+        for seat in seats {
+            guard !Task.isCancelled else { return nil }
+            let m = simd_float4x4(rows: (0..<4).map { r in SIMD4<Float>((0..<4).map { Float(seat[r * 4 + $0]) }) })
+            let placed = scan.clone(recursive: true)
+            let placement = toStage * m * toSeat
+            guard (0..<4).allSatisfy({ r in (0..<4).allSatisfy { c in placement[c][r].isFinite } }) else { return nil }
+            placed.transform = Transform(matrix: placement)
+            together.addChild(placed)
+        }
+        return together
+    }
+
     /// Loads waiting for a slot (tests).
     var queuedLoads: Int { storage.work.queuedCount }
     public static func hasGeometry(_ entity: Entity) -> Bool {

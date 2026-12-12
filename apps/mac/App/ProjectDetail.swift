@@ -240,7 +240,8 @@ struct ProjectDetail: View {
                     : stageObject.projectFile(path).flatMap({ FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(entry.label). Drag to turn it, scroll to zoom.",
-                               poster: poster, tint: Self.colour(entry.colour),
+                               poster: poster, posterVersion: stageObject.updatedAtMs, posterLabel: entry.label,
+                               tint: Self.colour(entry.colour),
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
@@ -249,7 +250,8 @@ struct ProjectDetail: View {
                    let scanVersion = FileVersion.existing(scanURL, projectVersion: stageObject.updatedAtMs) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(words.title) with what you scanned in place. Drag to turn it, scroll to zoom.",
-                               poster: poster, tint: Self.colour(entry.colour), object: scanURL,
+                               poster: poster, posterVersion: stageObject.updatedAtMs, posterLabel: entry.label,
+                               tint: Self.colour(entry.colour), object: scanURL,
                                objectVersion: scanVersion, seats: seats.map(\.matrix), measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
@@ -265,7 +267,8 @@ struct ProjectDetail: View {
                 if parts.count == meshes.count, let first = parts.first {
                     ModelStage(url: first.url, version: first.version, fit: 0.15,
                                accessibilityText: "\(entry.label), \(meshes.count) parts in their colours. Drag to turn it, scroll to zoom.",
-                               poster: poster, parts: parts,
+                               poster: poster, posterVersion: stageObject.updatedAtMs, posterLabel: entry.label,
+                               parts: parts,
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
@@ -985,6 +988,9 @@ struct StageStill: View {
     let version: Double
     let label: String
     let unavailableLine: String
+    /// A file may fail to decode while RealityKit is still drawing a replacement.
+    var renderingModel = false
+    var retryModel: (() -> Void)? = nil
     @Environment(\.displayScale) private var scale
     /// The decoded picture, or nil when it couldn't be opened, for one key.
     @State private var loaded: (key: String, image: NSImage?)?
@@ -992,12 +998,12 @@ struct StageStill: View {
 
     var body: some View {
         let (key, image, decoded) = FileImages.stage(file, version: version, loaded: loaded)
-        let shows = StageStillState.shows(still, file: file, decoded: decoded, label: label, unavailableLine: unavailableLine)
+        let shows = StageStillState.shows(still, file: file, decoded: decoded, label: label, unavailableLine: unavailableLine, renderingModel: renderingModel)
         ZStack {
             StageBackground()
             switch shows {
             case .shown:
-                if let image { Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(80) }
+                if let image { Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit).padding(retryModel == nil ? 80 : 40) }
             case .loading(let line):
                 VStack(spacing: 12) {
                     ProgressView().controlSize(.large)
@@ -1007,7 +1013,7 @@ struct StageStill: View {
                 VStack(spacing: 12) {
                     Image(systemName: "cube").font(.system(size: 54, weight: .ultraLight)).foregroundStyle(.white.opacity(0.35))
                     Text(line).font(.callout).foregroundStyle(.secondary)
-                    if retry { Button("Try Again") { attempt += 1 } }
+                    if retry { Button("Try Again") { loaded = nil; attempt += 1; retryModel?() } }
                 }
                 .multilineTextAlignment(.center).padding(.horizontal, 40)
             }

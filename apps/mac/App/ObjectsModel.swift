@@ -1060,7 +1060,8 @@ enum StageStillState: Equatable {
     case shown, loading(String), notAvailable(String, retry: Bool)
 
     /// `file`: the picture's file in the project's folder. `decoded`: nil while it is read, else whether it opened.
-    static func shows(_ still: Project.Still, file: URL?, decoded: Bool?, label: String, unavailableLine: String) -> StageStillState {
+    static func shows(_ still: Project.Still, file: URL?, decoded: Bool?, label: String, unavailableLine: String,
+                      renderingModel: Bool = false) -> StageStillState {
         let coming = "\(label): coming from this Mac"
         switch still {
         case .waiting: return .loading(coming)
@@ -1070,7 +1071,7 @@ enum StageStillState: Equatable {
             switch decoded {
             case nil: return .loading(coming)
             case true?: return .shown
-            case false?: return .notAvailable("This picture couldn’t be opened.", retry: true)
+            case false?: return renderingModel ? .loading(coming) : .notAvailable("This picture couldn’t be opened.", retry: true)
             }
         }
     }
