@@ -6,6 +6,12 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## December 12 verification
+
+- TestFlight 2.0 (8) is already available in both tester groups. No password is needed to finish that release. On December 12 the build was valid, in external beta testing and present in both groups’ lists. [Distribution](../distribution.md) records the check.
+- The beta 8 review of #848 missed a clipped gallery control on DAD at maximum text size. The new test checks the complete first-screen action, view choices and dimensions. The iPhone recapture also covers four printed projects on #844. An AR retry in the simulator checks a failure path. #840 needs the physical phone.
+- The P1S is in transition. The H3C has not arrived for the live #892 check. Do not act on earlier printer requests in the history below.
+
 ## December 11 model logins (#896)
 
 - New installations try Codex with GPT-6.3 Astra, then Antigravity with Gemini 4 Neon, then Claude Code with Opus 5.5. Change `LOGIN_MODELS` in `packages/contracts/src/model-access.ts` to rank them again. Existing saved choices stay pinned until the person selects Automatic.
@@ -57,7 +63,7 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
   - Mac first-run polish (#829, #851);
   - large text and the empty stage (#848, #842, #871);
   - a kind is sent only when chosen (#867).
-- **iPhone and iPad:** TestFlight 2.0 (8) is processed and in Counterpart Team. **Public distribution waits for David's password.** The fastlane session (`~/.config/scan-to-make/fastlane-spaceship/` on agents-173) means no 2FA until about mid-December. 2.0 (7) went to Counterpart Team by itself from the pre-fix `ebee345c`; 2.0 (8) supersedes it.
+- **iPhone and iPad:** TestFlight 2.0 (8) superseded (7). The request for help with distribution at the time of this entry is resolved. See the December 12 verification above.
 - **The bar it passed:**
   - a clean-Mac run of B: fresh install from Downloads, the bundled npm, first run, a diagnostics plant, beta 7 → 8 through Check for Updates with exactly one restart, A → B, a hand-replace, colours with no printer;
   - the Local Network recovery line, verified in two clones;
@@ -72,7 +78,7 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
   - an imported designer 3MF is titled "Scan, date".
 - **Not yet on a clean Mac:** adding a printer, pairing a phone, printing. David's P1S nozzle is broken (Nov 16).
 - **Found while publishing:** the front page's Download buttons had served beta 6 since beta 7 (#885); fixed in this publish, and the preflight now refuses old-beta links.
-- **The Fable rule** still applies: important calls get a Fable 5.2 advisor. Two were used for beta 8: the scope, and publishing with the Local Network known issue.
+- Two Fable 5.2 reviews covered beta 8 scope and the Local Network issue. Current model choices are in [operations](../operations.md).
 
 ## Update (2026-11-15, 21:00Z): beta 7 is published
 
