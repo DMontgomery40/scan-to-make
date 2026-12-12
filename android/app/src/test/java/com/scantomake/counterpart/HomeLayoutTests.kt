@@ -47,7 +47,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertTextEquals
@@ -371,6 +374,8 @@ class HomeLayoutTests {
         compose.onNodeWithTag("design-$first").performScrollTo().performClick()
         compose.onNodeWithTag("viewing-earlier-design").performScrollTo().assertExists()
         compose.onNodeWithText("Earlier design · Printed Nov", substring = true).assertExists()
+        compose.onNodeWithText("Ready to print").assertDoesNotExist()
+        compose.onNodeWithText("Show the newest design to print or ask for changes.").assertExists()
         compose.onNodeWithTag("print").performScrollTo().assertIsNotEnabled()
         compose.waitUntil(5_000) { fake.paths.any { it.endsWith("/versions/$first/renders/front.png") } }
         compose.onNodeWithContentDescription("More").performClick()
@@ -378,6 +383,7 @@ class HomeLayoutTests {
         compose.onNodeWithText("Duplicate").assertExists()
         compose.onNodeWithTag("show-newest").performScrollTo().performClick()
         compose.onNodeWithTag("viewing-earlier-design").assertDoesNotExist()
+        compose.onNodeWithText("New one ready · printed", substring = true).assertExists()
         compose.onNodeWithTag("print").performScrollTo().assertIsEnabled()
     }
 
@@ -431,6 +437,16 @@ class HomeLayoutTests {
         compose.onAllNodesWithTag("draft-design-reason").assertCountEquals(0)
         compose.onNodeWithTag("draft-design-more").assertDoesNotExist()
         compose.onNodeWithTag("print").performScrollTo().assertIsEnabled()
+    }
+
+    @Test fun anEarlierPrintRemainsVisibleOnItsCardWithProjectsPresent() {
+        val data = parseObject(contractFixture("project-versions.json").readText())!!["project"]!!.jsonObject
+        val printed = requireNotNull(Project.decode(data))
+        state.projects.value = listOf(project("other", "Existing project", "ready"), printed)
+        state.loaded.value = true
+        home()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(requireNotNull(printed.title)))
+        compose.onNodeWithText("New one ready · printed", substring = true).assertExists()
     }
 
     private val firstDesign = "10000000-0000-4000-8000-000000000001"
@@ -1634,22 +1650,30 @@ class HomeLayoutTests {
         multiColourSheet(model = "current/parts.3mf") { id -> FakeTransport { request, _ -> when {
             request.url.endsWith("/v1/objects/$id/colour-mapping") -> json(200, mapOf(
                 "filaments" to listOf(mapOf("index" to 1, "name" to "body", "colour" to "#000000", "material" to "PLA", "slot" to 0, "verdict" to "same-colour"),
-                    mapOf("index" to 2, "name" to "markings", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",
+                    mapOf("index" to 2, "name" to "Letters and inscription", "colour" to "#FFFFFF", "material" to "PLA", "slot" to 1, "verdict" to "closest",
                         "note" to "White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.")),
                 "trays" to listOf(tray(0, "A1", "Black PLA Basic", "#000000"), tray(1, "A2", "Sunflower Yellow PLA Basic", "#FEC600")), "modelVersion" to "v1"))
             request.url.endsWith("/v1/objects/$id/filaments") -> json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Single spool unavailable")))
             request.url.endsWith("/v1/objects/$id/estimate") -> json(200, mapOf("destinationId" to "p1s", "seconds" to 60))
             else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
         } }.also { transport = it } }
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("markings")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Letters and inscription")).fetchSemanticsNodes().isNotEmpty() }
         compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
         val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
         org.junit.Assert.assertTrue(WireJson.parseToJsonElement(String(preview.body!!)).jsonObject.containsKey("filaments"))
         compose.onNodeWithText("Colours").assertExists()
         compose.onNodeWithText("body").assertExists()
-        compose.onNodeWithText("  A1 · Black PLA Basic").assertExists()
-        compose.onNodeWithText("  A2 · Sunflower Yellow PLA Basic").assertExists()
+        compose.onNodeWithText("A1 · Black PLA Basic").assertExists()
+        // Accessibility retains the full name even when maxLines clips the visible label.
+        for (text in listOf("Letters and inscription", "A2 · Sunflower Yellow PLA Basic")) {
+            val layout = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+            org.junit.Assert.assertFalse("$text was clipped", layout.single().hasVisualOverflow)
+        }
         compose.onNodeWithText("White isn’t loaded. Closest loaded: A2 Sunflower Yellow PLA Basic.").assertExists()
+        compose.onNodeWithText("A2 · Sunflower Yellow PLA Basic").performScrollTo().performClick()
+        compose.onAllNodesWithText("A2 · Sunflower Yellow PLA Basic").assertCountEquals(2)
     }
 
     @Test fun colourMappingThatFailsHoldsPrintAndSaysWhy() {

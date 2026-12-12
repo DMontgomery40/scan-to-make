@@ -170,6 +170,18 @@ class AppStateTests {
         assertTrue(state.reload(id)!!.isUnreachable)
         assertEquals(com.scantomake.counterpart.api.MacLink.NotAnswering, state.link.value)
         assertTrue(state.error.value!!.isUnreachable)
+        // A decoding error invalidates the last successful contact. Cancellation does not.
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        transport.answer = { _, _ -> error("bad response") }
+        assertTrue(state.reload(id)!!.isUnreachable)
+        assertEquals(com.scantomake.counterpart.api.MacLink.NotAnswering, state.link.value)
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        transport.answer = { _, _ -> throw kotlinx.coroutines.CancellationException("left project") }
+        try {
+            state.reload(id)
+            org.junit.Assert.fail("cancelled refresh returned normally")
+        } catch (_: kotlinx.coroutines.CancellationException) {}
+        assertEquals(com.scantomake.counterpart.api.MacLink.Connected, state.link.value)
         // A refresh that works is an answer, and clears the "not answering" banner.
         val objects = com.scantomake.counterpart.core.WireJson.parseToJsonElement(kitFixture("objects.json").readText())
             .jsonObject["objects"]!!.jsonArray

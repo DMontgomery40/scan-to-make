@@ -244,7 +244,11 @@ private fun ProjectCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
         }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(w.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(w.size ?: Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 12.sp, maxLines = 1)
+            if (w.earlierPrintLine != null) {
+                Text(w.earlierPrintLine, color = Palette.secondary, fontSize = 13.sp)
+            } else {
+                Text(w.size ?: Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 12.sp, maxLines = 1)
+            }
         }
     }
 }

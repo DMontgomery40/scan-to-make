@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -284,17 +287,24 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // A faint ring, so a black part or spool still shows on the dark sheet (emulator check, #365).
                             Box(Modifier.size(22.dp).clip(CircleShape).background(hexColor(part.colour ?: "#808080")).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape))
-                            Text(part.name ?: "Part ${part.index}", Modifier.weight(1f), maxLines = 1)
-                            Box {
-                                Row(Modifier.clickable(enabled = !working) { open = true }.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    chosen?.let { Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(it.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
-                                    Text("  " + (chosen?.title ?: "Choose a spool"), fontSize = 14.sp)
-                                }
-                                androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    parts.trays.forEach { tray ->
-                                        androidx.compose.material3.DropdownMenuItem(text = { Text(tray.title) },
-                                            onClick = { mappingSlots = mappingSlots + (part.index to tray.slot); open = false })
-                                    }
+                            Text(part.name ?: "Part ${part.index}", Modifier.weight(1f))
+                        }
+                        // The part and its spool each get their own line. Both names can wrap.
+                        Box(Modifier.padding(start = 32.dp, top = 4.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
+                                    .clickable(enabled = !working, role = Role.Button) { open = true }
+                                    .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                chosen?.let { Box(Modifier.size(18.dp).clip(CircleShape).background(hexColor(it.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
+                                Text(chosen?.title ?: "Choose a spool", Modifier.weight(1f), fontSize = 14.sp)
+                                Icon(CIcons.Chevron, null, Modifier.size(18.dp).rotate(90f), tint = Palette.secondary)
+                            }
+                            androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                parts.trays.forEach { tray ->
+                                    androidx.compose.material3.DropdownMenuItem(text = { Text(tray.title) },
+                                        onClick = { mappingSlots = mappingSlots + (part.index to tray.slot); open = false })
                                 }
                             }
                         }

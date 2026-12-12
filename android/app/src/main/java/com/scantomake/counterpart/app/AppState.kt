@@ -193,10 +193,14 @@ class AppState(private val app: Counterpart) {
     suspend fun reload(id: String): CompanionException? = try {
         val latest = app.companion.get(id)
         show(latest); answered(); remember { k, now -> k.heard(latest, now) }; null
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: CompanionException) {
         if (e.code != "cancelled") requestFailed(e)
         if (e.code == "not-found") remove(id)
         e
+    } catch (_: Exception) {
+        CompanionException.unreachable.also { requestFailed(it) }
     }
 
     fun show(p: Project) {
