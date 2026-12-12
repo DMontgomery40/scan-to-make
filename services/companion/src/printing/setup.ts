@@ -8,7 +8,7 @@ import {PrinterMcpClient, toolResultJson, type PrinterBackend, type PrinterHando
 import {appInstall, appMcpId, autoUpdateReason, installedVersion, mcpIdFor, resolveMcpInstall, type InstallEnvironment, type ResolvedMcpInstall} from './mcp-install.js';
 import type {McpUpdate} from './mcp-updates.js';
 import {UNNAMED_PRINTER, type PrinterCatalog} from '../objects/printers.js';
-import {envOf, field, kindFor, modelForSerial, monitorChoice, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
+import {envOf, field, webEndpointKey, kindFor, modelForSerial, monitorChoice, names, readMcpSetup, readSetupCache, setupOptions, writeSetupCache, type McpSetup, type SetupKind, type SetupOptions, type SetupSource} from './mcp-setup.js';
 import type {PrintGate} from './print-gate.js';
 import {newerVersion} from './directory.js';
 import {CHOSEN_NAME_MARKER, changeProfiles, findBambuRoute, newProfileId, readProfiles, readsRouteSettings, settingsGap, type RouteSource, type SavedProfile} from './profiles.js';
@@ -305,7 +305,7 @@ const DiscoverySchema = z.object({
   network: z.enum(['complete', 'unavailable']),
   printers: z.array(z.object({
     kind: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), source: z.enum(['ssdp', 'bonjour']), name: z.string().max(256),
-    host: z.string().max(253).regex(HOST), port: z.number().int().min(1).max(65535).optional(),
+    host: z.string().max(253).regex(HOST), url: z.string().optional(), port: z.number().int().min(1).max(65535).optional(),
     statusOnlyModel: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
     serial: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(), model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(), firmware: z.string().max(64).optional(),
   })).max(128),
@@ -689,7 +689,20 @@ export class PrinterSetup {
       const result = answer?.value;
       if (!result?.success) continue;
       if (result.data.network === 'complete') network = 'complete';
-      for (const printer of result.data.printers) announced.push({package: item.package, printer});
+      for (const printer of result.data.printers) {
+        if (printer.url !== undefined) {
+          const kind = item.setup?.kinds.find(kind => kind.kind === printer.kind);
+          const address = field(kind, 'host');
+          if (address?.input !== 'url' || !webAddress(printer.url) || !printer.port || printer.serial) continue;
+          const url = new URL(printer.url);
+          // An advertised path can qualify this service, never pick a different host or port.
+          if (url.hostname !== printer.host.toLowerCase() ||
+              url.port !== new URL(`${url.protocol}//${url.hostname}:${printer.port}`).port ||
+              (address.urlDefaults && url.protocol !== address.urlDefaults.scheme + ':')) continue;
+          printer.host = printer.url;
+        }
+        announced.push({package: item.package, printer});
+      }
     }
     const catalog = this.deps.catalog?.();
     const known = new Set((catalog?.entries() ?? []).map(entry => catalog!.choiceKey(entry.id)).filter((key): key is string => !!key));
@@ -712,15 +725,16 @@ export class PrinterSetup {
     }
     const listed = new Set<string>();
     for (const {package: pkg, printer} of announced) {
-      const key = printer.serial ? `serial:${printer.serial.toUpperCase()}` : `host:${printer.host.toLowerCase()}:${printer.port ?? ''}`;
+      const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
+      const port = printer.port === undefined ? undefined : String(printer.port);
+      const key = printer.serial ? `serial:${printer.serial.toUpperCase()}`
+        : webEndpointKey(kind, printer.host, port) ?? `host:${printer.host.toLowerCase()}:${port ?? ''}`;
       // The MCP listed first for this kind takes a printer both find.
       const preferred = options.types.find(type => type.printerType === printer.kind)?.backends
         .find(backend => announced.some(item => item.package === backend && item.printer.host === printer.host && item.printer.serial === printer.serial));
       if (listed.has(key) || (preferred && preferred !== pkg)) continue;
       listed.add(key);
-      const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
       const model = monitorChoice(kind, printer.serial, printer.statusOnlyModel)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
-      const port = printer.port === undefined ? undefined : String(printer.port);
       const fallback = this.#nameFor(options, printer.kind, model, printer.host, pkg);
       const name = printer.name.trim().slice(0, 120) || fallback;
       const label = options.models[pkg]?.find(choice => choice.value === model)?.label;
@@ -731,7 +745,7 @@ export class PrinterSetup {
       found.push({id: printer.serial ? `${printer.source}:${printer.serial}` : `${printer.source}:${printer.host}:${port ?? ''}`, source: printer.source,
         name, ...(!generated ? {suggestedName: name} : {}), backend: pkg, printerType: printer.kind,
         host: printer.host, ...(port ? {port} : {}), ...(printer.serial ? {serial: printer.serial} : {}), ...(model ? {model} : {}),
-        added: known.has(printer.serial ? `serial:${printer.serial.toUpperCase()}` : `host:${printer.host.toLowerCase()}:${port}`)});
+        added: known.has(key)});
     }
     return {found, network, options};
   }

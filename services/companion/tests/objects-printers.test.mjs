@@ -1408,3 +1408,79 @@ test('Add printer uses a server’s status-only model labels and serials without
   const saved = await readFile(join(env.appPrinters, 'profiles', added.id, '.env'), 'utf8');
   assert.match(saved, /BAMBU_MODEL='watch'/);
 });
+
+// #711: only the service that accepts web URLs knows how a separate port is used.
+async function webPrinterFixture(t) {
+  const f = await fixture(t);
+  const pkg = 'mcp-3d-printer-server';
+  const fields = structuredClone(SETUP_FIELDS);
+  const kind = fields[pkg].kinds.find(k => k.kind === 'octoprint');
+  const host = kind.fields.find(item => item.name === 'host');
+  Object.assign(host, {input: 'url', urlDefaults: {scheme: 'http', port: 80, ignorePortsForUrl: [80, 443]}});
+  const {writeSetupCache} = await import('../dist/printing/mcp-setup.js');
+  const setupCachePath = join(f.home, 'mcp-setup.json');
+  await writeSetupCache(setupCachePath, new Map(Object.entries(fields)));
+  const service = (address, port, other) => ({
+    command: process.execPath, args: ['/opt/mcp-3d-printer-server/dist/index.js'],
+    env: {PRINTER_TYPE: 'octoprint', PRINTER_HOST: address, ...(port ? {PRINTER_PORT: port} : {}), API_KEY: 'k', ...other},
+  });
+  const catalog = async servers => loadPrinterCatalog(f.current, {
+    ...f.options([await f.put('hosts.json', {mcpServers: servers})]), setupCachePath,
+  });
+  return {...f, pkg, fields, service, catalog};
+}
+
+test('the catalog uses the MCP address rules without losing path case, protocols, or separate ports', async t => {
+  const {catalog, service} = await webPrinterFixture(t);
+  const list = await catalog({
+    Plain: service('pi.local'), Explicit: service('http://PI.local:80/', '5000'), Port: service('pi.local', '80'),
+    TLS: service('https://pi.local', '80'), Secure: service('https://PI.local:443/', '5000'),
+    Upper: service('http://pi.local:5000/Shop/'), Alias: service('http://pi.local/Shop', '5000'),
+    Lower: service('http://pi.local:5000/shop'), Other: service('http://pi.local:5001/shop', '5000'),
+  });
+  assert.deepEqual(list.destinations.filter(row => row.id !== 'current').map(row => row.name).sort(),
+    ['Lower', 'Other', 'Plain', 'TLS', 'Upper']);
+  assert.equal(list.entries().length, 10, 'the alternate profiles are still available');
+});
+
+test('a generic profile with leftovers from a Bambu setup does not alias or rename the physical Bambu printer', async t => {
+  const {catalog, service} = await webPrinterFixture(t);
+  const stale = {BAMBU_SERIAL: 'private-serial-one', BAMBU_MODEL: 'p1s'};
+  const list = await catalog({Desk: service('desk.local', '5000', stale), Lab: service('lab.local', '5000', stale)});
+  assert.deepEqual(list.destinations.filter(row => row.id !== 'current').map(row => row.name).sort(), ['Desk', 'Lab']);
+  assert.ok(list.destinations.filter(row => row.id !== 'current').every(row => !row.model));
+});
+
+test('Add printer keeps each discovered web address through Check and recognises the one already saved', async t => {
+  const {PrinterSetup} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const f = await webPrinterFixture(t);
+  const catalog = await f.catalog({Saved: f.service('http://pi.local/Shop', '5000')});
+  const env = {...hostEnvironment(join(f.home, 'data')), home: f.home};
+  const root = 'data/printers/generic/lib/node_modules/' + f.pkg;
+  await f.put(root + '/package.json', {name: f.pkg, version: '1.2.94'});
+  await f.put(root + '/dist/index.js', '');
+  const found = {kind: 'octoprint', source: 'bonjour', host: 'pi.local', port: 5000};
+  const checked = [];
+  const client = withSetupMcp(config => ({
+    connect: async () => ({server: {name: f.pkg, version: '1.2.94'}, tools: [{name: 'get_printer_status'}]}),
+    callTool: async () => { checked.push(config.process.env.PRINTER_HOST); return {content: [{type:'text', text:'{"connected":true}'}]}; },
+    close: async () => undefined,
+  }), {fields: f.fields, announced: () => [
+    {...found, name: 'Workshop', url: 'http://pi.local:5000/Shop'},
+    {...found, name: 'Other', url: 'http://pi.local:5000/shop'},
+    {...found, name: 'Invalid', url: 'http://elsewhere.local:5000/Shop'},
+    {...found, name: 'Mismatch', url: 'http://pi.local:6000/Shop'},
+  ]});
+  const setup = new PrinterSetup({env, configs: () => catalog.entries(), catalog: () => catalog, reload: () => catalog.reload(),
+    profilesPath: join(env.appPrinters, 'profiles.json'), node: process.execPath, busy: async () => false, folders: async () => [], client});
+  const rows = (await setup.discover()).found.filter(p => p.source === 'bonjour');
+  assert.deepEqual(rows.map(row => [row.name, row.host, row.added]), [
+    ['Workshop', 'http://pi.local:5000/Shop', true], ['Other', 'http://pi.local:5000/shop', false],
+  ]);
+  assert.notEqual(rows[0].id, rows[1].id);
+  const {backend, printerType, host, port} = rows[1];
+  const result = await setup.check({backend, printerType, host, port, secret: 'k'});
+  assert.equal(result.reached, true);
+  assert.deepEqual(checked, ['http://pi.local:5000/shop']);
+});

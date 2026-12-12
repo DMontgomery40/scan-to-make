@@ -8,7 +8,7 @@ import {printerHandoffConfigSchema, printerTypeSchema, type PrinterBackend, type
 import {parseToml} from './toml.js';
 import {CHOSEN_NAME_MARKER, findBambuRoute, readProfiles, readsRouteSettings, settingsGap, type RouteSource} from '../printing/profiles.js';
 import {hostEnvironment, resolveMcpInstall} from '../printing/mcp-install.js';
-import {kindFor, readSetupCache} from '../printing/mcp-setup.js';
+import {field, kindFor, readSetupCache, webEndpointKey, type McpSetup} from '../printing/mcp-setup.js';
 
 /** Configured destinations, not claims about live printer connectivity. */
 export interface PrinterDestination {
@@ -168,22 +168,27 @@ function webIdentity(value: string | undefined, port: string): string | undefine
   } catch { return undefined; }
 }
 
-async function metadata(config: PrinterHandoffConfig, envPath?: string) {
+async function metadata(config: PrinterHandoffConfig, setups: Map<string, McpSetup>, envPath?: string) {
   const env = {...await environment(envPath ?? (config.process.cwd ? join(config.process.cwd, '.env') : undefined)), ...config.process.env};
   const bambu = config.backend === 'bambu-printer-mcp';
   const host = config.selection?.host ?? (bambu ? text(env.BAMBU_PRINTER_HOST) : undefined) ?? text(env.PRINTER_HOST);
-  const serial = (bambu ? text(env.BAMBU_PRINTER_SERIAL) : undefined) ?? text(env.BAMBU_SERIAL);
-  const model = config.selection?.model ?? (bambu ? text(env.BAMBU_PRINTER_MODEL) : undefined) ?? text(env.BAMBU_MODEL);
   const address = publicAddress(host);
-  // The configured selection outranks the MCP's environment.
+  // The configured selection outranks the MCP's environment. Stale serial and
+  // model settings on an unrelated profile must not steal another destination.
+  const setup = setups.get(config.backend);
+  const kind = config.selection?.printerType
+    ? setup?.kinds.find(item => item.kind === config.selection!.printerType) : kindFor(setup, env);
   const printerType = printerTypeSchema.safeParse(bambu ? 'bambu' : config.selection?.printerType ?? text(env.PRINTER_TYPE)?.toLowerCase());
+  const usesSerial = kind ? !!field(kind, 'serial') : !printerType.success || printerType.data === 'bambu';
+  const serial = usesSerial ? (bambu ? text(env.BAMBU_PRINTER_SERIAL) : undefined) ?? text(env.BAMBU_SERIAL) : undefined;
+  const model = config.selection?.model ?? (usesSerial ? (bambu ? text(env.BAMBU_PRINTER_MODEL) : undefined) ?? text(env.BAMBU_MODEL) : undefined);
   const bambuKind = bambu || serial !== undefined || (printerType.success && printerType.data === 'bambu');
   // One printer, one destination (PRD §8.2): the Bambu serial when known, else
   // the lowercased host:port. A Bambu printer's address is its host (its ports are fixed);
   // different generic API ports can represent distinct printers on one host.
   const port = config.selection?.port ?? text(env.PRINTER_PORT) ?? '';
   const hostKey = address?.toLowerCase();
-  const web = bambuKind ? undefined : webIdentity(host, port);
+  const web = bambuKind ? undefined : webEndpointKey(kind, host, port) ?? webIdentity(host, port);
   const keys = [
     ...(serial ? [`serial:${serial.toUpperCase()}`] : []),
     ...(web ? [web] : hostKey ? [bambuKind ? `bambu-host:${hostKey.replace(/:\d+$/, '')}` : `host:${port && !/:\d+$/.test(hostKey) ? `${hostKey}:${port}` : hostKey}`] : []),
@@ -314,7 +319,8 @@ export async function loadPrinterCatalog(current: PrinterHandoffConfig, options:
 async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatalogOptions) {
   const home = options.homeDirectory ?? homedir();
   const currentConfig = printerHandoffConfigSchema.parse(structuredClone(current));
-  const currentMetadata = await metadata(currentConfig, options.currentEnvPath);
+  const setups = options.setupCachePath ? await readSetupCache(options.setupCachePath) : new Map<string, McpSetup>();
+  const currentMetadata = await metadata(currentConfig, setups, options.currentEnvPath);
   // Only the host's unchanged local bootstrap config is a placeholder. In particular,
   // an SSH route can be fully configured on its remote host without any local metadata.
   const placeholder = options.placeholderEntryPoint !== undefined
@@ -330,14 +336,13 @@ async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatal
     ...(currentMetadata.serial ? {serial: currentMetadata.serial} : {}), config: currentConfig}];
   const named = new Set<string>();
   const saved = options.profilesPath ? await readProfiles(options.profilesPath) : undefined;
-  const setups = options.setupCachePath ? await readSetupCache(options.setupCachePath) : new Map();
   const seenProfiles = new Set<string>();
   // Printers added in Counterpart come right after the Mac app's own config: within one MCP they win over client configs.
   for (const profile of saved?.profiles ?? []) {
     const parsed = printerHandoffConfigSchema.safeParse({backend: profile.backend, process: profile.process});
     if (!parsed.success) continue;
     const config = parsed.data;
-    const meta = await metadata(config);
+    const meta = await metadata(config, setups);
     if (!meta.address) continue;
     // The model Counterpart recorded, else the MCP's own: tool calls need it (bambu_model) before the MCP's defaults apply.
     const model = profile.model ?? meta.model;
@@ -383,7 +388,7 @@ async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatal
       const parsed = printerHandoffConfigSchema.safeParse({backend, process: processConfig});
       if (!parsed.success) continue;
       const config = parsed.data;
-      const meta = await metadata(config);
+      const meta = await metadata(config, setups);
       // A package installation without a configured target is not another printer.
       if (!meta.address) continue;
       // The same profile reached through two sources (a copied file) is listed once.

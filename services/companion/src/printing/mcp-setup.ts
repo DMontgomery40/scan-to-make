@@ -15,6 +15,10 @@ const FieldSchema = z.object({
   hint: z.string().max(400).optional(),
   required: z.boolean(),
   input: z.string().max(16).optional(),
+  urlDefaults: z.object({
+    scheme: z.enum(['http', 'https']), port: z.number().int().min(1).max(65535),
+    ignorePortsForUrl: z.array(z.number().int().min(1).max(65535)).max(32),
+  }).optional(),
   transform: z.string().max(16).optional(),
   choices: z.array(z.object({value: z.string().min(1).max(64), label: z.string().min(1).max(120)})).max(64).optional(),
   // A monitor may be configured without becoming a supported print model.
@@ -78,6 +82,23 @@ export function readMcpSetup(value: unknown): McpSetup | undefined {
 }
 
 export const field = (kind: SetupKind | undefined, name: string) => kind?.fields.find(item => item.name === name);
+/** Compare web addresses only where the service declares the meaning of a bare host and a separate port. */
+export function webEndpointKey(kind: SetupKind | undefined, host: string | undefined, port?: string): string | undefined {
+  const spec = field(kind, 'host');
+  const rules = spec?.urlDefaults;
+  if (!host || !rules || spec.input !== 'url' || (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535))) return undefined;
+  try {
+    const full = /^https?:\/\//i.test(host);
+    if (!full && !/^[A-Za-z0-9._-]+$/.test(host)) return undefined;
+    const url = new URL(full ? host : `${rules.scheme}://${host}:${port || rules.port}`);
+    if (url.username || url.password || url.search || url.hash) return undefined;
+    // WHATWG URL drops an explicitly typed default port, which must still win.
+    const hasPort = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(host);
+    if (full && !hasPort && !url.port && port && !rules.ignorePortsForUrl.includes(Number(port))) url.port = port;
+    return 'url:' + url.href.replace(/\/+$/, '');
+  } catch { return undefined; }
+}
+
 /** The variable names an MCP reads for a field: its older aliases first (they win when set), then `env`. */
 export const names = (item: SetupField): [string, ...string[]] => [...(item.aliases ?? []), item.env] as unknown as [string, ...string[]];
 
