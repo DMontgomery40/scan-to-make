@@ -1,4 +1,5 @@
 import Foundation
+import LinkPresentation
 import UserNotifications
 import CounterpartKit
 #if canImport(ControlKit)
@@ -141,5 +142,46 @@ enum ModelLink {
     /// The person's own words, with the link taken out.
     static func words(in text: String, without url: URL) -> String {
         text.replacingOccurrences(of: url.absoluteString, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// A sheet can change links or disappear before the metadata arrives. Invalidate
+/// the request before cancelling it, since cancellation also calls the completion.
+@MainActor final class ModelLinkPreview {
+    typealias Receive = @MainActor (LPLinkMetadata?) -> Void
+    typealias Fetch = (URL, @escaping Receive) -> () -> Void
+    private let fetch: Fetch
+    private var cancel: (() -> Void)?
+    private var generation = 0
+    private(set) var address: URL?
+
+    init(fetch: @escaping Fetch = { url, receive in
+        let provider = LPMetadataProvider()
+        provider.startFetchingMetadata(for: url) { metadata, _ in
+            DispatchQueue.main.async { receive(metadata) }
+        }
+        return { provider.cancel() }
+    }) {
+        self.fetch = fetch
+    }
+
+    func load(_ url: URL, show: @escaping (LPLinkMetadata) -> Void) {
+        guard address != url else { return }
+        stop()
+        address = url
+        let current = generation
+        cancel = fetch(url) { [weak self] metadata in
+            guard let self, self.generation == current else { return }
+            self.cancel = nil
+            if let metadata { show(metadata) }
+        }
+    }
+
+    func stop() {
+        generation += 1
+        address = nil
+        let pending = cancel
+        cancel = nil
+        pending?()
     }
 }

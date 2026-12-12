@@ -1,4 +1,5 @@
 import XCTest
+import LinkPresentation
 import CounterpartKit
 
 /// PRD §8.11: print what the designer published; the Mac's part is the file, the choices and the credit.
@@ -34,6 +35,35 @@ final class PublishedModelTests: XCTestCase {
                      file("Half.3mf", created: 50, modified: -0.5), file("Empty.stl", created: 20, size: 0), file("Gauge.STL", created: 45)]
         XCTAssertEqual(DownloadsWatcher.matches(files, ask: ask, now: now).map(\.lastPathComponent), ["Gauge.STL", "Caliper.3mf"],
                        "newest first; never one from before the question, a photo, a download still being written, or an empty file")
+    }
+
+    @MainActor func testReplacingAndDismissingALinkReleasesOnlyItsOwnRequest() throws {
+        let a = try XCTUnwrap(URL(string:"https://example.test/a"))
+        let b = try XCTUnwrap(URL(string:"https://example.test/b"))
+        var replies: [ModelLinkPreview.Receive] = []
+        var cancellations: [URL] = []
+        var displayed: [URL] = []
+        let preview = ModelLinkPreview { url, receive in
+            replies.append(receive)
+            return { cancellations.append(url); receive(nil) }
+        }
+        func load(_ url: URL) { preview.load(url) { _ in displayed.append(url) } }
+        load(a)
+        load(a)
+        load(b)
+        load(a)
+        XCTAssertEqual(replies.count, 3)
+        XCTAssertEqual(cancellations, [a,b])
+        replies[0](LPLinkMetadata())
+        replies[1](LPLinkMetadata())
+        XCTAssertTrue(displayed.isEmpty, "Even a previous request for the same URL can arrive late")
+        replies[2](LPLinkMetadata())
+        load(b)
+        preview.stop()
+        preview.stop()
+        replies[3](LPLinkMetadata())
+        XCTAssertEqual(cancellations, [a,b,b])
+        XCTAssertEqual(displayed, [a])
     }
 
     func testAModelLinkIsFoundInWhatWasTyped() {

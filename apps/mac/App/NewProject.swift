@@ -305,24 +305,17 @@ private struct DroppedChip: View {
 /// link shown now fills it: an answer for an earlier link is dropped.
 private struct LinkCard: NSViewRepresentable {
     let url: URL
-    final class Coordinator { var requested: URL? }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> LPLinkView {
-        let view = LPLinkView(url: url)
-        load(into: view, context.coordinator)
-        return view
-    }
+
+    func makeCoordinator() -> ModelLinkPreview { ModelLinkPreview() }
+    func makeNSView(context: Context) -> LPLinkView { LPLinkView(url: url) }
+
     func updateNSView(_ view: LPLinkView, context: Context) {
-        guard context.coordinator.requested != url else { return }
-        view.metadata = LPLinkMetadata()
-        load(into: view, context.coordinator)
+        let loader = context.coordinator
+        if let old = loader.address, old != url { view.metadata = LPLinkMetadata() }
+        loader.load(url) { [weak view] metadata in view?.metadata = metadata }
     }
-    private func load(into view: LPLinkView, _ coordinator: Coordinator) {
-        let address = url
-        coordinator.requested = address
-        LPMetadataProvider().startFetchingMetadata(for: address) { metadata, _ in
-            guard let metadata else { return }
-            DispatchQueue.main.async { if coordinator.requested == address { view.metadata = metadata } }
-        }
+
+    static func dismantleNSView(_ view: LPLinkView, coordinator: ModelLinkPreview) {
+        coordinator.stop()
     }
 }

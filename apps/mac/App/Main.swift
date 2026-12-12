@@ -202,7 +202,9 @@ struct CounterpartCommands: Commands {
             TranslocationNotice.show()
             return
         }
-        localNetwork.observeNetwork { [weak self] in self?.permissionProbeForeground() ?? false }
+        // A path change can arrive while another app has focus. Only the user's
+        // open commands request activation. Discovery can wait for that moment.
+        localNetwork.observeNetwork { NSApp.isActive }
         NotificationCenter.default.addObserver(self, selector:#selector(windowBecameKey(_:)), name:NSWindow.didBecomeKeyNotification, object:nil)
         #if DEBUG
         // Design QA on a real project (`--design-project`) only looks: the installed app keeps the event cursor, the
@@ -278,14 +280,8 @@ struct CounterpartCommands: Commands {
         EventRelay.shared.cloud.fetchCommands()
     }
 
-    /// The first Local Network request needs the app in front; a menu bar window can be key without that.
-    private func permissionProbeForeground() -> Bool {
-        if !localNetwork.hasAttempted, !NSApp.isActive, NSApp.keyWindow?.isVisible == true,
-           !NetworkAddresses.current().lan.isEmpty { NSApp.activate() }
-        return NSApp.isActive
-    }
     @objc private func windowBecameKey(_ notification: Notification) {
-        localNetwork.requestIfNeeded(isForeground:permissionProbeForeground(), hasLAN:!NetworkAddresses.current().lan.isEmpty)
+        localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty)
     }
     func applicationDidBecomeActive(_ notification: Notification) {
         localNetwork.requestIfNeeded(isForeground:NSApp.isActive, hasLAN:!NetworkAddresses.current().lan.isEmpty, returning:true)
