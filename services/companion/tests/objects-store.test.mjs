@@ -87,3 +87,30 @@ test('simultaneous updates to one object all land, none lost', async () => {
   await Promise.all(Array.from({length: 20}, (_, i) => s.update(object.id, o => ({...o, photos: [...o.photos, `p${i}.jpg`]}))));
   assert.equal((await s.get(object.id)).photos.length, 20);
 });
+
+test('list snapshots notice rewrites without a recency bump, replacement, removal and corruption', async () => {
+  const {writeFile, rename, utimes, stat} = await import('node:fs/promises');
+  const s = await store(), {id} = await s.create('Original');
+  const read = async () => (await s.list({snapshots:true}))[0];
+  const first = await read();
+  assert.strictEqual(await read(), first);
+  assert.throws(() => first.photos.push('change.jpg'), TypeError);
+  const copy = await s.get(id);
+  copy.photos.push('safe.jpg');
+  assert.deepEqual((await read()).photos, []);
+  await s.update(id, o => ({...o, picture:'a.png'}), {keepUpdatedAt:true});
+  const second = await read();
+  assert.equal(second.updatedAtMs, first.updatedAtMs);
+  assert.equal(second.picture,'a.png');
+  const path = join(s.dir(id),'object.json'), before = await stat(path);
+  await writeFile(path+'.new', JSON.stringify({...second,picture:'b.png'}, null, 2));
+  await utimes(path+'.new',before.atime,before.mtime);
+  await rename(path+'.new',path);
+  assert.equal((await read()).picture,'b.png');
+  await writeFile(path,'{broken');
+  assert.equal(await read(), undefined);
+  await writeFile(path,JSON.stringify(first));
+  assert.deepEqual(await read(),first);
+  await s.remove(id);
+  assert.equal(await read(),undefined);
+});

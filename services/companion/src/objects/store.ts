@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, open, stat, readdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import type {Fit, SizeFrom} from '@scan-to-make/contracts/counterpart';
 import {withPassEnded, type PassStatus} from './pass-end.js';
@@ -310,6 +310,21 @@ export class ObjectNotFoundError extends Error {
   constructor() { super('Object not found'); this.name = 'ObjectNotFoundError'; }
 }
 
+// Only list and gallery readers share these values. Modifiers always start
+// from a private get(), including the read inside the per-object write queue.
+function immutable(value: unknown) {
+  if (!value || typeof value !== 'object') return;
+  for (const child of Object.values(value)) immutable(child);
+  Object.freeze(value);
+}
+
+function parse(text: string): StmObject {
+  const object = JSON.parse(text) as StmObject & {plate?: unknown};
+  // PRD §5.6: legacy plate observations are never shown again.
+  if ('plate' in object) delete object.plate;
+  return object;
+}
+
 /** Objects on this Mac, one folder each: object.json plus scan/, photos/, current/ and passes/. */
 export class ObjectStore {
   readonly #root: string;
@@ -334,21 +349,63 @@ export class ObjectStore {
   }
 
   async get(id: string): Promise<StmObject> {
-    try {
-      const object = JSON.parse(await readFile(join(this.dir(id), 'object.json'), 'utf8')) as StmObject & {plate?: unknown};
-      // PRD §5.6: there is no bed check. A plate observation saved by an older companion is dropped, never shown again.
-      if ('plate' in object) delete object.plate;
-      return object;
-    }
+    try { return parse(await readFile(join(this.dir(id), 'object.json'), 'utf8')); }
     catch { throw new ObjectNotFoundError(); }
   }
 
-  async list(): Promise<StmObject[]> {
+  // Bound both the number of records and their source bytes. The recency
+  // timestamp is deliberately unchanged when gallery pictures are replaced.
+  readonly #snapshots = new Map<string, {stamp: string; bytes: number; object: StmObject}>();
+  #bytes = 0;
+  #forget(id: string) {
+    this.#bytes -= this.#snapshots.get(id)?.bytes ?? 0;
+    this.#snapshots.delete(id);
+  }
+
+  async snapshot(id: string): Promise<StmObject> {
+    const path = join(this.dir(id), 'object.json');
+    const stamp = (s: import('node:fs').BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':');
+    try {
+      const cached = this.#snapshots.get(id);
+      if (cached && cached.stamp === stamp(await stat(path, {bigint:true}))) return cached.object;
+      // Pin the bytes and identity to the same open file across an atomic replace.
+      const file = await open(path, 'r');
+      try {
+        const info = await file.stat({bigint:true});
+        const object = parse(await file.readFile('utf8'));
+        if (object.id !== id) throw new ObjectNotFoundError();
+        const bytes = Number(info.size);
+        this.#forget(id);
+        // Do not churn every slot on each pass through an oversized library.
+        if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 256) {
+          immutable(object);
+          this.#snapshots.set(id, {stamp:stamp(info), bytes, object});
+          this.#bytes += bytes;
+        }
+        return object;
+      } finally { await file.close(); }
+    } catch { this.#forget(id); throw new ObjectNotFoundError(); }
+  }
+
+  async list(options: {snapshots?: boolean} = {}): Promise<StmObject[]> {
     let names: string[];
-    try { names = await readdir(this.#root); } catch { return []; }
+    try { names = (await readdir(this.#root)).filter(name => ID.test(name)); } catch { return []; }
+    if (this.#snapshots.size) {
+      const present = new Set(names);
+      for (const id of this.#snapshots.keys()) if (!present.has(id)) this.#forget(id);
+    }
+    // Keep directory order for equal timestamps and cap simultaneous open files.
     const objects: StmObject[] = [];
-    for (const name of names) if (ID.test(name)) objects.push(...await this.get(name).then(o => [o], () => []));
-    return objects.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    let index = 0;
+    const read = async () => {
+      while (index < names.length) {
+        const at = index++, name = names[at]!;
+        try { objects[at] = options.snapshots ? await this.snapshot(name) : await this.get(name); }
+        catch { /* a missing or damaged project does not hide the rest */ }
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(12,names.length)}, read));
+    return objects.filter(Boolean).sort((a,b) => b.createdAtMs - a.createdAtMs);
   }
 
   /** `keepUpdatedAt`: a change that isn't the project's news (its picture redrawn) keeps its place in recency order. */
@@ -383,6 +440,7 @@ export class ObjectStore {
   async remove(id: string): Promise<void> {
     await this.get(id);
     await rm(this.dir(id), {recursive: true, force: true});
+    this.#forget(id);
   }
 
   /**
@@ -394,13 +452,17 @@ export class ObjectStore {
   async migrateVersions(options: {eventsPath?: string; stlInfo?: (path: string) => Promise<[number, number, number] | undefined>;
     freeBytes?: (dir: string) => Promise<number>; reserveBytes?: number} = {}): Promise<VersionsMigrationReport> {
     const report: VersionsMigrationReport = {migrated: [], skipped: [], failed: []};
-    const lines = options.eventsPath ? await readFile(options.eventsPath, 'utf8').catch(() => '') : '';
-    const events = lines.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
     const reserve = options.reserveBytes ?? 2 * 1024 ** 3, free = options.freeBytes ?? freeBytes;
     let objects: StmObject[];
-    try { objects = await this.list(); } catch (error) { report.failed.push({id: '*', reason: String((error as Error)?.message ?? error)}); return report; }
-    for (const object of objects) {
-      if (object.versionsV1) continue;
+    try { objects = await this.list({snapshots:true}); } catch (error) { report.failed.push({id: '*', reason: String((error as Error)?.message ?? error)}); return report; }
+    // On an upgraded library there is no history to restore. Don't read
+    // and parse a second copy of the entire event log on every restart.
+    if (objects.every(object => object.versionsV1)) return report;
+    const lines = options.eventsPath ? await readFile(options.eventsPath, 'utf8').catch(() => '') : '';
+    const events = lines.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+    for (const snapshot of objects) {
+      if (snapshot.versionsV1) continue;
+      const object = structuredClone(snapshot);
       const dir = this.dir(object.id);
       try {
         const needed = await migrationBytes(object, dir), available = await free(dir);
@@ -420,7 +482,7 @@ export class ObjectStore {
 
   /** After a restart nothing is still running: record interruption, never successful completion. */
   async recoverInterrupted(options: {keepPrinting?: boolean} = {}): Promise<void> {
-    for (const object of await this.list()) {
+    for (const object of await this.list({snapshots:true})) {
       // A dispatched print keeps going on the printer: its monitor resumes (PRD §8.6).
       if (object.state === 'printing' && (options.keepPrinting || object.print?.monitor?.phase === 'starting' || object.print?.monitor?.phase === 'watching')) continue;
       if (object.state === 'touching-up' || object.state === 'printing') {
@@ -443,7 +505,13 @@ export class ObjectStore {
 
   async #write(object: StmObject): Promise<void> {
     const path = join(this.dir(object.id), 'object.json'), temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-    await writeFile(temp, JSON.stringify(object, null, 2));
-    await rename(temp, path);
+    try {
+      await writeFile(temp, JSON.stringify(object, null, 2));
+      await rename(temp, path);
+    } catch (error) {
+      await rm(temp, {force:true}).catch(() => undefined);
+      throw error;
+    }
+    this.#forget(object.id);
   }
 }

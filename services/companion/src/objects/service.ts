@@ -637,7 +637,7 @@ export class ObjectService {
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
-    this.#versionPictures = new VersionPictures(deps.drawPicture, id => deps.store.get(id), async (id, versionId, names, states) => {
+    this.#versionPictures = new VersionPictures(deps.drawPicture, id => deps.store.snapshot(id), async (id, versionId, names, states) => {
       const updated = await deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id !== versionId ? v : {...v, pictures: names, picture: names.part, pictureStates: states})}), {keepUpdatedAt: true});
       deps.onChange?.(updated);
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
@@ -651,7 +651,7 @@ export class ObjectService {
       if (!updated) return;
       deps.onChange?.(updated);
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['picture']}});
-    }, id => deps.store.get(id));
+    }, id => deps.store.snapshot(id));
   }
   readonly #pictures: ProjectPictures;
   readonly #versionPictures: VersionPictures;
@@ -1059,7 +1059,7 @@ export class ObjectService {
     return this.#changed(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
   }
   async list() {
-    const objects = await Promise.all((await this.#deps.store.list()).map(o => this.get(o.id)));
+    const objects = await Promise.all((await this.#deps.store.list({snapshots:true})).map(async o => this.named(await this.#read(o))));
     // A project waiting only for Downloads access resumes, in the background, once macOS allows it.
     for (const object of objects) void this.#resumeDownloads(object).catch(error => console.error(`project ${object.id}: couldn’t resume after Downloads access: ${error instanceof Error ? error.message : String(error)}`));
     // Projects from before titles get one, once and in the background, the first time they're listed.
@@ -1167,7 +1167,7 @@ export class ObjectService {
     } catch { /* a failed call leaves it unknown; the next list or estimate asks again */ }
   }
   async get(id: string): Promise<StmObject> {
-    return this.named(await this.#read(id));
+    return this.named(await this.#read(await this.#deps.store.get(id)));
   }
 
   /**
@@ -1201,9 +1201,9 @@ export class ObjectService {
     return listed && !listed.startsWith('Printer at ') ? listed : UNNAMED_PRINTER;
   }
 
-  async #read(id: string): Promise<StmObject> {
+  async #read(stored: StmObject): Promise<StmObject> {
     // A printed project's question is closed (#638), also one stored open before that rule: the service and every client agree.
-    let object = closedByPrint(await this.#mergedMeshes(await this.#scanFiles(await this.#deps.store.get(id))));
+    let object = closedByPrint(await this.#mergedMeshes(await this.#scanFiles(stored)));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
@@ -2471,7 +2471,7 @@ export class ObjectService {
 
   /** After a restart: resume watching dispatched prints; a print still being prepared was interrupted. */
   async resume(): Promise<void> {
-    const objects = await this.#deps.store.list();
+    const objects = await this.#deps.store.list({snapshots:true});
     await this.#resumeParts(objects);
     for (let object of objects) {
       // A printer's question lives only as long as the process that asked it: none survives a restart.
