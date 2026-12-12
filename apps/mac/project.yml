@@ -66,6 +66,8 @@ targets:
       - App/ModelAccessModel.swift
       - App/NearbyModel.swift
       - App/ObjectsModel.swift
+      - App/PrintSheet.swift
+      - App/Style.swift
       - App/MacStatusModel.swift
       - App/NotificationPrefs.swift
       - App/FusionSetup.swift

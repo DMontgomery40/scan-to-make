@@ -118,6 +118,7 @@ struct PrintSheet: View {
                 Button("Print on \(printer?.name ?? "Printer")") { send() }
                     .buttonStyle(.glassProminent).controlSize(.large)
                     .disabled(!canPrint)
+                    .accessibilityIdentifier("print-now")
             }
         }
         .padding(24)

@@ -31,6 +31,7 @@
 		31D3BC527DD87CAF4BEFC838 /* ModelAccessViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 597C236AD2F8BEAB989B447D /* ModelAccessViews.swift */; };
 		35B0A87F5842970A2E221D59 /* EventRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2310321F74FA746A9806F7 /* EventRelay.swift */; };
 		37B4279FFFD1C4DC6FF3C154 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 913372FAC73619F16894D542 /* Models.swift */; };
+		39D2AC086AFD3EE21A0BA6D3 /* PrintSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B814B01D67995804A9C7A30 /* PrintSheet.swift */; };
 		3A503EA4B215F6C28F117E28 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AD88AEEFC08611A87FA75FE2 /* Assets.xcassets */; };
 		3C44C99FC2ED039D691F25C6 /* MacStatusModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F869DA19C2B26065AAF581 /* MacStatusModel.swift */; };
 		3DC3AA5F72A5359487CBF13A /* PairingWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D69C6D9C935E91492BF71E4 /* PairingWindow.swift */; };
@@ -67,6 +68,7 @@
 		9142992D660F78023F63F515 /* SettingsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B0EFAE6EE67455FAFBEF608 /* SettingsTests.swift */; };
 		91AEFAB97B2FBEA45135656F /* MacStatusModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E2BD0F29478556FD0C62A83 /* MacStatusModelTests.swift */; };
 		99E76E033BE4502FE5AB835B /* Objects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6085C88754126EAB39C66248 /* Objects.swift */; };
+		99E984C145519E8C0AD75560 /* Style.swift in Sources */ = {isa = PBXBuildFile; fileRef = 887E68D99AD15299EF044892 /* Style.swift */; };
 		9B3A7601BD4D867D838767C0 /* NearbyModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CA7B62CECAFC01E6A31515A /* NearbyModel.swift */; };
 		9CFB5BB11776A9714FC37E18 /* AgentKit.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 084617C3A2280F650DFB14EA /* AgentKit.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A03BE4C208A3F744C58E2033 /* NoBedCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B5969ACC53D7C5EA38A1FD2 /* NoBedCheckTests.swift */; };
@@ -643,6 +645,7 @@
 				4FC608CAB60EF4726FCB47E8 /* ObjectsModel.swift in Sources */,
 				B0090E1EDC08376AA430DCD6 /* ObjectsModelTests.swift in Sources */,
 				AA8A4960648DEA5F67A8ACB2 /* PairingSessionTests.swift in Sources */,
+				39D2AC086AFD3EE21A0BA6D3 /* PrintSheet.swift in Sources */,
 				CF246BFAE6CBC7A02A42E10E /* PrinterCheck.swift in Sources */,
 				1CFBE8719FC7A12325804DDE /* PrinterUpdates.swift in Sources */,
 				FFC03AB56E1D793030EBE41D /* PrinterUpdatesTests.swift in Sources */,
@@ -650,6 +653,7 @@
 				7A5E39F84CD863F092992F3E /* PublishedModel.swift in Sources */,
 				8EC4A6D776F42F66FEC45751 /* PublishedModelTests.swift in Sources */,
 				9142992D660F78023F63F515 /* SettingsTests.swift in Sources */,
+				99E984C145519E8C0AD75560 /* Style.swift in Sources */,
 				A0E5DD6215B393751ABBF3DE /* UnixTransport.swift in Sources */,
 				B7C122DD35A354A5014797C5 /* UpdateGate.swift in Sources */,
 				E54C88B5DDD90AE0EE8F6A0C /* UpdatesTests.swift in Sources */,

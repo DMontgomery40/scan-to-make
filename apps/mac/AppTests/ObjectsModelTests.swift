@@ -1,5 +1,5 @@
 import XCTest
-import Combine
+import SwiftUI
 import UniformTypeIdentifiers
 import CounterpartKit
 import RealityKit
@@ -20,6 +20,26 @@ private actor FakeObjects: ObjectsCompanion {
     func enableDiscovery() { discoveryAvailable = true }
     private var listedPrinters: [PrinterDestination] = []
     func setPrinters(_ value: [PrinterDestination]) { listedPrinters = value }
+
+    // The hosted Print sheet uses the real control client, against one-response local fixtures.
+    private(set) var previewReady = false
+    private var printPaths: (inventory:String, preview:String, send:String)?
+    func spoolReplies(inventory: String, preview: String, send: String) { printPaths = (inventory, preview, send) }
+    func filaments(_ id: String) async throws -> [PrinterFilament] {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.inventory).filaments(id)
+    }
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength,
+                  copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        defer { previewReady = true }
+        return try await SocketObjects(path: printPaths.preview).estimate(id, destinationId:destinationId, quality:quality, strength:strength,
+            copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers)
+    }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project {
+        guard let printPaths else { throw ControlClientError.unavailable }
+        return try await SocketObjects(path: printPaths.send).print(id, checked:checked, settings:settings, expectedPlate:expectedPlate)
+    }
     func selectPrinter(_ id: String, destinationId: String) async throws -> Project {
         try change(id, "selectPrinter:\(destinationId)", ["printerDestinationId":destinationId])
     }
@@ -1284,6 +1304,64 @@ private func project(_ item: [String: Any]) throws -> Project {
             XCTAssertEqual(spool["slot"] as? Int, 2)
             XCTAssertEqual(spool["filamentId"] as? String, "GFG01")
             XCTAssertNil(parameters["colour"])
+        }
+    }
+
+    func testMacPrintButtonSendsThePreviewedSpoolWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("clip", "ready", ["printerDestinationId":"p1s"]), item("other", "ready")])
+        await companion.enableDiscovery()
+        await companion.setCapabilities(.init(printSettings:true))
+        await companion.setPrinters([.init(id:"p1s", name:"Workshop", backend:"test", state:"ready", capabilities: .init(filaments:"ams"))])
+        let model = ObjectsModel(companion:companion)
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/single-spool-print.json"))
+        let source = try OneRequestSocket(reply: XCTUnwrap(JSONSerialization.jsonObject(with:file) as? [String:Any]))
+        let digest = String(repeating:"a", count:64)
+        let preview = try OneRequestSocket(reply:["destinationId":"p1s","quality":"standard","strength":"standard","seconds":48,
+            "sliceSha256":digest, "preview":["sha256":digest, "views":[]]])
+        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send.path)
+        let host = NSHostingView(rootView: PrintSheet(opened:clip, model:model))
+        let window = NSPanel(contentRect:NSRect(x:-20000,y:-20000,width:720,height:800), styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
+        window.hidesOnDeactivate = false
+        // Host the real sheet without stealing focus or ever delivering an event to another window.
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        for _ in 0..<100 {
+            if await companion.previewReady { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        let estimated = await companion.previewReady
+        XCTAssertTrue(estimated)
+        await Task.yield()
+        host.layoutSubtreeIfNeeded()
+        // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
+        let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
+        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
+            window.sendEvent(event)
+            await Task.yield()
+        }
+        for _ in 0..<60 {
+            if model.objects.first(where: { $0.id == clip.id })?.state == .printing { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .printing)
+        for socket in [preview,send] {
+            let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
+            let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
+            XCTAssertEqual(spool["slot"] as? Int, 0)
+            XCTAssertEqual(spool["filamentId"] as? String, "GFA00")
+            XCTAssertNil(parameters["colour"])
+            if socket === send { XCTAssertEqual(parameters["sliceSha256"] as? String, digest) }
         }
     }
 
