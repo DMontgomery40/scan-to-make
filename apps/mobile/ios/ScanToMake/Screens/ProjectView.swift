@@ -399,7 +399,7 @@ struct ProjectView: View {
                         AnswerPlacement(key: key, fit: fit, bottom: $0.frame(in: .named(Self.pageSpace)).maxY.rounded())
                     } action: { placement in
                         answerPlacement = placement
-                        if answerRoom.measure(placement) { Self.lastRoom[placement.key] = answerRoom }
+                        _ = answerRoom.measure(placement)
                     }
                 if stageAfter { model }
                 if fit.cardFirst || sizesFirst || draftFirst { requestText(object, words).padding(.horizontal, 20) }
@@ -461,6 +461,11 @@ struct ProjectView: View {
             // A docked keyboard can take over half the Duo's height, leaving only part of the
             // object on screen. Other phones keep the original stable answer layout (review S5).
             if barEdge != nil || !writing || answerRoom.viewport == 0 { answerRoom.viewport = height }
+        }
+        // The card, viewport and request can report in any order. Save a complete
+        // measurement for the next page, and never its keyboard-reduced height.
+        .onChange(of: answerRoom) { _, room in
+            if !writing, room.viewport > 0, room.measuredFor == key { Self.lastRoom[key] = room }
         }
         .scrollEdgeEffectStyle(.soft, for: .all)
         .scrollDismissesKeyboard(.interactively)

@@ -113,38 +113,20 @@ struct ModelStage: View {
         .onGeometryChange(for: CGFloat.self) { min($0.size.width, $0.size.height) } action: { motion.shortEdge = $0 }
         .gesture(DragGesture(minimumDistance: 4)
             .onChanged { value in
-                motion.turn = CGSize(width: motion.settled.width + value.translation.width,
-                                     height: motion.settled.height + value.translation.height)
-                touch(identity)
+                touch(identity) {
+                    motion.turn = CGSize(width: motion.settled.width + value.translation.width,
+                                         height: motion.settled.height + value.translation.height)
+                }
             }
-            .onEnded { _ in motion.settled = motion.turn; touch(identity) }, isEnabled: interactive)
+            .onEnded { _ in touch(identity) { motion.settled = motion.turn } }, isEnabled: interactive)
         .simultaneousGesture(MagnifyGesture()
             .onChanged { value in
-                guard interactive && scenePhase == .active else { return }
-                motion.zoom = min(3, max(0.5, motion.settledZoom * Float(value.magnification)))
-                touch(identity)
+                touch(identity) {
+                    motion.zoom = min(3, max(0.5, motion.settledZoom * Float(value.magnification)))
+                }
             }
-            .onEnded { _ in
-                guard interactive && scenePhase == .active else { return }
-                motion.settledZoom = motion.zoom; touch(identity)
-            }, isEnabled: interactive)
-        // Once per key, never again on a re-appear: a second start for the same model cancels the load in flight, which then
-        // returns nothing and would mark a good model failed.
-        // A load that ended failed starts again on the next appear (`claimOnAppear`), as `.task` did before #769.
+            .onEnded { _ in touch(identity) { motion.settledZoom = motion.zoom } }, isEnabled: interactive)
         .task(id: startKey) { if starts.claimOnAppear(startKey) { start() } }
-        // One idle task per visit to live 3D. A gesture extends its
-        // deadline without cancelling and spawning a task for every sample.
-        .task(id: liveSession.map(ObjectIdentifier.init)) {
-            guard let session = liveSession else { return }
-            while liveSession === session, !Task.isCancelled {
-                let deadline = session.idleUntil
-                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                if session.idleUntil == deadline, liveSession === session { endLive(); return }
-            }
-        }
-        .task(id: liveSession.map(ObjectIdentifier.init)) {
-            if let session = liveSession { await drawTurns(session) }
-        }
         .onChange(of: interactive) { _, enabled in
             if !enabled { resetTurn() }
         }
@@ -284,12 +266,18 @@ struct ModelStage: View {
         } else if url != nil { ProgressView() }
     }
 
-    private func touch(_ identity: String) {
-        guard interactive && scenePhase == .active && url != nil && !failed else { return }
-        guard wantedIdentity == identity else { return }
+    // #769. The visible instance can still receive taps and gestures after SwiftUI stopped
+    // running its view tasks. Start both jobs here and retire them together in endLive().
+    private func touch(_ identity: String, change: () -> Void = {}) {
+        guard interactive, scenePhase == .active, url != nil, !failed, wantedIdentity == identity else { return }
+        change()
         let session = liveSession ?? PivotHolder()
-        session.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
-        if !live { liveSession = session }
+        session.touched(idle: .seconds(budget.stageIdle(Self.idle)))
+        if !live {
+            liveSession = session
+            session.awaitFirstFrame(expire: expire)
+            session.drawing = Task { await drawTurns(session) }
+        }
         if session.fallback {
             session.pivot?.orientation = orientation
             session.pivot?.scale = SIMD3(repeating: motion.zoom)
@@ -300,11 +288,14 @@ struct ModelStage: View {
     }
 
     private func drawTurns(_ session: PivotHolder) async {
-        guard let url, scenePhase == .active, interactive else { return }
+        guard !Task.isCancelled, liveSession === session, let url, scenePhase == .active, interactive else { return }
         let current = identity
         let model: Entity? = await MediaTrace.$context.withValue(MediaTrace.Context(file: url, scene: "active")) {
             MediaTrace.record("stage.live", ["stage": instance])
             #if DEBUG
+            if UserDefaults.standard.bool(forKey: "CounterpartColdTurn") {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return nil }
+            }
             if !simulatedLiveFailure && UserDefaults.standard.bool(forKey: "CounterpartFailFirstLive") {
                 simulatedLiveFailure = true
                 return nil
@@ -322,6 +313,8 @@ struct ModelStage: View {
             return
         }
         func useLiveView() {
+            // Keep the still visible until RealityView has presented its own first frame.
+            session.awaitFirstFrame(expire: expire)
             lastTurn = nil
             session.model = model
             session.fallback = true
@@ -329,29 +322,32 @@ struct ModelStage: View {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "CounterpartFailMetal") { useLiveView(); return }
         #endif
+        // nextDrawable can outlast cancellation. A new turn may reuse the resting image,
+        // but must never resize or acquire from a layer whose previous draw is unfinished.
+        let reusable = lastTurn?.drawing == false ? lastTurn : nil
         guard let renderer = ModelPoster.TurnRenderer(model: model, yaw: yaw, pitch: pitch, fit: fit),
-              let surface = lastTurn ?? TurnSurface() else { useLiveView(); return }
-        if lastTurn == nil { lastTurn = surface }
-
-        // Only the newest gesture sample matters. Idle time keeps the pixels
-        // on screen without ticking a scene or reading its texture back.
+              let surface = reusable ?? TurnSurface() else { useLiveView(); return }
+        if lastTurn !== surface { lastTurn = surface }
         var previous: (SIMD4<Float>, Float)?
         for await pixels in session.changes.stream {
             guard currentSession() else { return }
             if let previous, previous == (orientation.vector, motion.zoom) { continue }
             // Resize only on the next requested frame. Keep the last image while
             // the window moves, a keyboard opens or Low Power Mode changes.
+            surface.drawing = true
+            defer { surface.drawing = false }
             surface.prepare(pixels)
             let next = await Self.acquireDrawable(surface.layer)
             guard currentSession() else { return }
             guard let next else { useLiveView(); return }
-            let pose = orientation, scale = motion.zoom
+            let pose = orientation, turn = motion.turn, scale = motion.zoom
             let shown = await renderer.draw(next, rotation: pose, scale: scale)
             guard currentSession() else { return }
             guard shown else { useLiveView(); return }
             previous = (pose.vector, scale)
+            surface.lastPose = (turn, scale)
             if !surface.ready { surface.ready = true }
-            session.presented()
+            session.presented(expire: expire)
         }
     }
 
@@ -375,13 +371,25 @@ struct ModelStage: View {
         motion.settledZoom = 1
     }
 
+    private func expire(_ session: PivotHolder) {
+        guard liveSession === session else { session.stop(); return }
+        if !session.drawn { failed = true }
+        endLive()
+    }
+
     private func endLive() {
         guard let session = liveSession else { return }
-        // A fallback RealityView leaves the original poster behind. The
-        // next gesture must begin there, not at a now-invisible angle.
-        if session.fallback { clearPose() }
-        session.changes.continuation.finish()
-        session.releaseScene()
+        session.stop()
+        // Resume from the exact frame on display, even when a load failed or the last
+        // requested frame was still in flight. A fallback returns to the original poster.
+        if let (turn, zoom) = lastTurn?.lastPose {
+            motion.turn = turn
+            motion.settled = turn
+            motion.zoom = zoom
+            motion.settledZoom = zoom
+        } else {
+            clearPose()
+        }
         liveSession = nil
     }
 
@@ -395,7 +403,12 @@ struct ModelStage: View {
                 scene.pivot.scale = SIMD3(repeating: motion.zoom)
                 content.add(scene.root)
                 session.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak holder = session] _ in
-                    Task { @MainActor [weak holder] in holder?.didDraw() }
+                    Task { @MainActor [weak holder] in
+                        guard let holder, holder.firstFrame != nil, holder.pivot != nil else { return }
+                        holder.firstFrame?.cancel()
+                        holder.firstFrame = nil
+                        holder.presented(expire: self.expire)
+                    }
                 }
             }
         }
@@ -498,8 +511,11 @@ struct StagePart: Equatable {
 }
 
 /// One visible interaction. The fallback keeps the pivot between gesture updates.
-@MainActor @Observable private final class PivotHolder {
-    @ObservationIgnored var idleUntil = ContinuousClock.now
+@MainActor @Observable final class PivotHolder {
+    @ObservationIgnored var drawing: Task<Void, Never>?
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+    @ObservationIgnored private var deadline = ContinuousClock.now
+    @ObservationIgnored private var idle = Duration.zero
     @ObservationIgnored var pivot: Entity?
     @ObservationIgnored var firstFrame: EventSubscription?
     private(set) var drawn = false
@@ -507,15 +523,45 @@ struct StagePart: Equatable {
     let changes = AsyncStream<Int>.makeStream(bufferingPolicy: .bufferingNewest(1))
     var fallback = false
 
-    func presented() {
-        if !drawn { drawn = true }
+    func touched(idle: Duration) {
+        self.idle = idle
+        if drawn { deadline = .now + idle }
     }
 
-    func didDraw() {
-        guard firstFrame != nil, pivot != nil else { return }
-        firstFrame?.cancel()
-        firstFrame = nil
+    // Loading a cold model is not idle time. Bound a stalled load separately so
+    // even a view with no more lifecycle callbacks releases its scene and jobs.
+    func awaitFirstFrame(expire: @escaping @MainActor (PivotHolder) -> Void) {
+        drawn = false
+        schedule(after: .seconds(40), expire: expire)
+    }
+
+    func presented(expire: @escaping @MainActor (PivotHolder) -> Void) {
+        guard !drawn else { return }
         drawn = true
+        schedule(after: idle, expire: expire)
+    }
+
+    private func schedule(after delay: Duration, expire: @escaping @MainActor (PivotHolder) -> Void) {
+        expiry?.cancel()
+        deadline = .now + delay
+        expiry = Task { [weak self, start = deadline] in
+            var next = start
+            while !Task.isCancelled {
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                if self.deadline <= .now { expire(self); return }
+                next = self.deadline
+            }
+        }
+    }
+
+    func stop() {
+        expiry?.cancel()
+        expiry = nil
+        drawing?.cancel()
+        drawing = nil
+        changes.continuation.finish()
+        releaseScene()
     }
 
     func releaseScene() {
@@ -529,6 +575,8 @@ struct StagePart: Equatable {
 @MainActor @Observable private final class TurnSurface {
     let layer = CAMetalLayer()
     var ready = false
+    @ObservationIgnored var drawing = false
+    @ObservationIgnored var lastPose: (CGSize, Float)?
     init?() {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         layer.device = device

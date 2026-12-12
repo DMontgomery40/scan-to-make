@@ -7,6 +7,32 @@ import CounterpartKit
 
 /// App-level checks that need the app target: links, routes and the pairing screen's starting state.
 @MainActor final class AppTests: XCTestCase {
+    func testClosingATurnCancelsItsJobsAndDropsTheFallbackScene() async {
+        weak var releasedTurn: PivotHolder?
+        weak var releasedModel: Entity?
+        let render: Task<Void, Never>
+        do {
+            let turn = PivotHolder()
+            releasedTurn = turn
+            turn.touched(idle: .seconds(3))
+            turn.awaitFirstFrame { _ in XCTFail("A presented frame cancels the load timeout") }
+            turn.presented { _ in XCTFail("A fallback cancels the old frame's timer") }
+            XCTAssertTrue(turn.drawn)
+            turn.awaitFirstFrame { _ in XCTFail("A closed turn must not change the new session") }
+            XCTAssertFalse(turn.drawn, "Keep the poster until the fallback draws")
+            turn.model = Entity()
+            releasedModel = turn.model
+            render = Task { for await _ in turn.changes.stream { } }
+            turn.drawing = render
+            await Task.yield()
+            turn.stop()
+            XCTAssertTrue(render.isCancelled)
+            XCTAssertNil(releasedModel)
+        }
+        await render.value
+        XCTAssertNil(releasedTurn)
+    }
+
     func testOnlyTheSettledAnswerCanScrollTheStageUnderTheToolbar() {
         let first = ProjectView.AnswerFit(stage: 300)
         let final = ProjectView.AnswerFit(stage: ProjectView.stageFloor, cardFirst: true)

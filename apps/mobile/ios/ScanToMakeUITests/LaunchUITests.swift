@@ -1908,7 +1908,12 @@ final class LayoutParityUITests: XCTestCase {
         try checkDragTurnsThePart(posterFails: false, fallback: true)
     }
 
-    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false, fallback: Bool = false) throws {
+    /// #769, #895. Explore starts a turn even if a cold mesh takes longer than the idle allowance.
+    func testExploreKeepsTheFirstFrameAfterASlowLoad() throws {
+        try checkDragTurnsThePart(posterFails: false, cold: true)
+    }
+
+    private func checkDragTurnsThePart(posterFails: Bool, firstLiveFails: Bool = false, fallback: Bool = false, cold: Bool = false) throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -1916,9 +1921,10 @@ final class LayoutParityUITests: XCTestCase {
         let app = XCUIApplication()
         // Give XCUITest time to observe the first frame, then verify a second visit after idle.
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage", "-CounterpartScreen", "printed",
-                               "-CounterpartStageIdle", posterFails || firstLiveFails ? "30" : "8"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+                               "-CounterpartStageIdle", cold ? "2" : (posterFails || firstLiveFails ? "30" : "8")] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
         if fallback { app.launchArguments += ["-CounterpartFailMetal", "YES"] }
         if firstLiveFails { app.launchArguments += ["-CounterpartFailFirstLive", "YES"] }
+        if cold { app.launchArguments += ["-CounterpartColdTurn", "YES"] }
         app.launch()
         let result = app.buttons["gallery-result"]
         XCTAssertTrue(result.waitForExistence(timeout: 20))
@@ -1946,7 +1952,8 @@ final class LayoutParityUITests: XCTestCase {
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let from = origin.withOffset(CGVector(dx: area.midX - area.width * 0.2, dy: area.midY - area.height * 0.1))
         let to = origin.withOffset(CGVector(dx: area.midX + area.width * 0.2, dy: area.midY))
-        from.press(forDuration: 0.05, thenDragTo: to)
+        if cold { app.buttons["Explore in 3D"].firstMatch.tap() }
+        else { from.press(forDuration: 0.05, thenDragTo: to) }
         if firstLiveFails {
             let retry = app.buttons["Try 3D Again"].firstMatch
             XCTAssertTrue(retry.waitForExistence(timeout: 8), "Keep the still and offer retry before the 30-second idle timeout")
@@ -1955,7 +1962,9 @@ final class LayoutParityUITests: XCTestCase {
             retry.tap()
         }
         let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
-        XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 40), .completed, "a drag opens the model in 3D: \(String(describing: stage.value))")
+        guard XCTWaiter().wait(for: [live], timeout: cold ? 12 : 40) == .completed else {
+            return XCTFail("Turning the model must reach a visible frame: \(String(describing: stage.value))")
+        }
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = posterFails ? "stage-live-still-failed" : "stage-live"; shot.lifetime = .keepAlways; add(shot)
         if !posterFails && !firstLiveFails {
@@ -1966,6 +1975,7 @@ final class LayoutParityUITests: XCTestCase {
             resting.lifetime = .keepAlways
             add(resting)
             checkExplore()
+            if cold { return }
             to.press(forDuration: 0.05, thenDragTo: from)
             let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
             XCTAssertEqual(XCTWaiter().wait(for: [reopened], timeout: 30), .completed, "the new scene draws a fresh frame")
@@ -3239,6 +3249,10 @@ final class OnDeviceLibraryUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 20), .completed,
                        "the stage loaded the model that came \(delay) s after the push: \(String(describing: stage.value))")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "769-model-after-open-\(delay)"; shot.lifetime = .keepAlways; add(shot)
+        XCTAssertTrue(explore.isHittable)
+        explore.tap()
+        let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
+        XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 20), .completed, "Explore must draw on the pushed page")
     }
 
     /// Back to Home and into Mic mount again (iPhone), or to another project and back by the sidebar (iPad). The iPad finds
