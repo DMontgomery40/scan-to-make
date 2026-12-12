@@ -544,7 +544,13 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             // All or nothing (review of #872, P2-4): one malformed part and the design is drawn as if it had no parts (the
             // merged mesh, neutral), never with a piece silently missing. Android and Linux read it the same way.
             let decoded = (try? c.decodeIfPresent([ResultPart].self, forKey: .parts)) ?? nil
-            parts = decoded?.isEmpty == false ? decoded : nil
+            if let decoded, !decoded.isEmpty, decoded.allSatisfy({
+                !$0.mesh.isEmpty && !$0.mesh.hasPrefix("/") && !$0.mesh.split(separator: "/").contains("..")
+            }) {
+                parts = decoded
+            } else {
+                parts = nil
+            }
         }
     }
 

@@ -314,17 +314,17 @@ export class PrinterHandoffRunner {
    * Undefined when the MCP doesn't offer it: the design is then drawn as today (its merged mesh, neutral). An answer
    * this version can't read fails `parts-unreadable`. Counterpart reads no 3MF geometry itself.
    */
-  async modelParts(input: {modelPath: string; outputDir: string; signal?: AbortSignal}): Promise<{parts: McpModelPart[]; skipped: string[]} | undefined> {
+  async modelParts(input: {modelPath: string; outputDir: string; signal?: AbortSignal}): Promise<{parts: McpModelPart[]; skipped: string[]; server: string} | undefined> {
     return this.#use(async (session, shared) => {
       const options = {...(input.signal ? {signal: input.signal} : {}), failFast: shared};
-      await session.connect(options);
+      const {server} = await session.connect(options);
       if (!session.hasTool(PART_MESHES_TOOL)) return undefined;
       const result = await call(session, PART_MESHES_TOOL, {three_mf_path: input.modelPath, out_dir: input.outputDir}, options);
       const read = modelPartsFrom(result.structuredContent, input.outputDir);
       // Every mesh really inside the folder the MCP made in outputDir: a symlink never reaches the project (#874 P2-3).
       const parts = read && await confinedParts(read.parts, read.folder, input.outputDir);
       if (!read || !parts) throw new PrinterMcpError('parts-unreadable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to show this design's parts in their colours.`);
-      return {parts, skipped: read.skipped};
+      return {parts, skipped: read.skipped, server: server.version};
     });
   }
 

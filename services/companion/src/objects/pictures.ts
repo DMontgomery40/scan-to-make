@@ -90,7 +90,7 @@ export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, Pic
     specs.part = {model, zUp: true, ...(tint ? {tint} : {})};
     // #691: the MCP meshed the design's parts: drawn part by part, each in its colour (a designer's kit: the chosen plate).
     const plate = published ? object.publishedSelection?.plateIndex : undefined;
-    const parts = (current.parts ?? []).filter(part => plate === undefined || part.plate === undefined || part.plate === plate)
+    const parts = drawableParts(current.parts).filter(part => plate === undefined || part.plate === undefined || part.plate === plate)
       .map(part => ({mesh: part.mesh, ...(hex(part.colour) ? {colour: hex(part.colour)} : {})}));
     if (parts.length) specs.part = {model, zUp: true, parts};
     if (!published && (!threeMF || parts.length) && scan && /\.usdz$/i.test(scan) && current.seats?.length) {
@@ -108,6 +108,13 @@ export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, Pic
   return specs;
 }
 
+// A broken entry invalidates the entire assembly, just as on the clients. Never draw a partial model.
+function drawableParts(parts: NonNullable<StmObject['current']>['parts']) {
+  return Array.isArray(parts) && parts.every(part => part && typeof part.mesh === 'string' && part.mesh.length
+    && !part.mesh.startsWith('/') && !part.mesh.split('/').includes('..')
+    && (part.plate === undefined || Number.isInteger(part.plate))) ? parts : [];
+}
+
 /**
  * Whether a copy still leads with its scan: until its result is drawn in its real colours, the scan in its own colours is
  * the truest picture of it (the mockup's potato). It is drawn in them once a spool is chosen, or (#858, #691: the DAD
@@ -115,7 +122,7 @@ export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, Pic
  * the printer MCP's parts carry their colours.
  */
 export function copyLeadsWithScan(object: Pick<StmObject, 'kind' | 'print' | 'current'>): boolean {
-  return object.kind === 'copy' && !spoolColour(object) && !object.current?.parts?.some(part => hex(part.colour));
+  return object.kind === 'copy' && !spoolColour(object) && !drawableParts(object.current?.parts).some(part => hex(part.colour));
 }
 
 /** The project's picture (the gallery's first entry): its result, else its scan, else a photo's subject; a copy as above. */

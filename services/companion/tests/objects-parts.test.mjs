@@ -432,6 +432,16 @@ test('#874 re-check P3-1: sealed copies are made before the swap, so a failure t
 /** A part-mesh tool that counts the times it is asked. */
 function counted(answer) { const tool = partsTool(answer); return {...tool, calls: () => tool.asked.length}; }
 
+test('#876: the parts job records its own server even when setup has not answered yet', async t => {
+  const tool = partsTool(DAD);
+  const f = await setup(t, {runner: {modelParts: async input => ({...await tool.modelParts(input), server: '2.0.4'})}});
+  const object = await f.service.create('A copy in two colours', 'copy');
+  await f.service.start(object.id);
+  const ready = await f.settle(object.id);
+  assert.equal(ready.current.parts.length, 2);
+  assert.equal((await f.store.get(object.id)).partsChecked.server, '2.0.4');
+});
+
 test('#874 marker: a one-part design is not asked again on the next start, and the marker never reaches a client', async t => {
   const first = counted([{id: '1/1', name: 'Body', colour: '#FF0000'}]);
   const f = await setup(t, {runner: {modelParts: first.modelParts}});

@@ -2679,9 +2679,8 @@ export class ObjectService {
    * #691, #874 P1-1: a model's parts are made out of band, after the model is kept and the project is ready, so a slow
    * printer MCP never holds a pass's end or a plate choice. The newest request for a project wins; its parts land only
    * while that model is still the project's (same path, same bytes), with an update event so clients redraw. A 3MF
-   * design that has them also gives them to the sealed design of the same bytes that has none yet. A job that fails
-   * lands as no parts (the old folder goes, logged); one stopped by `close()` lands nothing and the next start makes it
-   * again (#874 re-check P2-2, P3-2).
+   * design also gives parts to a matching sealed design that has none yet. A failed upgrade leaves
+   * the existing meshes alone. A job stopped by close() lands nothing and the next start retries it.
    */
   #queueParts(id: string, model: string, declared?: {name?: string; colour?: string}[], preserveOnFailure = false): Promise<void> {
     const token = Symbol(model), stop = new AbortController();
@@ -2731,15 +2730,16 @@ export class ObjectService {
       // Older companions dropped single-part imports and retained only the chosen file when several came together.
       const upgrade = keptFile(object) && !object.partsChecked?.byFile
         && (!object.current.parts || (object.files?.receipts?.length ?? 0) > 1);
-      if (object.current.parts && !upgrade) continue;
       // #874: only a design that changed, was never checked (an interrupted job, one from before the marker), met an MCP
       // without the tool (a cheap question, no meshing), or met another MCP version than the one now known.
       const checked = object.partsChecked, destination = this.#destinationId(object);
       const known = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
+      const differentServer = known !== undefined && known !== checked?.server;
+      if (object.current.parts && !upgrade && !differentServer) continue;
       const sha256 = checked?.model === object.current.model
         ? await readFile(join(this.dir(object.id), object.current.model)).then(bytes => createHash('sha256').update(bytes).digest('hex'), () => undefined) : undefined;
       if (upgrade || !checked || checked.model !== object.current.model || checked.sha256 !== sha256 || checked.outcome === 'unlisted'
-        || (checked.server !== undefined && known !== undefined && known !== checked.server)) again.push(object);
+        || differentServer) again.push(object);
     }
     void (async () => {
       for (const object of again) {
@@ -2768,7 +2768,7 @@ export class ObjectService {
     const bytes = await readModelFile(join(dir, model)).catch(() => undefined);
     if (!bytes) return {};
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
+    let server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
     const imported = keptFile(object);
     const checked = (outcome: PartsCheck['outcome']): PartsCheck => ({
       sha256, outcome, ...(server ? {server} : {}),
@@ -2783,6 +2783,8 @@ export class ObjectService {
       const listed = await runner.modelParts({modelPath: join(dir, model), outputDir: staging, signal: stop ? AbortSignal.any([AbortSignal.timeout(120_000), stop]) : AbortSignal.timeout(120_000)});
       stop?.throwIfAborted();
       if (!listed) return {check: checked('unlisted')};
+      // The tool can answer before the first capabilities probe, or after an MCP upgrade.
+      server = listed.server || server;
       if (!listed.parts.length || (!imported && listed.parts.length === 1)) return {check: checked('none')};
       if (listed.skipped.length) throw new Error(`the printer service couldn’t mesh ${listed.skipped.slice(0, 3).join(', ')}${listed.skipped.length > 3 ? ` and ${listed.skipped.length - 3} more` : ''}`);
       // #874 P2-3: sizes before any read, all or nothing.
