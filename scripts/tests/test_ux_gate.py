@@ -181,9 +181,39 @@ class GateTests(unittest.TestCase):
             return done(0, '2 images so far; 0 screens left\n')
         self.assertEqual(self.gate(recaptured)[0], 0)
 
+    def test_a_complete_pair_skips_the_next_hold_but_missing_or_replaced_frames_do_not(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        out = folder / 'iphone-slow'
+        fake = FakeHolds(captures_all, captures_all, captures_all)
+        def check():
+            with mock.patch.object(ux_gate.subprocess, 'run', fake):
+                self.assertEqual(ux_gate.run_until_done(out, folder/'work', 'iphone', 'slow', 10, 1, COMMIT), [])
+        check()
+        check()
+        self.assertEqual(len(fake.calls), 1, 'skip the pair before it opens another companion')
+        self.assertIn('--fresh-simulator', fake.calls[0])
+        (out / 'iphone' / f'{SCREENS[0]}-p1.png').unlink()
+        check()
+        self.assertEqual(len(fake.calls), 2)
+        frames(out, 'iphone', SCREENS, EARLIER)
+        check()
+        self.assertEqual(len(fake.calls), 3, 'an older build replaced the PNG at the same path')
+
+    def test_a_failed_hold_with_all_images_cannot_claim_a_complete_pair(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        def fail(out, device):
+            captures_all(out, device)
+            return done(1, 'interrupted after capture')
+        fake = FakeHolds(fail, captures_all)
+        with mock.patch.object(ux_gate.subprocess, 'run', fake):
+            args = (folder/'iphone-slow', folder/'work', 'iphone', 'slow', 10, 1, COMMIT)
+            self.assertTrue(ux_gate.run_until_done(*args))
+            self.assertEqual(ux_gate.run_until_done(*args), [])
+            self.assertEqual(len(fake.calls), 2)
+
     def test_a_recorded_source_matches_only_its_own_commit(self):
         self.assertTrue(ux_gate.built_from({'source': SOURCE}, COMMIT))
-        self.assertTrue(ux_gate.built_from({'source': '9f62b69f (x) with uncommitted changes'}, COMMIT))
+        self.assertFalse(ux_gate.built_from({'source': '9f62b69f (x) with uncommitted changes'}, COMMIT))
         self.assertFalse(ux_gate.built_from({'source': EARLIER}, COMMIT))
         self.assertFalse(ux_gate.built_from({}, COMMIT))
         self.assertFalse(ux_gate.built_from({'source': '9f6 (x)'}, COMMIT))  # too short to name a commit
