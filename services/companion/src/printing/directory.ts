@@ -67,6 +67,8 @@ export class PrinterDirectory {
   /** The name each printer's MCP gave in `counterpart_printer_info`: its `displayName`, else its model (#766). */
   readonly #models = new Map<string, string>();
   readonly #configurationOnly = new Set<string>();
+  readonly #infoCheckedAt = new Map<string, number>();
+  readonly #configuredReads = new Map<string, {catalog: PrinterToolCatalog; read: Promise<void>}>();
   readonly #infoReads = new Map<string, {catalog: PrinterToolCatalog; read: Promise<void>}>();
   /** The tool list each destination's session connected with, for reading its printer info again. */
   readonly #catalogs = new Map<string, PrinterToolCatalog>();
@@ -92,6 +94,22 @@ export class PrinterDirectory {
   capabilities(destinationId: string): PrinterCapabilities | undefined {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#capabilities.get(id) : undefined;
+  }
+  /** Before asking about spools, plates or a preview, let a newly connected MCP identify
+   * a monitor. Its configuration answer need not wait on a live printer. */
+  async capabilitiesForPrint(destinationId: string): Promise<PrinterCapabilities | undefined> {
+    const id = this.catalog.canonical(destinationId);
+    if (!id) return undefined;
+    const current = this.#capabilities.get(id);
+    if (current?.contract) return current;
+    const session = this.#session(id);
+    if (!session) return current;
+    const catalog = await session.connect({failFast: true}).catch(() => undefined);
+    const tool = catalog?.tools.find(item => item.name === 'counterpart_printer_info');
+    if (catalog && tool && this.#catalogs.get(id) === catalog && !this.#capabilities.get(id)?.contract) {
+      await this.#readInfo(id, session, catalog, Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only'));
+    }
+    return this.#capabilities.get(id);
   }
   lastReport(destinationId: string): PrintReport | undefined {
     const id = this.catalog.canonical(destinationId);
@@ -123,19 +141,23 @@ export class PrinterDirectory {
    * Capabilities come only from `counterpart_printer_info` (PRD §8.0 item 4), so a read that failed (a timeout, the
    * printer briefly away) is tried again at the next refresh instead of leaving the printer without them.
    */
-  #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
-    const pending = this.#infoReads.get(destinationId);
+  #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog, configuredOnly = false): Promise<void> {
+    const reads = configuredOnly ? this.#configuredReads : this.#infoReads;
+    const pending = reads.get(destinationId);
     if (pending?.catalog === catalog) return pending.read;
-    const read = this.#loadInfo(destinationId, session, catalog).finally(() => {
-      if (this.#infoReads.get(destinationId)?.read === read) this.#infoReads.delete(destinationId);
+    if (!configuredOnly) this.#infoCheckedAt.set(destinationId, this.#now());
+    const read = this.#loadInfo(destinationId, session, catalog, configuredOnly).finally(() => {
+      if (reads.get(destinationId)?.read === read) reads.delete(destinationId);
     });
-    this.#infoReads.set(destinationId, {catalog, read});
+    reads.set(destinationId, {catalog, read});
     return read;
   }
-  async #loadInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog): Promise<void> {
-    const info = await readPrinterInfo(session, {failFast: true}).catch(() => undefined);
+  async #loadInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog, configuredOnly = false): Promise<void> {
+    const info = await readPrinterInfo(session, {failFast: true, configuredOnly}).catch(() => undefined);
     if (info && this.#catalogs.get(destinationId) === catalog) {
-      if (info.live === false) this.#configurationOnly.add(destinationId);
+      // A late configuration response must never replace a completed live probe.
+      if (configuredOnly && this.#capabilities.get(destinationId)?.contract) return;
+      if (configuredOnly || info.live === false) this.#configurationOnly.add(destinationId);
       else this.#configurationOnly.delete(destinationId);
       this.#capabilities.set(destinationId, detectCapabilities(session.config, catalog, info));
       // The MCP's display name (the model with its maker, #766), else its model, as before.
@@ -189,15 +211,17 @@ export class PrinterDirectory {
     const session = id ? this.#session(id) : undefined;
     if (!id || !session) return Promise.resolve();
     const last = this.#reports.get(id);
-    if (last && this.#now() - last.checkedAt < READINESS_REFRESH_MS) return Promise.resolve();
+    const refreshReport = !last || this.#now() - last.checkedAt >= READINESS_REFRESH_MS;
     const running = this.#refreshing.get(id);
     if (running) return running;
     const catalog = this.#catalogs.get(id);
     const retryInfo = catalog && (this.#configurationOnly.has(id) || !this.#capabilities.get(id)?.contract)
-      && catalog.tools.some(tool => tool.name === 'counterpart_printer_info');
+      && catalog.tools.some(tool => tool.name === 'counterpart_printer_info')
+      && (this.#infoReads.has(id) || this.#now() - (this.#infoCheckedAt.get(id) ?? -Infinity) >= READINESS_REFRESH_MS);
+    if (!refreshReport && !retryInfo) return Promise.resolve();
     const work = Promise.all([
-      readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
-        .then(report => this.record(id, report), () => this.record(id, undefined, true)),
+      ...(refreshReport ? [readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
+        .then(report => this.record(id, report), () => this.record(id, undefined, true))] : []),
       ...(retryInfo ? [this.#readInfo(id, session, catalog)] : []),
     ]).then(() => undefined).finally(() => this.#refreshing.delete(id));
     this.#refreshing.set(id, work);

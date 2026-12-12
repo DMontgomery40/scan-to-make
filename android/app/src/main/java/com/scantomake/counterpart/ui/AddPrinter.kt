@@ -212,7 +212,7 @@ fun AddPrinterScreen(back: () -> Unit, added: () -> Unit) {
 }
 
 private fun prefilledForm(candidate: PrinterCandidate) = PrinterForm(backend = candidate.backend, printerType = candidate.printerType, host = candidate.host ?: "",
-    port = candidate.port, serial = candidate.serial ?: "", model = candidate.model, name = candidate.name.takeUnless { it.equals(candidate.model, ignoreCase = true) },
+    port = candidate.port, serial = candidate.serial ?: "", model = candidate.model, name = candidate.suggestedName,
     modelInferred = candidate.model != null)
 
 

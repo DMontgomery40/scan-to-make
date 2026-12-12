@@ -557,6 +557,8 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public let origin: String?
     public let capabilities: PrinterCapabilities?
     public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// An idle monitor cannot accept a print. Live busy and offline states still matter.
+    public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`, PRD §8.10).
     public let mcpId: String?
     /// The MCP its prints go through, as people know it, from the companion (absent before Nov 8).

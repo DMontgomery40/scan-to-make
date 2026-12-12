@@ -92,6 +92,8 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" && !isMonitoring } }
     public var isOffline: Bool { state == "offline" }
     public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// An idle monitor cannot accept a print. Live busy and offline states still matter.
+    public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// A connection must actually report a camera before the view asks for frames.
     public var hasCamera: Bool { capabilities.map { $0.camera != "none" } ?? false }
     public var canPause: Bool { capabilities?.pause ?? false }

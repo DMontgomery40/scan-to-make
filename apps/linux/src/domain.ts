@@ -98,6 +98,18 @@ export function isMonitoring(printer: Printer | undefined) {
   return printer?.state === "monitoring" || printer?.capabilities?.statusOnly === true;
 }
 
+export function printerStatus(printer: Printer) {
+  if (isMonitoring(printer) && (printer.state === "ready" || printer.state === "monitoring")) return "Monitoring";
+  return printer.state ?? "Checking";
+}
+
+// These requests operate on the selected printer. A printer missing from
+// the list and a status-only connection must both leave the sheet idle.
+export function printDestination(printers: Printer[], id: string | undefined) {
+  const printer = resolvedPrinter(printers, id);
+  return isMonitoring(printer) ? undefined : printer;
+}
+
 export function printerSummary(printers: Printer[], projects: Project[]) {
   const problems = printers.filter(
     (p) => p.state === "offline" || p.capabilities?.update != null,

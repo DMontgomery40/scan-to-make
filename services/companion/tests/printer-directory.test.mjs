@@ -296,7 +296,9 @@ test("configuration-only capabilities are usable immediately and refreshed after
   await until(() => directory.capabilities('current')?.contract === 'counterpart/1');
   assert.equal(directory.capabilities('current').pause, false);
   Object.assign(info, INFO, {live: true});
+  // The active print monitor refreshes progress more often than capabilities.
   now += READINESS_REFRESH_MS;
+  directory.record('current', progress('printing'));
   await directory.refresh('current');
   assert.equal(directory.capabilities('current').pause, true);
   assert.equal(directory.capabilities('current').camera, 'bambu-tcp');
@@ -335,7 +337,7 @@ test('a connection and immediate refresh share the same live capabilities probe 
 test('only explicit refusal of both print formats labels a connection status only (#892)', async () => {
   for (const [print3mf, gcode] of [[false, false], [true, false], [false, true]]) {
     const info = {...INFO, printer: {...INFO.printer, displayName: 'Example'}, capabilities: {...INFO.capabilities, print3mf, gcode}};
-    const d = destination({tools: CONTRACT, status: () => progress('idle'), info});
+    const d = destination({tools: [...CONTRACT, tool('get_printer_filaments')], status: () => progress('idle'), info});
     const directory = new PrinterDirectory(catalog, () => d.session);
     d.set(directory);
     await directory.refresh('current');
@@ -347,6 +349,7 @@ test('only explicit refusal of both print formats labels a connection status onl
     assert.equal(row.state, print3mf || gcode ? 'ready' : 'monitoring');
     assert.equal(directory.lastState('current'), row.state);
     assert.equal(row.capabilities.materialChoice, print3mf || gcode);
+    assert.equal(row.capabilities.filaments, print3mf || gcode ? 'ams' : 'none');
     if (!print3mf && !gcode) {
       for (const feature of ['quality','strength','multiColour','copies','layerPauses']) assert.equal(row.capabilities[feature], false);
       directory.record('current', progress('printing'));
@@ -359,4 +362,43 @@ test('only explicit refusal of both print formats labels a connection status onl
     assert.equal(directory.lastReport('current').state, 'idle');
     await d.session.close();
   }
+});
+
+
+for (const liveFirst of [false, true]) test(`a cold print checks the destination before trays and plates (#892, live first ${liveFirst})`, async () => {
+  const live = Promise.withResolvers(), configured = Promise.withResolvers();
+  const tools = [tool('counterpart_printer_info', {configured_only: {type: 'boolean'}}), tool('get_printer_filaments')];
+  const published = {server: INFO.server, tools};
+  const asks = [];
+  let connected = false;
+  const session = {
+    config: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
+    connect: async () => {
+      if (!connected) { connected = true; directory.connected('current', published); }
+      return published;
+    },
+    hasTool: () => true, getTool: name => tools.find(item => item.name === name),
+    call: async (name, args) => {
+      assert.equal(name, 'counterpart_printer_info');
+      asks.push(!!args.configured_only);
+      return {structuredContent: await (args.configured_only ? configured.promise : live.promise)};
+    },
+  };
+  const directory = new PrinterDirectory(catalog, () => session);
+  const first = directory.capabilitiesForPrint('old-duplicate');
+  const second = directory.capabilitiesForPrint('current');
+  const monitor = {...INFO, live:false, capabilities:{...INFO.capabilities, print3mf:false, gcode:false}};
+  await until(() => asks.length === 2);
+  if (liveFirst) {
+    live.resolve({...INFO, live:true});
+    await until(() => directory.capabilities('current')?.filaments === 'ams');
+  }
+  configured.resolve(monitor);
+  assert.equal((await first).statusOnly, liveFirst ? undefined : true);
+  assert.equal((await second).filaments, liveFirst ? 'ams' : 'none');
+  assert.deepEqual(asks, [false, true]);
+  live.resolve({...INFO, live:true});
+  await until(() => directory.capabilities('current')?.filaments === 'ams');
+  assert.equal((await directory.capabilitiesForPrint('current')).statusOnly, undefined);
+  assert.deepEqual(asks, [false, true]);
 });

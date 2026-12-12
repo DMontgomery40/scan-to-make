@@ -672,13 +672,17 @@ export class ObjectService {
     if (!this.#deps.cadSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.cadSettings.view();
   }
+  private admitSetup() {
+    if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Try again in a moment.');
+  }
   /** Settings → Set Up for the code design engine: starts the printer MCP's cad_setup and returns at once. */
   setupCad() {
+    this.admitSetup();
     if (!this.#deps.cadSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.cadSettings.setUp();
   }
   testAI(revision: string) { return this.runtimeSettings().testAI(revision); }
-  setupFusion() { return this.runtimeSettings().requestFusion(); }
+  setupFusion() { this.admitSetup(); return this.runtimeSettings().requestFusion(); }
   private runtimeSettings() {
     if (!this.#deps.runtimeSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
     return this.#deps.runtimeSettings;
@@ -1113,6 +1117,7 @@ export class ObjectService {
     const ask = services?.runner.ownProcess;
     if (!ask) return;
     try {
+      if (await this.#monitoring(destinationId)) return;
       let own = this.#ownSettingsAsked.get(key);
       if (own === undefined) {
         // The design's own supports, as Print's slice sends them (`#sliceRecipe`).
@@ -1245,7 +1250,7 @@ export class ObjectService {
     const object = await this.get(id);
     const destinationId = this.#destinationId(object);
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    if (!services?.runner.filaments) return undefined;
+    if (!services?.runner.filaments || await this.#monitoring(destinationId)) return undefined;
     const inventory = await services.runner.filaments().catch(() => undefined);
     const slots = record(inventory) && Array.isArray(inventory.slots) ? inventory.slots : [];
     for (const slot of slots) {
@@ -1261,6 +1266,7 @@ export class ObjectService {
     // An estimate may name a different printer from the project's saved one: its spools are that printer's.
     const destinationId = override ? override.destinationId : this.#destinationId(object);
     const services = destinationId ? configured?.destinations?.get(destinationId) : configured?.services;
+    if (await this.#monitoring(destinationId)) return [];
     // Trays come from any MCP that reports them (counterpart_printer_info `filaments: "ams"`), not from one package.
     const ams = !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
     if (!services || !ams || !services.runner.filaments) throw new InvalidStateError('Filament choices are unavailable for this printer. Open the model in your slicer to choose a material.');
@@ -1372,7 +1378,8 @@ export class ObjectService {
   #amsAvailable(object: StmObject, override?: {destinationId?: string}): boolean {
     const destinationId = override ? override.destinationId : this.#destinationId(object);
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    return !!services?.runner.filaments && !!destinationId && this.#deps.printers?.capabilities(destinationId)?.filaments === 'ams';
+    const capabilities = destinationId ? this.#deps.printers?.capabilities(destinationId) : undefined;
+    return !!services?.runner.filaments && !capabilities?.statusOnly && capabilities?.filaments === 'ams';
   }
 
   /**
@@ -1405,6 +1412,7 @@ export class ObjectService {
   /** The print sheet's colour rows for a multi-part model: its filaments, the loaded spools, and the MCP's proposal for each. */
   async colourMapping(id: string): Promise<ColourMapping> {
     const object = await this.get(id);
+    if (await this.#monitoring(this.#destinationId(object))) return {filaments: [], trays: []};
     const {filaments: model, version} = await this.#modelData(object);
     if (!model.length || !this.#amsAvailable(object)) return {filaments: [], trays: []};
     const sliced = !!object.publishedSelection?.sliced;
@@ -2045,18 +2053,24 @@ export class ObjectService {
     });
   }
 
-  // A known monitoring connection cannot produce a meaningful slice. Check before
-  // reading plates or using a cached preview. The runner also checks a cold session.
-  #requirePrintableDestination(destinationId?: string) {
-    if (destinationId && this.#deps.printers?.capabilities(destinationId)?.statusOnly)
-      throw new InvalidStateError(STATUS_ONLY_MESSAGE);
+  async #monitoring(destinationId?: string): Promise<boolean> {
+    const directory = this.#deps.printers;
+    if (!destinationId || !directory) return false;
+    const current = directory.capabilities(destinationId);
+    if (current?.statusOnly || current?.contract) return current.statusOnly === true;
+    return (await directory.capabilitiesForPrint?.(destinationId))?.statusOnly === true;
+  }
+
+  // Check before asking about plates or using a kept preview, including on a cold session.
+  async #requirePrintableDestination(destinationId?: string) {
+    if (await this.#monitoring(destinationId)) throw new InvalidStateError(STATUS_ONLY_MESSAGE);
   }
 
   /** Prints the current model through the user's printer MCP. */
   print(id: string, options: PrintOptions = {}): Promise<StmObject> { return this.#gate(id, () => this.#print(id, options)); }
   async #print(id: string, options: PrintOptions): Promise<StmObject> {
     const object = await this.get(id);
-    this.#requirePrintableDestination(this.#destinationId(object));
+    await this.#requirePrintableDestination(this.#destinationId(object));
     if (options.expectedPlate && !projectPlates(object).some(p => p.selected && p.id === options.expectedPlate))
       throw new InvalidStateError('The selected plate changed. Open Print again for the plate you want.');
     // A 3MF owns its filament assignments; the sheets do not offer a single-spool override.
@@ -2940,7 +2954,7 @@ export class ObjectService {
     const {destinationId: requested, ...choices} = request;
     // A 3MF kept before there was a printer MCP gets its plates first, from the MCP of the printer this estimate is for.
     const sliceFor = (o: StmObject) => requested ? this.#deps.printerCatalog?.canonical(requested) ?? requested : this.#destinationId(o);
-    this.#requirePrintableDestination(sliceFor(await this.get(id)));
+    await this.#requirePrintableDestination(sliceFor(await this.get(id)));
     await this.#listPlates(id, requested);
     const before = await this.get(id);
     await this.#askOwnSettings(before, sliceFor(before));

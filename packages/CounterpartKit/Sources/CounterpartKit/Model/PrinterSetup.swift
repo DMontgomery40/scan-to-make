@@ -97,6 +97,8 @@ public struct PrinterCandidate: Decodable, Sendable, Equatable, Identifiable {
     /// `folder`, `ssdp` or `bonjour`.
     public let source: String
     public let name: String
+    /// The companion omits this for generated labels. A typed name always wins.
+    public let suggestedName: String?
     public let backend: String
     public let printerType: String
     public let model: String?
@@ -115,12 +117,6 @@ public struct PrinterCandidate: Decodable, Sendable, Equatable, Identifiable {
 }
 
 public extension PrinterCandidate {
-    /// A bare model from discovery is a placeholder. Keep a name such as “Workshop P1S”.
-    var suggestedName: String? {
-        if let model, name.caseInsensitiveCompare(model) == .orderedSame { return nil }
-        return name
-    }
-
     /// The `.env` variable its MCP declares for the printer's model (`counterpart_setup_fields`), never a name the app knows.
     func modelSetting(_ options: PrinterSetupOptions?) -> String? {
         options?.types.first { $0.printerType == printerType }?.field("model")?.env

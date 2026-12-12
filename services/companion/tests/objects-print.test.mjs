@@ -895,7 +895,16 @@ test('switching to a monitoring connection rejects even a kept slice and leaves 
   const f = await setup();
   const estimate = await f.service.estimate(f.object.id);
   assert.ok(estimate.sliceSha256);
-  f.printers.capabilities = () => ({statusOnly:true});
+  const monitor = {statusOnly:true, filaments:'ams'};
+  f.printers.capabilities = () => monitor;
+  let inventoryCalls = 0;
+  f.runner.filaments = async () => { inventoryCalls++; return {slots:[]}; };
+  assert.deepEqual(await f.service.filaments(f.object.id), []);
+  assert.deepEqual(await f.service.colourMapping(f.object.id), {filaments:[],trays:[]});
+  assert.equal(inventoryCalls, 0);
+  // The latest report has not arrived on a fresh connection.
+  f.printers.capabilities = () => undefined;
+  f.printers.capabilitiesForPrint = async () => monitor;
   f.runner.estimate = async () => assert.fail('no slicing on a monitor');
   await assert.rejects(f.service.estimate(f.object.id), /status only/i);
   await assert.rejects(f.service.print(f.object.id, {sliceSha256:estimate.sliceSha256}), /status only/i);

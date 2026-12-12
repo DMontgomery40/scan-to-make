@@ -408,8 +408,8 @@ struct PrintersSettings: View {
                                 Text([printer.mcpName, printer.address].compactMap { $0 }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            ReadyDot(state:printer.state)
-                            Text(PrinterReadiness.label(printer.state)).font(.caption).foregroundStyle(.secondary)
+                            ReadyDot(state:printer.displayState)
+                            Text(PrinterReadiness.label(printer.displayState)).font(.caption).foregroundStyle(.secondary)
                         }
                         // Any MCP with counterpart_print_route; the picker shows nothing for one without it.
                         PrintRoutePicker(destinationId:printer.id).padding(.leading, 38)
@@ -1024,7 +1024,7 @@ struct MenuBarPopover: View {
             if let printers = objects.printerCatalog?.destinations, !printers.isEmpty {
                 HStack(spacing:12) {
                     ForEach(printers) { printer in
-                        HStack(spacing:5) { ReadyDot(state:printer.state, size:6); Text(printer.name).font(.caption).lineLimit(1) }
+                        HStack(spacing:5) { ReadyDot(state:printer.displayState, size:6); Text(printer.name).font(.caption).lineLimit(1) }
                     }
                 }
             }

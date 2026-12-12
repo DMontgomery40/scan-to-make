@@ -466,6 +466,12 @@ struct SocketObjects: ObjectsCompanion {
             ?? catalog.destinations.first { $0.id == catalog.defaultDestinationId }
             ?? catalog.destinations.first
     }
+    /// The same resolution for spool reads, previews and sending a print.
+    func printDestination(for object: Project) -> PrinterDestination? {
+        guard let destination = printer(for: object), !destination.isMonitoring else { return nil }
+        return destination
+    }
+
     func selectPrinter(_ id: String, destinationId: String) async {
         guard !working.contains(id) else { return }
         operations.insert(id)

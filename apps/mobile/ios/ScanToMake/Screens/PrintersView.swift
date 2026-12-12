@@ -92,12 +92,12 @@ struct PrinterRow: View {
 
 enum PrinterWords {
     static func readiness(_ printer: PrinterDestination) -> String {
-        printer.isReady == nil ? "Checking…" : PrinterReadiness.label(printer.state)
+        printer.isReady == nil ? "Checking…" : PrinterReadiness.label(printer.displayState)
     }
 
     /// "Ready", "Ready · PLA Galaxy Black loaded", "Printing Cable clip", "Offline", or not read yet.
     @MainActor static func state(_ printer: PrinterDestination, store: ProjectsStore) -> String {
-        switch printer.state {
+        switch printer.displayState {
         case "ready":
             let spools = store.spools[printer.id] ?? []
             if spools.count == 1, let loaded = spools.first { return "Ready · \(loaded.spoolName) loaded" }

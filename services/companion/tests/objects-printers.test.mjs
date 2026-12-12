@@ -385,6 +385,7 @@ test('Add printer: found MCP folders and the printers each MCP finds; Check; Add
   const discovery = await setup.discover();
   assert.deepEqual(discovery.found.map(item => [item.source, item.name, item.added]), [
     ['folder', 'P1S', false], ['ssdp', 'Workshop P1S', true], ['ssdp', 'A1', false], ['bonjour', 'OctoPi', false]]);
+  assert.deepEqual(discovery.found.map(item => item.suggestedName), [undefined, 'Workshop P1S', undefined, 'OctoPi']);
   assert.deepEqual(discovery.found[0], {id: `folder:${clone}`, source: 'folder', name: 'P1S', backend: 'mcp-3d-printer-server',
     printerType: 'bambu', host: '192.0.2.1', serial: '01P00A123456789', model: 'p1s', folder: clone, added: false});
   assert.ok(!JSON.stringify(discovery).includes('55550000'), 'never an access code');
@@ -393,7 +394,7 @@ test('Add printer: found MCP folders and the printers each MCP finds; Check; Add
   assert.deepEqual(discovery.options.models['mcp-3d-printer-server'], SETUP_FIELDS['mcp-3d-printer-server'].kinds[0].fields.find(item => item.name === 'model').choices);
   assert.equal(discovery.options.models['bambu-printer-mcp'], undefined, 'an MCP this Mac doesn\'t have offers nothing');
   assert.equal(discovery.options.slicer['mcp-3d-printer-server'].fields[0].env, 'SLICER_TYPE', 'and the slicer settings it declares');
-  assert.deepEqual(discovery.found.find(item => item.source === 'bonjour'), {id: 'bonjour:octopi.local:80', source: 'bonjour', name: 'OctoPi',
+  assert.deepEqual(discovery.found.find(item => item.source === 'bonjour'), {id: 'bonjour:octopi.local:80', source: 'bonjour', name: 'OctoPi', suggestedName: 'OctoPi',
     backend: 'mcp-3d-printer-server', printerType: 'octoprint', host: 'octopi.local', port: '80', added: false});
 
   // Check runs the chosen MCP with these settings (nothing written) and only status and camera; never a print.
@@ -1290,7 +1291,7 @@ test('an unanswered MCP keeps the fields saved before the companion restarted', 
   assert.ok((await readSetupCache(setupCachePath)).has(pkg));
 });
 
-test('a failed discovery cannot displace a valid Settings answer for the same binary (#873)', async t => {
+for (const settingsFirst of [false, true]) test(`a failed discovery cannot displace a valid Settings answer (#873, Settings first ${settingsFirst})`, async t => {
   const {PrinterSetup} = await import('../dist/printing/setup.js');
   const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
   const {readSetupCache} = await import('../dist/printing/mcp-setup.js');
@@ -1300,13 +1301,18 @@ test('a failed discovery cannot displace a valid Settings answer for the same bi
   await mkdir(join(dir, 'dist'), {recursive: true});
   await writeFile(join(dir, 'dist/index.js'), '');
   const started = Promise.withResolvers(), finish = Promise.withResolvers();
-  t.after(() => finish.resolve());
+  const discovering = Promise.withResolvers(), failDiscovery = Promise.withResolvers();
+  t.after(() => { finish.resolve(); failDiscovery.resolve(); });
   let calls = 0;
-  const setup = new PrinterSetup({env, setupCachePath, configs: () => [], list: () => [], folders: async () => [],
+  const setup = new PrinterSetup({env, setupCachePath, retryAfterMs: 0, configs: () => [], list: () => [], folders: async () => [],
     client: config => {
       const client = withSetupMcp()(config);
       return {...client, async connect() {
-        if (++calls > 1) throw Error('discovery timed out');
+        if (++calls > 1) {
+          discovering.resolve();
+          await failDiscovery.promise;
+          throw Error('discovery timed out');
+        }
         started.resolve();
         await finish.promise;
         return client.connect();
@@ -1314,12 +1320,23 @@ test('a failed discovery cannot displace a valid Settings answer for the same bi
     }});
   await setup.mcps();
   await started.promise;
-  const found = await setup.discover();
-  assert.match(found.options.updates.find(item => item.package === pkg)?.message ?? '', /didn’t answer/);
+  const discovery = setup.discover();
+  await discovering.promise;
+  if (settingsFirst) {
+    finish.resolve();
+    for (let i = 0; i < 200 && !(await readSetupCache(setupCachePath)).has(pkg); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok((await readSetupCache(setupCachePath)).has(pkg));
+  }
+  failDiscovery.resolve();
+  const found = await discovery;
+  if (!settingsFirst) assert.match(found.options.updates.find(item => item.package === pkg)?.message ?? '', /didn’t answer/);
   finish.resolve();
   for (let i = 0; i < 200 && setup.working(); i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok((await readSetupCache(setupCachePath)).has(pkg), 'the confirmed probe must win');
+  const before = calls;
   assert.equal((await setup.mcps()).options.updates.find(item => item.package === pkg), undefined);
+  for (let i = 0; i < 200 && setup.working(); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls, before, 'a concurrent timeout must not shorten the lifetime of a confirmed answer');
 });
 
 test('Add only uses the copy whose setup fields it checked, and explains a swap', async t => {
@@ -1368,10 +1385,14 @@ test('Add printer uses a server’s status-only model labels and serials without
       close: async () => {},
     }), {fields, announced: () => [
       {kind:'bambu', source:'ssdp', host:'192.0.2.8', serial:'ZZZTEST', name:'Workshop', statusOnlyModel:'watch'},
-      {kind:'bambu', source:'ssdp', host:'192.0.2.9', serial:'T99TEST', name:'Workshop', model:'p1s'},
+      {kind:'bambu', source:'ssdp', host:'192.0.2.9', serial:'T99TEST', name:'Example (status only)', model:'p1s'},
+      {kind:'bambu', source:'ssdp', host:'192.0.2.10', serial:'T99TEST2', name:'Your printer'},
+      {kind:'bambu', source:'ssdp', host:'192.0.2.11', serial:'T99TEST3', name:''},
+      {kind:'bambu', source:'ssdp', host:'192.0.2.12', serial:'01PTEST', model:'p1s', name:`${fields[pkg].kinds[0].label} P1S`},
     ]})});
   const {options, found} = await setup.discover();
-  assert.deepEqual(found.map(candidate => candidate.model), ['watch', 'watch']);
+  assert.deepEqual(found.map(candidate => candidate.model), ['watch', 'watch', 'watch', 'watch', 'p1s']);
+  assert.deepEqual(found.map(candidate => candidate.suggestedName), ['Workshop', undefined, undefined, undefined, undefined]);
   const {settingsGap} = await import('../dist/printing/profiles.js');
   const kind = (await readSetupCache(setupCachePath)).get(pkg).kinds[0];
   assert.equal(settingsGap(pkg, {BAMBU_SERIAL:'T99TEST'}, kind, {model:'p1s'}).fill[model.env], 'watch');

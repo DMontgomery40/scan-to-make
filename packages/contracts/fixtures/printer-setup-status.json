@@ -148,6 +148,7 @@
     "id": "ssdp:32XTEST",
     "source": "ssdp",
     "name": "Workshop",
+    "suggestedName": "Workshop",
     "backend": "bambu-printer-mcp",
     "printerType": "bambu",
     "host": "192.0.2.33",

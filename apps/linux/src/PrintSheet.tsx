@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
 import {
   canSelectPlate,
-  isMonitoring,
+  isMonitoring, printerStatus, printDestination,
   resolvedPrinter,
   chosenSpools,
   mixesFeeds,
@@ -99,7 +99,7 @@ export function PrintSheet({
   const sequence = useRef(0);
   const printer = resolvedPrinter(printers, destination);
   const monitoring = isMonitoring(printer);
-  const canPrepare = !!printer && !monitoring;
+  const canPrepare = !!printDestination(printers, destination);
   const caps = printer?.capabilities;
   const plate = project.plates?.find((p) => p.id === frozen);
   const stale =
@@ -369,7 +369,7 @@ export function PrintSheet({
               )}
               {printers.map((p) => (
                 <option value={p.id} key={p.id} disabled={isMonitoring(p)}>
-                  {p.name} · {p.state ?? "Checking"}
+                  {p.name} · {printerStatus(p)}
                 </option>
               ))}
             </select>
@@ -536,7 +536,7 @@ export function PrintSheet({
           {error}
         </p>
       )}
-      {printNeedsCheck(project) && (
+      {canPrepare && printNeedsCheck(project) && (
         <label className="notice">
           <input
             type="checkbox"

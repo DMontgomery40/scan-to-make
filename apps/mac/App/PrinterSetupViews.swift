@@ -328,7 +328,7 @@ struct AddPrinterSheet: View {
         form.port = candidate.port
         form.serial = candidate.serial ?? ""
         form.model = candidate.model
-        form.name = candidate.source == "ssdp" ? candidate.suggestedName : nil
+        form.name = candidate.suggestedName
         return form
     }
 

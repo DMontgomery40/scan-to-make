@@ -1186,3 +1186,9 @@ test("rebuild startup removes only old checkpoints with a dead owner (#881)", as
   for (const kept of [live, recent, unrelated, 'counterpart-rebuild-unrecognized']) assert.ok(entries.includes(kept), kept);
   assert.ok((await stat(link)).isDirectory());
 });
+
+test("a missing Mac builder refuses without waiting for output or leaving a checkpoint (#881)", {timeout: 5000}, async t => {
+  const {root, input} = await diagnosticFixture(t, "process.exit(1)");
+  await assert.rejects(macReconstructRunner(join(root, "missing-helper"), root)(input), /model builder is missing/);
+  assert.deepEqual((await readdir(root)).filter(name => name.startsWith("counterpart-rebuild-")), []);
+});

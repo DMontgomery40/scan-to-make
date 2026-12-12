@@ -59,6 +59,7 @@ struct PrintSheet: View {
     private var slicedOriginal: Bool { object.publishedSelection?.sliced == true }
     private var printer: PrinterDestination? { model.printer(for: object) }
     private var monitoring: Bool { printer?.isMonitoring == true }
+    private var canPrepare: Bool { model.printDestination(for: object) != nil }
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
     private var settled: Bool { filamentState != .loading && !(published && mappingState == .loading) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
@@ -90,7 +91,7 @@ struct PrintSheet: View {
             } else {
                 printOptions
             }
-            if uncertain {
+            if canPrepare && uncertain {
                 // Why Print waits (Nov 2–3 review: the toggle blocked Print and nothing said why).
                 Label { Text(object.uncertainPrintWords).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
@@ -466,7 +467,7 @@ struct PrintSheet: View {
     }
 
     private var canPrint: Bool {
-        !monitoring && printer != nil && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
+        canPrepare && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
             && (words.actions.contains(.print) || words.actions.contains(.printChecked))
             && (settingsServed || chosen != nil || (filamentState == .done && filaments.isEmpty))
             && !(offersPauses && (layerCount.map { count in pauses.contains { $0 > count } } ?? false))
@@ -495,7 +496,7 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
-        guard !monitoring else { filaments = []; mapping = nil; mappingSlots = [:]; slot = nil; return }
+        guard canPrepare else { filaments = []; mapping = nil; mappingSlots = [:]; slot = nil; return }
         filamentState = .loading; slot = nil
         if published { mappingState = .loading; mapping = nil; mappingSlots = [:] }
         do {
@@ -520,6 +521,7 @@ struct PrintSheet: View {
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen.
     private func loadMapping() async {
+        guard canPrepare else { return }
         do {
             let loaded = try await model.colourMapping(object.id)
             guard !Task.isCancelled else { return }
@@ -535,7 +537,7 @@ struct PrintSheet: View {
     }
 
     private func loadEstimate() async {
-        guard !monitoring else { estimate = nil; estimateState = .idle; return }
+        guard canPrepare else { estimate = nil; estimateState = .idle; return }
         guard settingsServed, object.modelURL != nil else { estimateState = .idle; return }
         estimateState = .loading
         // One slice for what the sheet settles on (Nov 6: opening Print started four slices of one plate, one per
@@ -576,7 +578,7 @@ struct PrinterCard: View {
                 Image(systemName: printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer")
                 Text(printer.name).font(.headline).lineLimit(1)
                 Spacer()
-                ReadyDot(state: printer.state)
+                ReadyDot(state: printer.displayState)
             }
             Text(printer.state == "offline" ? "Offline" : printer.isMonitoring ? "Monitoring" : printer.mcpName).font(.caption2).foregroundStyle(.secondary)
             HStack(spacing: 3) { ForEach(spools.prefix(4)) { SpoolDot(hex: $0.colour, size: 11) } }.frame(height: 11)

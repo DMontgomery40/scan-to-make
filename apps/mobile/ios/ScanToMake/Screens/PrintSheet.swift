@@ -682,14 +682,14 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
-        guard printer?.isMonitoring != true else { filaments = []; spool = nil; return }
         guard !destinationId.isEmpty else { problem = store.printerProblem ?? "No printer is set up on your Mac."; return }
+        guard printer?.isMonitoring == false else { filaments = []; spool = nil; return }
         let id = destinationId
         busy = "load"; filaments = []; spool = nil
         defer { busy = nil }
         do {
             let reported = try await store.mac.filaments(projectId)
-            guard id == destinationId, printer?.isMonitoring != true else { return }
+            guard id == destinationId, printer?.isMonitoring == false else { return }
             filaments = reported
             spools[id] = reported
             // The last print's spool on the same printer: the Mac's record (a tray, or the external spool), else the
@@ -714,12 +714,12 @@ struct PrintSheet: View {
     }
 
     /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes.
-    private var mappingLoadKey: String { "\(printer?.isMonitoring == true)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
+    private var mappingLoadKey: String { "\(printer?.isMonitoring == false)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
     private func loadMapping() async {
-        guard printer?.isMonitoring != true else { mapping = nil; mappingSlots = [:]; return }
+        guard printer?.isMonitoring == false else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
         let key = mappingLoadKey
         mappingState = .loading; mapping = nil; mappingSlots = [:]
@@ -742,13 +742,13 @@ struct PrintSheet: View {
 
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
     /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(printer?.isMonitoring == true)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(printer?.isMonitoring == false)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
     /// The slice with exactly these settings (PR 2 of KAN-214). An older Mac keeps the pass's own estimate.
     private func refreshEstimate() async {
-        guard !destinationId.isEmpty, project?.current != nil else { return }
+        guard !destinationId.isEmpty, printer != nil, project?.current != nil else { return }
         let key = estimateKey
         slice.start(key)
         if printer?.isMonitoring == true {

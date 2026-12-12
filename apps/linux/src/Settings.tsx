@@ -1,9 +1,9 @@
-import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
+import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, printerStatus, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { mcpUpdateNotice, mcpPhase, type McpPhase } from "./domain";
-import { call, host, storeCredential, openLink, exportDiagnostics } from "./bridge";
+import { call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware } from "./bridge";
 import type { ObtainStep } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { Action, Modal } from "./ui";
@@ -704,9 +704,7 @@ function Printers({
     void call<{ settings: CompanionSettings }>("settings.get").then((r) => setSettings(r.settings), () => {});
   }, []);
   const refresh = async (retry = false) => {
-    const r = await call<{ packages: McpPackage[]; options: SetupOptions }>(
-      "printers.mcps", retry ? { retry: true } : {},
-    );
+    const r = await readPrinterSoftware(retry);
     setPackages(r.packages);
     setOptions(r.options);
     await onRefresh();
@@ -894,7 +892,7 @@ function PrinterRow({
     <section className="printer-row">
       <h3>
         {p.name} <span className="status-dot" />
-        {p.state === "monitoring" ? "Monitoring" : p.state ?? "Checking"}
+        {printerStatus(p)}
       </h3>
       <p>
         {[p.address, p.backend].filter(Boolean).join(" · ")}
@@ -1023,6 +1021,7 @@ function PrinterRow({
 interface Candidate {
   id: string;
   name: string;
+  suggestedName?: string;
   host?: string;
   port?: string;
   serial?: string;
@@ -1147,6 +1146,7 @@ function AddPrinter({
                   port: p.port ?? "",
                   serial: p.serial ?? "",
                   model: p.model ?? "",
+                  ...(p.suggestedName ? { name: p.suggestedName } : {}),
                 }, options));
                 setModelInferred(!!p.model);
               }}

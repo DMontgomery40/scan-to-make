@@ -363,7 +363,7 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   const statusOnly = statusOnlyPrinter(info);
   const progress = has('counterpart_print_progress') && info?.capabilities.progress === true;
   const camera = has('camera_snapshot') ? info?.capabilities.camera ?? 'none' : 'none';
-  const filaments = has('get_printer_filaments') ? info?.capabilities.filaments ?? 'none' : 'none';
+  const filaments = !statusOnly && has('get_printer_filaments') ? info?.capabilities.filaments ?? 'none' : 'none';
   const pause = has('pause_print') && info?.capabilities.pause === true;
   const resume = has('resume_print') && info?.capabilities.resume === true;
   const cancel = has('cancel_print') && info?.capabilities.cancel === true;

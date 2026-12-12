@@ -376,8 +376,7 @@ data class PrinterDestination(
     }
 
     val isMonitoring: Boolean get() = state == "monitoring" || capabilities?.statusOnly == true
-    val isBambu: Boolean get() = backend == "bambu-printer-mcp"
-    val via: String get() = if (isBambu) "bambu-printer-mcp" else "mcp-3D-printer-server"
+    val via: String get() = if (backend == "mcp-3d-printer-server") "mcp-3D-printer-server" else backend
     val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: false
     val canPause: Boolean get() = capabilities?.pause ?: false
     val canResume: Boolean get() = capabilities?.resume ?: false

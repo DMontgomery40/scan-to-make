@@ -1242,6 +1242,7 @@ class HomeLayoutTests {
             val values = WireJson.parseToJsonElement(String(sent.request.body!!)).jsonObject["printer"]!!.jsonObject
             assertEquals("h3c", (values["model"] as JsonPrimitive).content)
             assertEquals("32XTEST", (values["serial"] as JsonPrimitive).content)
+            assertEquals("Workshop", (values["name"] as JsonPrimitive).content)
         }
         assertEquals("Monitoring", PrinterDestination(id = "monitor", name = "Workshop", state = "monitoring").stateWords)
         val monitor = PrinterDestination(id = "monitor", name = "Workshop", capabilities = PrinterDestination.Capabilities(statusOnly = true))
@@ -1477,6 +1478,39 @@ class HomeLayoutTests {
             """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"p1s"}""").jsonObject)))
         state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+    }
+
+    @Test fun switchingFromABusyMonitorOnlyLoadsSpoolsForTheChosenPrinter() {
+        app.pairingStore.save(v2Record(ADDRESSES[0]), false)
+        fun card(printer: String) = WireJson.parseToJsonElement(
+            """{"id":"$PROJECT","title":"Caliper card","instructions":"A card","state":"ready","createdAtMs":1,"updatedAtMs":2,"printerDestinationId":"$printer"}""").jsonObject
+        val fake = FakeTransport { request, _ -> when {
+            request.url.endsWith("/v1/objects/$PROJECT/printer") ->
+                HttpReply(200, WireJson.encodeToString(JsonElement.serializer(), JsonObject(mapOf("object" to card("office")))).toByteArray())
+            request.url.endsWith("/v1/objects/$PROJECT/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$PROJECT/filaments") -> json(200, mapOf("filaments" to emptyList<Any>()))
+            request.url.endsWith("/v1/objects/$PROJECT/estimate") -> json(200, mapOf("destinationId" to "office", "seconds" to 100))
+            else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+        } }
+        app.pairing = PairingClient(app.pairingStore, fake)
+        app.companion = CompanionClient(app.pairing, fake, null, null, app.cacheDir)
+        state.projects.value = listOf(requireNotNull(Project.decode(card("monitor"))))
+        state.catalog.value = PrinterCatalog(listOf(
+            PrinterDestination("monitor", "Workshop", state = "busy", capabilities = PrinterDestination.Capabilities(statusOnly = true)),
+            PrinterDestination("office", "Office", state = "ready")), "monitor")
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.onNodeWithText("This connection shows printer status only.", substring = true).assertExists()
+        compose.waitForIdle()
+        assertTrue(fake.paths.none { it.contains("/v1/objects/$PROJECT/") })
+        compose.onNodeWithText("Office").performScrollTo().performClick()
+        compose.waitUntil(10_000) { fake.paths.any { it.endsWith("/estimate") } }
+        val operations = fake.paths.filter { it.contains("/v1/objects/$PROJECT/") }.map { it.substringAfterLast('/') }
+        assertEquals("printer", operations.first())
+        assertTrue(operations.containsAll(listOf("filaments", "colour-mapping", "estimate")))
+        org.junit.Assert.assertFalse(operations.contains("print"))
+        val selection = fake.calls.single { it.request.url.endsWith("/printer") }
+        assertEquals("office", WireJson.parseToJsonElement(String(selection.request.body!!)).jsonObject["destinationId"]!!.jsonPrimitive.content)
+        compose.onAllNodes(hasText("This connection shows printer status only.", substring = true)).assertCountEquals(0)
     }
 
     @Test fun aMultiColourModelShowsEachPartsSpoolAsTheMcpProposesIt() {

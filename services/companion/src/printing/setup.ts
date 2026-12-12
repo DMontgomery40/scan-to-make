@@ -224,6 +224,8 @@ export interface SetupCandidate {
   id: string;
   source: 'folder' | 'ssdp' | 'bonjour';
   name: string;
+  /** Only a distinct name from discovery belongs in the editable name field. */
+  suggestedName?: string;
   backend: PrinterBackend;
   printerType: string;
   model?: string;
@@ -336,7 +338,12 @@ export class PrinterSetup {
   /** Add printer…'s steps running now (Find Printers, Check, Add, Complete Settings, a Printer MCP choice, Remove, and
    * Settings → Printers reading each MCP's fields). */
   #working = 0;
-  async #tracked<T>(work: () => Promise<T>): Promise<T> {
+  async #tracked<T>(work: () => Promise<T>, mode: 'setup' | 'list' = 'setup'): Promise<T> {
+    // The local and paired clients enter here. Check the hold in the same
+    // synchronous turn in which setup starts counting as active work.
+    if (mode === 'setup' && this.deps.gate?.restarting()) {
+      throw new PrinterSetupError('conflict', 'Counterpart is restarting. Try again in a moment.');
+    }
     this.#working++;
     try { return await work(); } finally { this.#working--; }
   }
@@ -356,14 +363,14 @@ export class PrinterSetup {
   #nextSetupProbe = 0;
   #setupWrites: Promise<void> = Promise.resolve();
   /** `printers.mcps`: both packages, always, with every copy of each the companion can see, and Add printer…'s choices from them. */
-  mcps({retry = false}: {retry?: boolean} = {}): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps(retry)); }
+  mcps({retry = false}: {retry?: boolean} = {}): Promise<{packages: McpPackageView[]; options: SetupOptions}> { return this.#tracked(() => this.#mcps(retry), 'list'); }
   async #mcps(retry: boolean): Promise<{packages: McpPackageView[]; options: SetupOptions}> {
     // Settings answers within its deadline from the fields already read; reading them again never holds it up. That
     // read starts each MCP to ask it, so it counts as setting up too (review F2).
     const sources = await this.#setups({cachedOnly: true});
     const options = setupOptions(sources);
     const key = JSON.stringify(sources.map(item => item.copyKey));
-    if (this.#warmingSetups?.key !== key) {
+    if (!this.deps.gate?.restarting() && this.#warmingSetups?.key !== key) {
       const probe = this.#warmingSetups = {key};
       void this.#tracked(() => this.#setups()).catch(() => undefined)
         .finally(() => { if (this.#warmingSetups === probe) this.#warmingSetups = undefined; });
@@ -513,6 +520,9 @@ export class PrinterSetup {
     const current = this.#setupCache.get(key);
     if ((current?.confirmed ?? 0) > probe) return current?.setup;
     if (!answer) {
+      // An overlapping Settings read may have succeeded while discovery
+      // was waiting. Keep its full lifetime whichever one finished first.
+      if (current?.confirmed !== cached?.confirmed) return current?.setup;
       this.#setupCache.set(key, {...current, at: Date.now(), failed: true});
       return current?.setup;
     }
@@ -634,7 +644,7 @@ export class PrinterSetup {
 
   /**
    * A found printer's name in Add printer, before the person names it: the model in its MCP's own words (its setup
-   * choice's label, else the model as the MCP gave it), else "Your printer" (never its address); "via <MCP>" when another MCP is the usual one.
+   * choice's label), else "Your printer" (never its address); "via <MCP>" when another MCP is the usual one.
    * No brand is composed and no casing applied (review F1 follow-up).
    */
   #nameFor(options: SetupOptions, printerType: string, model?: string, host?: string, backend?: PrinterBackend): string {
@@ -711,8 +721,15 @@ export class PrinterSetup {
       const kind = setups.find(item => item.package === pkg)?.setup?.kinds.find(item => item.kind === printer.kind);
       const model = monitorChoice(kind, printer.serial, printer.statusOnlyModel)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
       const port = printer.port === undefined ? undefined : String(printer.port);
+      const fallback = this.#nameFor(options, printer.kind, model, printer.host, pkg);
+      const name = printer.name.trim().slice(0, 120) || fallback;
+      const label = options.models[pkg]?.find(choice => choice.value === model)?.label;
+      // A display label is useful in the list, but pre-filling it would make it
+      // a permanent chosen name when the person accepts the form unchanged.
+      const generated = [UNNAMED_PRINTER, fallback, model, label, kind && label ? `${kind.label} ${label}` : undefined]
+        .some(value => value?.toLowerCase() === name.toLowerCase());
       found.push({id: printer.serial ? `${printer.source}:${printer.serial}` : `${printer.source}:${printer.host}:${port ?? ''}`, source: printer.source,
-        name: (printer.name || this.#nameFor(options, printer.kind, model, printer.host, pkg)).slice(0, 120), backend: pkg, printerType: printer.kind,
+        name, ...(!generated ? {suggestedName: name} : {}), backend: pkg, printerType: printer.kind,
         host: printer.host, ...(port ? {port} : {}), ...(printer.serial ? {serial: printer.serial} : {}), ...(model ? {model} : {}),
         added: known.has(printer.serial ? `serial:${printer.serial.toUpperCase()}` : `host:${printer.host.toLowerCase()}:${port}`)});
     }

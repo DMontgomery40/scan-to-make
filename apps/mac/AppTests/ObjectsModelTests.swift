@@ -19,6 +19,9 @@ private actor FakeObjects: ObjectsCompanion {
     func enableDiscovery() { discoveryAvailable = true }
     private var listedPrinters: [PrinterDestination] = []
     func setPrinters(_ value: [PrinterDestination]) { listedPrinters = value }
+    func selectPrinter(_ id: String, destinationId: String) async throws -> Project {
+        try change(id, "selectPrinter:\(destinationId)", ["printerDestinationId":destinationId])
+    }
     func printers() async throws -> PrinterCatalog {
         guard discoveryAvailable else { throw ControlClientError.unavailable }
         return .init(destinations: listedPrinters, defaultDestinationId: "current")
@@ -545,6 +548,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         for state in ["offline", "busy", "unknown", "ready"] {
             let destination = PrinterDestination(id: "monitor", name: "Studio", backend: candidate.backend, state: state, capabilities: capabilities)
             XCTAssertTrue(destination.isMonitoring)
+            XCTAssertEqual(destination.displayState, state == "ready" ? "monitoring" : state)
         }
         for action in ["check", "add"] {
             let socket = try OneRequestSocket(reply: XCTUnwrap(fixture[action] as? [String: Any]))
@@ -1253,6 +1257,27 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(oldBytes.count, newBytes.count)
         XCTAssertGreaterThan(stride(from: 3, to: newBytes.count, by: 4).filter { newBytes[$0] > 240 }.count, 100)
         XCTAssertLessThanOrEqual(zip(oldBytes, newBytes).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1, "Only GPU channel rounding may differ; keep geometry, lighting and transparency")
+    }
+
+    func testPrintSheetOnlyPreparesAfterSwitchingFromABusyMonitorWithProjectsPresent() async throws {
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.set([item("clip", "ready", ["printerDestinationId":"monitor"]), item("other", "ready")])
+        let model = ObjectsModel(companion: companion)
+        var caps = PrinterCapabilities()
+        caps.statusOnly = true
+        let monitor = PrinterDestination(id:"monitor", name:"Workshop", backend:"test", state:"busy", capabilities:caps)
+        let office = PrinterDestination(id:"office", name:"Office", backend:"test", state:"ready")
+        await companion.setPrinters([monitor, office])
+        await model.refresh()
+        let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        XCTAssertTrue(model.printer(for: clip)?.isMonitoring == true)
+        XCTAssertNil(model.printDestination(for: clip))
+        await model.selectPrinter(clip.id, destinationId:office.id)
+        let next = try XCTUnwrap(model.objects.first { $0.id == clip.id })
+        XCTAssertEqual(model.printDestination(for: next)?.id, office.id)
+        let calls = await companion.calls
+        XCTAssertEqual(calls.filter { $0.hasPrefix("selectPrinter:") }, ["selectPrinter:office"])
     }
 
     func testSidebarPrinterAttentionAndPrintingRemainVisibleWithProjects() async throws {

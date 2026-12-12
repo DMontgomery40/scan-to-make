@@ -310,7 +310,7 @@ private struct Sidebar: View {
                         Button { shownPrinter = printer } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    HStack { Text(model.sidebarPrinterStatus(printer)).fixedSize(horizontal: false, vertical: true); Spacer(); ReadyDot(state: printer.state) }
+                                    HStack { Text(model.sidebarPrinterStatus(printer)).fixedSize(horizontal: false, vertical: true); Spacer(); ReadyDot(state: printer.displayState) }
                                     if printer.state == "offline" || printer.capabilities?.update != nil {
                                         Label("Needs attention", systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
                                     }
@@ -603,7 +603,7 @@ private struct SidebarPrinter: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let printer {
-                HStack { ReadyDot(state: printer.state); Text(PrinterReadiness.label(printer.state)) }
+                HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
                 if let address = printer.address { LabeledContent("Address", value: address) }
                 let projects = model.projects(forPrinter: printer.id)
                 if projects.isEmpty {

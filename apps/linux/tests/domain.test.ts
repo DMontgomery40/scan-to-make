@@ -28,7 +28,7 @@ import {
   AFTER_PRINTING,
   didItFitQuestion,
   projectGroups,
-  isMonitoring, printerSummary,
+  isMonitoring, printDestination, printerStatus, printerSummary,
   ReadOrder,
   estimateRequest,
   freezePlate,
@@ -1374,18 +1374,83 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 });
 
 // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
-test("#778: check again when no published version has arrived, then offer the update", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const { printerSoftwareRow } = await import("../src/domain.ts");
-  const rows = async (name: string) => JSON.parse(await readFile(new URL(
-    `../../../packages/contracts/fixtures/mcp-printer-software-${name}.json`, import.meta.url), "utf8")).packages.map((pkg: any) => printerSoftwareRow(pkg));
-  const [offline, known] = await rows("offline");
-  assert.equal(offline.check, "Check for updates");
-  assert.equal(offline.update, undefined);
-  assert.equal(known.check, undefined);
-  const [answered] = await rows("update");
-  assert.equal(answered.check, undefined);
-  assert.ok(answered.update);
+// Exercise the real React controls. Only Tauri IPC and the native dialog are replaced.
+async function withDesktop(
+  answer: (method: string, params: Record<string, unknown>) => unknown,
+  exercise: (page: HTMLElement, show: (element: import("react").ReactElement) => Promise<void>) => Promise<void>,
+) {
+  const { parseHTML } = await import("linkedom");
+  const { act } = await import("react");
+  const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
+  const { window } = parseHTML("<!doctype html><html><body><main></main></body></html>");
+  const undo: (() => void)[] = [];
+  const install = (key: string, value: unknown) => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    undo.push(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+  };
+  install("window", window);
+  install("document", window.document);
+  install("IS_REACT_ACT_ENVIRONMENT", true);
+  const dialog = Object.getPrototypeOf(window.document.createElement("dialog"));
+  dialog.showModal = function () { this.setAttribute("open", ""); };
+  dialog.close = function () { this.removeAttribute("open"); };
+  const page = window.document.querySelector("main")!;
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(page);
+  mockIPC(async (command, args) => {
+    if (command === "host_action") return { configured: true, running: true };
+    if (command === "load_change_queue") return [];
+    if (command === "save_change_queue") return;
+    assert.equal(command, "control");
+    const { method, params } = args as {method: string; params: Record<string, unknown>};
+    if (method === "events.wait") return new Promise(() => {});
+    if (method === "confirmations.list") return {items: []};
+    if (method === "settings.get") return {settings: {}};
+    if (method === "status.get") return {capabilities: {}};
+    return answer(method, params);
+  });
+  try {
+    await exercise(page, async element => { await act(async () => { root.render(element); }); });
+  } finally {
+    await act(async () => { root.unmount(); });
+    clearMocks();
+    delete dialog.showModal;
+    delete dialog.close;
+    for (const restore of undo.reverse()) restore();
+  }
+}
+
+test("#778: with a saved project, retry an unanswered version lookup in Settings without installing", async () => {
+  const { act } = await import("react");
+  const { App } = await import("../src/App.tsx");
+  const requests: unknown[] = [];
+  await withDesktop((method, params) => {
+    if (method === "objects.list") return { objects: [project] };
+    if (method === "objects.printers") return { destinations: [] };
+    if (method === "jobs.active") return {items: []};
+    requests.push({method, params});
+    const name = params.retry ? "update" : "offline";
+    return JSON.parse(readFileSync(new URL(
+      `../../../packages/contracts/fixtures/mcp-printer-software-${name}.json`, import.meta.url), "utf8"));
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    const button = (label: string) => Array.from(page.querySelectorAll("button"))
+      .find(el => el.textContent?.trim().includes(label));
+    await act(async () => { button("Settings")!.click(); });
+    assert.match(page.textContent!, /Printer software/);
+    await act(async () => { button("Check for updates")!.click(); });
+    assert.equal(button("Check for updates"), undefined);
+    assert.match(page.textContent!, /1\.1\.95 available/);
+    assert.deepEqual(requests, [
+      { method: "printers.mcps", params: {} },
+      { method: "printers.mcps", params: { retry: true } },
+    ]);
+  });
 });
 
 test("#775: two profiles of one printer are one 'Used by'; nothing newer is up to date with no Update", async () => {
@@ -1648,11 +1713,79 @@ test("status-only setup preserves the MCP choice without counting a ready printe
   assert.deepEqual(keepFields(form, options), { backend, printerType, host, serial, model: "h3c" });
   const monitor = { id: "printer1", name, backend, state: "monitoring" };
   assert.equal(isMonitoring(monitor), true);
+  assert.equal(printerStatus(monitor), "Monitoring");
   for (const state of ["busy", "offline", "unknown", "ready"]) {
     const reported = {...monitor, state, capabilities: {statusOnly: true}};
     assert.equal(isMonitoring(reported), true);
+    assert.equal(printerStatus(reported), state === "ready" ? "Monitoring" : state);
     assert.equal(printerSummary([reported], [project]).status, "0 printers ready");
   }
   assert.equal(isMonitoring({...monitor, state: "ready"}), false);
   assert.equal(printerSummary([monitor], [project]).status, "0 printers ready");
+});
+
+test("#892: a busy monitor with a saved project has no spool or preview request until another printer is selected", async () => {
+  const { act } = await import("react");
+  const { PrintSheet } = await import("../src/PrintSheet.tsx");
+  const monitor = { id: "workshop", name: "Workshop", backend: "test", state: "busy", aliases: ["old"], capabilities: { statusOnly: true } };
+  const office = { id: "office", name: "Office", backend: "test", state: "ready" };
+  const printers = [monitor, office];
+  assert.equal(printDestination(printers, undefined), undefined);
+  assert.equal(printDestination(printers, "old"), undefined);
+  assert.equal(printDestination(printers, "office")?.id, office.id);
+  let saved = {...project, printerDestinationId: "old"};
+  const requests: string[] = [];
+  await withDesktop((method, params) => {
+    requests.push(method);
+    assert.equal(params.id, project.id);
+    if (method === "objects.selectPrinter") {
+      assert.equal(params.destinationId, office.id);
+      saved = {...saved, printerDestinationId: office.id};
+    }
+    if (method === "objects.colourMapping" || method === "objects.filaments") return { filaments: [] };
+    if (method === "objects.estimate") return { destinationId: office.id, warnings: ["Office sample preview"] };
+    return {object: saved};
+  }, async (page, show) => {
+    await show(createElement(PrintSheet, {project: saved, printers, apply() {}, onClose() {}}));
+    assert.match(page.textContent!, /shows printer status only/);
+    const choice = page.querySelector("select")!;
+    const option = choice.querySelector<HTMLOptionElement>('option[value="office"]')!;
+    assert.equal(option.hasAttribute("disabled"), false);
+    assert.ok(choice.querySelector('option[value="workshop"][disabled]'));
+    assert.deepEqual(requests, []);
+    await act(async () => {
+      option.selected = true;
+      choice.dispatchEvent(new window.Event("change", {bubbles: true}));
+    });
+    assert.doesNotMatch(page.textContent!, /shows printer status only/);
+    assert.match(page.textContent!, /Print on Office/);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+    assert.match(page.textContent!, /Office sample preview/);
+    assert.equal(requests[0], "objects.selectPrinter");
+    assert.deepEqual(requests.slice(1).sort(), [
+      "objects.colourMapping", "objects.estimate", "objects.filaments", "objects.get", "objects.get",
+    ]);
+  });
+});
+
+test("#893: the sidebar shows current jobs without requesting finished work", async () => {
+  const { App } = await import("../src/App.tsx");
+  const requests: string[] = [];
+  await withDesktop(method => {
+    if (method === "objects.list") return {objects:[project]};
+    if (method === "objects.printers") return {destinations:[]};
+    requests.push(method);
+    if (method === "jobs.active") return {items:[
+      {kind:"cleanup", id:"waiting", projectName:"Office clip", status:"queued"},
+      {kind:"print", id:"sending", projectName:null, status:"running"},
+    ]};
+    return {items:[{kind:"print", projectName:"Old print", job:{status:"printed"}}]};
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    assert.doesNotMatch(page.textContent!, /Old print/);
+    assert.match(page.textContent!, /Office clip · queued/);
+    assert.match(page.textContent!, /Print handoff · running/);
+    assert.deepEqual(requests, ["jobs.active"]);
+  });
 });
