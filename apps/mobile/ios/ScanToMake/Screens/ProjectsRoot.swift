@@ -210,14 +210,9 @@ struct PrintersAndSettingsButtons: ToolbarContent {
             // At the largest text size a numeric badge can cover the entire printer symbol.
             // Keep the alert on the icon, and the exact count in the spoken button name.
             if barEdge != nil && typeSize.isAccessibilitySize && store.printerProblems > 0 {
-                Button(action: openPrinters) {
-                    Image(systemName: "printer.fill")
-                        .overlay(alignment: .topTrailing) {
-                            Circle().fill(.red).stroke(.black, lineWidth: 1.5)
-                                .frame(width: 11, height: 11).offset(x: 3, y: -3)
-                        }
-                }
-                .accessibilityLabel(store.printersLabel)
+                Button("Printers (\(store.printerProblems))", systemImage: "printer.fill", action: openPrinters)
+                    .badge(Text(verbatim: ""))
+                    .accessibilityLabel(store.printersLabel)
             } else {
                 // The overflow menu uses the title, even if the icon has an accessibility label.
                 Button(barEdge == nil ? "Printers" : store.printersLabel, systemImage: "printer.fill", action: openPrinters)

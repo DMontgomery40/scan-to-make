@@ -107,6 +107,10 @@ extension LayoutParityUITests {
         XCTAssertGreaterThanOrEqual(selector.frame.minY, stage.frame.maxY - 1)
         XCTAssertLessThan(ar.frame.maxX, stage.frame.midX)
         XCTAssertTrue(app.buttons["Printers, 1 needs attention"].firstMatch.isHittable)
+        let overview = XCTAttachment(screenshot: app.screenshot())
+        overview.name = "Duo full toolbar at maximum text"
+        overview.lifetime = .keepAlways
+        add(overview)
         if try duoInner() {
             let reference = app.buttons["duo-reference"]
             XCTAssertEqual(reference.label, "What you scanned", "keep the full name for VoiceOver")
@@ -116,6 +120,50 @@ extension LayoutParityUITests {
         let page = app.scrollViews.containing(.button, identifier: "print").firstMatch
         XCTAssertLessThanOrEqual(action.frame.maxY, page.frame.maxY + 1, "the entire button \(action.frame) fits at maximum text in \(page.frame)")
         XCTAssertLessThanOrEqual(app.buttons["project-title"].frame.maxY, action.frame.minY + 1)
+    }
+
+    func testDuoCoverOverflowNamesThePrinterAlertAtLargestText() throws {
+        try XCTSkipIf(duoInner(), "The cover keyboard moves the alert into the overflow menu.")
+        let app = try duoApp(set: "parts-sign", screen: "ready", extra: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"
+        ])
+        let field = app.descendants(matching: .any).matching(identifier: "ask-for-changes").firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        let page = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        for _ in 0..<4 where !field.isHittable { page.swipeUp(velocity: .slow) }
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let more = app.buttons["More"].firstMatch
+        // The keyboard can exist in the accessibility tree before the rail finishes moving.
+        let aboveKeys = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard more.exists, more.isHittable, keyboard.exists, !keyboard.frame.isEmpty else { return false }
+            return more.frame.maxY <= keyboard.frame.minY + 1
+        }, object: more)
+        XCTAssertEqual(XCTWaiter().wait(for: [aboveKeys], timeout: 10), .completed)
+        let before = XCTAttachment(screenshot: app.screenshot())
+        before.name = "Duo cover, project controls above keyboard"
+        before.lifetime = .keepAlways
+        add(before)
+        let alert = app.buttons["Printers, 1 needs attention"].firstMatch
+        // The rail can hold the printer action if suggestions are disabled.
+        if !alert.exists || !alert.isHittable || alert.frame.maxY > keyboard.frame.minY {
+            more.tap()
+            XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5))
+        }
+        let printers = app.buttons.matching(NSPredicate(
+            format: "label == %@ OR label == %@", "Printers, 1 needs attention", "Printers (1)"
+        )).firstMatch
+        XCTAssertTrue(printers.waitForExistence(timeout: 5))
+        XCTAssertTrue(printers.isHittable)
+        XCTAssertLessThanOrEqual(printers.frame.maxY, keyboard.frame.minY + 1)
+        XCTAssertLessThan(printers.frame.height, 155, "The entire title has to fit above the keyboard")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Duo cover, printer alert at maximum text"
+        shot.lifetime = .keepAlways
+        add(shot)
+        printers.tap()
+        XCTAssertTrue(app.navigationBars["Printers"].waitForExistence(timeout: 10))
     }
 
     func testDuoScanAndAssemblySwitchInTheSameGalleryWithProjectsPresent() throws {
