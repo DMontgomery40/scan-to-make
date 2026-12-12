@@ -1104,18 +1104,24 @@ struct ProjectView: View {
         Button { openPrint(object.id) } label: {
             if quiet {
                 Image(systemName: "printer.fill").frame(width: 36, height: 36)
+            } else if stacked {
+                // On a narrow screen, keep the action name together before spending a second line on the icon.
+                ViewThatFits(in: .horizontal) {
+                    Label(name, systemImage: "printer.fill").fixedSize()
+                    Text(name).fixedSize()
+                    Text(name).font(.callout).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, minHeight: 44)
             } else {
-                // Its own row at accessibility sizes: the whole name, on two lines if it must, never cut.
-                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(stacked ? 3 : 1)
-                    .fixedSize(horizontal: !stacked, vertical: true).padding(.horizontal, 8)
-                    .frame(height: stacked ? nil : 36).frame(minHeight: stacked ? 36 : nil)
-                    .frame(maxWidth: stacked ? .infinity : nil)
+                Label(name, systemImage: "printer.fill").fontWeight(.semibold).lineLimit(1)
+                    .fixedSize().padding(.horizontal, 8).frame(height: 36)
             }
         }
         .mainAction(words.page.printIsMain)
         .disabled(away)
-        .buttonBorderShape(quiet ? .circle : .capsule)
-        .controlSize(.large)
+        .buttonBorderShape(quiet ? .circle : (stacked ? .roundedRectangle(radius: 22) : .capsule))
+        .controlSize(stacked ? .regular : .large)
         .fixedSize(horizontal: !stacked, vertical: true)
         .layoutPriority(1)
         .keyboardShortcut("p", modifiers: .command)

@@ -632,6 +632,44 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertGreaterThan(abs(print.frame.minY - before), 20, "the bar scrolls with the page: \(before) → \(print.frame.minY)")
     }
 
+    /// #844: the lower half of Print Another could scroll offscreen even when it was hittable.
+    func testLargeTextShowsTheEntireReprintActionAndKeepsARErrorsOffTheModel() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.boxSTL().write(to: folder.appendingPathComponent("mic.stl"))
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage",
+                               "-CounterpartOpen", "counterpart://project/6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a06",
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let stage = app.descendants(matching: .any)["model-stage"]
+        let print = app.buttons["print"]
+        let ar = app.buttons["gallery-ar"]
+        guard stage.waitForExistence(timeout: 30), print.waitForExistence(timeout: 10),
+              ar.waitForExistence(timeout: 20) else { return XCTFail(app.debugDescription) }
+        XCTAssertEqual(print.label, "Print Another")
+        let scroll = app.scrollViews.containing(.button, identifier: "print").firstMatch
+        let page = app.windows.firstMatch.frame.intersection(scroll.frame)
+        XCTAssertTrue(print.isHittable && page.contains(print.frame), "\(print.frame) in \(page)")
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            ar.exists && ar.value as? String == "ready" && ar.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 20), .completed)
+        ar.tap()
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            if ar.exists && ar.value as? String == "failed" { return ar.isHittable }
+            return !print.isHittable && (!ar.exists || !ar.isHittable)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [opened], timeout: 40), .completed, "AR must open or offer a visible retry")
+        if ar.exists && ar.value as? String == "failed" {
+            XCTAssertEqual(ar.label, "AR didn’t open. Try Again")
+            XCTAssertTrue(ar.isHittable)
+            XCTAssertGreaterThanOrEqual(ar.frame.minY, stage.frame.maxY - 1)
+            XCTAssertTrue(page.contains(ar.frame))
+        }
+    }
+
     /// #848: the DAD project had a clipped view strip, a wall of dimensions and Print on page four.
     func testAtTheLargestTextSizeTheSignKeepsAllViewsDimensionsAndPrintReachable() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

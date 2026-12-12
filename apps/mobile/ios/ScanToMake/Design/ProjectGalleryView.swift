@@ -87,7 +87,17 @@ struct ProjectGalleryView: View {
                 .frame(height: height)
                 .clipped()
                 .overlay(alignment: .bottom) { controls }
-            if typeSize.isAccessibilitySize, let entry { pictureControls(entry) }
+            if typeSize.isAccessibilitySize, let entry {
+                // A sentence in the AR control can cover most of a short stage (#844).
+                if let ar = arChip(entry), ar.hasMessage {
+                    arButton(ar)
+                        .font(.footnote.weight(.semibold))
+                        .buttonBorderShape(.roundedRectangle(radius: 20))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 20)
+                }
+                pictureControls(entry)
+            }
             if let entry { unavailable(entry) }
             if !typeSize.isAccessibilitySize && gallery.entries.count > 1 { labels }
         }
@@ -305,7 +315,7 @@ struct ProjectGalleryView: View {
     /// The stage's controls in a row, or (`stacked`) one per line, leading, for accessibility text sizes (#844).
     @ViewBuilder private func controlRow(_ entry: ProjectGallery.Entry, stacked: Bool) -> some View {
         (stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))) {
-            if let ar = arChip(entry) { arButton(ar) }
+            if let ar = arChip(entry), !(typeSize.isAccessibilitySize && ar.hasMessage) { arButton(ar) }
             if entry.kind == .scan, !entry.photos.isEmpty {
                 Button { showingPhotos = true } label: { Label(entry.photos.count == 1 ? "1 photo" : "\(entry.photos.count) photos", systemImage: "photo.on.rectangle") }
                     .stageButton().accessibilityIdentifier("gallery-photos")
@@ -408,7 +418,16 @@ struct ProjectGalleryView: View {
     /// design's merged mesh); the scan is Object Capture's own USDZ. Together, a plate and a designer's 3MF picture have no
     /// AR file the phone can make, so they offer none. While the model comes the chip is there and says so; when it didn't
     /// come, the chip waits, dimmed, for the stage's Try Again (#606, David: "ar is gone").
-    enum ARChip: Equatable { case show(URL), prepare(URL), preparing, failed(URL), failedScan(URL), needsMac, coming, didntCome(String) }
+    enum ARChip: Equatable {
+        case show(URL), prepare(URL), preparing, failed(URL), failedScan(URL), needsMac, coming, didntCome(String)
+
+        var hasMessage: Bool {
+            switch self {
+            case .failed, .failedScan, .needsMac: true
+            case .show, .prepare, .preparing, .coming, .didntCome: false
+            }
+        }
+    }
 
     /// The chip while the model a chip needs isn't on this phone yet: coming, or didn't come (the stage's Try Again asks again).
     private func waiting(for path: String) -> ARChip? {
@@ -467,8 +486,15 @@ struct ProjectGalleryView: View {
                 .stageButton().accessibilityValue("ready")
                 .accessibilityHint("Places it at true size in your room").accessibilityIdentifier("gallery-ar")
         case .preparing:
-            Button {} label: { HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Preparing AR…") } }
-                .stageButton().disabled(true).accessibilityValue("preparing").accessibilityIdentifier("gallery-ar")
+            Button {} label: {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    if !typeSize.isAccessibilitySize { Text("Preparing AR…") }
+                }
+                .frame(minWidth: 28, minHeight: 28)
+            }
+            .stageButton().disabled(true).accessibilityLabel("Preparing AR…")
+            .accessibilityValue("preparing").accessibilityIdentifier("gallery-ar")
         case .failed(let stl):
             Button { prepareAR(stl) } label: { Label("AR didn’t open. Try Again", systemImage: "arkit") }
                 .labelStyle(.titleAndIcon).stageButton().accessibilityValue("failed").accessibilityIdentifier("gallery-ar")
