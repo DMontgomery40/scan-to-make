@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {objectStatus} from '../dist/events/words.js';
-import {migrateProjectVersions} from '../dist/objects/versions.js';
+import {migrateProjectVersions, printedAt} from '../dist/objects/versions.js';
 import {tempDir} from './support/temp.mjs';
 
 const STL = n => `solid design${n}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex ${n} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid design${n}\n`;
@@ -299,11 +299,47 @@ test('review 3: the unicorn shape (all passes failed, a kept model) gives every 
   assert.equal(migrated.versions.length, 1);
   const design = migrated.versions[0].id;
   assert.deepEqual(migrated.prints.map(p => [p.id, p.versionId]), [['event', design], ['frames-only', design], ['kept', design]]);
-  const {printedAt} = await import('../dist/objects/versions.js');
   assert.equal(printedAt(migrated.versions[0], migrated.prints), t0 + 5000, 'its finished print shows');
   // Failed passes and no kept model: nothing to seal, nothing lost, nothing guessed.
   const empty = await migrateProjectVersions({...object, id: 'none', current: undefined, print: undefined}, join(root, 'none'), {events: []});
   assert.deepEqual([empty.versionsV1, empty.versions.length, empty.prints.length], [true, 0, 0]);
+});
+
+test('an answer today preserves the completed print date on the earlier design and the project (#898)', async t => {
+  const f = await setup(t);
+  const endedAt = '2026-11-04T15:10:00.000Z';
+  const first = (await f.store.get(f.id)).versions[0];
+  await f.store.update(f.id, o => ({...o, state: 'printed', print: {printId: 'nov4', bundleId: 'a',
+    dispatchedAt: '2026-11-04T15:00:00.000Z', monitor: {phase: 'ended', endState: 'done', endedAt}}}));
+  const printed = await f.service.setStatus(f.id, 'printed');
+  assert.equal(printed.versions[0].printedAtMs, undefined, 'the newest design already has a completion time');
+  await f.service.correct(f.id, 'Widen it.');
+  await f.service.settled(f.id);
+  const before = await f.store.get(f.id);
+  assert.equal(before.versions.length, 2);
+  assert.equal(printedAt(before.versions[0], before.prints), Date.parse(endedAt));
+  const line = objectStatus(before).text;
+  assert.match(line, /^New one ready · printed /);
+  for (const status of ['works', 'needs-changes', 'works']) {
+    const updated = await f.service.setProjectSettings(f.id, {versionId: first.id, status});
+    assert.equal(updated.versions[0].outcome, status);
+    assert.equal(updated.versions[0].printedAtMs, undefined);
+    assert.equal(updated.versions[1].outcome, undefined);
+    assert.equal(objectStatus(updated).text, line);
+  }
+  const restarted = await new ObjectStore(f.store.root).get(f.id);
+  assert.equal(printedAt(restarted.versions[0], restarted.prints), Date.parse(endedAt));
+  assert.equal(restarted.prints.length, 1);
+  assert.equal(objectStatus(restarted).text, line);
+});
+
+test('an answer preserves the time of a print marked by hand (#898)', async t => {
+  const f = await setup(t);
+  const at = Date.parse('2026-11-04T15:00:00.000Z');
+  await f.store.update(f.id, o => ({...o, versions: [{...o.versions[0], printedAtMs: at}]}));
+  const answered = await f.service.setStatus(f.id, 'works');
+  assert.equal(answered.versions[0].printedAtMs, at);
+  assert.equal(answered.prints?.length ?? 0, 0);
 });
 
 test('review 4: Not printed takes back a hand-set Printed, and an answer the project already had returns the saved design', async t => {

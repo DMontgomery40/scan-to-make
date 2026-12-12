@@ -48,7 +48,7 @@ import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type To
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
-import {sealVersion} from './versions.js';
+import {printedAt, sealVersion} from './versions.js';
 import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mergeCheckedSizes, sizesMessage, sizesNote, withCheckedSizes} from './asks.js';
 /** An answer to an open question: photos, words, Best Guess, and for a sizes question its numbers with `measured`,
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
@@ -952,8 +952,11 @@ export class ObjectService {
       // "Not printed" takes back a hand-set Printed as well as the answer (review finding 4); a print the monitor saw end
       // `done` is still on record in `prints` and still counts.
       const {printedAtMs: _printed, ...rest} = target;
+      // An answer to “Did it fit?” can arrive days later. Only a print without
+      // a recorded completion needs a manual date. Future attempts stay visible.
+      const markPrinted = (status === 'printed' || status === 'works') && printedAt(target, object.prints) === undefined;
       const version = {...(status === 'not-printed' ? rest : target), outcome: status === 'works' || status === 'needs-changes' ? status : undefined,
-        ...(status === 'printed' || status === 'works' ? {printedAtMs: target.printedAtMs ?? Date.now()} : {})};
+        ...(markPrinted ? {printedAtMs: Date.now()} : {})};
       if (version.outcome === undefined) delete version.outcome;
       answered = await this.#deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id === target.id ? version : v)}));
       if (target.id !== object.versions?.at(-1)?.id) {
