@@ -185,9 +185,16 @@ final class ProjectScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 20))
         app.buttons["More"].tap()
         let settings = app.buttons["Project Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        guard settings.wait(for: \.isHittable, toEqual: true, timeout: 5) else {
+            return XCTFail("Project Settings must be reachable in More")
+        }
         settings.tap()
-        XCTAssertTrue(app.textFields["project-settings-name"].waitForExistence(timeout: 10))
+        // iOS can expose the menu before it accepts a tap. Only repeat a missed menu selection
+        // if the same menu is still open. Never repeat a settings change.
+        if !settings.waitForNonExistence(timeout: 2), settings.isHittable, app.buttons["Rename Project"].exists {
+            settings.tap()
+        }
+        XCTAssertTrue(app.textFields["project-settings-name"].waitForExistence(timeout: 8))
     }
 
     func testAWorkingProjectSaysSo() {
@@ -2373,7 +2380,18 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "on, as the companion sends it")
         XCTAssertTrue(words.isHittable)
         XCTAssertEqual(words.label, "Counterpart updates its printer software by itself when nothing is printing or being designed, and tells you afterwards.", "one sentence")
-        XCTAssertLessThan(toggle.frame.minY, app.descendants(matching: .any)["mcp-package-mcp-3d-printer-server"].frame.minY, "above the MCP copies it updates")
+        // The row below the switch starts loading on appearance. The switch and
+        // its footer can be on screen before the list has created that row.
+        let package = app.descendants(matching: .any)["mcp-package-mcp-3d-printer-server"]
+        for _ in 0..<4 where !package.exists {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -110)),
+                        withVelocity: .slow, thenHoldForDuration: 0.25)
+        }
+        guard package.waitForExistence(timeout: 5), toggle.exists else {
+            return XCTFail("The update switch and the software it controls must appear together")
+        }
+        XCTAssertLessThan(toggle.frame.minY, package.frame.minY, "above the MCP copies it updates")
         if let folder = ProcessInfo.processInfo.environment["STM_SHOTS"], !folder.isEmpty {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
             try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(regular ? "ipad.png" : "iphone.png"))
