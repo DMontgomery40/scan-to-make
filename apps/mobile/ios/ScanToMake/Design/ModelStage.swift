@@ -36,7 +36,7 @@ struct ModelStage: View {
     /// The view that owns this stage in the media trace (the gallery's own tag), so `stage.url` says whose URL it drew.
     var traceOwner: String? = nil
 
-    @State private var holder = PivotHolder()
+    @State private var liveSession: PivotHolder?
     @State private var turn: CGSize = .zero
     @State private var settled: CGSize = .zero
     @State private var zoom: Float = 1
@@ -45,15 +45,13 @@ struct ModelStage: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var poster: CGImage?
-    @State private var live = false
+    private var live: Bool { liveSession != nil }
     @Environment(\.powerBudget) private var budget
     @State private var failed = false
     @State private var posterIdentity: String?
     @State private var retryGeneration = 0
     /// The model for this identity loaded with geometry (the stage's state for VoiceOver and UI tests).
     @State private var meshReady = false
-    /// The live view has had a scene update with the model in it.
-    @State private var liveDrawn = false
     /// The model this stage wants drawn now, and its load (#720: the load outlives a cancelled task, never a newer model).
     @State private var wantedIdentity: String?
     /// This stage's own tag in the media trace (which instance began, published, appeared).
@@ -80,8 +78,8 @@ struct ModelStage: View {
                 .accessibilityValue(stageState).accessibilityIdentifier("model-stage")
             // Live 3D needs the model, not this phone's own still of it (#606: 6e976504 had made it wait on that still,
             // so a model whose still failed never turned).
-            if live && scenePhase == .active && interactive {
-                realityView
+            if let liveSession, scenePhase == .active && interactive {
+                realityView(liveSession)
             } else if let poster = poster ?? cachedPoster {
                 Image(decorative: poster, scale: 1).resizable().scaledToFit()
             } else if let placeholder {
@@ -118,15 +116,27 @@ struct ModelStage: View {
         .task(id: startKey) { if starts.claimOnAppear(startKey) { start() } }
         // One idle task per visit to live 3D. A gesture extends its
         // deadline without cancelling and spawning a task for every sample.
-        .task(id: live) {
-            while live, !Task.isCancelled {
-                let deadline = holder.idleUntil
+        .task(id: liveSession.map(ObjectIdentifier.init)) {
+            guard let session = liveSession else { return }
+            while liveSession === session, !Task.isCancelled {
+                let deadline = session.idleUntil
                 do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                if deadline == holder.idleUntil { live = false; return }
+                if session.idleUntil == deadline, liveSession === session { endLive(); return }
             }
         }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { live = false; holder.releaseScene(); loadJob?.cancel(); wantedIdentity = nil; Self.cache.removeAll(); ModelPoster.deferPending() } }
-        .onDisappear { live = false; holder.releaseScene(); MediaTrace.record("stage.disappear", ["stage": instance]) }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                endLive()
+                loadJob?.cancel()
+                wantedIdentity = nil
+                Self.cache.removeAll()
+                ModelPoster.deferPending()
+            }
+        }
+        .onDisappear {
+            endLive()
+            MediaTrace.record("stage.disappear", ["stage": instance])
+        }
         .onAppear { MediaTrace.record("stage.appear", ["stage": instance, "identity": tag(identity), "url": String(url != nil)]) }
         .accessibilityElement(children: .contain)
     }
@@ -147,7 +157,8 @@ struct ModelStage: View {
         guard scenePhase == .active else { return }
         let wanted = identity
         wantedIdentity = wanted
-        live = false; failed = false; meshReady = false
+        endLive()
+        failed = false; meshReady = false
         if posterIdentity != identity { poster = nil }
         // The still this phone already drew of this model: on the stage at once on a revisit (#720).
         if poster == nil, let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
@@ -205,7 +216,7 @@ struct ModelStage: View {
     /// yet), live (3D drawn), failed.
     private var stageState: String {
         if url == nil { return "empty" }
-        if live && scenePhase == .active && interactive { return liveDrawn ? "live" : "opening" }
+        if let liveSession, scenePhase == .active && interactive { return liveSession.drawn ? "live" : "opening" }
         if failed { return "failed" }
         return meshReady || cachedPoster != nil ? "still" : "loading"
     }
@@ -229,11 +240,18 @@ struct ModelStage: View {
 
     private func touch() {
         guard interactive && scenePhase == .active else { return }
-        holder.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
-        if !live { live = true }
+        let session = liveSession ?? PivotHolder()
+        session.idleUntil = .now + .seconds(budget.stageIdle(Self.idle))
+        if !live { liveSession = session }
     }
 
-    private var realityView: some View {
+    private func endLive() {
+        guard let session = liveSession else { return }
+        session.releaseScene()
+        liveSession = nil
+    }
+
+    private func realityView(_ holder: PivotHolder) -> some View {
         RealityView { content in
             content.camera = .virtual
             let current = identity
@@ -243,33 +261,25 @@ struct ModelStage: View {
                     MediaTrace.record("stage.live", ["stage": instance])
                     return await Self.load(url, tint: tint, twoTone: twoTone, object: object, seats: seats, parts: parts)
                 }
-                guard !Task.isCancelled, live, wantedIdentity == current, scenePhase == .active else { return }
+                guard !Task.isCancelled, liveSession === holder, wantedIdentity == current, scenePhase == .active else { return }
                 guard let model = loaded else { failed = true; return }
                 let scene = ModelPoster.scene(model: model, yaw: yaw, pitch: pitch, fit: fit)
                 holder.pivot = scene.pivot
                 holder.pivot?.orientation = orientation
                 holder.pivot?.scale = SIMD3(repeating: zoom)
                 content.add(scene.root)
-                // The subscription belongs to the pivot. Capturing this view in
-                // the callback would keep the pivot and its scene alive in turn.
-                let receiver = holder, shown = $liveDrawn, active = $live, wanted = $wantedIdentity
-                receiver.firstFrame?.cancel()
-                receiver.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak receiver] _ in
-                    receiver?.firstFrame?.cancel()
-                    receiver?.firstFrame = nil
-                    Task { @MainActor [weak receiver] in
-                        if receiver?.pivot != nil, active.wrappedValue, wanted.wrappedValue == current {
-                            shown.wrappedValue = true
-                        }
-                    }
+                // A cancelled load or delayed callback from a previous visit must
+                // never replace or release the new visit's scene.
+                holder.firstFrame = content.subscribe(to: SceneEvents.Update.self) { [weak holder] _ in
+                    Task { @MainActor [weak holder] in holder?.didDraw() }
                 }
             }
         } update: { _ in
             holder.pivot?.orientation = orientation
             holder.pivot?.scale = SIMD3(repeating: zoom)
         }
-        .id(identity)
-        .onDisappear { holder.releaseScene(); liveDrawn = false }
+        .id(ObjectIdentifier(holder))
+        .onDisappear { holder.releaseScene() }
     }
 
     private var orientation: simd_quatf {
@@ -373,10 +383,19 @@ struct StagePart: Equatable {
 }
 
 /// Keeps the pivot between RealityView's make and update closures.
-private final class PivotHolder {
-    var idleUntil = ContinuousClock.now
-    var pivot: Entity?
-    var firstFrame: EventSubscription?
+@MainActor @Observable private final class PivotHolder {
+    @ObservationIgnored var idleUntil = ContinuousClock.now
+    @ObservationIgnored var pivot: Entity?
+    @ObservationIgnored var firstFrame: EventSubscription?
+    private(set) var drawn = false
+
+    func didDraw() {
+        guard firstFrame != nil, pivot != nil else { return }
+        firstFrame?.cancel()
+        firstFrame = nil
+        drawn = true
+    }
+
     func releaseScene() {
         firstFrame?.cancel()
         firstFrame = nil

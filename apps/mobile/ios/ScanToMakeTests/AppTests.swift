@@ -982,6 +982,53 @@ private actor HeldDownload {
         return data
     }
 
+    /// #895. Check every visit, including objects created before the last cache hit.
+    func testLeavingTheStageReleasesImagesModelsAndScenes() async throws {
+        final class Witness {
+            weak var app: AppModel?
+            weak var photo: UIImage?
+            weak var entity: AnyObject?
+            var released: Bool { app == nil && photo == nil && entity == nil }
+        }
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).stl")
+        try Self.boxSTL().write(to: file)
+        defer {
+            ModelStage.releaseCachedModels()
+            try? FileManager.default.removeItem(at: file)
+        }
+        let images = ImageMemory()
+        func visit(_ n: Int) async throws -> Witness {
+            let app = AppModel(store: MemoryStore())
+            let loaded = await ModelStage.load(file, tint: n.isMultiple(of: 2) ? .red : .blue, twoTone: false)
+            let entity = try XCTUnwrap(loaded)
+            let scene = ModelPoster.scene(model: entity, yaw: 0.5, pitch: 0.2, fit: 0.2)
+            XCTAssertGreaterThan(scene.pivot.visualBounds(relativeTo: nil).extents.x, 0)
+            scene.root.children.removeAll()
+            let photo = UIGraphicsImageRenderer(size: .init(width: 150, height: 150)).image { _ in
+                UIColor.blue.setFill()
+                UIRectFill(.init(x: 0, y: 0, width: 150, height: 150))
+            }
+            images.store(photo, "trial-\(n)", project: "test", path: "grid/\(n).jpg")
+            let witness = Witness()
+            witness.app = app
+            witness.entity = entity
+            witness.photo = photo
+            return witness
+        }
+        var visits: [Witness] = []
+        for n in 0..<12 { visits.append(try await visit(n)) }
+        ModelStage.releaseCachedModels()
+        images.clear()
+        for _ in 0..<100 where !visits.allSatisfy(\.released) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        for (n, witness) in visits.enumerated() {
+            XCTAssertNil(witness.app, "Retained AppModel from visit \(n)")
+            XCTAssertNil(witness.photo, "Retained grid image from visit \(n)")
+            XCTAssertNil(witness.entity, "Retained RealityKit model from visit \(n)")
+        }
+    }
+
     /// #691 (#866 at 08415f69): parts arrive after the project is ready, in a `project.updated`. The same page then wants
     /// the part meshes (so they download and the stage redraws without leaving it); before, the stage wanted only the
     /// merged mesh and never asked for them. A one-part 3MF records no parts and keeps its merged mesh.

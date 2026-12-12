@@ -1753,9 +1753,9 @@ final class LayoutParityUITests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         try Self.boxSTL().write(to: folder.appendingPathComponent("mic.stl"))
         let app = XCUIApplication()
-        // The stage stays live 30 s after a touch here (3 s for a person), so the test reads it after XCUITest's drag returns.
+        // Give XCUITest time to observe the first frame, then verify a second visit after idle.
         app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "ar-stage", "-CounterpartScreen", "printed",
-                               "-CounterpartStageIdle", "30"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
+                               "-CounterpartStageIdle", posterFails ? "30" : "8"] + (posterFails ? ["-CounterpartFailPoster", "YES"] : [])
         app.launch()
         let result = app.buttons["gallery-result"]
         XCTAssertTrue(result.waitForExistence(timeout: 20))
@@ -1776,6 +1776,13 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [live], timeout: 40), .completed, "a drag opens the model in 3D: \(String(describing: stage.value))")
         let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         shot.name = posterFails ? "stage-live-still-failed" : "stage-live"; shot.lifetime = .keepAlways; add(shot)
+        if !posterFails {
+            let still = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "still"), object: stage)
+            XCTAssertEqual(XCTWaiter().wait(for: [still], timeout: 15), .completed, "idle releases the live renderer")
+            to.press(forDuration: 0.05, thenDragTo: from)
+            let reopened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "live"), object: stage)
+            XCTAssertEqual(XCTWaiter().wait(for: [reopened], timeout: 30), .completed, "the new scene draws a fresh frame")
+        }
     }
 
     // MARK: #844: nothing on a project page is wider than the screen
