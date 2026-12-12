@@ -57,7 +57,7 @@ async function setup({runnerFails, afterDispatch, uncertain, objects = 1, slowMs
   showingRunner(runner);
   // One printer, 'default', whose MCP reports an AMS (counterpart_printer_info) and its last counterpart_print_progress.
   const services = {store: bundles, relay, runner};
-  const printers = {capabilities: () => ({filaments: 'ams'}), lastReport: () => printerReport, session: () => undefined,
+  const printers = {capabilities: () => ({contract:'counterpart/1', filaments: 'ams'}), lastReport: () => printerReport, session: () => undefined,
     record() {}, refresh: async () => {}, printing: async () => false, list: () => ({defaultDestinationId: 'default', destinations: []})};
   const emitted = [];
   const service = showing(new ObjectService({store, events: {emit: async event => { emitted.push(event); }}, runTouchup: runTouchup ?? (async () => { throw new Error('not used'); }), stlInfo: async () => undefined, claudePath: '/c',
@@ -1049,4 +1049,12 @@ test('Print Another gets a fresh suggestion for legacy slot-only history and hon
   assert.deepEqual(await suggested(), [0]);
   await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:2}}}}));
   assert.deepEqual(await suggested(), [2]);
+});
+
+test('missing printer info cannot turn an outdated service into a feedless printer', async () => {
+  const f = await setup();
+  f.printers.capabilities = () => ({filaments:'none', server:{name:'old', version:'0.4'}, missing:['progress','filaments']});
+  for (const call of [() => f.service.filaments(f.object.id), () => f.service.estimate(f.object.id), () => f.service.print(f.object.id)])
+    await assert.rejects(call(), /Update bambu-printer-mcp in Settings/);
+  assert.equal(f.runs.length, 0);
 });

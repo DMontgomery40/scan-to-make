@@ -305,7 +305,7 @@ const DiscoverySchema = z.object({
   network: z.enum(['complete', 'unavailable']),
   printers: z.array(z.object({
     kind: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/), source: z.enum(['ssdp', 'bonjour']), name: z.string().max(256),
-    host: z.string().max(253).regex(HOST), url: z.string().optional(), port: z.number().int().min(1).max(65535).optional(),
+    host: z.string().max(253).regex(HOST), url: z.string().max(512).optional(), port: z.number().int().min(1).max(65535).optional(),
     statusOnlyModel: z.string().regex(/^[a-z0-9]{1,16}$/).optional(),
     serial: z.string().regex(/^[A-Za-z0-9]{1,64}$/).optional(), model: z.string().regex(/^[a-z0-9]{1,16}$/).optional(), firmware: z.string().max(64).optional(),
   })).max(128),
@@ -697,8 +697,7 @@ export class PrinterSetup {
           const url = new URL(printer.url);
           // An advertised path can qualify this service, never pick a different host or port.
           if (url.hostname !== printer.host.toLowerCase() ||
-              url.port !== new URL(`${url.protocol}//${url.hostname}:${printer.port}`).port ||
-              (address.urlDefaults && url.protocol !== address.urlDefaults.scheme + ':')) continue;
+              url.port !== new URL(`${url.protocol}//${url.hostname}:${printer.port}`).port) continue;
           printer.host = printer.url;
         }
         announced.push({package: item.package, printer});

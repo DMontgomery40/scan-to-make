@@ -136,8 +136,9 @@ export function selectingPlate(object: StmObject, fileIndex: number, plateIndex:
     outcome: undefined, completion: undefined,
     // Another file: whether it carries its own settings is asked again (ownSettings). Another plate of the same file keeps it.
     current: {...object.current, model: file.path, renders: plate.thumbnail ? [plate.thumbnail] : [],
-      ...(switched ? {ownSettings: undefined, ownSettingsFor: undefined, parts: cached} : {})},
-    ...(switched && checked && cached ? {partsChecked: {...checked, model: file.path, sha256: file.sha256, outcome: 'parts' as const}} : {}),
+      ...(switched ? {ownSettings: undefined, ownSettingsFor: undefined, parts: cached?.length ? cached : undefined} : {})},
+    ...(switched && checked?.byFile ? {partsChecked: {...checked, model: file.path, sha256: file.sha256,
+      outcome: cached?.length ? 'parts' as const : 'none' as const}} : {}),
     ...(file.credit ? {credit: file.credit} : {}), files: {...object.files!, current: file.path},
     publishedSelection: {fileIndex, plateIndex, sliced: plate.sliced},
     ...(object.ask?.type === 'choice' && object.ask.status === 'open' ? {ask: {...object.ask, status: 'answered', choices: [`${fileIndex}:${plateIndex}`]}} : {}),

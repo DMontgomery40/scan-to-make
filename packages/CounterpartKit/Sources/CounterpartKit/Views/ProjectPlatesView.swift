@@ -34,7 +34,7 @@ public struct ProjectPlatesView<Thumbnail: View>: View {
                                         Spacer(minLength: 0)
                                         if plate.selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
                                     }
-                                    if Set((project.plates ?? []).map(\.fileIndex)).count > 1 {
+                                    if Set((project.plates ?? []).map(\.fileIndex)).count > 1, !plate.name.hasPrefix(plate.fileName + " · ") {
                                         Text(plate.fileName).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                                     }
                                     Text(plate.statusText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -81,7 +81,7 @@ public struct ProjectPlatePicker: View {
             if let plate = plates.first(where: { $0.id == id }), !plate.selected { select(plate) }
         })) {
             ForEach(plates) { plate in
-                Text(manyFiles ? "\(plate.name) · \(plate.fileName)" : plate.name).tag(plate.id)
+                Text(manyFiles && !plate.name.hasPrefix(plate.fileName + " · ") ? "\(plate.name) · \(plate.fileName)" : plate.name).tag(plate.id)
             }
         } label: {
             Label("Plate", systemImage: "square.stack.3d.up")

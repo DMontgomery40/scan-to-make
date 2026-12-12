@@ -91,6 +91,11 @@ export class PrinterDirectory {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#session(id) : undefined;
   }
+  /** Available before a session connects. Reading the installed version must not wake the printer. */
+  installedVersion(destinationId: string): string | undefined {
+    return this.#versions?.version?.(destinationId);
+  }
+
   capabilities(destinationId: string): PrinterCapabilities | undefined {
     const id = this.catalog.canonical(destinationId);
     return id ? this.#capabilities.get(id) : undefined;

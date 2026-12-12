@@ -263,10 +263,10 @@ export interface StmObject {
   /**
    * #874: the last model a part-mesh job checked (its path, its bytes' SHA-256, what came of it and the printer MCP's
    * version when known), so a start only asks the MCP again about a design that changed, was never checked, met an MCP
-   * without the tool, or met another MCP version. Store only: never sent to clients.
+   * without the tool, or had no meshes on an older MCP. Store only: never sent to clients.
    */
   partsChecked?: {model: string; sha256: string; outcome: 'parts' | 'none' | 'unlisted'; server?: string;
-    /** #845, #882: keep the MCP's local plate numbers by original file hash. An empty map records a completed check too. */
+    /** #845, #882: keep the MCP's local plate numbers by original file hash. Each empty array means a checked file with no parts. An absent hash can be retried. */
     byFile?: Record<string, NonNullable<NonNullable<StmObject['current']>['parts']>>};
   /** The last print; `uncertain` when it may have reached the printer and must not be sent again by itself. */
   print?: {versionId?: string; plate?: import('./plates.js').PlateIdentity; bundleId: string; uncertain?: boolean; destination?: {id: string; name: string}; printerStatus?: {state: string; job?: string; checkedAtMs: number; percent?: number; remainingMinutes?: number}; sliced?: boolean; estimate?: {seconds?: number; grams?: number}; events?: {atMs: number; message: string}[];

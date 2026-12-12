@@ -154,8 +154,8 @@ export function PrintSheet({
             );
             setFilaments(matching);
             setLoadedFor(destination);
-            const suggested = matching.find((f) => f.suggested);
-            if (suggested) setSlot(String(suggested.slot));
+            const suggested = matching.filter((f) => f.suggested);
+            if (suggested.length === 1) setSlot(String(suggested[0].slot));
           }
         },
         (e) => {
@@ -340,7 +340,7 @@ export function PrintSheet({
                 {project.plates!.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
-                    {new Set(project.plates!.map((x) => x.fileIndex)).size > 1
+                    {new Set(project.plates!.map((x) => x.fileIndex)).size > 1 && p.fileName && !p.name?.startsWith(p.fileName + " · ")
                       ? ` · ${p.fileName}`
                       : ""}
                   </option>
@@ -352,7 +352,7 @@ export function PrintSheet({
           )}
           {plate && (
             <small>
-              {plate.fileName} · {plateStatusText(plate)}
+              {plate.fileName && !plate.name?.startsWith(plate.fileName + " · ") && plate.fileName + " · "}{plateStatusText(plate)}
             </small>
           )}
           <p>

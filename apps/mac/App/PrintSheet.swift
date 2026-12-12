@@ -44,7 +44,11 @@ struct PrintSheet: View {
     init(opened: Project, model: ObjectsModel) {
         self.opened = opened
         _model = ObservedObject(wrappedValue: model)
-        let last = PrintSettings(saved: opened.printSheetStart(destinationId: opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId))
+        let saved = opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
+        let previous = opened.print?.destinationId ?? opened.print?.destination?.id
+        let resolved = model.printerCatalog?.resolved(saved)?.id
+        let samePrinter = resolved != nil && resolved == model.printerCatalog?.resolved(previous)?.id
+        let last = PrintSettings(saved: opened.printSheetStart(destinationId: samePrinter ? previous : saved))
         _quality = State(initialValue: last.quality)
         _strength = State(initialValue: last.strength)
         _copies = State(initialValue: last.copies ?? 1)
@@ -498,7 +502,8 @@ struct PrintSheet: View {
     private var colour: PrintSettings.Colour? {
         if published { return nil }
         guard let chosen else {
-            if case .material? = lastColour, (opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId) == printer?.id { return lastColour }
+            let saved = opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
+            if case .material? = lastColour, let id = printer?.id, model.printerCatalog?.resolved(saved)?.id == id { return lastColour }
             return nil
         }
         return .tray(chosen)

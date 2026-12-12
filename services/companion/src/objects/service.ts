@@ -1303,10 +1303,9 @@ export class ObjectService {
   async filaments(id: string): Promise<FilamentChoice[]> {
     const object = await this.get(id);
     const target = this.#destinationId(object);
-    const capabilities = await this.#printCapabilities(target);
-    // A fixed feed still gets a fresh proposal at slice time. No feed has no trays either.
-    if (capabilities?.statusOnly || capabilities?.filaments === 'single' || capabilities?.filaments === 'none') return [];
-    if (capabilities?.filaments !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
+    const feed = await this.#filamentFeed(target);
+    if (feed === 'single' || feed === 'none') return [];
+    if (feed !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
     const saved = object.preferences?.printDefaults;
     const recorded = object.print?.destinationId ?? object.print?.destination?.id;
@@ -2059,7 +2058,7 @@ export class ObjectService {
       // file keeps them (each part names its plate).
       const another = !!file && file !== object.current?.model;
       const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
-      if (another && !updated.current?.parts) this.#queueParts(id, file!);
+      if (another) this.#queueSelectedParts(updated);
       return updated;
     });
   }
@@ -2070,6 +2069,18 @@ export class ObjectService {
     const current = directory.capabilities(destinationId);
     if (current?.statusOnly || current?.contract) return current;
     return await directory.capabilitiesForPrint?.(destinationId) ?? current;
+  }
+
+  async #filamentFeed(destinationId?: string) {
+    const capabilities = await this.#printCapabilities(destinationId);
+    if (capabilities?.statusOnly) return 'none';
+    const configured = this.#deps.print;
+    const services = destinationId ? configured?.destinations?.get(destinationId) : configured?.services;
+    if (capabilities && (!capabilities.contract || capabilities.missing?.includes('filaments')) && services)
+      throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (!capabilities && destinationId && this.#deps.printers)
+      throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
+    return capabilities?.filaments;
   }
 
   async #monitoring(destinationId?: string): Promise<boolean> {
@@ -2289,7 +2300,7 @@ export class ObjectService {
     }
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
     const colour = options.colour, choice = options.filament;
-    const feed = (await this.#printCapabilities(destinationId))?.filaments;
+    const feed = await this.#filamentFeed(destinationId);
     // A destination without a feed (for example a file export) supplies no spool choices.
     if (!choice && !colour && (!feed || feed === 'none')) return selection ? {selection} : {};
     if (choice && choice.destinationId !== (destinationId ?? 'default'))
@@ -2668,6 +2679,14 @@ export class ObjectService {
     return false;
   }
 
+  // An empty array means the MCP checked this original and found no geometry. An absent key is
+  // work that has never finished. Switching to either must preserve every other file's meshes.
+  #queueSelectedParts(object: StmObject) {
+    const model = object.current?.model, checked = object.partsChecked;
+    if (!model?.toLowerCase().endsWith('.3mf') || object.current?.parts || (checked?.model === model && checked.byFile?.[checked.sha256])) return;
+    void this.#queueParts(object.id, model);
+  }
+
   /** Part meshes being made (#691), newest request per project, and the jobs running with their stops (tests wait on them). */
   readonly #partsWanted = new Map<string, symbol>();
   readonly #partsRunning = new Set<Promise<void>>();
@@ -2691,19 +2710,33 @@ export class ObjectService {
     const job = (async () => {
       let built: BuiltParts | undefined, check: PartsCheck | undefined;
       try {
-        try { ({built, check} = await this.#buildParts(id, model, declared, stop.signal)); }
+        const existing = await this.#deps.store.get(id).catch(() => undefined);
+        if (!newest() || this.#closed || existing?.current?.model !== model) return;
+        if (existing.partsChecked?.byFile && existing.partsChecked.model === model && (existing.files?.receipts?.length ?? 0) > 1) {
+          await this.#otherFileParts(id, model, stop.signal, newest);
+          return;
+        }
+        const files = keptFile(existing) ? existing.files?.receipts : undefined;
+        const selected = files?.find(file => file.path === model);
+        try {
+          // A mixed kit can start with an STL. Only its 3MF neighbours need the part-mesh tool.
+          if (selected?.format === 'stl' && files?.some(file => file.format === '3mf'))
+            check = {sha256: selected.sha256, outcome: 'none'};
+          else ({built, check} = await this.#buildParts(id, model, declared, stop.signal));
+        }
         catch (error) {
           // A stopped job checked nothing: the next start asks again.
           if (stop.signal.aborted || this.#closed) return;
           said(error);
-          if (error instanceof PartsFailure) check = error.check;
+          if (error instanceof PartsFailure)
+            check = files && files.length > 1 ? {...error.check, byFile: {}} : error.check;
         }
         // An older project can already draw the selected file. Keep that copy if an upgrade is offline.
         if (!newest() || this.#closed || (preserveOnFailure && !built)) return;
         await this.#gate(id, () => this.#landParts(id, model, built, newest, check));
         // A sliced-only file can lack geometry. Its neighbours can still be drawn.
         if (check && check.outcome !== 'unlisted' && newest() && !this.#closed)
-          await this.#otherFileParts(id, model, built ?? {sha256: check.sha256, parts: [], bytes: 0}, stop.signal, newest);
+          await this.#otherFileParts(id, model, stop.signal, newest);
       } finally {
         if (built) await rm(built.folder, {recursive: true, force: true});
         if (newest()) this.#partsWanted.delete(id);
@@ -2722,20 +2755,29 @@ export class ObjectService {
    */
   async #resumeParts(objects: StmObject[]): Promise<void> {
     const again: StmObject[] = [];
+    const installs = new Map<string, string | undefined>();
     for (const object of objects) {
       const current = join(this.dir(object.id), 'current');
       for (const name of await readdir(current).catch(() => [] as string[]))
         if (/^\.parts-(?:mcp|next|old)-/.test(name)) await rm(join(current, name), {recursive: true, force: true});
-      if (!object.current?.model.toLowerCase().endsWith('.3mf') || object.state === 'touching-up' || object.state === 'printing') continue;
+      if (!object.current || object.state === 'touching-up' || object.state === 'printing') continue;
+      if (!object.current.model.toLowerCase().endsWith('.3mf') &&
+          !(keptFile(object) && object.files?.receipts?.some(file => file.format === '3mf'))) continue;
       // Older companions dropped single-part imports and retained only the chosen file when several came together.
       const upgrade = keptFile(object) && !object.partsChecked?.byFile
         && (!object.current.parts || (object.files?.receipts?.length ?? 0) > 1);
       // #874: only a design that changed, was never checked (an interrupted job, one from before the marker), met an MCP
       // without the tool (a cheap question, no meshing), or met another MCP version than the one now known.
       const checked = object.partsChecked, destination = this.#destinationId(object);
-      const known = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
+      const incomplete = checked?.byFile && (object.files?.receipts?.length ?? 0) > 1
+        && object.files?.receipts?.some(file => file.format === '3mf' && !checked.byFile![file.sha256]);
+      // Tool upgrades can reveal missing parts. A completed assembly is independent of the package version.
+      if (incomplete) { again.push(object); continue; }
+      if (!upgrade && (object.current.parts || checked?.byFile?.[checked.sha256])) continue;
+      if (destination && !installs.has(destination))
+        installs.set(destination, this.#deps.printers?.capabilities(destination)?.server?.version ?? this.#deps.printers?.installedVersion?.(destination));
+      const known = destination ? installs.get(destination) : undefined;
       const differentServer = known !== undefined && known !== checked?.server;
-      if (object.current.parts && !upgrade && !differentServer) continue;
       const sha256 = checked?.model === object.current.model
         ? await readFile(join(this.dir(object.id), object.current.model)).then(bytes => createHash('sha256').update(bytes).digest('hex'), () => undefined) : undefined;
       if (upgrade || !checked || checked.model !== object.current.model || checked.sha256 !== sha256 || checked.outcome === 'unlisted'
@@ -2768,7 +2810,8 @@ export class ObjectService {
     const bytes = await readModelFile(join(dir, model)).catch(() => undefined);
     if (!bytes) return {};
     const sha256 = createHash('sha256').update(bytes).digest('hex');
-    let server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version : undefined;
+    let server = destination ? this.#deps.printers?.capabilities(destination)?.server?.version
+      ?? this.#deps.printers?.installedVersion?.(destination) : undefined;
     const imported = keptFile(object);
     const checked = (outcome: PartsCheck['outcome']): PartsCheck => ({
       sha256, outcome, ...(server ? {server} : {}),
@@ -2785,9 +2828,9 @@ export class ObjectService {
       if (!listed) return {check: checked('unlisted')};
       // The tool can answer before the first capabilities probe, or after an MCP upgrade.
       server = listed.server || server;
-      if (!listed.parts.length || (!imported && listed.parts.length === 1)) return {check: checked('none')};
       if (listed.skipped.length) throw new Error(`the printer service couldn’t mesh ${listed.skipped.slice(0, 3).join(', ')}${listed.skipped.length > 3 ? ` and ${listed.skipped.length - 3} more` : ''}`);
       // #874 P2-3: sizes before any read, all or nothing.
+      if (!listed.parts.length || (!imported && listed.parts.length === 1)) return {check: checked('none')};
       let total = 0;
       const sizes: number[] = [];
       for (const part of listed.parts) {
@@ -2823,29 +2866,37 @@ export class ObjectService {
 
   /** #882: the selected file lands first. Ask for the others in the background. Only a completed check is
    * marked, so an interruption never leaves the other plates permanently without meshes. */
-  async #otherFileParts(id: string, model: string, built: Omit<BuiltParts, 'folder'>, signal: AbortSignal, newest: () => boolean): Promise<void> {
+  async #otherFileParts(id: string, model: string, signal: AbortSignal, newest: () => boolean): Promise<void> {
     const object = await this.#deps.store.get(id).catch(() => undefined);
-    const files = object?.files?.receipts;
-    if (!object || !keptFile(object) || !files || files.length < 2 || object.current?.model !== model) return;
-    const byFile: Record<string, ModelParts> = {};
-    if (built.parts.length) byFile[built.sha256] = built.parts;
-    let count = built.parts.length, total = built.bytes;
+    const files = object?.files?.receipts, checked = object?.partsChecked;
+    if (!object || !keptFile(object) || !files || files.length < 2 || object.current?.model !== model || checked?.model !== model) return;
+    const byFile = {...checked.byFile};
     const dir = this.dir(id);
     const live = () => newest() && !signal.aborted && !this.#closed;
+    let count = 0, total = 0;
+    for (const part of Object.values(byFile).flat()) {
+      const info = await lstat(join(dir, part.mesh));
+      if (!info.isFile()) return;
+      count++;
+      total += info.size;
+    }
     for (const file of files) {
       if (!live()) return;
-      if (file.format !== '3mf' || file.sha256 === built.sha256 || byFile[file.sha256] || count >= 256 || total >= PART_MESHES_LIMIT) continue;
+      if (file.format !== '3mf' || byFile[file.sha256] || count >= 256 || total >= PART_MESHES_LIMIT) continue;
       const extra = await this.#buildParts(id, file.path, undefined, signal).catch(() => undefined);
       const other = extra?.built;
-      if (!other) continue;
+      if (!other) {
+        if (extra?.check?.outcome === 'none' && extra.check.sha256 === file.sha256) byFile[file.sha256] = [];
+        continue;
+      }
       try {
         if (other.sha256 !== file.sha256 || count + other.parts.length > 256 || total + other.bytes > PART_MESHES_LIMIT) continue;
         await this.#gate(id, async () => {
           if (!live()) return;
           const current = await this.#deps.store.get(id);
-          if (current.current?.model !== model || current.partsChecked?.sha256 !== built.sha256) return;
+          if (current.current?.model !== model || current.partsChecked?.sha256 !== checked.sha256) return;
           if (createHash('sha256').update(await readFile(join(dir, file.path))).digest('hex') !== other.sha256) return;
-          if (!count) await mkdir(join(dir, 'current', 'parts'), {mode: 0o700});
+          if (!count) await mkdir(join(dir, 'current', 'parts'), {mode: 0o700}).catch(error => { if (error.code !== 'EEXIST') throw error; });
           const parts: ModelParts = [];
           for (const part of other.parts) {
             const mesh = join('current', 'parts', 'part-' + (++count) + '.stl');
@@ -2860,8 +2911,12 @@ export class ObjectService {
     await this.#gate(id, async () => {
       if (!live()) return;
       const current = await this.#deps.store.get(id);
-      if (current.current?.model !== model || current.partsChecked?.sha256 !== built.sha256) return;
-      const updated = await this.#deps.store.update(id, o => ({...o, partsChecked: {...o.partsChecked!, byFile}}), {keepUpdatedAt: true});
+      if (current.current?.model !== model || current.partsChecked?.sha256 !== checked.sha256) return;
+      if (Object.keys(byFile).length === Object.keys(checked.byFile ?? {}).length) return;
+      const selected = byFile[checked.sha256];
+      const updated = await this.#deps.store.update(id, o => ({...o,
+        ...(selected?.length ? {current: {...o.current!, parts: selected}} : {}),
+        partsChecked: {...o.partsChecked!, ...(selected?.length ? {outcome: 'parts' as const} : {}), byFile}}), {keepUpdatedAt: true});
       this.#changed(updated);
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
     });
@@ -2877,21 +2932,20 @@ export class ObjectService {
     if (!object?.current || object.current.model !== model) return;
     if (built && createHash('sha256').update(await readFile(join(dir, model)).catch(() => Buffer.alloc(0))).digest('hex') !== built.sha256) return;
     const target = join(dir, 'current', 'parts');
+    if (check && keptFile(object) && (object.files?.receipts?.length ?? 0) > 1 && check.outcome !== 'unlisted') {
+      check = {...check, byFile: check.byFile ?? {[check.sha256]: built?.parts ?? []}};
+    }
     const write = (versions: Record<string, ModelParts> = {}) => store.update(id, o => {
       if (o.current?.model !== model) return o;
       const {parts: _old, ...rest} = o.current;
-      return {...o, current: built ? {...rest, parts: built.parts} : rest, ...(check ? {partsChecked: {model, ...check}} : {}),
+      return {...o, current: built ? {...rest, parts: built.parts} : rest, partsChecked: check ? {model, ...check} : undefined,
         ...(Object.keys(versions).length ? {versions: o.versions?.map(v => versions[v.id] ? {...v, result: {...v.result, parts: versions[v.id]}} : v)} : {})};
     }, {keepUpdatedAt: true});
     // #874 re-check P3-1: no window where the record and the folder disagree. No parts: the record first, then the folder.
     if (!built) {
-      if (!object.current.parts) {
-        await rm(target, {recursive: true, force: true});
-        if (check) await store.update(id, o => o.current?.model === model ? {...o, partsChecked: {model, ...check}} : o, {keepUpdatedAt: true});
-        return;
-      }
       const updated = await write();
       await rm(target, {recursive: true, force: true});
+      if (!object.current.parts && !object.partsChecked?.byFile) return;
       // #858: parts that go are drawn away (the part picture, and its sealed design's) like parts that come.
       this.#changed(updated);
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
@@ -3754,7 +3808,7 @@ export class ObjectService {
         const plate = file?.plates.find(item => item.index === plateIndex);
         if (!file || (file.format === '3mf' && !plate && !(file.platesListed === false && plateIndex === 0))) throw new InvalidStateError('Choose a plate in this model.');
         const updated = await this.#deps.store.update(id, o => selectingPlate(o, fileIndex!, plateIndex!));
-        if (file.path !== object.current?.model && !updated.current?.parts) this.#queueParts(id, file.path);
+        if (file.path !== object.current?.model) this.#queueSelectedParts(updated);
         await this.#emit({id: randomUUID(), type: 'pass.ready', projectId: id});
         return this.#changed(updated);
       }

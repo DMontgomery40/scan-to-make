@@ -1471,16 +1471,27 @@ test('Add printer keeps each discovered web address through Check and recognises
     {...found, name: 'Other', url: 'http://pi.local:5000/shop'},
     {...found, name: 'Invalid', url: 'http://elsewhere.local:5000/Shop'},
     {...found, name: 'Mismatch', url: 'http://pi.local:6000/Shop'},
+    {...found, name: 'Secure', url: 'https://pi.local:5000/shop'},
   ]});
   const setup = new PrinterSetup({env, configs: () => catalog.entries(), catalog: () => catalog, reload: () => catalog.reload(),
     profilesPath: join(env.appPrinters, 'profiles.json'), node: process.execPath, busy: async () => false, folders: async () => [], client});
   const rows = (await setup.discover()).found.filter(p => p.source === 'bonjour');
   assert.deepEqual(rows.map(row => [row.name, row.host, row.added]), [
     ['Workshop', 'http://pi.local:5000/Shop', true], ['Other', 'http://pi.local:5000/shop', false],
+    ['Secure', 'https://pi.local:5000/shop', false],
   ]);
   assert.notEqual(rows[0].id, rows[1].id);
   const {backend, printerType, host, port} = rows[1];
   const result = await setup.check({backend, printerType, host, port, secret: 'k'});
   assert.equal(result.reached, true);
   assert.deepEqual(checked, ['http://pi.local:5000/shop']);
+});
+
+test('a discovered web address recognises bare and bracketed IPv6 and keeps older path case', async () => {
+  const {webEndpointKey} = await import('../dist/printing/mcp-setup.js');
+  const host = {name:'host', input:'url', urlDefaults:{scheme:'http',port:80,ignorePortsForUrl:[80,443]}};
+  const key = value => webEndpointKey({fields:[host]},value,'5000');
+  assert.equal(key('::1'), 'url:http://[::1]:5000');
+  assert.equal(key('[::1]'), key('http://[::1]:5000'));
+  assert.notEqual(webEndpointKey(undefined,'http://pi.local/Shop'), webEndpointKey(undefined,'http://pi.local/shop'));
 });

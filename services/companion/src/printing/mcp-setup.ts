@@ -1,3 +1,4 @@
+import {isIPv6} from 'node:net';
 import {z} from 'zod';
 import type {PrinterBackend} from '@scan-to-make/printer-handoff';
 
@@ -82,15 +83,33 @@ export function readMcpSetup(value: unknown): McpSetup | undefined {
 }
 
 export const field = (kind: SetupKind | undefined, name: string) => kind?.fields.find(item => item.name === name);
+/**
+ * A web address's identity: exactly what is configured, normalized only as a URL is (scheme, lowercased host with
+ * its own port, path without a trailing slash), plus PRINTER_PORT as written. Two OctoPrints behind one reverse proxy
+ * at different sub-paths, or on different ports, stay two printers (Codex review on #389). How the MCP turns these
+ * into an endpoint (default ports, which port wins) is the MCP's rule and is not repeated here (AGENTS.md), so one
+ * printer configured in two spellings may be listed twice: a duplicate, never one printer standing in for another.
+ */
+function webIdentity(value: string | undefined, port: string): string | undefined {
+  if (!value?.includes('://')) return undefined;
+  try {
+    const url = new URL(value);
+    return `url:${url.protocol}//${url.host.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${port ? `|${port}` : ''}`;
+  } catch { return undefined; }
+}
+
 /** Compare web addresses only where the service declares the meaning of a bare host and a separate port. */
 export function webEndpointKey(kind: SetupKind | undefined, host: string | undefined, port?: string): string | undefined {
   const spec = field(kind, 'host');
   const rules = spec?.urlDefaults;
-  if (!host || !rules || spec.input !== 'url' || (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535))) return undefined;
+  if (!rules || spec?.input !== 'url') return webIdentity(host, port ?? '');
+  if (!host || (port && (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535))) return undefined;
   try {
     const full = /^https?:\/\//i.test(host);
-    if (!full && !/^[A-Za-z0-9._-]+$/.test(host)) return undefined;
-    const url = new URL(full ? host : `${rules.scheme}://${host}:${port || rules.port}`);
+    const literal = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    const address = isIPv6(literal) ? '[' + literal + ']' : /^[A-Za-z0-9._-]+$/.test(host) ? host : undefined;
+    if (!full && !address) return undefined;
+    const url = new URL(full ? host : `${rules.scheme}://${address}:${port || rules.port}`);
     if (url.username || url.password || url.search || url.hash) return undefined;
     // WHATWG URL drops an explicitly typed default port, which must still win.
     const hasPort = /^https?:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(host);

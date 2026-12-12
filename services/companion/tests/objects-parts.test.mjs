@@ -54,7 +54,7 @@ function slowTool(answer, slow = () => true) {
 const promptly = (promise, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} waited for the part meshes`)), 5000))]);
 
 /** A service whose passes make the DAD sign as a two-part 3MF (or, with `oneColour`, an STL), and a printer MCP runner. */
-async function setup(t, {runner = {}, outcomes = []} = {}) {
+async function setup(t, {runner = {}, outcomes = [], installedVersion} = {}) {
   const root = await tempDir('objects-parts-');
   t.after(() => rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}));
   const store = new ObjectStore(join(root, 'objects')), events = [];
@@ -76,7 +76,9 @@ async function setup(t, {runner = {}, outcomes = []} = {}) {
       summary: 'Made as the original is: black letters in a wood-colour base. Prints as one piece in two colours.',
       partColours: [{name: 'bar', colour: '#B0855D'}, {name: 'letters and inscription', colour: '#111111'}]};
   };
-  const make = runner => new ObjectService({store, runTouchup, stlInfo: async () => [195.7, 19.9, 100.5], claudePath: '/unused',
+  const make = runner => new ObjectService({store, runTouchup,
+    ...(installedVersion ? {printers: {capabilities: () => undefined, installedVersion},
+      printerCatalog: {defaultDestinationId:'current', canonical:id => id}} : {}), stlInfo: async () => [195.7, 19.9, 100.5], claudePath: '/unused',
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, passTimings: new PassTimings(join(root, 'timings.json')),
     print: {services: {store: undefined, relay: undefined, runner: {backend: 'bambu-printer-mcp', runBundle: async () => { throw new Error('unused'); }, ...runner}}},
     runPublished: async () => ({status: 'needs_file', reason: 'test'}), events: {emit: async draft => { events.push(draft); }}});
@@ -616,6 +618,16 @@ test('#845: a plate with no mesh does not hide the other file’s valid AR model
   assert.equal(await readFile(join(f.store.dir(id), shown.current.parts[0].mesh), 'utf8'), partStl('Lid'));
   const chosen = await f.service.answerAsk(id, original.ask.id, ['1:0']);
   assert.equal(chosen.current.parts?.[0]?.name, 'Lid');
+  const calls = tool.calls();
+  const offline = await f.restart({});
+  await offline.selectPlate(id, 0, 0);
+  await offline.partsMeshed();
+  const other = publicObject(await offline.get(id));
+  assert.equal(other.current.parts?.[0]?.name, 'Lid', 'a sliced-only selection keeps the other file');
+  assert.equal(await readFile(join(f.store.dir(id), other.current.parts[0].mesh), 'utf8'), partStl('Lid'));
+  const again = await offline.selectPlate(id, 1, 0);
+  assert.equal(again.current.parts?.[0]?.name, 'Lid');
+  assert.equal(tool.calls(), calls);
 });
 
 test('#882: an offline upgrade preserves an older multi-file project’s usable meshes', async t => {
@@ -631,4 +643,60 @@ test('#882: an offline upgrade preserves an older multi-file project’s usable 
   const shown = publicObject(await offline.get(id));
   assert.deepEqual(shown.current.parts?.map(p => p.plate), [0]);
   assert.equal(await readFile(join(f.store.dir(id), shown.current.parts[0].mesh), 'utf8'), partStl('Bowl'));
+});
+
+test('#882: a transient failure on a neighbour is retried without touching a completed file', async t => {
+  const tool = counted(path => path.endsWith('first.3mf') ? [{id:'1/1', name:'Bowl'}] : new Error('offline'));
+  const f = await setup(t, {runner:tool});
+  const {id} = await f.service.create('Print this', 'published', LINK);
+  for (const name of ['first', 'second']) {
+    await f.service.addModelFile(id, name + '.3mf', importedModel(name));
+    await f.service.partsMeshed();
+  }
+  const next = counted(path => path.endsWith('first.3mf') ? new Error('do not redraw') : [{id:'1/1', name:'Lid'}]);
+  const again = await f.restart(next);
+  await again.resume(); await again.partsMeshed();
+  assert.deepEqual(next.asked.map(path => path.endsWith('second.3mf')), [true]);
+  const shown = publicObject(await again.get(id));
+  assert.deepEqual(shown.current.parts.map(p => [p.plate, p.name]), [[0,'Bowl'], [1,'Lid']]);
+  for (const p of shown.current.parts) assert.equal(await readFile(join(f.store.dir(id), p.mesh),'utf8'), partStl(p.name));
+});
+
+test('#876: cold restart checks an old empty result with the installed MCP and leaves finished meshes alone', async t => {
+  let version = '2.0.1';
+  const f = await setup(t, {installedVersion: () => version, runner:counted([])});
+  const object = await f.service.create('Keep the sign', 'copy');
+  await f.service.start(object.id);
+  await f.settle(object.id);
+  assert.equal((await f.store.get(object.id)).partsChecked.server, '2.0.1');
+  const tool = counted(DAD);
+  version = '2.0.2';
+  const newer = await f.restart(tool);
+  await newer.resume(); await newer.partsMeshed();
+  assert.equal(tool.calls(), 1);
+  assert.equal((await newer.get(object.id)).current.parts.length, 2);
+  await newer.close();
+  version = '2.0.3';
+  const next = await f.restart(tool);
+  await next.resume(); await next.partsMeshed();
+  assert.equal(tool.calls(), 1, 'a package update need not redraw an intact assembly');
+});
+
+test('#882: an STL first in a mixed kit leaves the 3MF available in AR on import and restart', async t => {
+  const tool = counted([{id:'1/1', name:'Lid'}]);
+  const f = await setup(t, {runner: tool});
+  const {id} = await f.service.create('Print this', 'published', LINK);
+  await f.service.addModelFile(id, 'bracket.stl', Buffer.from(STL));
+  await f.service.partsMeshed();
+  await f.service.addModelFile(id, 'lid.3mf', importedModel('lid'));
+  await f.service.partsMeshed();
+  const check = async service => {
+    const shown = publicObject(await service.get(id));
+    assert.deepEqual(shown.current.parts?.map(p => [p.plate,p.name]), [[1,'Lid']]);
+    assert.equal(await readFile(join(f.store.dir(id), shown.current.parts[0].mesh),'utf8'), partStl('Lid'));
+  };
+  await check(f.service);
+  const next = await f.restart(tool);
+  await next.resume(); await next.partsMeshed(); await check(next);
+  assert.equal(tool.calls(), 1);
 });

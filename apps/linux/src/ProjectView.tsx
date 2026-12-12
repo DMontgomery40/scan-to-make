@@ -658,7 +658,7 @@ export function ProjectPage({
                       alt={plate.name}
                     />
                     <strong>{plate.name}</strong>
-                    <small>{plate.fileName}</small>
+                    {plate.fileName && !plate.name?.startsWith(plate.fileName + " · ") && <small>{plate.fileName}</small>}
                     <span>{plateStatusText(plate)}</span>
                   </button>
                 ))}

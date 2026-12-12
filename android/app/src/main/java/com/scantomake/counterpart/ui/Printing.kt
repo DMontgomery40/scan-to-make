@@ -169,9 +169,9 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
         finally { selectingPrinter = false }
         if (printerProblem != null) return@LaunchedEffect
         try {
-            val list = app.companion.filaments(id)
+            val list = app.companion.filaments(id).filter { it.destinationId == destination?.id }
             filaments = list
-            colour = list.firstOrNull { it.suggested == true }?.let { PrintColour.Tray(it) }
+            colour = list.singleOrNull { it.suggested == true }?.let { PrintColour.Tray(it) }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { feedProblem = e.message }
         catch (_: Exception) { feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }

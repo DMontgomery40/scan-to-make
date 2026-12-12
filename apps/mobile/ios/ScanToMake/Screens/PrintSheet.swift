@@ -58,8 +58,10 @@ struct PrintSheet: View {
     private var printer: PrinterDestination? { destinations.first { $0.id == destinationId } }
     /// What the printer's MCP says about its filament: ams, single or none.
     private var filamentKind: String {
-        if let reported = printer?.capabilities?.filaments { return reported }
-        return filaments.count > 1 ? "ams" : filaments.isEmpty ? "none" : "single"
+        // Any individually selectable tray needs the MCP's proposal or an explicit choice, even if
+        // this printer has only one spool left and the capability read hasn't finished.
+        if !filaments.isEmpty { return "ams" }
+        return printer?.capabilities?.filaments ?? "none"
     }
     private var chosen: PrinterFilament? { filaments.first { $0.slot == spool } }
 
@@ -716,8 +718,8 @@ struct PrintSheet: View {
             let reported = try await store.mac.filaments(projectId)
             guard id == destinationId, !Task.isCancelled, printer?.isMonitoring == false else { return }
             feedState = .done
-            filaments = reported
-            spools[id] = reported
+            filaments = reported.filter { $0.destinationId == printer?.id }
+            spools[id] = filaments
             spool = Self.suggestedSlot(reported, for: printer?.id)
         } catch let failure as CompanionError {
             guard id == destinationId, !Task.isCancelled else { return }
