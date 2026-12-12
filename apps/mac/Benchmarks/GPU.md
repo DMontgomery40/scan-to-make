@@ -6,7 +6,7 @@ These are offscreen Mac workloads. They do not establish a 15× reduction in ove
 
 ## Stage
 
-Five alternating release pairs on an Apple M4 Pro, macOS 27.2 (26B123). [Raw samples](gpu.csv) compare `03ecd411` with `4566a03d` in the `main` and `helpers` series. The later fixed-size stage picture change in `3e8f5b31` has hostless test coverage only. [Separate measurements](README.md) cover project refresh, idle waiting, service lifetime and STL export.
+Five alternating release pairs on an Apple M4 Pro, macOS 27.2 (26B123). [Raw samples](gpu.csv) compare `03ecd411` with `4566a03d` in the `main` and `helpers` series. The later fixed-size picture change in `3e8f5b31` has hostless test coverage. The offscreen benchmark does not exercise live SwiftUI error presentation. [Separate measurements](README.md) cover project refresh, idle waiting, service lifetime and STL export.
 
 Median milliseconds per request. Each reopening creates a fresh view after dropping the model. Both the still and measured dimensions must match the version, colors, seat matrices and pose. Changing the pose can still reuse the same mesh.
 
@@ -65,6 +65,10 @@ The actual `mac-reconstruct picture` process draws one 720 × 720 gallery pictur
 
 The authored input came from the original scan exporter. The last STL case uses alternating +Y and −Z normals independent of winding. The colored 3MF and conflicting-normal pictures differed by at most one channel step. Four pairs of the original helper against itself (`control`) also showed one-step 3MF variation. All other CLI PNGs matched byte for byte.
 
+The exporter writes zero normals on zero-area faces. In a follow-up comparison (`followup`, `03ecd411` to `3389ac53`, five pairs), we collapsed the first, middle and last triangles of the exported file. Its gallery picture took 125.25 → 101.00 ms, 64.16 → 53.52 ms CPU and 136.8 → 56.0 MiB peak RSS. A zero normal on a visible facet among authored faces still sends the whole file to Model I/O, as do oversized authored meshes. These synthetic examples do not establish how often a real scan qualifies.
+
+The same run repeated the other authored cases, the large zero-normal STL and both 3MF packages, with at most one channel step of difference. With the updated extractor read and failure handling, the 32-component picture took 2,703.94 → 318.24 ms (8.5×) and the two-color 3MF 1,005.19 → 705.06 ms. A short `smoke` pair repeated the immediate-release and touching checks after separating live-load errors from still-picture failures.
+
 The 900 × 900 scan overview took 177.63 → 173.71 ms with peak RSS 202.9 → 190.4 MiB. For 48 concurrent thumbnail requests across 24 files, duplicate decoding fell from 48 to 24 images. Wall time was 0.499 → 0.353 ms per request, CPU 4.67 → 2.08 ms and peak footprint 43.8 → 28.2 MiB. With 24 unique requests, wall time was 2.70 → 2.80 ms, CPU 5.94 → 4.98 ms and peak footprint 36.2 → 25.3 MiB.
 
 ## Workloads and counters
@@ -99,8 +103,10 @@ python3 scripts/lane.py --label "Mac GPU sustained" -- python3 -B apps/mac/Bench
   "$work/before/gpu" "$work/after/gpu" --jobs parts --frames 600 --iterations 60 --rounds 1 > "$work/sustained.csv"
 ```
 
+The default job list includes both the touching and immediate-release controls. For a complete default run, allow extra lane time with `--max-minutes 20`. The follow-up used `--jobs cli-authored-degenerate cli-authored cli-authored-directions cli-authored-gallery cli-stl cli-3mf cli-components`. The smoke pair used `--jobs touching lifetime --frames 120 --iterations 2 --rounds 1`.
+
 For the other runs use `--jobs scan together stage parts --frames 900 --iterations 1`, `--jobs touching --frames 300 --iterations 1 --rounds 3` or `--jobs lifetime --rounds 3`. Run the two-color 3MF control with the original executable in both positions and `--jobs cli-3mf 3mf --rounds 4`. The grouping experiment used the Mac stage files before and after `883bd9ad`, with the same shared kit at `b5c97a9d` and `--jobs parts --frames 240 --rounds 3`. Remove only the disposable build folder once the results have been saved.
 
 ## Focused checks
 
-All 84 hostless Mac project, thumbnail and stage tests, 20 shared ModelPoster tests and 60 release reconstruction tests passed. The tests cover visibility changes during a draw, cancellation of queued and in-flight decodes, cache invalidation, assembly failures, materials, bounds, empty geometry, renderer lifetime, implicit triangle counts, authored normal directions, budgets, malformed input and extractor failures. The app window, live projects, printer jobs and the distribution build were outside this test run.
+All 84 hostless Mac project, thumbnail and stage tests, 20 shared ModelPoster tests and 62 release reconstruction tests passed. The tests cover visibility changes during a draw, cancellation of queued and in-flight decodes, cache invalidation, assembly failures, materials, bounds, empty geometry, renderer lifetime, implicit triangle counts, authored normal directions, budgets, malformed input and extractor failures. The app window, live projects, printer jobs and the distribution build were outside this test run.
