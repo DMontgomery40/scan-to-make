@@ -28,7 +28,9 @@ python3 tools/scan-repair/repair.py render /tmp/clean/repaired.obj --units mm --
 python3 -m unittest discover -s tools/scan-repair/tests -v
 ```
 
-Blender discovery: `$BLENDER`, then `PATH`, then
+On macOS the integration tests only launch Blender when you explicitly set `CAPTURE_TEST_BLENDER` to its executable. Linux CI sets `BLENDER` to the pinned test runtime.
+
+Command-line tool discovery: `$BLENDER`, then `PATH`, then
 `/Applications/Blender.app/Contents/MacOS/Blender`. An invalid explicit
 `BLENDER` fails. Invocation always uses `--background --factory-startup
 --python-exit-code 1 --python blender_tool.py -- REQUEST.json`. Blender runs
