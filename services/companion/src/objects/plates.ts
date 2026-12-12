@@ -68,7 +68,42 @@ export function projectPlates(object: StmObject): ProjectPlate[] {
   // Older projects can retain the same original bytes under multiple download names.
   const unique = new Map<string, ProjectPlate>();
   for (const row of rows) if (!unique.has(row.id) || row.selected) unique.set(row.id, row);
-  return [...unique.values()];
+  const plates = [...unique.values()];
+  // A plate number starts over at each file. Keep unique names exactly as the designer gave them.
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const row of plates) {
+    if (seen.has(row.name)) duplicates.add(row.name);
+    seen.add(row.name);
+  }
+  const labels = new Set(plates.filter(p => !duplicates.has(p.name)).map(p => p.name));
+  for (const row of plates) {
+    if (!duplicates.has(row.name)) continue;
+    const sameFileName = plates.some(other => other.fileIndex !== row.fileIndex && other.fileName === row.fileName);
+    const source = sameFileName ? 'File ' + (row.fileIndex + 1) : row.fileName;
+    const label = source + ' · ' + row.name;
+    row.name = label;
+    for (let n = 2; labels.has(row.name); n++) row.name = label + ' (' + n + ')';
+    labels.add(row.name);
+  }
+  return plates;
+}
+
+// The gallery indexes the displayed plates across all files. A local plate number (or no number) belongs to
+// one original only. A pre-upgrade record can supply the current file, never its neighbours' meshes.
+export function galleryParts(object: StmObject, plates: ProjectPlate[]) {
+  const current = object.current, files = object.files?.receipts;
+  if (!current || !keptFile(object) || !files || files.length < 2) return current?.parts;
+  const checked = object.partsChecked;
+  const parts = plates.flatMap((plate, index) => {
+    const file = files[plate.fileIndex];
+    if (!file) return [];
+    const local = checked?.byFile?.[file.sha256]
+      ?? (file.path === current.model && (!checked || checked.model === current.model) ? current.parts : undefined);
+    return (local ?? []).filter(part => part.plate === plate.plateIndex || (part.plate === undefined && file.plates.length <= 1))
+      .map(part => ({...part, plate: index, id: index + ':' + part.id}));
+  });
+  return parts.length ? parts : undefined;
 }
 
 /** An explicit user acknowledgement, including a part printed outside Counterpart. */
@@ -93,12 +128,16 @@ export function selectingPlate(object: StmObject, fileIndex: number, plateIndex:
   if (!plate || !file || !object.current) throw new Error('Choose a plate in this model.');
   // Selecting the current plate is a no-op unless it is the initial unanswered plate question.
   if (plate.selected && object.ask?.status !== 'open') return object;
+  const switched = file.path !== object.current.model;
+  const checked = object.partsChecked;
+  const cached = checked?.byFile?.[file.sha256];
   return {...object, state: 'ready', plateProgress: retainedPlateProgress(object),
     print: undefined, printConfirmation: undefined, failure: undefined, progress: undefined,
     outcome: undefined, completion: undefined,
     // Another file: whether it carries its own settings is asked again (ownSettings). Another plate of the same file keeps it.
     current: {...object.current, model: file.path, renders: plate.thumbnail ? [plate.thumbnail] : [],
-      ...(file.path !== object.current.model ? {ownSettings: undefined, ownSettingsFor: undefined} : {})},
+      ...(switched ? {ownSettings: undefined, ownSettingsFor: undefined, parts: cached} : {})},
+    ...(switched && checked && cached ? {partsChecked: {...checked, model: file.path, sha256: file.sha256, outcome: 'parts' as const}} : {}),
     ...(file.credit ? {credit: file.credit} : {}), files: {...object.files!, current: file.path},
     publishedSelection: {fileIndex, plateIndex, sliced: plate.sliced},
     ...(object.ask?.type === 'choice' && object.ask.status === 'open' ? {ask: {...object.ask, status: 'answered', choices: [`${fileIndex}:${plateIndex}`]}} : {}),

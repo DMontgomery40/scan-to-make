@@ -1,5 +1,5 @@
 import {CadSetupRefused} from '../cad-settings.js';
-import {keptFile, projectPlates, type ProjectPlate} from './plates.js';
+import {galleryParts, keptFile, projectPlates, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
 import {createHash} from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
@@ -149,7 +149,10 @@ export function publicObject(stored: StmObject): PublicObject {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;
   }
-  return {...shown, ...(keptFile(object) ? {plates: projectPlates(object)} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
+  const plates = keptFile(object) ? projectPlates(object) : undefined;
+  if (plates && shown.current && (object.files?.receipts?.length ?? 0) > 1)
+    shown.current = {...shown.current, parts: galleryParts(object, plates)};
+  return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),
@@ -437,7 +440,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           // For a multi-part design only the merged mesh: its 3MF comes from model.stl, as the doc says (review of #770).
           const allowed = [...(!model?.startsWith('current/') ? [] : model.toLowerCase().endsWith('.3mf') ? (object.kind !== 'published' ? ['current/model.stl'] : []) : [model]),
             // #691: each part's own mesh, drawn in its colour (a designer's 3MF's too).
-            ...(object.current?.parts ?? []).map(part => part.mesh)];
+            ...(galleryParts(object, projectPlates(object)) ?? []).map(part => part.mesh)];
           if (!allowed.includes(action)) throw new HttpFailure(404, 'not-found');
           await exportFile(response, service.dir(id), action, {'content-type': action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
