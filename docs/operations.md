@@ -87,11 +87,24 @@ David, Nov 9, after a question's highlighted area showed in a 64-point thumbnail
 
 - **Mac:** from a clean main checkout, `bash apps/mac/scripts/prepare-payload.sh` (it archives HEAD; a Release build refuses a payload from another commit), then
   `xcodebuild -project apps/mac/ScanToMake.xcodeproj -scheme ScanToMake -configuration Release -destination 'generic/platform=macOS' -derivedDataPath <out> CURRENT_PROJECT_VERSION=<yyyymmddhhmm> STM_ENTITLEMENTS_SUFFIX=+CloudKit -allowProvisioningUpdates build` in a lane slot (`python3 scripts/lane.py --label "<who>: Mac build" -- xcodebuild …`). Over ssh, codesign fails (`errSecInternalComponent`): run the build as a one-off LaunchAgent in `gui/$(id -u)`. Grep the built payload for your change. Install: check the app is idle, close open sheets, quit, back up the old app, `ditto` to `/Applications`, `launchctl kickstart -k gui/$(id -u)/com.scantomake.mac.companion`, open, and log it in a receipt folder. Developer ID releases: `apps/mac/scripts/release.sh` ([`distribution.md`](distribution.md)).
-- **iPhone:** `apps/mobile/scripts/install-iphone.sh` (Release, development signing, USB install without uninstalling; receipts outside the checkout). TestFlight: `apps/mobile/scripts/prepare-testflight.sh`.
+- **iPhone** — `apps/mobile/scripts/install-iphone.sh` installs a development-signed Release build over USB, keeps existing data and writes receipts outside the checkout. TestFlight uses `apps/mobile/scripts/prepare-testflight.sh`. For either route, use [the device checks below](#on-device-before-sign-off) before reporting verification.
 - **Printer MCPs:** publish the reviewed package, then use Counterpart's own Download/Update while idle and verify the app runs that version. Never hand-copy `dist`.
 - **Mac disk during gates:** each ci_local run leaves a 0.7–1.8 GB `stm-ci-local-*` folder in `$TMPDIR`, and Time Machine's local snapshots keep deleted files until thinned. The LaunchAgent `com.scantomake.gate-temp-cleanup` (`~/scan-to-make-work/maintenance/gate-temp-cleanup.sh`, every 30 min) deletes idle gate folders older than 90 min and thins snapshots under 20 GiB free. By hand: `tmutil thinlocalsnapshots / 40000000000 4`.
 - **Site:** a Cloudflare Worker; it does not deploy on merge. From a clean main checkout on the Mac (it has the wrangler login): `npx wrangler@4 deploy --config site/wrangler.jsonc`, then check the live URL.
 - **Linux:** `apps/linux/scripts/bundle.sh` on Ubuntu 26.04 x86_64. **Android:** `./gradlew assembleDebug` in `android/` (agents-173 has the SDK).
+
+### On device before sign-off
+
+For each install, keep a copy of this list beside the build receipt (#623). The USB installer and TestFlight export create `device-checks.md`. Use the running build's trace or observe the controls on the actual device, with projects present. Record the build, time and evidence beside each check. A transfer receipt, a simulator test or a trace from an older build cannot establish the result. Leave unchecked rows pending in #610 when the device is away. Keep Continuity display disconnected for camera work.
+
+<!-- device-checks:start -->
+- [ ] Open a scan and a printed project. Turn and zoom the part and the scan. Check dark material, Together, gallery pictures and the return from the background. Check the loading feedback on a slow scan.
+- [ ] Open AR separately for the part and scan, then return to the same view.
+- [ ] Open Print and verify the destination, spool, estimate and sliced preview. Close it without sending a print.
+- [ ] On a test draft, interrupt the scan upload and resume Send. Confirm the same files arrive and the project starts once.
+- [ ] Open Ask for changes and Make something else from this scan. Verify the reused scan, request and history on the resulting test project.
+- [ ] On the matching Mac, try Finder Open With, File → Open and Choose Files. Check names and pictures before import.
+<!-- device-checks:end -->
 
 ## Driving the apps
 
