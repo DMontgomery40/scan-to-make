@@ -18,7 +18,7 @@ import {withNotesOnce} from './notes.js';
 import {objectStatus, projectTitle} from '../events/words.js';
 import {ObjectNotFoundError, type ObjectPass, type StmObject} from './store.js';
 import {RECONSTRUCTION_FAILED} from './reconstruct.js';
-import {canRetryPass, passWords} from './pass-end.js';
+import {canRetryPass, displayedStop, lastDesignPass, passWords} from './pass-end.js';
 import {ControlFailure, parameters} from '../local-control-protocol.js';
 import {PrinterSetupError, type PrinterSetup} from '../printing/setup.js';
 
@@ -137,10 +137,10 @@ export function publicObject(stored: StmObject): PublicObject {
   const kind = askKind(stored);
   // A printed project's question is closed (#638), also one stored open before that rule.
   const object: StmObject = closedByPrint({...rest, ...(typed ? {instructions: typed} : {}), ...(fit ? {fit} : {}), ...(rest.ask && kind ? {ask: {...rest.ask, kind}} : {})});
-  const failure = currentFailureText(object.failure);
   // Carry this worker stop's retry decision to every client, without exposing its local recovery fields.
   // A later printer failure must not inherit Retry from an older worker stop.
   const canRetryCleanup = canRetryPass(object);
+  const failure = currentFailureText(displayedStop(object.failure, canRetryCleanup ? lastDesignPass(object.passes) : undefined));
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
@@ -156,8 +156,11 @@ export function publicObject(stored: StmObject): PublicObject {
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),
-    passes: object.passes.map(({dir: _dir, activity, sessionId: _session, sessionCwd: _sessionCwd, resumable: _resumable, checkpoints: _checkpoints, resume: _resume, ...pass}) => ({...pass,
-      summary: currentFailureText(pass.summary), activityCount: activity?.length ?? 0, ...(passWords(pass) ? {words: passWords(pass)} : {})}))};
+    passes: object.passes.map(saved => {
+      const {dir: _dir, activity, sessionId: _session, sessionCwd: _sessionCwd, resumable: _resumable, checkpoints: _checkpoints, resume: _resume, ...pass} = saved;
+      const words = passWords(pass);
+      return {...pass, summary: currentFailureText(displayedStop(pass.summary, saved)), activityCount: activity?.length ?? 0, ...(words ? {words} : {})};
+    })};
 }
 
 function sendFrame(response: ServerResponse, frame: CameraFrame, match?: string): void {

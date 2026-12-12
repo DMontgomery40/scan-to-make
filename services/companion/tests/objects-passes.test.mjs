@@ -999,3 +999,25 @@ test('a question left unanswered is no longer open once a pass takes its place',
   assert.notEqual(again.ask.id, before);
   assert.match(again.ask.question, /hinge/);
 });
+
+test('a retained limit stop only offers to carry on when the session can resume, without editing saved history', async () => {
+  const [row] = JSON.parse(await readFile(new URL('../../../packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/capped-projects.json', import.meta.url), 'utf8'));
+  const reason = 'Stopped after 10 minutes without worker activity.';
+  for (const old of [' Try again.', ' Try again or review the saved checkpoint.', ' 💡 Try again or review the saved checkpoint.']) {
+    const failure = reason + old;
+    for (const session of [{}, {resumable:true}, {resumable:true,sessionId:'private',dir:'private'}]) {
+      const pass = {...row.input.passes[0], ...session, summary:failure, activity:[{kind:'message',atMs:2,text:failure}]};
+      const input = {...row.input, passes:[pass], failure};
+      const expected = reason + (session.sessionId ? ' Trying again carries on from where it stopped.' : '');
+      const shown = publicObject(input);
+      assert.equal(shown.failure, expected);
+      assert.equal(shown.status.text, expected);
+      assert.equal(shown.passes[0].summary, expected);
+      assert.equal(shown.canRetryCleanup, true);
+      assert.equal(input.failure, failure);
+      assert.equal(pass.activity[0].text, failure);
+      assert.equal(publicObject({...input, failure:'The printer stopped. Try again.'}).failure, 'The printer stopped. Try again.');
+      assert.equal(publicObject({...input, passes:[{...pass,status:'failed'}]}).failure, failure);
+    }
+  }
+});

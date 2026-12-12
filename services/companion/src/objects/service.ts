@@ -53,7 +53,7 @@ import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mer
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
 export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string[]; sizes?: {id: string; mm: number}[]; measured?: string[]};
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
-import {lastDesignPass, passResume, withPassEnded, type PassEnd} from './pass-end.js';
+import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
 import {readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision} from './filament-proposal.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
@@ -99,14 +99,6 @@ const BEST_GUESS_NOTE = "Make your best guess for the parts you couldn't see in 
  * so an open question, a failure and Done are exactly as they were when it ends.
  */
 const SUPERSEDES_A_QUESTION: ReadonlySet<NonNullable<StmObject['passes'][number]['trigger']>> = new Set(['new', 'changes', 'late-photos', 'ask-answer']);
-/**
- * What follows the reason a pass stopped at a limit, where Try Again is offered. A hint may only say something true
- * that the button under it does not. Until Nov 10 it read "Try again or review the saved checkpoint.": the first
- * half is the button, and no client has anywhere to review a checkpoint. What a person wants to know then is whether
- * the work is lost: when the next request carries on the worker's session (`passResume`), say so; when it would start
- * over, say nothing and let the reason stand alone. New stops only: a stored failure keeps the words it was given.
- */
-const stopHint = (carriesOn: boolean) => carriesOn ? ' Trying again carries on from where it stopped.' : '';
 const UNCERTAIN = 'The printer may have started this print. Check the printer before printing again.';
 
 export {EstimateSupersededError, InvalidStateError, SlicerRefusedError} from './errors.js';
@@ -1233,7 +1225,10 @@ export class ObjectService {
     if (!Number.isSafeInteger(index) || index < 0) throw new ObjectNotFoundError();
     const pass = (await this.get(id)).passes[index];
     if (!pass) throw new ObjectNotFoundError();
-    return pass.activity ?? [];
+    const lines = pass.activity ?? [];
+    const last = lines.at(-1);
+    const text = displayedStop(last?.text, pass);
+    return last && text && text !== last.text ? [...lines.slice(0, -1), {...last, text}] : lines;
   }
 
   printers(): {defaultDestinationId?: string; destinations: PublicDestination[]} {
