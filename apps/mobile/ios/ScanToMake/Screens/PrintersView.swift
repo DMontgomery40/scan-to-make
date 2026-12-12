@@ -116,6 +116,7 @@ enum PrinterWords {
 struct PrinterDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.powerBudget) private var budget
     let store: ProjectsStore
     /// The printer's id when the page opened; a Printer MCP change can give it another (`moved`).
     let openedAs: String
@@ -197,9 +198,9 @@ struct PrinterDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $fullScreen) { CameraFullScreen(feed: feed, printer: printer?.name ?? "Printer") }
         // Keyed on whether the Mac says it has a camera, so the photos start once the printers have loaded.
-        .task(id: "\(id)#\(printer?.hasCamera == true)#\(scenePhase)#\(fullScreen)") {
+        .task(id: "\(id)#\(printer?.hasCamera == true)#\(scenePhase)#\(fullScreen)#\(budget)") {
             guard scenePhase == .active, printer?.hasCamera == true else { return }
-            await feed.run(app.companion, printer: id, every: fullScreen ? 3 : 10)
+            await feed.run(app.companion, printer: id, every: fullScreen ? 3 : 10, budget: budget)
         }
     }
 

@@ -146,6 +146,8 @@ class AppDataModel: Identifiable {
     /// When the app takes the next photo (``FreeformCaptureFlow/ShotPacer``), while it paces the shots at all.
     private var pacer = FreeformCaptureFlow.ShotPacer()
     private var pacing = false
+    @ObservationIgnored private var shutterTask: Task<Void, Never>?
+    @ObservationIgnored private var motionUse: FreeformCaptureFlow.MotionUse = .off
     /// What the photos so far cover, which gates Done (``FreeformCaptureFlow/Coverage``).
     var captureCoverage: FreeformCaptureFlow.Coverage {
         FreeformCaptureFlow.Coverage(shots: objectCaptureSession?.numberOfShotsTaken ?? 0, lookDowns: shotLookDowns,
@@ -192,6 +194,9 @@ class AppDataModel: Identifiable {
 
     isolated deinit {
         NotificationCenter.default.removeObserver(self)
+        shutterTask?.cancel()
+        evaluationFlushTask?.cancel()
+        motion.stopDeviceMotionUpdates()
         for task in tasks { task.cancel() }
         stopStateTask?.cancel()
         stopWaitTask?.cancel()
@@ -225,10 +230,9 @@ class AppDataModel: Identifiable {
         detachListeners()
         // cancel() is a request. Keep ownership until the SDK reaches a terminal state.
         stopStateTask = Task { [weak self, session] in
-            guard !Task.isCancelled, let self else { return }
-            if self.finishStopIfTerminal(session.state, session: session) { return }
+            guard !Task.isCancelled, self?.finishStopIfTerminal(session.state, session: session) == false else { return }
             for await newState in session.stateUpdates {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 if self.finishStopIfTerminal(newState, session: session) { return }
             }
         }
@@ -288,6 +292,7 @@ class AppDataModel: Identifiable {
             objectCaptureSession?.resume()
             showOverlaySheets = false
         }
+        updateMotion()
     }
 
     func saveDraft() {
@@ -326,13 +331,6 @@ extension AppDataModel {
             }
         })
         tasks.append(Task<Void, Never> { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(33))
-                guard !Task.isCancelled, let self, self.objectCaptureSession?.id == model.id else { return }
-                self.paceShot(model)
-            }
-        })
-        tasks.append(Task<Void, Never> { [weak self] in
             for await shots in model.numberOfShotsTakenUpdates {
                 guard !Task.isCancelled, let self, self.objectCaptureSession?.id == model.id else { return }
                 self.noteShots(shots)
@@ -343,6 +341,7 @@ extension AppDataModel {
                 guard !Task.isCancelled, let self, self.objectCaptureSession?.id == model.id else { return }
                 guard paused != self.lastObservedPause else { continue }
                 self.lastObservedPause = paused
+                self.updateMotion()
                 self.record("session-paused", detail: String(paused))
             }
         })
@@ -415,7 +414,7 @@ extension AppDataModel {
             task.cancel()
         }
         tasks.removeAll()
-        motion.stopDeviceMotionUpdates()
+        stopMotion()
         lastObservedTracking = nil
         lastObservedPause = nil
     }
@@ -448,13 +447,6 @@ extension AppDataModel {
         pacer = FreeformCaptureFlow.ShotPacer()
         pacing = motion.isDeviceMotionAvailable
         objectCaptureSession = ObjectCaptureSession()
-        // After the session is set (setting it detaches the last one's listeners and stops motion). Gravity-vertical
-        // attitude for the shutter and each photo's height; device motion needs no permission (NSMotionUsageDescription
-        // covers only CMSensorRecorder, CMPedometer, CMMotionActivityManager and CMMovementDisorderManager).
-        if motion.isDeviceMotionAvailable {
-            motion.deviceMotionUpdateInterval = 1.0 / 60
-            motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
-        }
         record("started", detail: "freeform")
 
         guard let session = objectCaptureSession else {
@@ -541,16 +533,16 @@ extension AppDataModel {
         isStoppingReconstruction = false
         reconstructionStopWaitExceeded = false
         reconstructionTask = Task { [weak self, session] in
-            guard let self else { return }
+            guard !Task.isCancelled, self?.photogrammetrySession === session else { return }
             do {
                 try session.process(requests: [.modelFile(url: outputFile, detail: .reduced)])
             } catch {
                 // process threw before accepting a request. No processing operation was started.
-                self.finishReconstruction(session: session, outputFile: outputFile, failure: error)
+                self?.finishReconstruction(session: session, outputFile: outputFile, failure: error)
                 return
             }
             for await output in UntilProcessingCompleteFilter(input: session.outputs) {
-                guard !Task.isCancelled, self.photogrammetrySession === session else { return }
+                guard !Task.isCancelled, let self, self.photogrammetrySession === session else { return }
                 switch output {
                 case .requestProgress(_, let fraction): self.reconstructionProgress = Float(fraction)
                 case .requestProgressInfo(_, let info):
@@ -578,7 +570,7 @@ extension AppDataModel {
                 }
             }
             // An unexpectedly ended stream is not a terminal output: keep ownership blocked.
-            if self.photogrammetrySession === session {
+            if let self, self.photogrammetrySession === session {
                 self.reconstructionStopWaitExceeded = true
                 self.record("reconstruction-observation-ended", detail: "No terminal output; session retained")
             }
@@ -625,6 +617,7 @@ extension AppDataModel {
 
     private func onStateChanged(newState: ObjectCaptureSession.CaptureState) {
         guard !captureStopped else { return }
+        updateMotion()
         record("capture-state", detail: String(describing: newState))
         logger.info("OCViewModel switched to state: \(String(describing: newState))")
         if case .completed = newState {
@@ -860,7 +853,48 @@ extension AppDataModel {
         stopCapture()
     }
 
-    /// The app's shutter, checked 30 times a second while capturing: Apple's `requestImageCapture()` ("request an image
+    private func stopMotion() {
+        shutterTask?.cancel()
+        shutterTask = nil
+        motion.stopDeviceMotionUpdates()
+        motionUse = .off
+    }
+
+    /// Only sample while collecting images. Check both states since pausing and
+    /// resuming the SDK are asynchronous and the review sheet can appear first.
+    private func updateMotion() {
+        guard !captureStopped, let session = objectCaptureSession, motion.isDeviceMotionAvailable else {
+            stopMotion()
+            return
+        }
+        let use = freeformFlow.motionUse(sessionCapturing: session.state == .capturing,
+                                         paused: showOverlaySheets || session.isPaused, manual: pacing)
+        guard use != motionUse else { return }
+        guard use != .off else { stopMotion(); return }
+        shutterTask?.cancel()
+        shutterTask = nil
+        motion.deviceMotionUpdateInterval = use == .shutter ? 1.0 / 30 : 1.0 / 10
+        if motionUse == .off {
+            pacer.newMotionReference()
+            motion.startDeviceMotionUpdates(using: .xArbitraryZVertical)
+        }
+        motionUse = use
+        guard use == .shutter else { return }
+        shutterTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let delay = self?.nextShutterCheck(), !Task.isCancelled else { return }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+        }
+    }
+
+    private func nextShutterCheck() -> TimeInterval? {
+        guard motionUse == .shutter, let session = objectCaptureSession else { return nil }
+        paceShot(session)
+        return pacer.nextCheck(after: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// The app's shutter, checked up to 30 times a second while capturing: Apple's `requestImageCapture()` ("request an image
     /// be manually captured at the current location") each time the view has turned 5° since the last photo, at most 3 a
     /// second, only while Apple can take one (`canRequestImageCapture`), tracking is normal, the session isn't paused,
     /// and Apple isn't saying `movingTooFast` ("the capturing may be paused to ensure quality").
@@ -877,6 +911,7 @@ extension AppDataModel {
         if pacer.needsAutoCapture(at: now) {
             session.isAutoCaptureEnabled = true
             pacing = false
+            updateMotion()
             record("auto-capture-fallback", detail: "\(pacer.unanswered) requests unanswered")
             return
         }
@@ -898,6 +933,7 @@ extension AppDataModel {
     }
 
     private func perform(_ call: FreeformCaptureFlow.SessionCall, on session: ObjectCaptureSession) {
+        defer { updateMotion() }
         record("freeform", detail: String(describing: call))
         switch call {
         case .startCapturing:

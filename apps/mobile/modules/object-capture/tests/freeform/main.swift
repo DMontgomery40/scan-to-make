@@ -176,6 +176,44 @@ func same(_ a: Direction, _ b: Direction) -> Bool { Pacer.angle(a, b) < 0.01 }
 check("camera direction, matrix reference → device", same(Pacer.cameraDirection(rotation: referenceToDevice, gravity: upright), Direction(x: 1, y: 0, z: 0)))
 check("camera direction, matrix device → reference", same(Pacer.cameraDirection(rotation: deviceToReference, gravity: upright), Direction(x: 1, y: 0, z: 0)))
 
+// The detector, point-cloud review, interruptions and finishing need no app motion stream.
+var energyFlow = Flow()
+func demand(paused: Bool = false, running: Bool = true, manual: Bool = true) -> Flow.MotionUse {
+    energyFlow.motionUse(sessionCapturing: running, paused: paused, manual: manual)
+}
+check("no motion or shutter task while framing", demand() == .off)
+_ = energyFlow.record(sessionReady: true, trackingNormal: true)
+check("wait for Apple to start", demand(running: false) == .off)
+check("pace shots only in a live capture", demand() == .shutter && demand(paused: true) == .off)
+check("auto capture needs height readings only", demand(manual: false) == .height)
+_ = energyFlow.done(coverage: enough, trackingNormal: true)
+check("review stops sampling even before Apple confirms pause", demand() == .off)
+_ = energyFlow.keepScanning()
+check("resume respects delayed unpause", demand(paused: true) == .off && demand() == .shutter)
+_ = energyFlow.done(coverage: enough, trackingNormal: true)
+_ = energyFlow.useScan()
+check("no motion during finishing", demand() == .off)
+
+var scheduled = Pacer(), time = 0.0, checks = 0, requests = 0
+while time <= 30 {
+    checks += 1
+    let direction = look(12 * time)
+    if scheduled.isDue(direction, at: time) {
+        scheduled.requested(direction, at: time)
+        scheduled.shotTaken(at: time)
+        requests += 1
+    }
+    time += scheduled.nextCheck(after: time)
+}
+check("a 30 s orbit still gets 65–75 photos (\(requests))", (65...75).contains(requests))
+check("skip polling during shutter cooldown (\(checks) checks vs 901)", checks < 350)
+var restarted = Pacer()
+restarted.requested(look(0), at: 5)
+restarted.newMotionReference()
+restarted.shotTaken(at: 5.1)
+check("a new attitude reference doesn't count as a missed photo or defeat the rate limit",
+      !restarted.isDue(look(0), at: 5.1) && restarted.isDue(look(0), at: 5.34) && restarted.unanswered == 0)
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)

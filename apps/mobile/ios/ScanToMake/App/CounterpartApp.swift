@@ -2,11 +2,44 @@ import SwiftUI
 import UserNotifications
 import CounterpartKit
 
+/// Leave requests the person made alone. Only speculative transfers and camera cadence change.
+enum PowerBudget: Equatable, Sendable {
+    case normal, reduced, hot
+    static func budget(thermal: ProcessInfo.ThermalState, lowPower: Bool) -> Self {
+        if thermal == .serious || thermal == .critical { return .hot }
+        return lowPower ? .reduced : .normal
+    }
+    static var current: Self {
+        let process = ProcessInfo.processInfo
+        return budget(thermal: process.thermalState, lowPower: process.isLowPowerModeEnabled)
+    }
+    func stageIdle(_ regular: Double) -> Double {
+        switch self {
+        case .normal: regular
+        case .reduced: min(regular, 2)
+        case .hot: min(regular, 1)
+        }
+    }
+    var pictureLimit: Int { switch self { case .normal: .max; case .reduced: 900; case .hot: 600 } }
+    func cameraInterval(_ regular: Double, fullScreen: Bool) -> Double {
+        switch self {
+        case .normal: regular
+        case .reduced: max(regular, fullScreen ? 6 : 20)
+        case .hot: max(regular, fullScreen ? 15 : 30)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var powerBudget: PowerBudget = .normal
+}
+
 /// Counterpart for iPhone and iPad: a SwiftUI app, no other runtime (PRD §3).
 @main
 struct CounterpartApp: App {
     @UIApplicationDelegateAdaptor(MobileNotifications.self) private var notifications
     @State private var app = AppModel()
+    @State private var budget = PowerBudget.current
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -14,30 +47,65 @@ struct CounterpartApp: App {
             RootView()
                 .environment(app)
                 .tint(.filament)
+                .environment(\.powerBudget, budget)
+                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
+                    budget = .current
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+                    budget = .current
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    ImageMemory.shared.clear()
+                    app.projects.models.trim()
+                    ModelStage.releaseCachedModels()
+                }
                 .onOpenURL { app.open($0) }
-                .task(id: app.pairingKey) {
+                .task(id: "\(app.pairingKey)#\(scenePhase == .active)") {
                     notifications.attach(app)
+                    guard scenePhase == .active else { return }
+                    // Discover push-started activities before any network check can suspend.
                     app.activities.attach(app)
                     await app.keepFresh()
+                    guard !Task.isCancelled else { return }
                     await app.refreshCloud()
+                    guard !Task.isCancelled else { return }
                     await app.activities.reconcile(app.projects.projects.compactMap { PrintActivitySnapshot($0) }, mayStart: true)
                 }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        // Discover push-started activities immediately, before an iCloud or LAN
-                        // refresh can suspend. Existing observers alone may miss a suspended start.
-                        app.activities.attach(app)
-                        Task { await app.keepFresh(); await app.refreshCloud(); await app.activities.publish() }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase == .active { budget = .current }
+                    if phase == .background {
+                        app.projects.models.trim()
+                        ImageMemory.shared.clear()
+                        ModelStage.releaseCachedModels()
+                    }
+                    app.activities.setActive(phase != .background)
+                }
+                .onChange(of: scenePhase == .active && budget == .normal, initial: true) { _, allowed in
+                    app.library.setActive(allowed)
+                    app.activities.allowArtwork(allowed)
+                }
+                .onChange(of: budget) { _, pressure in
+                    if pressure == .hot {
+                        app.projects.models.trim()
+                        ImageMemory.shared.clear()
+                        ModelStage.releaseCachedModels()
                     }
                 }
-                .onChange(of: app.projects.projects) { _, projects in
-                    Task { await app.activities.reconcile(projects.compactMap { PrintActivitySnapshot($0) }, mayStart: true) }
+                .onChange(of: app.pairingKey) { _, _ in
+                    ImageMemory.shared.clear()
+                    app.projects.models.trim()
+                    ModelStage.releaseCachedModels()
                 }
-                .onChange(of: app.projects.settingsChanges) { _, _ in Task { await app.refreshCloud() } }
-                // The phone's library fills from every list, saved or fresh (docs/design/overhaul/on-device-library.md).
-                .onChange(of: app.projects.projects, initial: true) { _, projects in
-                    // Only the Mac's whole list says a project is gone; one project read alone (a launch into its page) does not.
+                .onChange(of: app.projects.projects) { _, projects in
                     app.library.fill(projects, fromMac: app.projects.listedFromMac && app.projects.reachable == true)
+                    if scenePhase == .active { app.activities.projectsChanged(projects) }
+                }
+                .onChange(of: app.projects.listedFromMac && app.projects.reachable == true, initial: true) { _, authoritative in
+                    // A complete list can affirm the same projects the phone restored from disk.
+                    app.library.fill(app.projects.projects, fromMac: authoritative)
+                }
+                .onChange(of: app.projects.settingsChanges) { _, _ in
+                    if scenePhase == .active { Task { await app.refreshCloud() } }
                 }
         }
     }

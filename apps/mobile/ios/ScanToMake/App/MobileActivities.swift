@@ -7,8 +7,9 @@ import CounterpartKit
 /// their granted runtime; continuous delivery comes from the Mac's APNs relay once configured.
 @MainActor final class MobileActivities {
     private weak var app: AppModel?
-    private var started = false
-    private var watched: Set<String> = []
+    private var observers: [Task<Void, Never>] = []
+    private var watched: [String: [Task<Void, Never>]] = [:]
+    private var reconcileTask: Task<Void, Never>?
     private var ignored: Set<String> = []
     private var activityForPrint: [String: String] = [:]
     private var tokens: [String: String] = [:]
@@ -30,6 +31,27 @@ import CounterpartKit
     private static let pushType: PushType? = .token
     #endif
 
+    isolated deinit {
+        for observer in observers { observer.cancel() }
+        for pair in watched.values { for observer in pair { observer.cancel() } }
+        reconcileTask?.cancel()
+    }
+
+    func allowArtwork(_ allowed: Bool) { artwork.setActive(allowed) }
+
+    func setActive(_ active: Bool) {
+        if !active { reconcileTask?.cancel(); reconcileTask = nil }
+    }
+
+    func projectsChanged(_ projects: [Project]) {
+        reconcileTask?.cancel()
+        reconcileTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await self?.reconcile(projects.compactMap { PrintActivitySnapshot($0) }, mayStart: true)
+            if !Task.isCancelled { self?.reconcileTask = nil }
+        }
+    }
+
     func attach(_ app: AppModel) {
         #if DEBUG
         // The canned Mac starts no activities, except for `-CounterpartScreen live-activity`'s screenshots, which
@@ -39,7 +61,9 @@ import CounterpartKit
         self.app = app
         guard let device = try? app.pairing.store.read()?.deviceId else { return }
         if let boundDevice, boundDevice != device {
-            tokens = [:]; removed = []; lastPublished = nil; watched = []; activityForPrint = [:]
+            for pair in watched.values { for observer in pair { observer.cancel() } }
+            watched.removeAll()
+            tokens = [:]; removed = []; lastPublished = nil; activityForPrint = [:]
             for activity in Activity<PrintAttributes>.activities {
                 ignored.insert(activity.id)
                 Task { await activity.end(nil, dismissalPolicy: .immediate) }
@@ -50,17 +74,17 @@ import CounterpartKit
         // current activities on every foreground attachment, even when observers already exist.
         for activity in Activity<PrintAttributes>.activities { watch(activity) }
         if let token = Activity<PrintAttributes>.pushToStartToken { startToken = Self.hex(token) }
-        guard !started else { Task { await publish() }; return }
-        started = true
-        Task { [weak self] in
+        guard observers.isEmpty else { Task { await publish() }; return }
+        let activities = Task { [weak self] in
             for await activity in Activity<PrintAttributes>.activityUpdates { self?.watch(activity) }
         }
-        Task { [weak self] in
+        let startTokens = Task { [weak self] in
             for await token in Activity<PrintAttributes>.pushToStartTokenUpdates {
                 self?.startToken = Self.hex(token)
                 await self?.publish()
             }
         }
+        observers = [activities, startTokens]
         Task { await publish() }
     }
 
@@ -68,10 +92,10 @@ import CounterpartKit
         guard let app, !app.needsMac, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         // Refresh artwork independently. ActivityKit applies the received state now using the cached
         // project picture or the mark, even when this phone cannot reach the Mac.
-        await artwork.refresh(app.projects.projects.filter { project in
-            project.state == .ready || snapshots.contains { $0.attributes.projectId == project.id && $0.content.canStart }
-        }, mac: app.projects.mac)
+        let starting = Set(snapshots.lazy.filter { $0.content.canStart }.map { $0.attributes.projectId })
+        await artwork.refresh(app.projects.projects.filter { $0.state == .ready || starting.contains($0.id) }, mac: app.projects.mac)
         for snapshot in snapshots {
+            guard !Task.isCancelled else { return }
             // Only a current companion snapshot may retire another print. An older CloudKit mirror
             // can otherwise race a freshly started activity before its mirror upsert arrives.
             let currentPrint = app.projects.projects.first { $0.id == snapshot.attributes.projectId }?.print?.printId
@@ -118,7 +142,7 @@ import CounterpartKit
             // wait for another pushTokenUpdates element to upload this first value.
             if changed { Task { await publish() } }
         }
-        guard !watched.contains(activity.id) else { return }
+        guard watched[activity.id] == nil, activity.activityState == .active || activity.activityState == .stale else { return }
         // A remote start can race the foreground start for the same print. Keep one surface and one
         // update token, and respect a prior dismissal even if its remote start arrived late.
         if dismissed.contains(print) || activityForPrint[print].map({ $0 != activity.id }) == true {
@@ -126,19 +150,21 @@ import CounterpartKit
             Task { await activity.end(nil, dismissalPolicy: .immediate) }
             return
         }
-        watched.insert(activity.id); activityForPrint[print] = activity.id
+        activityForPrint[print] = activity.id
         let owner = boundDevice
-        Task { [weak self] in
+        let tokenTask = Task { [weak self] in
             for await token in activity.pushTokenUpdates {
-                guard self?.boundDevice == owner else { break }
+                guard !Task.isCancelled, self?.boundDevice == owner else { break }
                 guard activity.activityState == .active || activity.activityState == .stale else { break }
                 self?.tokens[print] = Self.hex(token); self?.removed.remove(print)
                 await self?.publish()
             }
         }
-        Task { [weak self] in
+        let stateTask = Task { [weak self] in
             for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
-                guard self?.boundDevice == owner else { break }
+                guard !Task.isCancelled, self?.boundDevice == owner else { break }
+                tokenTask.cancel()
+                self?.watched[activity.id] = nil
                 self?.tokens[print] = nil; self?.removed.insert(print)
                 self?.activityForPrint[print] = nil
                 self?.dismissed.insert(print)
@@ -146,6 +172,7 @@ import CounterpartKit
                 await self?.publish(); break
             }
         }
+        watched[activity.id] = [tokenTask, stateTask]
     }
 
     /// Serializes complete token snapshots, retries failures on the next foreground/data update,

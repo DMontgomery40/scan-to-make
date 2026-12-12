@@ -57,6 +57,10 @@ import CounterpartKit
         #endif
     }
 
+    isolated deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
     /// The pairing and the companion client, from the stored pairing (or the debug build's canned Mac). Also used
     /// alone by a notification button pressed while the app isn't running, before any window exists.
     static func clients(store: SecureStore = KeychainStore()) -> (PairingClient, CompanionClient, HTTPTransport) {

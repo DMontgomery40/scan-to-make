@@ -60,7 +60,7 @@ typealias MacError = CompanionError
         try await client.answerPrintConfirmation(id, response: response)
     }
     func delete(_ id: String) async throws { try await client.delete(id) }
-    func download(_ object: StmObject, _ name: String) async throws -> URL? { try await client.download(object, name) }
+    func download(_ object: StmObject, _ name: String, grid: Bool = false) async throws -> URL? { try await client.download(object, name, grid: grid) }
 
     // MARK: Photos
 

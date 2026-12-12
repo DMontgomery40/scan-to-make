@@ -9,6 +9,7 @@ import CounterpartKit
 struct PrintingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.powerBudget) private var budget
     let store: ProjectsStore
     let id: String
     /// Opens the project page (Home's stack or the iPad's selection): where a finished print goes next.
@@ -67,10 +68,10 @@ struct PrintingView: View {
         .fullScreenCover(isPresented: $fullScreen) { CameraFullScreen(feed: feed, printer: printerName) }
         // Pause, Resume and Stop can bring the printer's own question; it's answered here too.
         .modifier(PrinterQuestion(store: store, project: project, confirming: $confirming))
-        .task(id: "\(id)#\(scenePhase)#\(fullScreen)#\(printEnded)") {
+        .task(id: "\(id)#\(scenePhase)#\(fullScreen)#\(printEnded)#\(budget)") {
             guard scenePhase == .active, !printEnded else { return }
             // Snapshot fallback: cards refresh slowly; full-screen retains the shared 3 s cadence.
-            await feed.run(app.companion, project: id, every: fullScreen ? 3 : 10)
+            await feed.run(app.companion, project: id, every: fullScreen ? 3 : 10, budget: budget)
         }
         .task(id: id) {
             // Project updates already come from ProjectsRoot's one event/fallback consumer.

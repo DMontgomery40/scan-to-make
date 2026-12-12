@@ -193,6 +193,7 @@ struct ConnectionBanner: View {
 struct NowPrintingCard: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.powerBudget) private var budget
     let store: ProjectsStore
     let project: Project
     @State private var camera = CameraFeed()
@@ -239,9 +240,9 @@ struct NowPrintingCard: View {
         .padding(12)
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         // Scene changes cancel the active stream; returning to the app starts a fresh watch.
-        .task(id: "\(project.id)#\(store.words(project).phase)#\(scenePhase)") {
+        .task(id: "\(project.id)#\(store.words(project).phase)#\(scenePhase)#\(budget)") {
             guard scenePhase == .active, store.words(project).phase == .printing else { return }
-            await camera.run(app.companion, project: project.id, every: 10, maxPixelSize: 300)
+            await camera.run(app.companion, project: project.id, every: 10, maxPixelSize: 300, budget: budget)
         }
         .accessibilityElement(children: .combine)
     }

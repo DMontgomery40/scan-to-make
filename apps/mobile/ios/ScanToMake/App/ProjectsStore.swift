@@ -343,7 +343,6 @@ import CounterpartKit
         } else if event.type.hasPrefix("mcp.update.") {
             if let id = event.data?.mcpId { recordMCPUpdate(id, MCPUpdateProgress(event)) }
             await loadPrinters()
-            await loadMCPCopies()
         } else if event.type == "settings.changed" { settingsChanges += 1 }
     }
 
@@ -372,12 +371,12 @@ import CounterpartKit
             let latest = try await mac.printers()
             guard !Task.isCancelled else { return }
             catalog = latest; printerProblem = nil
-            // Choosing another MCP can change the canonical printer ID used by copy rows.
-            await loadMCPCopies()
         } catch {
             guard !Task.isCancelled else { return }
             if catalog == nil { printerProblem = "Couldn't read the printers configured on your Mac." }
         }
+        // One copy refresh, even if the printer list failed. An MCP change can move the canonical printer ID.
+        await loadMCPCopies()
     }
 
     func loadMCPCopies(retry: Bool = false) async {
@@ -479,7 +478,8 @@ import CounterpartKit
         if events != false {
             do {
                 let client = mac.client
-                for try await update in EventStream(feed: LongPollEventFeed(client: client), healthy: { await client.answers() }).updates {
+                for try await update in EventStream(feed: LongPollEventFeed(client: client), healthy: { await client.answers() }).projectUpdates {
+                    guard !Task.isCancelled else { return }
                     events = true
                     switch update {
                     case .resync: await load(); await loadPrinters()
@@ -687,8 +687,8 @@ struct MCPUpdateProgress: Equatable {
         generations[key] = generation
         let context = MediaTrace.Context(project: project.id, version: project.mediaVersionTag, generation: generation.uuidString, scene: "active")
         contexts[key] = context
-        running[key] = Task {
-            await MediaTrace.$context.withValue(context) {
+        running[key] = Task { [weak self] in
+            await MediaTrace.$context.withValue(context) { [weak self] in
                 MediaTrace.record("model.begin", ["key": path])
                 var outcome = Fetch.failed
                 for attempt in 0...pauses.count {
@@ -710,14 +710,29 @@ struct MCPUpdateProgress: Equatable {
                         break
                     } catch { outcome = .failed }
                 }
-                guard !Task.isCancelled, self.generations[key] == generation else {
+                guard !Task.isCancelled, let self, self.generations[key] == generation else {
                     MediaTrace.record("model.cancelled"); return
                 }
                 self.fetches[key] = outcome
                 self.running[key] = nil
                 self.generations[key] = nil
+                if self.fetches.count > 256 { self.trim() }
                 MediaTrace.record("model.published", ["ready": String(self.file(project, path) != nil)])
             }
+        }
+    }
+
+    isolated deinit {
+        for task in running.values { task.cancel() }
+    }
+
+    /// Don't keep a trace, URL and outcome for every revision a project has ever had.
+    /// The library still owns the files. Never evict a requested or in-flight model.
+    func trim() {
+        let idle = fetches.keys.filter { running[$0] == nil && demands[$0] == nil }
+        for key in idle {
+            fetches[key] = nil
+            contexts[key] = nil
         }
     }
 

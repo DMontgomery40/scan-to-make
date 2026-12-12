@@ -13,6 +13,8 @@ import CounterpartKit
     /// What the person keeps (Settings → Keep on this iPhone). Changing it lets go of what is no longer kept at once.
     var keep: OnDeviceLibrary.Keep = OnDeviceLibrary.Keep.chosen {
         didSet {
+            guard keep != oldValue else { return }
+            stop()
             OnDeviceLibrary.Keep.chosen = keep
             library.evict(keep: keep, ceiling: Self.ceiling)
             refreshUsage()
@@ -26,9 +28,11 @@ import CounterpartKit
     private(set) var expensive = false
     private(set) var constrained = false
     @ObservationIgnored private let monitor = NWPathMonitor()
-    @ObservationIgnored private var pump: Task<Void, Never>?
+    @ObservationIgnored private var transfers: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var active = true
+    @ObservationIgnored private var lastCheck: ContinuousClock.Instant?
+    @ObservationIgnored private var pairedMac: String?
     @ObservationIgnored private var queue: [LibraryPlan.Want] = []
-    @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var last: (projects: [Project], fromMac: Bool)?
     @ObservationIgnored private var opened: Set<String> = []
     /// The ceiling: the choice's own, or (debug builds) `-CounterpartLibraryCeiling <bytes>` for the eviction UI test.
@@ -61,13 +65,13 @@ import CounterpartKit
     func linkChanged(expensive: Bool, constrained: Bool) {
         let changed = self.expensive != expensive || self.constrained != constrained
         self.expensive = expensive; self.constrained = constrained
-        if changed, let last { fill(last.projects, fromMac: last.fromMac) }
+        if changed { reconsider() }
     }
 
     /// Files queued or in flight, by `project#name#version` (tests).
-    var pending: Set<String> { inFlight }
+    var pending: Set<String> { Set(transfers.keys).union(queue.map(Self.key)) }
     /// Whether a fill is fetching now (tests).
-    var isFilling: Bool { pump != nil }
+    var isFilling: Bool { !transfers.isEmpty || !queue.isEmpty }
 
     /// Which Mac's library is in use, from a pairing that was read: another Mac's is cleared. Nothing else clears it here:
     /// a failed or locked read, or a Mac that wants pairing again, is not the person forgetting the Mac (board X96).
@@ -75,13 +79,19 @@ import CounterpartKit
     /// credential is still the same Mac: its library stays readable while it wants pairing again.
     func paired(_ status: PairingStatus?, fixture: Bool) {
         guard let status else { return }
-        if let mac = fixture ? "fixture" : KnownProjects.key(for: status) { library.use(mac: mac) }
+        guard let mac = fixture ? "fixture" : KnownProjects.key(for: status), pairedMac != mac else { return }
+        stop()
+        opened = []
+        last = nil
+        pairedMac = mac
+        library.use(mac: mac)
         refreshUsage()
     }
 
     /// Forget This Mac: everything kept goes.
     func forgot() {
-        queue = []
+        stop()
+        pairedMac = nil
         library.unpair(); opened = []; last = nil
         refreshUsage()
     }
@@ -90,69 +100,99 @@ import CounterpartKit
     /// scan join the fill.
     func opened(_ id: String) {
         library.opened(id)
-        guard opened.insert(id).inserted, let last else { return }
-        fill(last.projects, fromMac: last.fromMac)
+        if opened.insert(id).inserted { reconsider() }
     }
 
-    /// The project list loaded or changed. `fromMac`: it came from the Mac now (not the copy saved on this phone), so a
-    /// project missing from it is deleted and its files go.
+    isolated deinit {
+        monitor.cancel()
+        for task in transfers.values { task.cancel() }
+    }
+
+    /// The foreground page owns its own transfer. Only the speculative library fill stops here.
+    func setActive(_ value: Bool) {
+        guard active != value else { return }
+        active = value
+        if value { reconsider() } else { stop() }
+    }
+
+    private func stop() {
+        for task in transfers.values { task.cancel() }
+        transfers.removeAll()
+        queue.removeAll()
+        lastCheck = nil
+    }
+
+    private func reconsider() {
+        lastCheck = nil
+        if let last { fill(last.projects, fromMac: last.fromMac) }
+    }
+
+    /// Compare the inputs to LibraryPlan, never progress, elapsed time or the rest of a print record.
+    /// Recheck periodically on incoming changes so missing files and failed downloads can recover.
+    private static func sameMedia(_ lhs: Project, _ rhs: Project) -> Bool {
+        lhs.id == rhs.id && lhs.mediaVersion == rhs.mediaVersion
+            && lhs.current?.model == rhs.current?.model && lhs.picturePath == rhs.picturePath
+            && lhs.pictures == rhs.pictures && lhs.plates == rhs.plates
+            && lhs.openAsk?.id == rhs.openAsk?.id && lhs.openAsk?.photo == rhs.openAsk?.photo
+            && lhs.scan == rhs.scan && lhs.scanFiles == rhs.scanFiles
+    }
+
     func fill(_ projects: [Project], fromMac: Bool) {
-        last = (projects, fromMac)
         guard library.isActive else { return }
-        // The Mac's whole list is the truth even when it is empty: every project was deleted, so every file goes (review
-        // of #741, P1). A saved or partial list never prunes.
-        if fromMac { library.prune(keeping: Set(projects.map(\.id))) }
-        guard !projects.isEmpty else { return }
-        let wants = LibraryPlan.wants(projects, opened: opened.union(projects.compactMap { library.lastOpened($0.id) != nil ? $0.id : nil }), keep: keep)
-            .filter { LibraryPlan.fetches($0, keep: keep, expensive: expensive, constrained: constrained) }
-            .filter { library.file(project: $0.project.id, name: $0.name, version: $0.project.mediaVersionNumber) == nil }
-            .filter { !library.isTooLarge(project: $0.project.id, name: $0.name, version: $0.project.mediaVersionNumber) }
-        // Added to what is being fetched, never cancelling a file in flight: on a slow link the event stream reloads the
-        // list constantly, and cancelling would throw each transfer away.
-        let fresh = wants.filter { inFlight.insert(Self.key($0)).inserted }
-        guard !fresh.isEmpty else { return }
-        MediaTrace.record("library.fill", ["files": String(fresh.count)])
-        queue.append(contentsOf: fresh)
-        if pump == nil { pump = Task { await drain() } }
+        let previous = last
+        last = (projects, fromMac)
+        guard active else { return }
+        if let previous, let lastCheck, lastCheck.duration(to: .now) < .seconds(60),
+           fromMac == previous.fromMac, projects.elementsEqual(previous.projects, by: Self.sameMedia) { return }
+        lastCheck = .now
+        if fromMac {
+            // Only an authoritative list can delete a project. Stop its transfers before pruning.
+            let ids = Set(projects.map(\.id))
+            opened.formIntersection(ids)
+            for key in Array(transfers.keys) where !ids.contains(String(key.prefix(while: { $0 != "#" }))) {
+                transfers.removeValue(forKey: key)?.cancel()
+            }
+            library.prune(keeping: ids)
+        }
+        let seen = opened.union(projects.compactMap { library.lastOpened($0.id) != nil ? $0.id : nil })
+        let wants = LibraryPlan.wants(projects, opened: seen, keep: keep)
+        // Rebuild only what has not started, in priority order. Preserve active downloads on slow links.
+        var queued = Set(transfers.keys)
+        queue = wants.filter {
+            LibraryPlan.fetches($0, keep: keep, expensive: expensive, constrained: constrained)
+                && queued.insert(Self.key($0)).inserted
+                && library.file(project: $0.project.id, name: $0.name, version: $0.project.mediaVersionNumber) == nil
+                && !library.isTooLarge(project: $0.project.id, name: $0.name, version: $0.project.mediaVersionNumber)
+        }.reversed()
+        if !queue.isEmpty { MediaTrace.record("library.fill", ["files": String(queue.count)]) }
+        drain()
     }
 
     nonisolated private static func key(_ want: LibraryPlan.Want) -> String { "\(want.project.id)#\(want.name)#\(want.project.mediaVersionNumber)" }
 
-    /// Fetches the queue three at a time until it is empty, then keeps the library under its ceiling.
-    private func drain() async {
-        let client = client
-        await withTaskGroup(of: String.self) { group in
-            var running = 0
-            while true {
-                while running < Self.width, !queue.isEmpty {
-                    let want = queue.removeFirst(), key = Self.key(want)
-                    // The link now, not when it was queued: a model queued on Wi-Fi waits once the phone is on cellular or
-                    // Low Data Mode (review of #741, P2; David is often on 5G through his tunnel). Released, so the next
-                    // fill on an unmetered link queues it again.
-                    guard LibraryPlan.fetches(want, keep: keep, expensive: expensive, constrained: constrained) else {
-                        inFlight.remove(key)
-                        MediaTrace.record("library.deferred", ["kind": want.kind.rawValue])
-                        continue
-                    }
-                    group.addTask { _ = try? await client.download(want.project, want.name); return key }
-                    running += 1
+    private func drain() {
+        while transfers.count < Self.width, let want = queue.popLast() {
+            let key = Self.key(want)
+            transfers[key] = Task { [weak self, client] in
+                guard !Task.isCancelled else { return }
+                // A link transition can happen between scheduling this task and its first instruction.
+                if let keep = self?.keep, LibraryPlan.fetches(want, keep: keep, expensive: self?.expensive ?? true,
+                                                            constrained: self?.constrained ?? true) {
+                    _ = try? await client.download(want.project, want.name)
                 }
-                guard running > 0, let done = await group.next() else { break }
-                running -= 1
-                inFlight.remove(done)
+                guard !Task.isCancelled, let self else { return }
+                self.transfers[key] = nil
+                if self.transfers.isEmpty && self.queue.isEmpty {
+                    self.library.evict(keep: self.keep, ceiling: Self.ceiling)
+                    self.refreshUsage()
+                } else { self.drain() }
             }
         }
-        library.evict(keep: keep, ceiling: Self.ceiling)
-        refreshUsage()
-        pump = nil
     }
 
     /// Settings → Clear: this Mac's files go; the next list fills it again.
     func clear() {
-        // What was queued is released too, so the next list queues those files again (review of #741, P2); a transfer
-        // in flight releases its own key when it ends.
-        inFlight.subtract(queue.map(Self.key))
-        queue = []
+        stop()
         library.clear()
         refreshUsage()
     }
