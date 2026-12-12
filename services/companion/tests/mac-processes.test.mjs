@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 import {readFile, writeFile, readdir, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -28,7 +29,8 @@ async function until(fn, timeout = 3000) {
 async function fixture(t, mode, pipe = false) {
   const root = await tempDir('mac-workers-'), file = join(root, 'pids'), helper = join(root, 'worker');
   const sibling = spawn(process.execPath, ['-e', 'setTimeout(()=>{},15000)'], {stdio:'ignore'});
-  t.after(() => sibling.kill('SIGKILL'));
+  const closed = once(sibling,'close');
+  t.after(async () => { sibling.kill('SIGKILL'); await closed; });
   await writeFile(helper, `#!${process.execPath}
     const fs = require('node:fs');
     const child = require('node:child_process').spawn(process.execPath,
@@ -42,7 +44,11 @@ async function fixture(t, mode, pipe = false) {
     else {console.log('{"done":"ok"}');process.exitCode='${mode}'==='error'?2:0}
   `, {mode:0o700});
   const ids = async () => JSON.parse(await readFile(file, 'utf8'));
-  t.after(async () => { for (const pid of await ids().catch(() => [])) if (alive(pid)) process.kill(pid, 'SIGKILL'); });
+  // The fixture self-expires on failure. Never signal a PID from disk.
+  t.after(async () => {
+    const pids = await ids().catch(() => []);
+    await until(() => !pids.some(alive), 7000);
+  });
   return {root, helper, ready: () => until(() => ids().catch(() => false)), check: async () => {
     const pids = await ids();
     await until(() => !pids.some(alive), 1000);
