@@ -1,16 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {EventEmitter} from 'node:events';
-import {GalleryChanges, pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
+import {GalleryChanges, pictureName, pictureSpecs, spoolColour} from '../dist/objects/pictures.js';
 import {publicObject} from '../dist/objects/http.js';
 import {tempDir} from './support/temp.mjs';
 
 const base = {id: '11111111-1111-4111-8111-111111111111', createdAtMs: 1, updatedAtMs: 2, photos: [], passes: [], state: 'ready'};
 const seats = [{rotationDeg: [0, 0, 0], translationMm: [0, -19.5, 3]}];
+
+test('the new framing retires only the model pictures of an existing gallery', async t => {
+  const dir = await tempDir('framing-');
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 8);
+  for (const [role, spec, file, changed] of [
+    ['part', {model: 'pick.stl', zUp: true}, 'pick.stl', true],
+    ['scan', {model: 'mesh.stl', zUp: true}, 'mesh.stl', true],
+    ['scan', {model: 'scan.usdz'}, 'scan.usdz', false],
+    ['photo', {photo: 'photo.heic'}, 'photo.heic', false],
+  ]) {
+    await writeFile(join(dir, file), 'data');
+    const info = await stat(join(dir, file));
+    const files = [[file, info.ino, info.size, Math.round(info.mtimeMs)]];
+    const old = 'pictures/' + role + '-' + hash(files) + '-' + hash({v: 5, spec, files}) + '.png';
+    const current = await pictureName(dir, role, spec);
+    assert.ok(current);
+    assert.equal(current !== old, changed, file);
+    assert.equal(current, await pictureName(dir, role, spec), 'stable on the next read');
+  }
+});
 
 test("a project's picture is its result in its spool, else its scan, else a photo's subject: never the room (David, Nov 10)", () => {
   const holder = {...base, kind: 'fit', scan: 'scan.usdz', capture: ['0001.heic'], current: {model: 'current/model.stl', renders: ['current/renders/1.png'], seats}};

@@ -277,10 +277,7 @@ struct StageVisibility {
         let indices = parts.map { part in
             let color = part.tint ?? NSColor(red: 0.58, green: 0.58, blue: 0.60, alpha: 1)
             if let index = palette[color] { return index }
-            var material = PhysicallyBasedMaterial()
-            material.baseColor = .init(tint: color)
-            material.roughness = 0.55
-            material.metallic = 0.0
+            var material = StageMaterial.plastic(.init(tint: color))
             material.faceCulling = .none // scans aren't always closed
             let index = materials.count
             materials.append(material)

@@ -7,7 +7,7 @@ import simd
 /// tell what the project was. The 3MF standard alone draws it: objects, components in other parts, transforms, units
 /// and the colours the materials extension gives.
 final class ThreeMFTests: XCTestCase {
-    private var folder: URL!
+    var folder: URL!
 
     override func setUpWithError() throws {
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("threemf-\(UUID().uuidString)")

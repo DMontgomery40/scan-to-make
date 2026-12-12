@@ -16,6 +16,48 @@ final class ModelPosterTests: XCTestCase {
         XCTAssertTrue(condition(), "The operation must start within two seconds")
     }
 
+    @MainActor func testOnlyNearBlackPlasticNeedsTheShadowFill() {
+        // RealityKit converts the base colour to its working colour space on assignment.
+        // Compare to a plain material with the same input, including the saturated blue.
+        var plain = PhysicallyBasedMaterial()
+        plain.baseColor = .init(tint: .black)
+        let dark = StageMaterial.plastic(.init(tint: .black))
+        XCTAssertGreaterThan(dark.emissiveIntensity, 0)
+        XCTAssertEqual(dark.baseColor.tint, plain.baseColor.tint)
+        for tint in [PhysicallyBasedMaterial.BaseColor(tint: .blue), .init(tint: .gray), .init(tint: .white)] {
+            plain.baseColor = tint
+            let ordinary = StageMaterial.plastic(tint)
+            XCTAssertEqual(ordinary.baseColor.tint, plain.baseColor.tint)
+            XCTAssertEqual(ordinary.emissiveColor.color, plain.emissiveColor.color)
+        }
+    }
+
+    @MainActor func testAnOffCentreThinPrintFacesTheCameraWithoutChangingSourceOrAssembly() async throws {
+        // Two triangles on a plane parallel to the plate, away from the origin.
+        let a: SIMD3<Float> = [2, 0, 3], b: SIMD3<Float> = [2, 0, 4]
+        let c: SIMD3<Float> = [3, 0, 4], d: SIMD3<Float> = [3, 0, 3]
+        let part = PackedModelMesh(positions: [a, b, c, a, c, d], normals: Array(repeating: [0, 1, 0], count: 6))
+        let mesh = await part.resource()
+        let model = ModelEntity(mesh: try XCTUnwrap(mesh), materials: [StageMaterial.plastic(.init(tint: .black))])
+        let before = model.visualBounds(relativeTo: nil)
+        let shot = ModelPoster.scene(model: model, yaw: 0.6, pitch: -0.35, fit: 0.24)
+        let placed = try XCTUnwrap(shot.pivot.children.first)
+        XCTAssertLessThan(simd_length(placed.visualBounds(relativeTo: shot.root).center), 0.0001)
+        let normal = placed.convert(direction: [0, 1, 0], to: shot.root)
+        XCTAssertGreaterThan(simd_normalize(normal).z, 0.70)
+        XCTAssertEqual(before.center, model.visualBounds(relativeTo: nil).center)
+        XCTAssertEqual(before.extents, model.visualBounds(relativeTo: nil).extents)
+        XCTAssertNil(model.parent)
+        let together = Entity()
+        together.addChild(model)
+        let assembly = ModelPoster.scene(model: together, yaw: 0.6, pitch: -0.35, fit: 0.24)
+        XCTAssertEqual(assembly.pivot.children.first?.orientation.angle, 0)
+        XCTAssertNil(ModelPoster.sheetPose([1, 1, 1]))
+        XCTAssertNil(ModelPoster.sheetPose([1, 0.02, 0.02]))
+        XCTAssertNil(ModelPoster.sheetPose([1, 1, 0.02]))
+        XCTAssertNotNil(ModelPoster.sheetPose([0.02, 1, 1]))
+    }
+
     @MainActor func testEmptyEntityAndTransparentPixelsAreFailures() async {
         let cache = ModelEntityCache(limit: 1)
         let empty = await cache.load(key: "empty") { Entity() }

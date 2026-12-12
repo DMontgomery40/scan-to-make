@@ -4,6 +4,37 @@ import CoreGraphics
 import Metal
 import RealityKit
 import simd
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+@available(iOS 18, macOS 15, *)
+extension StageMaterial {
+    /// A dark base colour alone can disappear on the unlit side of a part.
+    /// Fill just those shadows in the preview. Keep the plastic's hue, highlights
+    /// and response to turning, without lighting up bright or saturated colours.
+    @MainActor public static func plastic(_ base: PhysicallyBasedMaterial.BaseColor) -> PhysicallyBasedMaterial {
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = base
+        material.roughness = 0.55
+        material.metallic = 0.0
+        #if os(macOS)
+        guard let rgb = base.tint.usingColorSpace(.sRGB) else { return material }
+        let peak = max(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+        #else
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
+        guard base.tint.getRed(&r, green: &g, blue: &b, alpha: nil) else { return material }
+        let peak = max(r, g, b)
+        #endif
+        if peak < 0.32 {
+            material.emissiveColor = .init(color: .white)
+            material.emissiveIntensity = 0.055 * Float(min(1, (0.32 - peak) / 0.11))
+        }
+        return material
+    }
+}
 
 /// A bounded still of a model, without a camera session or a persistent render loop.
 @available(iOS 18, macOS 15, *)
@@ -95,6 +126,16 @@ import simd
         return count
     }
 
+    static func sheetPose(_ size: SIMD3<Float>) -> simd_quatf? {
+        if size.y < min(size.x, size.z) * 0.12 {
+            return simd_quatf(angle: .pi / 2, axis: [1, 0, 0])
+        }
+        if size.x < min(size.y, size.z) * 0.12 {
+            return simd_quatf(angle: .pi / 6, axis: [0, 1, 0])
+        }
+        return nil
+    }
+
     /// Shared framing makes the idle still and the interactive model agree.
     public static func scene(model: Entity, yaw: Float, pitch: Float, fit: Float) -> (root: Entity, pivot: Entity, camera: PerspectiveCamera) {
         let root = Entity(), pivot = Entity(), object = model.clone(recursive: true)
@@ -103,6 +144,14 @@ import simd
         let scale = fit / max(size, 0.0001)
         object.scale = SIMD3(repeating: scale)
         object.position = -bounds.center * scale
+        // Face a thin print toward the viewer instead of showing its edge.
+        // This is a pose of the clone, so the still and the interactive pivot
+        // agree and measurements, seats, textured scans and AR are untouched.
+        if let mesh = (model as? ModelEntity)?.model?.mesh.lowLevelMesh, mesh.parts.count == 1,
+           let pose = sheetPose(bounds.extents) {
+            object.orientation = pose * object.orientation
+            object.position = pose.act(object.position)
+        }
         pivot.addChild(object)
         pivot.orientation = simd_quatf(angle: pitch, axis: [1, 0, 0]) * simd_quatf(angle: yaw, axis: [0, 1, 0])
         root.addChild(pivot)

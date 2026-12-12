@@ -30,7 +30,7 @@ public struct PictureSpec {
 
 /// The stage the apps draw: a vertical gradient (top 0.13/0.14/0.17 to 0.05/0.05/0.07) with a soft light below centre;
 /// the same dark backdrop for every filament colour.
-private func stage(_ size: Int) -> CGContext? {
+func stage(_ size: Int) -> CGContext? {
     guard let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
     let space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -48,6 +48,7 @@ private func neutral() -> NSColor { NSColor(red: 0.58, green: 0.58, blue: 0.60, 
 
 /// Allocate all sources on the same Metal device as the picture renderer.
 struct PictureBuffers {
+    let facing = PictureFacing()
     let device = MTLCreateSystemDefaultDevice()
 
     func make(_ length: Int) throws -> MTLBuffer {
@@ -148,6 +149,7 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: Pictur
         }
     }
     guard corners > 0 else { throw HandheldError.io("no valid picture triangles") }
+    buffers.facing.observe(vertices, corners: corners)
     func source(_ semantic: SCNGeometrySource.Semantic, _ offset: Int) -> SCNGeometrySource {
         SCNGeometrySource(buffer: buffer, vertexFormat: .float3, semantic: semantic, vertexCount: corners,
                           dataOffset: offset, dataStride: stride)
@@ -162,10 +164,8 @@ private func flatNode(name: String?, count: Int, tint: NSColor?, buffers: Pictur
     geometry.boundingBox = (SCNVector3(low.x, low.y, low.z), SCNVector3(high.x, high.y, high.z))
     geometry.materials = colours.map { colour in
         let m = SCNMaterial()
-        m.lightingModel = .physicallyBased
-        m.diffuse.contents = drawnPlastic(colour.map { NSColor(srgbRed: CGFloat($0.x), green: CGFloat($0.y), blue: CGFloat($0.z), alpha: 1) } ?? tint ?? neutral())
-        m.roughness.contents = 0.55
-        m.metalness.contents = 0.0
+        let plastic = colour.map { NSColor(srgbRed: CGFloat($0.x), green: CGFloat($0.y), blue: CGFloat($0.z), alpha: 1) }
+        shadePlastic(m, colour: plastic ?? tint ?? neutral())
         m.isDoubleSided = true
         return m
     }
@@ -199,10 +199,7 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
                 // A scan's texture already carries the light it was photographed in: shown as photographed.
                 material.lightingModel = .constant
             } else {
-                material.lightingModel = .physicallyBased
-                material.diffuse.contents = drawnPlastic(tint ?? neutral())
-                material.roughness.contents = 0.55
-                material.metalness.contents = 0.0
+                shadePlastic(material, colour: tint ?? neutral())
             }
         }
     }
@@ -293,6 +290,22 @@ private func drawnPlastic(_ colour: NSColor) -> NSColor {
     return NSColor(srgbRed: min(1, c[0]), green: min(1, c[1]), blue: min(1, c[2]), alpha: 1)
 }
 
+/// Match the shadow fill in CounterpartKit's StageMaterial.plastic. Work per
+/// material so a white stand doesn't hide the black lettering on it.
+private func shadePlastic(_ material: SCNMaterial, colour: NSColor) {
+    let plastic = drawnPlastic(colour)
+    material.lightingModel = .physicallyBased
+    material.diffuse.contents = plastic
+    material.roughness.contents = 0.55
+    material.metalness.contents = 0.0
+    guard let rgb = plastic.usingColorSpace(.sRGB) else { return }
+    let peak = max(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+    if peak < 0.32 {
+        material.emission.contents = NSColor.white
+        material.emission.intensity = 0.055 * min(1, (0.32 - peak) / 0.11)
+    }
+}
+
 public func renderPicture(_ spec: PictureSpec, to output: URL) throws {
     let size = spec.pixels
     guard let context = stage(size) else { throw HandheldError.io("no drawing context") }
@@ -344,13 +357,19 @@ public func renderPicture(_ spec: PictureSpec, to output: URL) throws {
         camera.camera!.zFar = radius * 20
         scene.rootNode.addChildNode(camera)
         renderer.pointOfView = camera
-        // The apps' own stage angle (yaw 0.6, pitch −0.35 rad): from the front-right and a little above.
-        let eye = centre + simd_normalize(SIMD3<Double>(0.55, 0.42, 1)) * (radius / sin(15 * .pi / 180) * 1.02)
+        // Favour the broad face of a thin print. Preserve the usual view for a scan or assembly.
+        let direction = buffers.facing.direction(zUp: spec.zUp, preservingPose: spec.object != nil || own)
+        let eye = centre + direction * (radius / sin(15 * .pi / 180) * 1.02)
         camera.position = SCNVector3(CGFloat(eye.x), CGFloat(eye.y), CGFloat(eye.z))
         camera.look(at: SCNVector3(CGFloat(centre.x), CGFloat(centre.y), CGFloat(centre.z)))
         let image = renderer.snapshot(atTime: 0, with: CGSize(width: size, height: size), antialiasingMode: .multisampling4X)
         guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw HandheldError.io("couldn't draw \(model.lastPathComponent)") }
-        context.draw(cg, in: CGRect(x: 0, y: 0, width: size, height: size))
+        if !own, let placement = PicturePlacement(cg, size: size) {
+            placement.drawShadow(in: context)
+            context.draw(cg, in: placement.frame)
+        } else {
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: size, height: size))
+        }
     } else if let photo = spec.photo {
         try drawCutOut(photo, into: context, size: size)
     } else {

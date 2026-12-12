@@ -374,10 +374,7 @@ struct ModelStage: View {
         let indices = colours.map { colour in
             if let index = palette[colour] { return index }
             let index = materials.count
-            var material = PhysicallyBasedMaterial()
-            material.baseColor = .init(tint: colour)
-            material.roughness = 0.55
-            material.metallic = 0.0
+            let material = StageMaterial.plastic(.init(tint: colour))
             materials.append(material)
             palette[colour] = index
             return index

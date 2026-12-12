@@ -133,8 +133,10 @@ export function leadPicture(names: ProjectPictureNames | undefined, object?: Pic
   return names?.part ?? names?.scan ?? names?.photo;
 }
 
-/** How the pictures are drawn (`mac-reconstruct picture`): raised when the drawing changes, so every picture is redrawn. 2: the light stage; 3: pale parts keep their shading; 5: always dark, with a material floor for dark filament. */
-const PICTURE_VERSION = 5;
+// v6 changes framing and shading only on printed parts. Keep
+// existing photographs and textured scans without running Vision or Metal again.
+const MODEL_PICTURE_VERSION = 6;
+const ORIGINAL_PICTURE_VERSION = 5;
 
 /**
  * The picture's file name, `pictures/<role>-<files>-<drawing>.png`: changes whenever what it draws changes (a file, a
@@ -158,7 +160,8 @@ export async function pictureName(dir: string, role: PictureRole, spec: PictureS
     files.push(...batch);
   }
   const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 8);
-  return `pictures/${role}-${hash(files)}-${hash({v: PICTURE_VERSION, spec, files})}.png`;
+  const v = spec.zUp || spec.parts?.length || spec.tint ? MODEL_PICTURE_VERSION : ORIGINAL_PICTURE_VERSION;
+  return `pictures/${role}-${hash(files)}-${hash({v, spec, files})}.png`;
 }
 
 /** The source-files part of a picture's name; undefined for a name from before it had one. */
