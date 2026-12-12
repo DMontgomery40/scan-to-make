@@ -211,7 +211,7 @@ private func loadNode(_ url: URL, zUp: Bool, tint: NSColor?, own: Bool, buffers:
 }
 
 /// Keep the file's own normals on a conventional binary STL. Files with all-zero normals
-/// use the geometric face normal. Mixed or nonstandard data still goes through Model I/O.
+/// use the geometric face normal. Mixed normals on visible faces still go through Model I/O.
 func packedSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits(),
                buffers: PictureBuffers = PictureBuffers(), allowAuthored: Bool = true) throws -> SCNNode? {
     guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count >= 84 else { return nil }
@@ -221,24 +221,35 @@ func packedSTL(_ url: URL, tint: NSColor?, limits: ThreeMFLimits = ThreeMFLimits
         func float(_ at: Int) -> Float { Float(bitPattern: raw.loadUnaligned(fromByteOffset: at, as: UInt32.self).littleEndian) }
         func point(_ at: Int) -> SIMD3<Float> { SIMD3(float(at), float(at + 4), float(at + 8)) }
         func isZero(_ n: SIMD3<Float>) -> Bool { abs(n.x) + abs(n.y) + abs(n.z) <= 1e-6 }
-        let authored = !isZero(point(84))
-        guard !authored || (allowAuthored && data.count == 84 + count * 50) else { return nil }
+        func checkBudget() throws {
+            var budget = ThreeMFPlacementBudget(limits: limits)
+            try budget.consume(vertices: count * 3, triangles: count)
+            guard limits.materials > 0 else { throw ThreeMFError.budget("rendered materials") }
+        }
+        // The scan exporter emits a zero normal for a zero-area triangle. Keep its corners
+        // and bounds, but do not give up the direct path for the rest of the scan.
+        func degenerate(_ at: Int) -> Bool {
+            guard point(at) == .zero, raw[at + 48] == 0, raw[at + 49] == 0 else { return false }
+            let a = point(at + 12)
+            return simd_cross(point(at + 24) - a, point(at + 36) - a) == .zero
+        }
+        var authored = false
         for i in 0..<count {
             let at = 84 + i * 50
             let n = point(at)
-            if authored {
-                guard abs(simd_length_squared(n) - 1) < 0.0001, raw[at + 48] == 0, raw[at + 49] == 0 else { return nil }
-            } else if !isZero(n) { return nil }
+            if isZero(n) {
+                if authored && !degenerate(at) { return nil }
+                continue
+            }
+            if !authored {
+                // Let Model I/O handle oversized authored meshes at the first authored face.
+                guard allowAuthored, raw.count == 84 + count * 50, (try? checkBudget()) != nil else { return nil }
+                for earlier in 0..<i where !degenerate(84 + earlier * 50) { return nil }
+                authored = true
+            }
+            guard abs(simd_length_squared(n) - 1) < 0.0001, raw[at + 48] == 0, raw[at + 49] == 0 else { return nil }
         }
-        var budget = ThreeMFPlacementBudget(limits: limits)
-        do {
-            try budget.consume(vertices: count * 3, triangles: count)
-            guard limits.materials > 0 else { throw ThreeMFError.budget("rendered materials") }
-        } catch where authored {
-            // These files were always accepted by Model I/O. Only take the direct path
-            // when the flat expansion fits the same budget as a zero-normal STL.
-            return nil
-        }
+        if !authored { try checkBudget() }
         return try flatNode(name: url.deletingPathExtension().lastPathComponent, count: count, tint: tint, buffers: buffers) { i in
             let at = 84 + i * 50
             return (point(at + 12), point(at + 24), point(at + 36), nil, authored ? point(at) : nil)
