@@ -502,6 +502,16 @@ import CounterpartKit
 
     // MARK: Sending
 
+    /// The project page awaits the reply for its own errors and navigation. Its claim is shared
+    /// with New, recovery and any other window showing this draft (#666).
+    func sendFromProject(_ id: String) async throws -> Project? {
+        if let latest = project(id), latest.state != .new { return latest }
+        guard sending.insert(id).inserted else { return nil }
+        defer { sending.remove(id) }
+        sendFailures[id] = nil
+        return try await mac.sendProject(id, photos: MacConnection.pendingPhotos(id))
+    }
+
     /// A finished scan uploading while its use is still being chosen. It starts no pass.
     private var uploadTasks: [String: Task<Void, Never>] = [:]
     func beginUpload(_ id: String, _ body: @escaping @MainActor () async throws -> Void) {

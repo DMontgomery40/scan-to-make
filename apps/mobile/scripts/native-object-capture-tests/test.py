@@ -41,6 +41,7 @@ source = (sample / 'AppDataModel.swift').read_text()
 markers = ['    enum ModelState', '    private func finishEmbedded(', '    func stopEmbeddedCapture()',
            '    func beginCapture()', '    func stopCapture(', '    private func finishStopIfTerminal(',
            '    private func markStopStillPending(', '    func setShowOverlaySheets(',
+           '    private func stopMotion()', '    private func updateMotion()',
            '    func cancelReconstruction()', '    private func beginReconstruction(',
            '    private func finishReconstruction(', '    private func reset()',
            '    private func onStateChanged(', '    private func performStateTransition(']
@@ -51,6 +52,7 @@ for marker in markers:
         depth += (source[end] == '{') - (source[end] == '}'); end += 1
     methods.append(source[start:end])
 fixture = (HERE / 'LifecycleAndDraftTests.swift').read_text().replace('// MODEL_METHODS', '\n'.join(methods))
+fixture += '\n' + (sample / 'FreeformCaptureFlow.swift').read_text()
 fixture = fixture.replace('// MODEL_FILTER', (sample / 'UntilProcessingCompleteFilter.swift').read_text().replace('import RealityKit', ''))
 (args.evidence / 'model-extraction.json').write_text(json.dumps({m:hashlib.sha256(s.encode()).hexdigest() for m,s in zip(markers,methods)}, indent=2)+'\n')
 model = args.evidence / 'ModelFixture.swift'; model.write_text(fixture)

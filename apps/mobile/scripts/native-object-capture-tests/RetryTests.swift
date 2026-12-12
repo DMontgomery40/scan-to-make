@@ -10,7 +10,13 @@ struct Project {
     var capture: [String]?
 }
 typealias StmObject = Project
-struct CompanionError: Error { var code: String; var message: String }
+struct CompanionError: Error {
+    var code: String
+    var message: String
+    var needsPairing: Bool { false }
+    static let unreachable = Self(code: "unreachable", message: "Interrupted upload")
+}
+typealias MacError = CompanionError
 struct ChosenPhoto: Equatable { var id: String }
 
 @MainActor enum HandheldCapture {
@@ -34,7 +40,22 @@ struct ChosenPhoto: Equatable { var id: String }
     var events: [String] = []
     var received: [Int: String] = [:]
     var photos: Set<String> = []
+    // KeptScan
     var savedRun: String?
+    var stopped: KeptScan?
+    func keptScan(_ id: String) -> KeptScan? { stopped ?? savedRun.map { .finished(run: $0) } }
+    var client: MacConnection { self }
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?) async throws -> Project {
+        fatalError("Retrying a draft cannot reuse a different project")
+    }
+    static var removedRun: String?
+    static func isRemoved(_ project: String, _ run: String, _ defaults: UserDefaults) -> Bool { run == removedRun }
+    static let removedWhileSending = MacError(code: "scan-removed", message: "Removed during upload")
+    static func setPendingDeclare(project: String, run: String?) {}
+    func recordStoppedDeclare(_ id: String) -> Bool { false }
+    func retryPendingDeclares() async {}
+    var atStart: (() async throws -> Void)?
+    var beforeUpload: (() async -> Void)?
     var captureWarning: String?
     func localScanWarning(_ id: String) -> String? { captureWarning }
     var captures = 0
@@ -50,16 +71,21 @@ struct ChosenPhoto: Equatable { var id: String }
     }
     func finishedScan(_ id: String) async -> String? { savedRun }
     var manifests: [[String: Any]?] = []
-    func sendCapture(_ id: String, run: String) async throws -> [String: Any]? {
+    func sendCapture(_ id: String, run: String, modelRequired: Bool = true) async throws -> [String: Any]? {
+        if let check = beforeUpload { beforeUpload = nil; await check() }
         events.append("send-walkaround:\(run)")
         let frames = (0..<3).map { "\(run)-frame-\($0)" }
         try upload(frames)
         return ["version": 1, "images": frames, "depthRequired": false, "source": "object-capture"]
     }
     func sendHandheld(_ id: String) async throws -> StmObject {
+        _ = try await uploadHandheld(id)
+        return try await start(id)
+    }
+    func uploadHandheld(_ id: String) async throws -> [String: Any] {
         events.append("send-handheld")
         try upload(HandheldCapture.frames)
-        return try await start(id)
+        return ["images": HandheldCapture.frames]
     }
     func sendChosen(_ id: String, _ chosen: [ChosenPhoto]) async throws {
         for photo in chosen where !photos.contains(photo.id) {
@@ -79,6 +105,7 @@ struct ChosenPhoto: Equatable { var id: String }
     }
     func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> StmObject {
         events.append("start")
+        if let check = atStart { atStart = nil; try await check() }
         manifests.append(captureManifest)
         if (HandheldCapture.isFinished || savedRun != nil) && received.count < 3 { startedWithIncompleteCapture = true }
         if !expectedPhotos.isSubset(of: photos) { startedWithoutPhotos = true }
@@ -92,7 +119,7 @@ struct ChosenPhoto: Equatable { var id: String }
     // SEND_PROJECT
 }
 
-/// Sends run in the background in the app; here they finish before the call returns.
+/// Upload scheduling runs as in the app. Only the final background send is awaited inline.
 @MainActor final class ProjectsStore {
     let mac = MacConnection()
     var sending: Set<String> = []
@@ -102,6 +129,11 @@ struct ChosenPhoto: Equatable { var id: String }
     func startRequest() -> Int { reads.start() }
     func reset() { reads.reset(); latest = nil }
     func project(_ id: String) -> Project? { latest?.id == id ? latest : nil }
+    var uploadTasks: [String: Task<Void, Never>] = [:]
+    var sendFailures: [String: String] = [:]
+    func refreshStoppedScans() {}
+    func reload(_ id: String) async {}
+    func onPair() { fatalError("Unexpected pairing request") }
     // DRAFT_SEND_METHODS
     @discardableResult func replace(_ project: Project, ticket: Int) -> Bool {
         guard reads.accept(project.id, ticket: ticket) else { return false }
@@ -125,7 +157,27 @@ struct ChosenPhoto: Equatable { var id: String }
 @MainActor struct NewObjectView {
     enum Attached: Equatable { case walkAround, inHand }
     let store = ProjectsStore()
-    var canSend: Bool { true }
+    // ScanUse
+    enum Job { case fit, copy }
+    let job: Job? = .copy
+    let seed: Project? = nil
+    let fitChoice: String? = nil
+    var typedInstructions: String { instructions }
+    var holdsScan: Bool { attached != nil }
+    var described: Bool { !instructions.isEmpty }
+    var measurementMissing: Bool { false }
+    var canSend: Bool { !holdsScan || scanUse != nil }
+    struct Stop {
+        mutating func clear() {}
+        mutating func stopped(run: String, photos: Int) {}
+    }
+    @FixtureState var scanUse: ScanUse? = nil
+    @FixtureState var stop = Stop()
+    @FixtureState var measuring = false
+    @FixtureState var showMeasurement = 0
+    @FixtureState var reuseWords = ""
+    @FixtureState var dismissed = false
+    func dismiss() { dismissed = true }
     @FixtureState var askedForDescription = false
     @FixtureState var describing = false
     @FixtureState var instructions = "A cup holder"
@@ -149,6 +201,7 @@ struct ChosenPhoto: Equatable { var id: String }
     let store = ProjectsStore()
     @FixtureState var object: Project? = Project()
     @FixtureState var resumed = false
+    @FixtureState var away = false
     @FixtureState var captureWarning: String? = nil
     @FixtureState var working = false
     @FixtureState var pending: (() async throws -> Project?)? = nil
@@ -179,11 +232,15 @@ struct ChosenPhoto: Equatable { var id: String }
         await reset.make()
         check(reset.store.mac.events.isEmpty && reset.result == nil, "pairing reset allowed an old draft to send or navigate")
 
-        // New: a scan attaches; Send sends it in the background; a send cut short resends only what's missing.
+        // New can transfer files immediately, but only Send starts the project. Interrupt
+        // both the early transfer and the send, then resume from the same saved capture.
         HandheldCapture.reset()
         let handheld = NewObjectView()
+        handheld.store.mac.failUpload = true
         await handheld.scan(handheld: true)
-        check(handheld.attached == .inHand && handheld.store.mac.events.isEmpty, "scanning in New sent something before Send")
+        await handheld.store.uploadTasks["object-1"]?.value
+        check(handheld.attached == .inHand && handheld.store.mac.received.count == 1 &&
+              !handheld.store.mac.events.contains("start"), "an early transfer must not start the project")
         handheld.store.mac.failUpload = true
         await handheld.make()
         check(handheld.store.failure != nil, "fixture must interrupt the first upload")
@@ -194,10 +251,31 @@ struct ChosenPhoto: Equatable { var id: String }
               "handheld retry mixed photos from different captures")
         check(!handheld.store.mac.startedWithIncompleteCapture, "handheld started before all saved photos arrived")
 
+        // Press Send inside the in-flight transfer, then lose its connection. The send must
+        // await that transfer, finish the same capture and start once, without a second tap.
+        HandheldCapture.reset()
+        let queued = NewObjectView()
+        queued.store.mac.failUpload = true
+        queued.store.mac.beforeUpload = {
+            await queued.make()
+            check(queued.result != nil && !queued.store.mac.events.contains("start"),
+                  "Send must open the project without racing the early upload")
+        }
+        let (starts, signal) = AsyncStream<Void>.makeStream()
+        queued.store.mac.atStart = { signal.finish() }
+        await queued.scan(handheld: false)
+        for await _ in starts {}
+        check(queued.store.mac.events.filter { $0 == "start" }.count == 1 &&
+              queued.store.mac.captures == 1 && !queued.store.mac.startedWithIncompleteCapture &&
+              queued.store.mac.received.count == 3, "queued Send did not resume the original transfer exactly once")
+
         HandheldCapture.reset()
         let walkaround = NewObjectView()
         walkaround.store.mac.captureWarning = "Check every side"
+        walkaround.store.mac.failUpload = true
         await walkaround.scan(handheld: false)
+        await walkaround.store.uploadTasks["object-1"]?.value
+        check(!walkaround.store.mac.events.contains("start"), "attaching a scan started its project")
         await walkaround.scan(handheld: true)
         check(walkaround.store.mac.captures == 1 && HandheldCapture.captures == 0,
               "changing scan mode replaced the saved walkaround capture")
@@ -212,6 +290,36 @@ struct ChosenPhoto: Equatable { var id: String }
         check(walkaround.store.mac.manifests.last??["source"] as? String == "object-capture"
               && walkaround.store.mac.manifests.last??["images"] as? [String] == ["run-1-frame-0", "run-1-frame-1", "run-1-frame-2"],
               "a walk-around started without naming every image it sent")
+
+        // The same project opened from a second window must see the active send.
+        HandheldCapture.reset()
+        let shared = ProjectView()
+        shared.store.mac.atStart = {
+            check(shared.store.sending.contains("object-1"), "the project still showed Draft saved during Send")
+            let duplicate = try await shared.finishSending(Project())
+            check(duplicate == nil && shared.store.sending.contains("object-1"), "a second page stole the send")
+        }
+        _ = try await shared.finishSending(Project())
+        check(shared.store.mac.events == ["start"] && shared.store.sending.isEmpty, "duplicate or leaked send")
+
+        HandheldCapture.reset()
+        let saved = NewObjectView()
+        await saved.scan(handheld: false)
+        saved.scanUse = .later
+        await saved.make()
+        await saved.store.uploadTasks["object-1"]?.value
+        check(saved.dismissed && !saved.store.mac.events.contains("start") && !MacConnection.sendRequested("object-1"),
+              "Just save this scan started or requested a send")
+
+        HandheldCapture.reset()
+        let stopped = ProjectView()
+        stopped.store.mac.stopped = .stopped(run: "stopped", photos: 68)
+        MacConnection.removedRun = "stopped"
+        do { _ = try await stopped.finishSending(Project()) }
+        catch let error as MacError where error.code == "scan-removed" {}
+        check(!stopped.store.mac.events.contains("start") && stopped.store.sending.isEmpty,
+              "a removed scan started or kept the send claim")
+        MacConnection.removedRun = nil
 
         // Photos chosen in New survive a send cut short, and the project page sends the rest before start.
         HandheldCapture.reset()

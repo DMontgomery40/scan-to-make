@@ -337,6 +337,21 @@ import CounterpartKit
         XCTAssertNil(PrintSheet.suggestedSlot([checked, checked], for: "current"))
     }
 
+    func testOpeningTheSameDraftCannotResubmitAnActiveOrStartedSend() async throws {
+        let store = AppModel(store: Fixtures.store()).projects
+        var draft = Project(id: "another-draft", createdAtMs: 1, updatedAtMs: 2, state: .new)
+        store.replace(draft, ticket: store.startRequest())
+        store.sending.insert(draft.id)
+        let active = try await store.sendFromProject(draft.id)
+        XCTAssertNil(active)
+        XCTAssertTrue(store.sending.contains(draft.id), "Another page still owns the send")
+        store.sending.remove(draft.id)
+        draft.state = .touchingUp
+        store.replace(draft, ticket: store.startRequest())
+        let started = try await store.sendFromProject(draft.id)
+        XCTAssertEqual(started?.state, .touchingUp, "A delayed tap must not upload the same draft again")
+    }
+
     func testRequestedSendSurvivesANewerDraftRefreshButNotAPairingReset() throws {
         let store = AppModel(store: Fixtures.store()).projects
         let draft = Project(id: "draft", createdAtMs: 1, updatedAtMs: 2, state: .new)

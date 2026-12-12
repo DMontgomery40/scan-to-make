@@ -164,7 +164,7 @@ struct ProjectView: View {
     }
 
     private func finishSending(_ object: Project) async throws -> Project? {
-        try await store.mac.sendProject(object.id, photos: MacConnection.pendingPhotos(object.id))
+        try await store.sendFromProject(object.id)
     }
 
     private func scan(_ object: Project, handheld: Bool) async throws -> Project? {

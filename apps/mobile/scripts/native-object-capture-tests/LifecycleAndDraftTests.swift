@@ -100,7 +100,7 @@ import UIKit
 struct FixtureLog { func debug(_ value: String) {}; func info(_ value: String) {}; func log(_ value: String) {}; func error(_ value: String) {} }
 let logger = FixtureLog()
 @MainActor final class ObjectCaptureSession {
-    enum CaptureState { case initializing, ready, detecting, capturing, finishing, completed, failed(Swift.Error) }
+    enum CaptureState: Equatable { case initializing, ready, detecting, capturing, finishing, completed, failed(Error) }
     enum Error: Swift.Error { case cancelled, sensorFailed }
     let id = UUID()
     var state = CaptureState.ready
@@ -111,7 +111,19 @@ let logger = FixtureLog()
     init() { let stream = AsyncStream<CaptureState>.makeStream(); stateUpdates = stream.stream; continuation = stream.continuation }
     func cancel() { cancels += 1 }
     func emit(_ value: CaptureState) { state = value; continuation.yield(value) }
+    // The SDK may acknowledge a pause or resume after the overlay has changed.
+    var isPaused = false
     func pause() {}; func resume() {}
+}
+
+@MainActor final class FixtureMotion {
+    enum Frame { case xArbitraryZVertical }
+    var isDeviceMotionAvailable = true
+    var deviceMotionUpdateInterval = 0.0
+    var active = false
+    var starts = 0
+    func startDeviceMotionUpdates(using: Frame) { active = true; starts += 1 }
+    func stopDeviceMotionUpdates() { active = false }
 }
 @MainActor final class PhotogrammetrySession {
     enum Failure: Swift.Error { case invalidRequest, failedRequest }
@@ -167,7 +179,14 @@ struct FixtureMessages { mutating func removeAll() {} }
     var fixtureRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     func record(_ event: String, detail: String = "") { events.append(event) }
     func flushEvaluation() {}
-    func detachListeners() {}
+    var freeformFlow = FreeformCaptureFlow()
+    let motion = FixtureMotion()
+    var pacer = FreeformCaptureFlow.ShotPacer()
+    var motionUse = FreeformCaptureFlow.MotionUse.off
+    var pacing = true
+    var shutterTask: Task<Void, Never>?
+    func nextShutterCheck() -> TimeInterval? { nil }
+    func detachListeners() { stopMotion() }
     func startNewCapture() throws {
         starts += 1; objectCaptureSession = ObjectCaptureSession()
         captureFolderManager = FixtureFolders(captureFolder: fixtureRoot)
@@ -199,7 +218,27 @@ struct FixtureMessages { mutating func removeAll() {} }
         let capture = AppDataModel(); capture.fixtureRoot = root; var completionCount = 0
         capture.onEmbeddedCompletion = { _,_ in completionCount += 1 }
         capture.beginCapture(); let first = capture.objectCaptureSession!
+        capture.deliverCapture(.ready)
+        check(!capture.motion.active, "no motion sensing before Record")
+        _ = capture.freeformFlow.record(sessionReady: true, trackingNormal: true)
+        first.state = .capturing
+        capture.deliverCapture(.capturing)
+        capture.deliverCapture(.capturing)
+        check(capture.motion.active && capture.motion.starts == 1 &&
+              capture.motion.deviceMotionUpdateInterval == 1.0 / 30 && capture.shutterTask != nil,
+              "Record starts one shutter sampler despite duplicate state events")
+        capture.setShowOverlaySheets(to: true)
+        check(!capture.motion.active && capture.shutterTask == nil, "opening the overlay immediately stops motion")
+        first.isPaused = true
+        capture.setShowOverlaySheets(to: false)
+        check(!capture.motion.active, "closing the overlay cannot start sampling before the SDK resumes")
+        first.isPaused = false
+        capture.pacing = false
+        capture.deliverCapture(.capturing)
+        check(capture.motion.active && capture.motion.starts == 2 && capture.shutterTask == nil &&
+              capture.motion.deviceMotionUpdateInterval == 1.0 / 10, "automatic capture samples only for height")
         capture.stopEmbeddedCapture(); capture.stopEmbeddedCapture(); capture.beginCapture(); await flush()
+        check(!capture.motion.active && capture.shutterTask == nil, "cancellation releases motion before the SDK finishes")
         check(first.cancels == 1 && capture.starts == 1 && capture.objectCaptureSession === first, "capture delayed cancellation retains engine and blocks duplicate Begin")
         for state in [ObjectCaptureSession.CaptureState.initializing,.ready,.detecting,.capturing,.finishing] {
             first.emit(state); await flush(); check(capture.objectCaptureSession === first, "nonterminal capture state retained")

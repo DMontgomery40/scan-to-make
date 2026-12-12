@@ -18,7 +18,7 @@ def methods(file, header, names):
     section = source.split(header, 1)[1].split('\nstruct ', 1)[0]
     result = []
     for name in names:
-        marker = next((m for m in ('    private func ' + name + '(', '    func ' + name + '(') if m in section), None)
+        marker = next((m for m in ('    private func ' + name + '(', '    func ' + name + '(', '    static func ' + name + '(') if m in section), None)
         if marker is None:
             raise ValueError(f'Missing production retry method: {header} {name}')
         start = section.index(marker)
@@ -31,16 +31,19 @@ def methods(file, header, names):
     return '\n'.join(result)
 
 
-# New attaches a scan and sends in the background; the project page finishes a send cut short;
+# A capture can upload before Send. The project page can finish an interrupted send.
 # MacConnection.sendProject is the one send path both use.
 fixture = (HERE / 'RetryTests.swift').read_text().replace(
-    '// NEW_OBJECT_METHODS', methods('Screens/NewProjectView.swift', 'struct NewObjectView: View {', ['make', 'scan', 'savedCapture']))
+    '// NEW_OBJECT_METHODS', methods('Screens/NewProjectView.swift', 'struct NewObjectView: View {', ['make', 'scan', 'savedCapture', 'beginUpload', 'useJobDefault', 'declareStoppedScan']))
 fixture = fixture.replace('// PROJECT_METHODS', methods(
     'Screens/ProjectView.swift', 'struct ProjectView: View {', ['resumeSavedCapture', 'finishSending', 'scan']))
 fixture = fixture.replace('// SEND_PROJECT', methods(
-    'Platform/MacConnection.swift', '@MainActor final class MacConnection {', ['sendProject']))
+    'Platform/MacConnection.swift', '@MainActor final class MacConnection {', ['sendProject', 'uploadProject', 'sendStoppedCapture', 'justStopped', 'isEnough', 'resumesSend', 'ensureStillSending']))
 fixture = fixture.replace('// DRAFT_SEND_METHODS', methods(
-    'App/ProjectsStore.swift', '@MainActor @Observable final class ProjectsStore {', ['requestIsCurrent', 'prepareDraftSend']))
+    'App/ProjectsStore.swift', '@MainActor @Observable final class ProjectsStore {', ['requestIsCurrent', 'prepareDraftSend', 'beginUpload', 'sendAfterUpload', 'sendFromProject']))
+for name, file in [('KeptScan', 'Platform/MacConnection.swift'), ('ScanUse', 'Screens/NewProjectView.swift')]:
+    declaration = next(line for line in (APP / file).read_text().splitlines() if line.startswith(f'    enum {name}:'))
+    fixture = fixture.replace(f'    // {name}', declaration)
 fixture = fixture.replace('// PROJECT_READS', (MOBILE.parents[1] / 'packages/CounterpartKit/Sources/CounterpartKit/Store/ProjectReads.swift').read_text().replace('public ', ''))
 fixture_path = args.evidence / 'RetryFixture.swift'
 fixture_path.write_text(fixture)

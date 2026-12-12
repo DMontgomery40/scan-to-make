@@ -7,6 +7,11 @@ on:
       - 'apps/mobile/scripts/native-object-capture-tests/**'
       # The in-hand recorder and the retry paths it checks live in the app.
       - 'apps/mobile/ios/ScanToMake/Objects/**'
+      - 'apps/mobile/ios/ScanToMake/App/ProjectsStore.swift'
+      - 'apps/mobile/ios/ScanToMake/Screens/NewProjectView.swift'
+      - 'apps/mobile/ios/ScanToMake/Screens/ProjectView.swift'
+      - 'apps/mobile/ios/ScanToMake/Platform/MacConnection.swift'
+      - 'packages/CounterpartKit/Sources/CounterpartKit/Store/ProjectReads.swift'
       - '.github/workflows/object-capture.yml'
   push:
     branches: [main]
@@ -15,6 +20,11 @@ on:
       - 'apps/mobile/scripts/native-object-capture-tests/**'
       # The in-hand recorder and the retry paths it checks live in the app.
       - 'apps/mobile/ios/ScanToMake/Objects/**'
+      - 'apps/mobile/ios/ScanToMake/App/ProjectsStore.swift'
+      - 'apps/mobile/ios/ScanToMake/Screens/NewProjectView.swift'
+      - 'apps/mobile/ios/ScanToMake/Screens/ProjectView.swift'
+      - 'apps/mobile/ios/ScanToMake/Platform/MacConnection.swift'
+      - 'packages/CounterpartKit/Sources/CounterpartKit/Store/ProjectReads.swift'
       - '.github/workflows/object-capture.yml'
 permissions:
   contents: read
