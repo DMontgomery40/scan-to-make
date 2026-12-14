@@ -80,7 +80,7 @@ class Worker:
         assets = self.directory/'input'
         if assets.exists():
             raise ValueError('input staging directory must be fresh')
-        planned,roles = {},{}
+        planned,roles,libraries = {},{},[]
 
         def snapshot(path, limit):
             with path.open('rb') as stream:
@@ -109,28 +109,41 @@ class Worker:
                 raise ValueError('too many input assets')
             roles[relative] = role
             data = snapshot(resolved,128*1024*1024)
-            if role in ('obj','material'):
+            if role=='obj':
+                for line in data.decode('utf-8').splitlines():
+                    if not line.lstrip().startswith('mtllib'):
+                        continue
+                    fields = shlex.split(line,comments=True)
+                    if not fields or fields[0]!='mtllib':
+                        continue
+                    if len(fields)!=2:
+                        raise ValueError('one MTL filename per declaration required')
+                    # Converter-generated paths need no quoting/escaping/expansion.
+                    # Reject ambiguous declarations rather than let importer parsing differ.
+                    if line.split()!=fields or not re.fullmatch(r'[A-Za-z0-9_./-]+',fields[-1]):
+                        raise ValueError('unsafe or ambiguous input asset reference')
+                    dependency = Path(fields[-1])
+                    if dependency.is_absolute() or '..' in dependency.parts:
+                        raise ValueError('unsafe input asset reference')
+                    libraries.append(fields[1])
+                    collect(path.parent/dependency,'material')
+            elif role=='material':
                 for line in data.decode('utf-8').splitlines():
                     fields = shlex.split(line,comments=True)
                     if not fields:
                         continue
-                    if role=='material':
-                        if fields[0] not in ('newmtl','Kd','Ka','Ks','Ke','Ns','Ni','d','Tr','illum','Tf','map_Kd'):
-                            raise ValueError('unsupported material directive; only base-colour assets are staged')
-                        if fields[0]=='map_Kd' and not (len(fields)==2 or
+                    if fields[0] not in ('newmtl','Kd','Ka','Ks','Ke','Ns','Ni','d','Tr','illum','Tf','map_Kd'):
+                        raise ValueError('unsupported material directive; only base-colour assets are staged')
+                    if fields[0]=='map_Kd':
+                        if not (len(fields)==2 or
                             (len(fields)==4 and fields[1]=='-clamp' and fields[2] in ('on','off'))):
                             raise ValueError('unsupported base-colour material mapping')
-                    if fields[0]=='mtllib' or (role=='material' and fields[0]=='map_Kd'):
-                        if fields[0]=='mtllib' and len(fields)!=2:
-                            raise ValueError('one MTL filename per declaration required')
-                        # Converter-generated paths need no quoting/escaping/expansion.
-                        # Reject ambiguous declarations rather than let importer parsing differ.
                         if line.split()!=fields or not re.fullmatch(r'[A-Za-z0-9_./-]+',fields[-1]):
                             raise ValueError('unsafe or ambiguous input asset reference')
                         dependency = Path(fields[-1])
                         if dependency.is_absolute() or '..' in dependency.parts:
                             raise ValueError('unsafe input asset reference')
-                        collect(path.parent/dependency,'material' if fields[0]=='mtllib' else 'image')
+                        collect(path.parent/dependency,'image')
             planned[relative] = data
 
         collect(mesh,'obj' if mesh.suffix.lower()=='.obj' else 'mesh')
@@ -154,12 +167,6 @@ class Worker:
         manifest = {str((assets/name).relative_to(self.directory)):hashlib.sha256(data).hexdigest()
                     for name,data in planned.items()}
         write_json(self.directory/'inputs.json',manifest)
-        libraries = []
-        if mesh.suffix.lower()=='.obj':
-            for line in planned[Path(mesh.name)].decode('utf-8').splitlines():
-                fields = shlex.split(line,comments=True)
-                if fields and fields[0]=='mtllib':
-                    libraries.append(fields[1])
         names = []
         for name,role in roles.items():
             if role=='material':

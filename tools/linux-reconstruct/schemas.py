@@ -67,7 +67,8 @@ def _load_strict(path, what):
 
 def image_dimensions(path):
     """(width, height) of a JPEG or PNG from its header; no decode."""
-    data = Path(path).read_bytes()[: 1024 * 1024]
+    with open(path, "rb") as f:
+        data = f.read(1024 * 1024)
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24 and data[12:16] == b"IHDR":
         return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     if data[:2] == b"\xff\xd8":

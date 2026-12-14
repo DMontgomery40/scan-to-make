@@ -59,13 +59,44 @@ public struct PackedModelMesh: Sendable, Equatable {
     /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
     public static func readAll(_ urls: [URL], recover: Bool = false) async -> [PackedModelMesh]? {
         guard !Task.isCancelled else { return nil }
+        if urls.isEmpty { return [] }
         let worker = Task.detached(priority: .userInitiated) { () -> [PackedModelMesh]? in
-            var meshes: [PackedModelMesh] = []
-            for url in urls {
-                guard let mesh = read(url, recover: recover) else { return nil }
-                meshes.append(mesh)
+            let limit = min(urls.count, max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8)))
+            if limit == 1 {
+                guard let mesh = read(urls[0], recover: recover) else { return nil }
+                return [mesh]
             }
-            return meshes
+            return await withTaskGroup(of: (Int, PackedModelMesh?).self) { group in
+                var results = [PackedModelMesh?](repeating: nil, count: urls.count)
+                var nextIndex = 0
+                while nextIndex < limit {
+                    let i = nextIndex
+                    let url = urls[i]
+                    nextIndex += 1
+                    group.addTask { (i, read(url, recover: recover)) }
+                }
+                while let (index, mesh) = await group.next() {
+                    guard let mesh else {
+                        group.cancelAll()
+                        return nil
+                    }
+                    results[index] = mesh
+                    if nextIndex < urls.count {
+                        let i = nextIndex
+                        let url = urls[i]
+                        nextIndex += 1
+                        group.addTask { (i, read(url, recover: recover)) }
+                    }
+                }
+                guard !Task.isCancelled else { return nil }
+                var ordered: [PackedModelMesh] = []
+                ordered.reserveCapacity(urls.count)
+                for mesh in results {
+                    guard let mesh else { return nil }
+                    ordered.append(mesh)
+                }
+                return ordered
+            }
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         return Task.isCancelled ? nil : result

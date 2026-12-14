@@ -4,6 +4,7 @@ import com.scantomake.counterpart.core.Hex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
 
 /**
  * What this phone keeps of its computer's projects, so a screen always draws what the phone has already shown, with or
@@ -47,8 +48,11 @@ class OnDeviceLibrary(val base: File) {
                                    val tooLarge: Set<String> = emptySet())
 
     private val lock = Any()
+    private val saveLock = Any()
     private var mac: String? = null
     private var index = Index()
+    private var indexVersion = 0L
+    private var savedVersion = 0L
     @Volatile var keep: Keep = Keep.Models
 
     private fun folder(mac: String) = File(base, Hex.sha256(mac.toByteArray()).take(24))
@@ -56,22 +60,30 @@ class OnDeviceLibrary(val base: File) {
     val isActive: Boolean get() = synchronized(lock) { mac != null }
 
     /** Uses this computer's library; another computer's goes (a pairing to a different computer clears the old one's). */
-    fun use(identity: String) = synchronized(lock) {
-        if (mac == identity) return@synchronized
-        mac = identity
-        val keepFolder = folder(identity)
-        base.listFiles()?.filter { it.canonicalPath != keepFolder.canonicalPath }?.forEach { it.deleteRecursively() }
-        keepFolder.mkdirs()
-        index = read(keepFolder)
+    fun use(identity: String) = synchronized(saveLock) {
+        synchronized(lock) {
+            if (mac == identity) return@synchronized
+            mac = identity
+            val keepFolder = folder(identity)
+            base.listFiles()?.filter { it.canonicalPath != keepFolder.canonicalPath }?.forEach { it.deleteRecursively() }
+            keepFolder.mkdirs()
+            index = read(keepFolder)
+            indexVersion = 0L
+            savedVersion = 0L
+        }
     }
 
     /** Unpaired: everything kept goes. */
-    fun unpair() = synchronized(lock) { mac = null; index = Index(); base.deleteRecursively() }
+    fun unpair() = synchronized(saveLock) {
+        synchronized(lock) { mac = null; index = Index(); indexVersion = 0L; savedVersion = 0L; base.deleteRecursively() }
+    }
 
     /** Settings → Clear. */
-    fun clear() = synchronized(lock) {
-        val root = mac?.let(::folder) ?: return@synchronized
-        root.deleteRecursively(); root.mkdirs(); index = Index()
+    fun clear() = synchronized(saveLock) {
+        synchronized(lock) {
+            val root = mac?.let(::folder) ?: return@synchronized
+            root.deleteRecursively(); root.mkdirs(); index = Index(); indexVersion = 0L; savedVersion = 0L
+        }
     }
 
     fun file(project: String, name: String, version: Long, variant: String? = null): File? = synchronized(lock) {
@@ -105,68 +117,135 @@ class OnDeviceLibrary(val base: File) {
     }
 
     /** The computer said 304: the kept file (same name on disk) is this version's too. */
-    fun revalidated(project: String, name: String, version: Long, variant: String): File? = synchronized(lock) {
-        val root = mac?.let(::folder) ?: return@synchronized null
-        val k = key(project, name)
-        val entry = index.entries[k]?.takeIf { it.variant == variant } ?: return@synchronized null
-        val file = File(File(root, project), entry.file).takeIf { it.exists() } ?: return@synchronized null
-        if (version > entry.version) { index = index.copy(entries = index.entries + (k to entry.copy(version = version))); save(root) }
-        file
+    fun revalidated(project: String, name: String, version: Long, variant: String): File? {
+        var toFlush: String? = null
+        val file = synchronized(lock) {
+            val currentMac = mac ?: return@synchronized null
+            val root = folder(currentMac)
+            val k = key(project, name)
+            val entry = index.entries[k]?.takeIf { it.variant == variant } ?: return@synchronized null
+            val f = File(File(root, project), entry.file).takeIf { it.exists() } ?: return@synchronized null
+            if (version > entry.version) {
+                index = index.copy(entries = index.entries + (k to entry.copy(version = version)))
+                indexVersion += 1
+                toFlush = currentMac
+            }
+            f
+        }
+        toFlush?.let(::flushIndex)
+        return file
     }
 
     /** Writes a fully arrived file into place; that one file's older version goes only now. [replace]: new bytes for the
      *  same version and variant replace the kept ones (a part's mesh remade under its name, #691). */
-    fun commit(bytes: ByteArray, project: String, name: String, version: Long, variant: String, etag: String? = null, replace: Boolean = false): File = synchronized(lock) {
-        val root = mac?.let(::folder) ?: throw IllegalStateException("no computer")
+    fun commit(bytes: ByteArray, project: String, name: String, version: Long, variant: String, etag: String? = null, replace: Boolean = false): File {
         val k = key(project, name)
-        index.entries[k]?.let { current ->
-            if (current.version > version || (!replace && current.version == version && current.variant == variant)) return@synchronized File(File(root, project), current.file)
+        val (currentMac, root, projectFolder, target) = synchronized(lock) {
+            val m = mac ?: throw IllegalStateException("no computer")
+            val r = folder(m)
+            index.entries[k]?.let { current ->
+                if (current.version > version || (!replace && current.version == version && current.variant == variant)) {
+                    return File(File(r, project), current.file)
+                }
+            }
+            val pf = File(r, project)
+            Quad(m, r, pf, File(pf, "v$version-$variant"))
         }
-        val projectFolder = File(root, project).apply { mkdirs() }
-        val target = File(projectFolder, "v$version-$variant")
-        val temp = File(projectFolder, "${target.name}.part")
-        temp.writeBytes(bytes)
-        if (!temp.renameTo(target)) { temp.delete(); throw IllegalStateException("rename") }
-        index.entries[k]?.takeIf { it.file != target.name }?.let { File(projectFolder, it.file).delete() }
-        index = index.copy(entries = index.entries + (k to Entry(project, name, version, target.name, variant, target.length(), Kind.of(name), System.currentTimeMillis(), etag)))
-        save(root)
-        target
+
+        // Write potentially large (up to 64 MiB) payload to a unique temp file outside `lock`.
+        projectFolder.mkdirs()
+        val temp = File(projectFolder, "${target.name}.${UUID.randomUUID()}.part")
+        try {
+            temp.writeBytes(bytes)
+        } catch (e: Exception) {
+            runCatching { temp.delete() }
+            throw e
+        }
+
+        val result = synchronized(lock) {
+            if (mac != currentMac) {
+                runCatching { temp.delete() }
+                throw IllegalStateException("no computer")
+            }
+            index.entries[k]?.let { current ->
+                if (current.version > version || (!replace && current.version == version && current.variant == variant)) {
+                    runCatching { temp.delete() }
+                    return File(File(root, project), current.file)
+                }
+            }
+            projectFolder.mkdirs()
+            if (!temp.renameTo(target)) {
+                runCatching { temp.delete() }
+                throw IllegalStateException("rename")
+            }
+            index.entries[k]?.takeIf { it.file != target.name }?.let { File(projectFolder, it.file).delete() }
+            index = index.copy(entries = index.entries + (k to Entry(project, name, version, target.name, variant, target.length(), Kind.of(name), System.currentTimeMillis(), etag)))
+            indexVersion += 1
+            target
+        }
+        flushIndex(currentMac)
+        return result
     }
 
-    fun markTooLarge(project: String, name: String, version: Long, variant: String) = synchronized(lock) {
-        index = index.copy(tooLarge = index.tooLarge + "${key(project, name)}#$version#$variant")
-        mac?.let { save(folder(it)) }
+    private data class Quad(val mac: String, val root: File, val projectFolder: File, val target: File)
+
+    fun markTooLarge(project: String, name: String, version: Long, variant: String) {
+        val toFlush = synchronized(lock) {
+            index = index.copy(tooLarge = index.tooLarge + "${key(project, name)}#$version#$variant")
+            indexVersion += 1
+            mac
+        }
+        toFlush?.let(::flushIndex)
     }
 
-    fun opened(project: String, atMs: Long = System.currentTimeMillis()) = synchronized(lock) {
-        index = index.copy(opened = index.opened + (project to atMs))
-        mac?.let { save(folder(it)) }
+    fun opened(project: String, atMs: Long = System.currentTimeMillis()) {
+        val toFlush = synchronized(lock) {
+            index = index.copy(opened = index.opened + (project to atMs))
+            indexVersion += 1
+            mac
+        }
+        toFlush?.let(::flushIndex)
     }
 
     /** A project the list no longer has: its files go. */
-    fun prune(keeping: Set<String>) = synchronized(lock) {
-        val root = mac?.let(::folder) ?: return@synchronized
-        val gone = (index.entries.values.map { it.project } + index.opened.keys).toSet() - keeping
-        if (gone.isEmpty()) return@synchronized
-        gone.forEach { File(root, it).deleteRecursively() }
-        index = Index(index.entries.filterValues { it.project !in gone }, index.opened - gone,
-                      index.tooLarge.filterTo(mutableSetOf()) { t -> gone.none { t.startsWith("$it#") } })
-        save(root)
+    fun prune(keeping: Set<String>) {
+        val toFlush = synchronized(lock) {
+            val currentMac = mac ?: return
+            val root = folder(currentMac)
+            val gone = (index.entries.values.map { it.project } + index.opened.keys).toSet() - keeping
+            if (gone.isEmpty()) return
+            gone.forEach { File(root, it).deleteRecursively() }
+            index = Index(index.entries.filterValues { it.project !in gone }, index.opened - gone,
+                          index.tooLarge.filterTo(mutableSetOf()) { t -> gone.none { t.startsWith("$it#") } })
+            indexVersion += 1
+            currentMac
+        }
+        flushIndex(toFlush)
     }
 
     /** Under the ceiling and to what the person keeps: kinds no longer kept, then scans, models, pictures, each from the
      *  project opened longest ago. Returns what went, in order. */
-    fun evict(keep: Keep = this.keep, ceiling: Long = keep.ceiling): List<Entry> = synchronized(lock) {
-        val root = mac?.let(::folder) ?: return@synchronized emptyList()
-        val order = compareBy<Entry>({ it.kind.ordinal }, { index.opened[it.project] ?: Long.MIN_VALUE }, { -it.bytes })
-        var total = index.entries.values.sumOf { it.bytes }
-        val removed = mutableListOf<Entry>()
-        val entries = index.entries.toMutableMap()
-        fun remove(e: Entry) { File(File(root, e.project), e.file).delete(); entries.remove(key(e.project, e.name)); total -= e.bytes; removed += e }
-        index.entries.values.sortedWith(order).filter { !keep.keeps(it.kind) }.forEach(::remove)
-        for (e in entries.values.sortedWith(order)) { if (total <= ceiling) break; remove(e) }
-        if (removed.isNotEmpty()) { index = index.copy(entries = entries); save(root) }
-        removed
+    fun evict(keep: Keep = this.keep, ceiling: Long = keep.ceiling): List<Entry> {
+        var toFlush: String? = null
+        val removed = synchronized(lock) {
+            val currentMac = mac ?: return emptyList()
+            val root = folder(currentMac)
+            val order = compareBy<Entry>({ it.kind.ordinal }, { index.opened[it.project] ?: Long.MIN_VALUE }, { -it.bytes })
+            var total = index.entries.values.sumOf { it.bytes }
+            val gone = mutableListOf<Entry>()
+            val entries = index.entries.toMutableMap()
+            fun remove(e: Entry) { File(File(root, e.project), e.file).delete(); entries.remove(key(e.project, e.name)); total -= e.bytes; gone += e }
+            index.entries.values.sortedWith(order).filter { !keep.keeps(it.kind) }.forEach(::remove)
+            for (e in entries.values.sortedWith(order)) { if (total <= ceiling) break; remove(e) }
+            if (gone.isNotEmpty()) {
+                index = index.copy(entries = entries)
+                indexVersion += 1
+                toFlush = currentMac
+            }
+            gone
+        }
+        toFlush?.let(::flushIndex)
+        return removed
     }
 
     companion object {
@@ -177,9 +256,23 @@ class OnDeviceLibrary(val base: File) {
     private val json = Json { ignoreUnknownKeys = true }
     private fun read(root: File): Index = runCatching { json.decodeFromString(Index.serializer(), File(root, "index.json").readText()) }.getOrNull()
         ?.let { i -> i.copy(entries = i.entries.filterValues { File(File(root, it.project), it.file).exists() }) } ?: Index()
-    private fun save(root: File) {
-        val temp = File(root, "index.json.part")
-        runCatching { temp.writeText(json.encodeToString(Index.serializer(), index)); temp.renameTo(File(root, "index.json")) }
+    private fun flushIndex(expectedMac: String) = synchronized(saveLock) {
+        val (root, snapshot, version) = synchronized(lock) {
+            val currentMac = mac
+            if (currentMac != expectedMac || indexVersion <= savedVersion) return
+            Triple(folder(currentMac), index, indexVersion)
+        }
+        val temp = File(root, "index.json.${UUID.randomUUID()}.part")
+        val ok = runCatching {
+            root.mkdirs()
+            temp.writeText(json.encodeToString(Index.serializer(), snapshot))
+            temp.renameTo(File(root, "index.json"))
+        }.getOrDefault(false)
+        if (ok) {
+            synchronized(lock) { if (mac == expectedMac && version > savedVersion) savedVersion = version }
+        } else {
+            runCatching { temp.delete() }
+        }
     }
 }
 

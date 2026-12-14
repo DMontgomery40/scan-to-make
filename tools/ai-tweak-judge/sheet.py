@@ -7,9 +7,11 @@ For every view and shading mode, writes compare_<mode>_<view>.png with the candi
 under their blind labels. Only the labels the caller passes appear: never a candidate's origin.
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import re
+import threading
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -43,9 +45,14 @@ def main():
         raise SystemExit('no renders in ' + columns[0][1])
     os.makedirs(args.out, exist_ok=True)
     cell, header = args.cell, args.cell // 10
-    title = font(max(18, cell // 14))
-    written = []
-    for image in images:
+    font_size = max(18, cell // 14)
+    tls = threading.local()
+
+    def build_sheet(image):
+        title = getattr(tls, 'title', None)
+        if title is None:
+            title = font(font_size)
+            tls.title = title
         sheet = Image.new('RGB', (cell * len(columns), header + cell), 'white')
         draw = ImageDraw.Draw(sheet)
         for index, (label, folder) in enumerate(columns):
@@ -53,11 +60,21 @@ def main():
             path = os.path.join(folder, image)
             if os.path.exists(path):
                 with Image.open(path) as render:
-                    sheet.paste(render.convert('RGB').resize((cell, cell), Image.LANCZOS), (index * cell, header))
+                    rgb = render.convert('RGB')
+                    if rgb.size != (cell, cell):
+                        rgb = rgb.resize((cell, cell), Image.LANCZOS)
+                    sheet.paste(rgb, (index * cell, header))
             draw.rectangle([index * cell, header, (index + 1) * cell - 1, header + cell - 1], outline=(170, 170, 170))
         name = 'compare_' + image
         sheet.save(os.path.join(args.out, name))
-        written.append(name)
+        return name
+
+    workers = min(len(images), os.cpu_count() or 4)
+    if workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            written = list(pool.map(build_sheet, images))
+    else:
+        written = [build_sheet(image) for image in images]
     print(json.dumps(written))
 
 

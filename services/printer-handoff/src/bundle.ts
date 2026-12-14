@@ -36,8 +36,29 @@ export const handoffManifestSchema = z.strictObject({
 export type HandoffManifest = z.infer<typeof handoffManifestSchema>;
 
 const MAX_STL_BYTES = 64 * 1024 * 1024;
+const DIGEST_CACHE_LIMIT = 512;
+const LIST_CONCURRENCY = 8;
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const bundleId = z.uuid();
+const digestCache = new Map<string, string>();
+
+function digestCacheGet(key: string): string | undefined {
+  const value = digestCache.get(key);
+  if (value !== undefined) {
+    digestCache.delete(key);
+    digestCache.set(key, value);
+  }
+  return value;
+}
+
+function digestCacheSet(key: string, value: string): void {
+  if (digestCache.has(key)) digestCache.delete(key);
+  digestCache.set(key, value);
+  if (digestCache.size > DIGEST_CACHE_LIMIT) {
+    const oldest = digestCache.keys().next().value;
+    if (oldest !== undefined) digestCache.delete(oldest);
+  }
+}
 
 function artifactFor(file: string, bytes: Buffer): HandoffArtifact {
   return {file, sha256: sha256(bytes), byteLength: bytes.length};
@@ -50,10 +71,17 @@ async function writeAtomically(path: string, bytes: Buffer): Promise<void> {
 async function verifyFile(path: string, artifact: HandoffArtifact): Promise<void> {
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size !== artifact.byteLength) throw new Error('Handoff artifact identity mismatch');
-    const bytes = await handle.readFile();
-    if (sha256(bytes) !== artifact.sha256) throw new Error('Handoff artifact identity mismatch');
+    const stat = await handle.stat({bigint: true});
+    if (!stat.isFile() || stat.size !== BigInt(artifact.byteLength)) throw new Error('Handoff artifact identity mismatch');
+    const key = `${path}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
+    let actual = digestCacheGet(key);
+    if (actual === undefined) {
+      const bytes = await handle.readFile();
+      if (bytes.length !== artifact.byteLength) throw new Error('Handoff artifact identity mismatch');
+      actual = sha256(bytes);
+      digestCacheSet(key, actual);
+    }
+    if (actual !== artifact.sha256) throw new Error('Handoff artifact identity mismatch');
   } finally { await handle.close(); }
 }
 
@@ -114,12 +142,16 @@ export class HandoffBundleStore {
   }
 
   async list(): Promise<HandoffManifest[]> {
-    const entries = await readdir(this.#root).catch(() => []);
-    const manifests: HandoffManifest[] = [];
-    for (const entry of entries) {
-      if (!bundleId.safeParse(entry).success) continue;
-      manifests.push(await this.read(entry));
-    }
+    const entries = (await readdir(this.#root).catch(() => [])).filter(entry => bundleId.safeParse(entry).success);
+    const manifests: HandoffManifest[] = new Array(entries.length);
+    let next = 0;
+    const worker = async () => {
+      while (next < entries.length) {
+        const index = next++;
+        manifests[index] = await this.read(entries[index]!);
+      }
+    };
+    await Promise.all(Array.from({length: Math.min(LIST_CONCURRENCY, entries.length)}, worker));
     return manifests.sort((a, b) => a.createdAtMs - b.createdAtMs);
   }
 

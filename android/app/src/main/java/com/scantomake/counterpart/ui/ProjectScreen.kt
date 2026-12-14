@@ -172,7 +172,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         val f = pendingCamera; pendingCamera = null
         if (ok && f != null && f.length() > 0) gotPhotos(listOf(f)) else f?.delete()
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)) { uris -> gotPhotos(uris.mapNotNull { Media.keep(context, it) }) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
+            gotPhotos(files)
+        }
+    }
     val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) run("model") {
             for (uri in uris) {

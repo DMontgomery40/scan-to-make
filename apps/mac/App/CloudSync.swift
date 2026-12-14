@@ -191,9 +191,12 @@ import ControlKit
         record["expiresAt"] = event.data?.expiresAt.flatMap(CounterpartEvent.parse)
         record["createdAt"] = event.date ?? Date()
         var temporary: URL?
-        if let frame, let jpeg = Self.frameJPEG(frame) {
-            temporary = jpeg
-            record["frame"] = CKAsset(fileURL: jpeg)
+        if let frame {
+            let jpeg = await Task.detached(priority: .utility) { Self.frameJPEG(frame) }.value
+            if let jpeg {
+                temporary = jpeg
+                record["frame"] = CKAsset(fileURL: jpeg)
+            }
         }
         defer { if let temporary { try? FileManager.default.removeItem(at: temporary) } }
         do {
@@ -236,7 +239,10 @@ import ControlKit
         var temporary: [URL] = []
         defer { temporary.forEach { try? FileManager.default.removeItem(at: $0) } }
         var thumbnails: [String: String] = [:]
-        let records: [CKRecord] = projects.map { project in
+        struct ThumbJob: Sendable { let index: Int; let projectId: String; let picture: URL; let cachedVersion: String? }
+        struct ThumbResult: Sendable { let index: Int; let projectId: String; let version: String; let jpeg: URL }
+        var jobs: [ThumbJob] = []
+        let records: [CKRecord] = projects.enumerated().map { index, project in
             let words = project.words
             let record = CKRecord(recordType: "CounterpartProject", recordID: CKRecord.ID(recordName: project.id, zoneID: Self.zoneId))
             record["projectId"] = project.id
@@ -254,13 +260,45 @@ import ControlKit
             record["confirmationSupported"] = confirmation.map { $0.supported ? 1 : 0 }
             record["confirmationFields"] = confirmation.flatMap { MirroredConfirmation.fieldsJSON($0.fields) }
             PrintActivitySnapshot.mirror(project, into: record)
-            if let picture = project.thumbnailURL, let version = Self.version(picture), defaults.string(forKey: "cloud.thumb.\(project.id)") != version,
-               let jpeg = Self.frameJPEG(picture, longEdge: 640) {
-                temporary.append(jpeg)
-                record["thumbnail"] = CKAsset(fileURL: jpeg)
-                thumbnails[project.id] = version
+            if let picture = project.thumbnailURL {
+                jobs.append(ThumbJob(index: index, projectId: project.id, picture: picture,
+                                     cachedVersion: defaults.string(forKey: "cloud.thumb.\(project.id)")))
             }
             return record
+        }
+        if !jobs.isEmpty {
+            let encoded: [ThumbResult] = await Task.detached(priority: .utility) {
+                let width = min(jobs.count, 4)
+                return await withTaskGroup(of: ThumbResult?.self) { group in
+                    var results: [ThumbResult] = []
+                    var next = 0
+                    while next < width {
+                        let job = jobs[next]; next += 1
+                        group.addTask {
+                            guard let version = Self.version(job.picture), version != job.cachedVersion,
+                                  let jpeg = Self.frameJPEG(job.picture, longEdge: 640) else { return nil }
+                            return ThumbResult(index: job.index, projectId: job.projectId, version: version, jpeg: jpeg)
+                        }
+                    }
+                    while let item = await group.next() {
+                        if let item { results.append(item) }
+                        if next < jobs.count {
+                            let job = jobs[next]; next += 1
+                            group.addTask {
+                                guard let version = Self.version(job.picture), version != job.cachedVersion,
+                                      let jpeg = Self.frameJPEG(job.picture, longEdge: 640) else { return nil }
+                                return ThumbResult(index: job.index, projectId: job.projectId, version: version, jpeg: jpeg)
+                            }
+                        }
+                    }
+                    return results
+                }
+            }.value
+            for item in encoded {
+                temporary.append(item.jpeg)
+                records[item.index]["thumbnail"] = CKAsset(fileURL: item.jpeg)
+                thumbnails[item.projectId] = item.version
+            }
         }
         var failed: Set<String> = []
         // CloudKit takes at most 400 records a request.
@@ -291,7 +329,7 @@ import ControlKit
         }
     }
 
-    private static func version(_ url: URL) -> String? {
+    nonisolated private static func version(_ url: URL) -> String? {
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         return "\(url.lastPathComponent)#\((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)#\(attributes[.size] ?? 0)"
     }

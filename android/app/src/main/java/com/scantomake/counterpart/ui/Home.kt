@@ -53,7 +53,6 @@ import androidx.compose.ui.unit.sp
 import com.scantomake.counterpart.api.Format
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectPhase
-import androidx.compose.ui.platform.testTag
 import com.scantomake.counterpart.api.ProjectWords
 import com.scantomake.counterpart.api.rowLine
 import com.scantomake.counterpart.app.AppState
@@ -70,19 +69,25 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
     val link by state.link.collectAsState()
     val macName by state.macName.collectAsState()
     val catalog by state.catalog.collectAsState()
-    state.sending.collectAsState().value
+    val sending by state.sending.collectAsState()
+    val localScans by state.localScans.collectAsState()
+    val capabilities by state.capabilities.collectAsState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
 
+    val wordsById = remember(projects, sending, localScans, catalog, capabilities) {
+        projects.associate { it.id to state.words(it) }
+    }
+    fun wordsOf(p: Project) = wordsById[p.id] ?: state.words(p)
     val searched = searchProjects(projects, query, state::printerName)
     // Why a search found a project whose title doesn't say (U10).
     fun reason(p: Project) = searchSnippet(p, query, state::printerName)
     val visible = searched.filter { !it.isArchived }
     val archived = searched.filter { it.isArchived }.sortedByDescending { it.updatedAtMs }
-    fun phase(p: Project) = state.words(p).phase
+    fun phase(p: Project) = wordsOf(p).phase
     val done = visible.filter { phase(it) == ProjectPhase.Confirmed }.sortedByDescending { it.updatedAtMs }
     val running = visible.filter { phase(it) in setOf(ProjectPhase.Printing, ProjectPhase.Preparing) } +
         visible.filter { phase(it) in setOf(ProjectPhase.Working, ProjectPhase.Sending) }
@@ -144,23 +149,23 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
                 if (running.isNotEmpty()) {
                     item { SectionTitle("Now") }
                     items(running, key = { "now-" + it.id }) { p ->
-                        val w = state.words(p)
+                        val w = wordsOf(p)
                         Column { NowCard(p, w) { open(p.id, ProjectWords.watchable(p, w.phase)) }; SearchReason(reason(p)) }
                     }
                 }
                 if (needsYou.isNotEmpty()) {
                     item { SectionTitle("Needs you") }
-                    items(needsYou, key = { "needs-" + it.id }) { p -> Column { NowCard(p, state.words(p)) { open(p.id, false) }; SearchReason(reason(p)) } }
+                    items(needsYou, key = { "needs-" + it.id }) { p -> Column { NowCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } }
                 }
-                if (grid.isNotEmpty()) { item { SectionTitle("All projects") }; gridItems(grid, "all") { p -> Column { ProjectCard(p, state.words(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
-                if (done.isNotEmpty()) { item { SectionTitle("Done") }; gridItems(done, "done") { p -> Column { ProjectCard(p, state.words(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
+                if (grid.isNotEmpty()) { item { SectionTitle("All projects") }; gridItems(grid, "all") { p -> Column { ProjectCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
+                if (done.isNotEmpty()) { item { SectionTitle("Done") }; gridItems(done, "done") { p -> Column { ProjectCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
                 if (archived.isNotEmpty()) {
                     item { Text((if (showArchived) "▾ " else "▸ ") + "Archived · ${archived.size}", color = Palette.secondary, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.clickable { showArchived = !showArchived }.padding(vertical = 6.dp)) }
                     if (showArchived || query.isNotBlank()) items(archived, key = { "arch-" + it.id }) { p ->
                         Column {
                             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).clickable { open(p.id, false) }.padding(14.dp)) {
-                                Text(state.words(p).title, Modifier.weight(1f)); Text(Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 13.sp)
+                                Text(wordsOf(p).title, Modifier.weight(1f)); Text(Format.`when`(p.updatedAtMs.toLong()), color = Palette.secondary, fontSize = 13.sp)
                             }
                             // Archived results say why they matched too (review F5).
                             SearchReason(reason(p))
@@ -221,7 +226,7 @@ private fun NowCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
     val progress = p.print?.live?.job?.progress
     GlassCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick), padding = 10.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ProjectImage(p, p.posterName(), Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)))
+            ProjectImage(p, p.posterName(), Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)), maxSide = 256)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(w.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -239,7 +244,7 @@ private fun NowCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
 private fun ProjectCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Palette.card).clickable(onClick = onClick)) {
         Box {
-            ProjectImage(p, p.posterName(), Modifier.fillMaxWidth().aspectRatio(1f))
+            ProjectImage(p, p.posterName(), Modifier.fillMaxWidth().aspectRatio(1f), maxSide = 512)
             StatusCapsule(w.phase, modifier = Modifier.padding(8.dp))
         }
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

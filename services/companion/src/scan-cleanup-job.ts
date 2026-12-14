@@ -67,14 +67,16 @@ export async function runCleanup(runner:ScanRunner,root:string,job:ScanProcessin
  const correction=await stage('correct',async()=>{
   await runner.cleanup!.run('correct',ctx);const report=await readJSON(join(ctx.corrected,'report.json'));
   if(report.status!=='complete')throw Error('Incomplete correction');
+  let correctedObj!:Buffer;
   for(const name of ['corrected.obj','corrected.stl']){
    const bytes=await readBoundedCaptureFile(join(ctx.corrected,name),64*1024*1024);
    if(sha(bytes)!==report.outputs?.[name])throw Error('Correction output hash mismatch');
+   if(name==='corrected.obj')correctedObj=bytes;
    await write(join(output,name),bytes);
    // Existing phone clients download these names; both now refer to final geometry.
    await write(join(output,name.replace('corrected','repaired')),bytes);
   }
-  const materials=await readScanMaterials(ctx.corrected,await readBoundedCaptureFile(join(output,'repaired.obj'),64*1024*1024),report.outputs);
+  const materials=await readScanMaterials(ctx.corrected,correctedObj,report.outputs);
   for(const [name,bytes] of Object.entries(materials))await write(join(output,name),bytes);
   const log=await readBoundedCaptureFile(join(ctx.corrected,'tool-calls.jsonl'),16*1024*1024);
   if(sha(log)!==report.toolLogSha256)throw Error('Correction log hash mismatch');

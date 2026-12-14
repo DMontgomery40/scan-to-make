@@ -10,6 +10,11 @@ reopened and checked before the caller may publish it.
 import math
 from pathlib import Path
 
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
 _pxr = None
 
 
@@ -36,13 +41,24 @@ def export_usdz(mesh, usdc_path, usdz_path):
     root = UsdGeom.Xform.Define(stage, "/Scan")
     stage.SetDefaultPrim(root.GetPrim())
     prim = UsdGeom.Mesh.Define(stage, "/Scan/Mesh")
-    prim.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(*v) for v in mesh.vertices]))
-    prim.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(mesh.faces)))
-    prim.CreateFaceVertexIndicesAttr(
-        Vt.IntArray([i for face in mesh.faces for i in face]))
+    if np is not None:
+        verts_np = np.ascontiguousarray(mesh.vertices, dtype=np.float32)
+        faces_np = np.ascontiguousarray(mesh.faces, dtype=np.int32)
+        prim.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(verts_np))
+        prim.CreateFaceVertexCountsAttr(
+            Vt.IntArray.FromNumpy(np.full(len(faces_np), 3, dtype=np.int32)))
+        prim.CreateFaceVertexIndicesAttr(
+            Vt.IntArray.FromNumpy(faces_np.reshape(-1)))
+        lo = verts_np.min(axis=0).tolist()
+        hi = verts_np.max(axis=0).tolist()
+    else:
+        prim.CreatePointsAttr(Vt.Vec3fArray([Gf.Vec3f(*v) for v in mesh.vertices]))
+        prim.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(mesh.faces)))
+        prim.CreateFaceVertexIndicesAttr(
+            Vt.IntArray([i for face in mesh.faces for i in face]))
+        lo = [min(v[i] for v in mesh.vertices) for i in range(3)]
+        hi = [max(v[i] for v in mesh.vertices) for i in range(3)]
     prim.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
-    lo = [min(v[i] for v in mesh.vertices) for i in range(3)]
-    hi = [max(v[i] for v in mesh.vertices) for i in range(3)]
     prim.CreateExtentAttr([Gf.Vec3f(*lo), Gf.Vec3f(*hi)])
     stage.Save()
     if not UsdUtils.CreateNewUsdzPackage(str(usdc_path), str(usdz_path)):
@@ -63,6 +79,44 @@ def read_usdz_mesh(usdz_path):
     if stage is None:
         raise RuntimeError("input USDZ does not open")
     cache = UsdGeom.XformCache()
+    if np is not None:
+        vert_chunks, faces = [], []
+        base = 0
+        for prim in stage.Traverse():
+            if not prim.IsA(UsdGeom.Mesh):
+                continue
+            mesh = UsdGeom.Mesh(prim)
+            points = mesh.GetPointsAttr().Get()
+            counts = mesh.GetFaceVertexCountsAttr().Get()
+            indices = mesh.GetFaceVertexIndicesAttr().Get()
+            if points is None or counts is None or indices is None:
+                raise RuntimeError("input USDZ mesh is missing geometry attributes")
+            matrix = cache.GetLocalToWorldTransform(prim)
+            pts = np.asarray(points, dtype=np.float64)
+            if pts.size:
+                mat = np.array([[matrix[r][c] for c in range(4)] for r in range(4)], dtype=np.float64)
+                w = pts @ mat[:3, 3] + mat[3, 3]
+                world = (pts @ mat[:3, :3] + mat[3, :3]) / w[:, None]
+                if not bool(np.all(np.isfinite(world))):
+                    raise RuntimeError("input USDZ contains non-finite points")
+                vert_chunks.append(world)
+            counts_arr = np.asarray(counts, dtype=np.int64)
+            indices_arr = np.asarray(indices, dtype=np.int64)
+            if len(counts_arr) and bool(np.all(counts_arr == 3)):
+                f_arr = indices_arr.reshape(-1, 3) + base
+                faces.extend(zip(f_arr[:, 0].tolist(), f_arr[:, 1].tolist(), f_arr[:, 2].tolist()))
+            else:
+                offset = 0
+                for count in counts_arr.tolist():
+                    face = (indices_arr[offset:offset + count] + base).tolist()
+                    offset += count
+                    for k in range(1, count - 1):
+                        faces.append((face[0], face[k], face[k + 1]))
+            base += len(pts)
+        if not faces:
+            raise RuntimeError("input USDZ contains no mesh faces")
+        vertices = np.vstack(vert_chunks) if vert_chunks else np.empty((0, 3), dtype=np.float64)
+        return vertices, faces
     vertices, faces = [], []
     for prim in stage.Traverse():
         if not prim.IsA(UsdGeom.Mesh):
@@ -118,12 +172,23 @@ def validate_usdz(usdz_path, expect_vertices=None, expect_faces=None):
         raise RuntimeError("exported vertex count changed")
     if expect_faces is not None and len(counts) != expect_faces:
         raise RuntimeError("exported face count changed")
-    if any(c != 3 for c in counts) or len(indices) != 3 * len(counts):
-        raise RuntimeError("exported mesh is not all triangles")
-    if any(i < 0 or i >= len(points) for i in indices):
-        raise RuntimeError("exported mesh has out-of-range indices")
-    if any(not all(math.isfinite(c) for c in p) for p in points):
-        raise RuntimeError("exported mesh has non-finite points")
+    if np is not None:
+        counts_arr = np.asarray(counts)
+        indices_arr = np.asarray(indices)
+        pts_arr = np.asarray(points)
+        if (len(counts_arr) and bool(np.any(counts_arr != 3))) or len(indices_arr) != 3 * len(counts_arr):
+            raise RuntimeError("exported mesh is not all triangles")
+        if len(indices_arr) and (int(indices_arr.min()) < 0 or int(indices_arr.max()) >= len(points)):
+            raise RuntimeError("exported mesh has out-of-range indices")
+        if len(pts_arr) and not bool(np.all(np.isfinite(pts_arr))):
+            raise RuntimeError("exported mesh has non-finite points")
+    else:
+        if any(c != 3 for c in counts) or len(indices) != 3 * len(counts):
+            raise RuntimeError("exported mesh is not all triangles")
+        if any(i < 0 or i >= len(points) for i in indices):
+            raise RuntimeError("exported mesh has out-of-range indices")
+        if any(not all(math.isfinite(c) for c in p) for p in points):
+            raise RuntimeError("exported mesh has non-finite points")
     if str(mesh.GetOrientationAttr().Get() or "rightHanded") != "rightHanded":
         raise RuntimeError("exported mesh orientation is not rightHanded")
     return {"vertices": len(points), "faces": len(counts)}

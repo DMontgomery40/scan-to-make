@@ -3,6 +3,11 @@ import io
 import math
 import re
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
 
 class UnsupportedTexture(RuntimeError):
     pass
@@ -187,14 +192,53 @@ def uv_coordinates(prim, name, counts, indices, point_count):
                 "varying":point_count, "faceVarying":len(indices)}
     if mode not in expected or values is None or len(values) != expected[mode]:
         raise RuntimeError(f"invalid UV cardinality/interpolation: {mode}")
-    if any(len(v) != 2 or not all(math.isfinite(x) for x in v) for v in values):
-        raise RuntimeError("UVs must be finite float2 values")
+    n_values = len(values)
+    if n_values == 0:
+        pairs = []
+    elif _np is not None:
+        arr = _np.asarray(values)
+        if arr.ndim != 2 or arr.shape[1] != 2 or not _np.issubdtype(arr.dtype, _np.number) or not _np.isfinite(arr).all():
+            raise RuntimeError("UVs must be finite float2 values")
+        arr_f64 = arr.astype(_np.float64, copy=False)
+        pairs = list(zip(arr_f64[:, 0].tolist(), arr_f64[:, 1].tolist()))
+    else:
+        isfinite = math.isfinite
+        raw = None
+        try:
+            mv = memoryview(values)
+            if mv.ndim != 2 or mv.shape[1] != 2:
+                raise RuntimeError("UVs must be finite float2 values")
+            raw = mv.tolist()
+        except (TypeError, NotImplementedError, ValueError):
+            raw = None
+        if raw is not None:
+            pairs = []
+            p_append = pairs.append
+            for u, v in raw:
+                if not (isfinite(u) and isfinite(v)):
+                    raise RuntimeError("UVs must be finite float2 values")
+                p_append((u, v))
+        else:
+            pairs = []
+            p_append = pairs.append
+            for v in values:
+                if len(v) != 2:
+                    raise RuntimeError("UVs must be finite float2 values")
+                u0, u1 = v[0], v[1]
+                if not (isfinite(u0) and isfinite(u1)):
+                    raise RuntimeError("UVs must be finite float2 values")
+                p_append((u0, u1))
+    if mode == "faceVarying":
+        return pairs
+    if mode == "vertex" or mode == "varying":
+        return [pairs[vi] for vi in indices]
+    if mode == "constant":
+        return [pairs[0]] * len(indices)
+    # mode == "uniform"
     result = []
+    extend = result.extend
     for fi, count in enumerate(counts):
-        for vi in indices[len(result):len(result)+count]:
-            i = {"constant":0,"uniform":fi,"vertex":vi,"varying":vi,
-                 "faceVarying":len(result)}[mode]
-            result.append(tuple(values[i]))
+        extend([pairs[fi]] * count)
     return result
 
 

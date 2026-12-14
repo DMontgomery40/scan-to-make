@@ -152,20 +152,42 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
         let ha = height(a), hb = height(b)
         return a + (b - a) * (ha / (ha - hb))
     }
+    struct ClipPoly {
+        var v0 = SIMD3<Double>.zero, v1 = SIMD3<Double>.zero, v2 = SIMD3<Double>.zero, v3 = SIMD3<Double>.zero
+        var count = 0
+        @inline(__always) mutating func append(_ v: SIMD3<Double>) {
+            switch count {
+            case 0: v0 = v
+            case 1: v1 = v
+            case 2: v2 = v
+            default: v3 = v
+            }
+            count += 1
+        }
+    }
     var kept: [SIMD3<Double>] = []
     kept.reserveCapacity(points.count)
     for t in 0..<count {
-        let tri = [points[3 * t], points[3 * t + 1], points[3 * t + 2]]
-        let h = tri.map(height)
-        if h.allSatisfy({ $0 >= 0 }) { kept += tri; continue }
-        if h.allSatisfy({ $0 < 0 }) { continue }
-        var polygon: [SIMD3<Double>] = []
-        for i in 0..<3 {
-            let j = (i + 1) % 3
-            if h[i] >= 0 { polygon.append(tri[i]) }
-            if (h[i] >= 0) != (h[j] >= 0) { polygon.append(crossing(tri[i], tri[j])) }
+        let p0 = points[3 * t], p1 = points[3 * t + 1], p2 = points[3 * t + 2]
+        let h0 = height(p0), h1 = height(p1), h2 = height(p2)
+        if h0 >= 0 && h1 >= 0 && h2 >= 0 {
+            kept.append(p0); kept.append(p1); kept.append(p2)
+            continue
         }
-        for k in stride(from: 1, to: polygon.count - 1, by: 1) { kept += [polygon[0], polygon[k], polygon[k + 1]] }
+        if h0 < 0 && h1 < 0 && h2 < 0 { continue }
+        var poly = ClipPoly()
+        if h0 >= 0 { poly.append(p0) }
+        if (h0 >= 0) != (h1 >= 0) { poly.append(crossing(p0, p1)) }
+        if h1 >= 0 { poly.append(p1) }
+        if (h1 >= 0) != (h2 >= 0) { poly.append(crossing(p1, p2)) }
+        if h2 >= 0 { poly.append(p2) }
+        if (h2 >= 0) != (h0 >= 0) { poly.append(crossing(p2, p0)) }
+        if poly.count >= 3 {
+            kept.append(poly.v0); kept.append(poly.v1); kept.append(poly.v2)
+            if poly.count == 4 {
+                kept.append(poly.v0); kept.append(poly.v2); kept.append(poly.v3)
+            }
+        }
     }
     let keptCount = kept.count / 3
     guard keptCount > 0 else { return nil }
@@ -174,13 +196,16 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
     let across = simd_normalize(simd_cross(abs(normal.x) < 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 1, 0), normal))
     let along = simd_cross(normal, across)
     let cell = 2.0
-    func key(_ p: SIMD3<Double>) -> SIMD2<Int> { SIMD2(Int((simd_dot(p, across) / cell).rounded(.down)), Int((simd_dot(p, along) / cell).rounded(.down))) }
-    func triangle(_ t: Int) -> [SIMD3<Double>] { [kept[3 * t], kept[3 * t + 1], kept[3 * t + 2]] }
+    @inline(__always) func key(_ p: SIMD3<Double>) -> SIMD2<Int> { SIMD2(Int((simd_dot(p, across) / cell).rounded(.down)), Int((simd_dot(p, along) / cell).rounded(.down))) }
+    @inline(__always) func triangle(_ t: Int) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) { (kept[3 * t], kept[3 * t + 1], kept[3 * t + 2]) }
     func footprint(of triangles: [Int], where include: (SIMD3<Double>) -> Bool = { _ in true }) -> Set<SIMD2<Int>> {
         var cells = Set<SIMD2<Int>>()
+        @inline(__always) func add(_ p: SIMD3<Double>) { if include(p) { cells.insert(key(p)) } }
         for t in triangles {
-            let c = triangle(t)
-            for p in [c[0], c[1], c[2], (c[0] + c[1]) / 2, (c[1] + c[2]) / 2, (c[2] + c[0]) / 2, (c[0] + c[1] + c[2]) / 3] where include(p) { cells.insert(key(p)) }
+            let (c0, c1, c2) = triangle(t)
+            add(c0); add(c1); add(c2)
+            add((c0 + c1) / 2); add((c1 + c2) / 2); add((c2 + c0) / 2)
+            add((c0 + c1 + c2) / 3)
         }
         var grown = cells
         for k in cells { for dx in -2...2 { for dy in -2...2 { grown.insert(k &+ SIMD2(dx, dy)) } } }
@@ -191,27 +216,35 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
     // on the plane is the largest part touching the cut, and any other touching part a tenth its size overlapping it.
     func standing(_ triangles: [Int]) -> [Int] {
         var ids: [SIMD3<UInt64>: Int] = [:]
-        var parent: [Int: Int] = [:]
-        for t in triangles { parent[t] = t }
-        func root(_ x: Int) -> Int { var x = x; while parent[x]! != x { parent[x] = parent[parent[x]!]!; x = parent[x]! }; return x }
+        ids.reserveCapacity(triangles.count)
+        var parent = Array(0..<keptCount)
+        @inline(__always) func root(_ x: Int) -> Int {
+            var x = x
+            while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }
+            return x
+        }
+        @inline(__always) func linkCorner(_ corner: SIMD3<Double>, _ t: Int) {
+            let key = SIMD3<UInt64>((corner.x + 0).bitPattern, (corner.y + 0).bitPattern, (corner.z + 0).bitPattern)
+            if let other = ids[key] { let a = root(other), b = root(t); if a != b { parent[a] = b } } else { ids[key] = t }
+        }
         for t in triangles {
-            for corner in triangle(t) {
-                let key = SIMD3<UInt64>((corner.x + 0).bitPattern, (corner.y + 0).bitPattern, (corner.z + 0).bitPattern)
-                if let other = ids[key] { let a = root(other), b = root(t); if a != b { parent[a] = b } } else { ids[key] = t }
-            }
+            let (c0, c1, c2) = triangle(t)
+            linkCorner(c0, t); linkCorner(c1, t); linkCorner(c2, t)
         }
         struct Part { var area = 0.0; var lowest = Double.infinity; var low = SIMD2<Double>(repeating: .infinity); var high = SIMD2<Double>(repeating: -.infinity) }
         var parts: [Int: Part] = [:]
+        @inline(__always) func includeCorner(_ p: SIMD3<Double>, into part: inout Part) {
+            part.lowest = min(part.lowest, height(p))
+            let flat = SIMD2<Double>(simd_dot(p, across), simd_dot(p, along))
+            part.low = simd_min(part.low, flat); part.high = simd_max(part.high, flat)
+        }
         for t in triangles {
-            let c = triangle(t)
-            var part = parts[root(t)] ?? Part()
-            part.area += simd_length(simd_cross(c[1] - c[0], c[2] - c[0])) / 2
-            for p in c {
-                part.lowest = min(part.lowest, height(p))
-                let flat = SIMD2<Double>(simd_dot(p, across), simd_dot(p, along))
-                part.low = simd_min(part.low, flat); part.high = simd_max(part.high, flat)
-            }
-            parts[root(t)] = part
+            let (c0, c1, c2) = triangle(t)
+            let r = root(t)
+            var part = parts[r] ?? Part()
+            part.area += simd_length(simd_cross(c1 - c0, c2 - c0)) / 2
+            includeCorner(c0, into: &part); includeCorner(c1, into: &part); includeCorner(c2, into: &part)
+            parts[r] = part
         }
         let touching = parts.filter { $0.value.lowest <= band }
         guard let main = touching.max(by: { $0.value.area < $1.value.area }) else { return [] }
@@ -231,9 +264,11 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
     let tallFootprint = footprint(of: object) { height($0) > tall }
     if !tallFootprint.isEmpty {
         let scraps = Set(object.filter { t in
-            let c = triangle(t), cross = simd_cross(c[1] - c[0], c[2] - c[0]), length = simd_length(cross)
-            return length > 0 && simd_dot(cross / length, normal) >= upright && c.allSatisfy { height($0) <= skirt }
-                && !tallFootprint.contains(key((c[0] + c[1] + c[2]) / 3))
+            let (c0, c1, c2) = triangle(t)
+            let cross = simd_cross(c1 - c0, c2 - c0), length = simd_length(cross)
+            return length > 0 && simd_dot(cross / length, normal) >= upright
+                && height(c0) <= skirt && height(c1) <= skirt && height(c2) <= skirt
+                && !tallFootprint.contains(key((c0 + c1 + c2) / 3))
         })
         if !scraps.isEmpty { object = standing(object.filter { !scraps.contains($0) }) }
     }
@@ -249,13 +284,19 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
     // Level the plane and stand the object on z = 0.
     let turn = simd_quatd(from: normal, to: SIMD3<Double>(0, 0, 1))
     let base = simd_dot(point, normal) + clearance
-    func level(_ p: SIMD3<Double>) -> SIMD3<Float> {
+    @inline(__always) func level(_ p: SIMD3<Double>) -> SIMD3<Float> {
         let q = turn.act(p - normal * base)
         return SIMD3<Float>(Float(q.x), Float(q.y), Float(max(0, q.z)))
     }
     var result: [SIMD3<Float>] = []
-    result.reserveCapacity(kept.count)
-    for t in object { for p in triangle(t) { result.append(level(p)) } }
+    result.reserveCapacity(object.count * 3)
+    var objectCorners: [SIMD3<Double>] = []
+    objectCorners.reserveCapacity(object.count * 3)
+    for t in object {
+        let (c0, c1, c2) = triangle(t)
+        objectCorners.append(c0); objectCorners.append(c1); objectCorners.append(c2)
+        result.append(level(c0)); result.append(level(c1)); result.append(level(c2))
+    }
     // Turn it about z so its longest side runs along x (principal axis of its footprint): its size reads along the object,
     // and the project picture sees its face. Measured on the object alone, before the cap.
     var mean = SIMD2<Double>.zero
@@ -265,7 +306,7 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
     for p in result { let d = SIMD2(Double(p.x), Double(p.y)) - mean; sxx += d.x * d.x; syy += d.y * d.y; sxy += d.x * d.y }
     let yaw = Float(0.5 * atan2(2 * sxy, sxx - syy))
     // 5. Close the cut. Its corners are the kept corners themselves, levelled the same way, so the two meet exactly.
-    let cap = capCut(object.flatMap(triangle), down: -normal, onCut: { abs(height($0)) < 1e-3 },
+    let cap = capCut(objectCorners, down: -normal, onCut: { abs(height($0)) < 1e-3 },
                      flat: { SIMD2(simd_dot($0, across), simd_dot($0, along)) })
     result += cap.map(level)
     let (c, s) = (cos(-yaw), sin(-yaw))
@@ -276,16 +317,26 @@ private func removeSupportOnce(_ corners: [SIMD3<Float>], clearance: Double, ban
 
 /// Edges used by exactly one triangle, corners matched by exact position: 0 for a closed mesh.
 public func openEdges(_ corners: [SIMD3<Float>]) -> Int {
+    let triCount = corners.count / 3
     var ids: [SIMD3<UInt32>: Int] = [:]
-    func id(_ p: SIMD3<Float>) -> Int {
+    ids.reserveCapacity(triCount)
+    @inline(__always) func id(_ p: SIMD3<Float>) -> Int {
         let key = SIMD3<UInt32>((p.x + 0).bitPattern, (p.y + 0).bitPattern, (p.z + 0).bitPattern)
         if let i = ids[key] { return i }
-        ids[key] = ids.count; return ids.count - 1
+        let next = ids.count
+        ids[key] = next
+        return next
     }
     var uses: [SIMD2<Int>: Int] = [:]
-    for t in 0..<corners.count / 3 {
-        let v = [id(corners[3 * t]), id(corners[3 * t + 1]), id(corners[3 * t + 2])]
-        for k in 0..<3 where v[k] != v[(k + 1) % 3] { uses[SIMD2(min(v[k], v[(k + 1) % 3]), max(v[k], v[(k + 1) % 3])), default: 0] += 1 }
+    uses.reserveCapacity(triCount * 2)
+    @inline(__always) func record(_ a: Int, _ b: Int) {
+        if a != b { uses[SIMD2(min(a, b), max(a, b)), default: 0] += 1 }
     }
-    return uses.values.filter { $0 == 1 }.count
+    for t in 0..<triCount {
+        let v0 = id(corners[3 * t]), v1 = id(corners[3 * t + 1]), v2 = id(corners[3 * t + 2])
+        record(v0, v1); record(v1, v2); record(v2, v0)
+    }
+    var open = 0
+    for count in uses.values where count == 1 { open += 1 }
+    return open
 }

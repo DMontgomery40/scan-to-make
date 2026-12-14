@@ -13,6 +13,11 @@ import zipfile
 import sys
 from pathlib import Path
 
+try:
+    import numpy as _np
+except ImportError:
+    _np = None
+
 from textures import UnsupportedTexture, base_colour, surface_maps, uv_coordinates, safe_stem
 
 Ar = Gf = Sdf = Usd = UsdGeom = UsdUtils = None  # pxr is imported lazily so a missing install exits 2
@@ -147,11 +152,20 @@ def face_validity(pts):
     return None
 
 
-def triangulate(pts):
+def _to_int_list(values):
+    if not values:
+        return []
+    try:
+        return memoryview(values).tolist()
+    except (TypeError, NotImplementedError, ValueError):
+        return list(values)
+
+
+def triangulate(pts, _validated=False):
     """Ear-clip a planar polygon (list of xyz) on its face plane.
     Returns triangles as index triples into pts, preserving winding, or None if the face is
     invalid (see face_validity) or cannot be ear-clipped (e.g. self-intersecting)."""
-    if face_validity(pts) is not None:
+    if not _validated and face_validity(pts) is not None:
         return None
     n = len(pts)
     nrm = _newell(pts)
@@ -303,14 +317,16 @@ def convert(src, out_obj, geometry_only=False):
                                 "detail": f"{len(holes)} hole face(s) omitted from OBJ"})
 
         points = mesh.GetPointsAttr().Get(t) or []
-        counts = list(mesh.GetFaceVertexCountsAttr().Get(t) or [])
-        indices = list(mesh.GetFaceVertexIndicesAttr().Get(t) or [])
-        if any(c < 0 for c in counts) or sum(counts) != len(indices):
-            raise RuntimeError(f"{path}: invalid topology: faceVertexCounts sum {sum(counts)} != "
+        counts = _to_int_list(mesh.GetFaceVertexCountsAttr().Get(t))
+        indices = _to_int_list(mesh.GetFaceVertexIndicesAttr().Get(t))
+        total_indices = sum(counts)
+        if (counts and min(counts) < 0) or total_indices != len(indices):
+            raise RuntimeError(f"{path}: invalid topology: faceVertexCounts sum {total_indices} != "
                                f"faceVertexIndices length {len(indices)}")
-        bad = [i for i in indices if i < 0 or i >= len(points)]
-        if bad:
-            raise RuntimeError(f"{path}: invalid topology: index {bad[0]} out of range for {len(points)} points")
+        n_points = len(points)
+        if indices and (min(indices) < 0 or max(indices) >= n_points):
+            bad_idx = next(i for i in indices if i < 0 or i >= n_points)
+            raise RuntimeError(f"{path}: invalid topology: index {bad_idx} out of range for {n_points} points")
         material = None
         uv_name = "st"
         uvs = None
@@ -356,24 +372,69 @@ def convert(src, out_obj, geometry_only=False):
             materials.append((mtl, material))
         # Composed exactly once: full local-to-world (includes the prim's own ops).
         m = img.ComputeLocalToWorldTransform(t)
-        if not _finite(*(m[r][c] for r in range(4) for c in range(4))):
+        m00, m01, m02, m03 = m[0][0], m[0][1], m[0][2], m[0][3]
+        m10, m11, m12, m13 = m[1][0], m[1][1], m[1][2], m[1][3]
+        m20, m21, m22, m23 = m[2][0], m[2][1], m[2][2], m[2][3]
+        m30, m31, m32, m33 = m[3][0], m[3][1], m[3][2], m[3][3]
+        if not _finite(m00, m01, m02, m03, m10, m11, m12, m13,
+                       m20, m21, m22, m23, m30, m31, m32, m33):
             raise RuntimeError(f"{path}: non-finite composed transform")
-        det = Gf.Matrix3d(m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2],
-                          m[2][0], m[2][1], m[2][2]).GetDeterminant()
+        det = Gf.Matrix3d(m00, m01, m02, m10, m11, m12, m20, m21, m22).GetDeterminant()
         left = mesh.GetOrientationAttr().Get(t) == UsdGeom.Tokens.leftHanded
         flip = (det < 0) != left
         lines.append(f"o {prim.GetName()}")
-        world = []
-        for p in points:
-            if not _finite(p[0], p[1], p[2]):
-                raise RuntimeError(f"{path}: non-finite point {tuple(p)}")
-            w = m.Transform(Gf.Vec3d(p))
-            if not _finite(w[0], w[1], w[2]):
+        is_affine = (m03 == 0.0 and m13 == 0.0 and m23 == 0.0 and m33 == 1.0)
+        isfinite = math.isfinite
+        if not n_points:
+            world = []
+        elif is_affine and _np is not None:
+            pts_arr = _np.asarray(points, dtype=_np.float64)
+            if not _np.isfinite(pts_arr).all():
+                bad_i = int(_np.flatnonzero(~_np.isfinite(pts_arr).all(axis=1))[0])
+                bp = pts_arr[bad_i]
+                raise RuntimeError(f"{path}: non-finite point {(float(bp[0]), float(bp[1]), float(bp[2]))}")
+            px = pts_arr[:, 0]
+            py = pts_arr[:, 1]
+            pz = pts_arr[:, 2]
+            wx = px * m00 + py * m10 + pz * m20 + m30
+            wy = px * m01 + py * m11 + pz * m21 + m31
+            wz = px * m02 + py * m12 + pz * m22 + m32
+            if not (_np.isfinite(wx).all() and _np.isfinite(wy).all() and _np.isfinite(wz).all()):
                 raise RuntimeError(f"{path}: non-finite transformed point")
-            world.append((w[0], w[1], w[2]))
-            lines.append(f"v {w[0]!r} {w[1]!r} {w[2]!r}")
+            world = list(zip(wx.tolist(), wy.tolist(), wz.tolist()))
+            lines.extend(f"v {x!r} {y!r} {z!r}" for x, y, z in world)
+        elif is_affine:
+            try:
+                raw_pts = memoryview(points).tolist()
+            except (TypeError, NotImplementedError, ValueError):
+                raw_pts = [(p[0], p[1], p[2]) for p in points]
+            world = []
+            w_append = world.append
+            l_append = lines.append
+            for x, y, z in raw_pts:
+                if not (isfinite(x) and isfinite(y) and isfinite(z)):
+                    raise RuntimeError(f"{path}: non-finite point {(x, y, z)}")
+                wx = x * m00 + y * m10 + z * m20 + m30
+                wy = x * m01 + y * m11 + z * m21 + m31
+                wz = x * m02 + y * m12 + z * m22 + m32
+                if not (isfinite(wx) and isfinite(wy) and isfinite(wz)):
+                    raise RuntimeError(f"{path}: non-finite transformed point")
+                w_append((wx, wy, wz))
+                l_append(f"v {wx!r} {wy!r} {wz!r}")
+        else:
+            world = []
+            for p in points:
+                x, y, z = p[0], p[1], p[2]
+                if not (isfinite(x) and isfinite(y) and isfinite(z)):
+                    raise RuntimeError(f"{path}: non-finite point {(x, y, z)}")
+                w = m.Transform(Gf.Vec3d(x, y, z))
+                wx, wy, wz = w[0], w[1], w[2]
+                if not (isfinite(wx) and isfinite(wy) and isfinite(wz)):
+                    raise RuntimeError(f"{path}: non-finite transformed point")
+                world.append((wx, wy, wz))
+                lines.append(f"v {wx!r} {wy!r} {wz!r}")
         if uvs is not None:
-            lines += [f"vt {u!r} {v!r}" for u,v in uvs]
+            lines.extend(f"vt {u!r} {v!r}" for u, v in uvs)
         # Explicit reset avoids a preceding mesh's material leaking to an unbound mesh.
         if material_name or materials:
             lines.append("usemtl " + (material_name or "unbound"))
@@ -382,28 +443,112 @@ def convert(src, out_obj, geometry_only=False):
         triangles = 0
         k = 0
         written = 0
+        has_holes = bool(holes)
+        has_uvs = uvs is not None
+        v_base = 1 + v_offset
+        vt_base = 1 + vt_offset
+        l_append = lines.append
+        sqrt = math.sqrt
         for fi, c in enumerate(counts):
-            face = indices[k:k + c]
             corner = k
             k += c
-            if fi in holes:
+            if has_holes and fi in holes:
+                continue
+            if c == 3:
+                i0 = indices[corner]
+                i1 = indices[corner + 1]
+                i2 = indices[corner + 2]
+                x0, y0, z0 = world[i0]
+                x1, y1, z1 = world[i1]
+                x2, y2, z2 = world[i2]
+                if x0 < x1:
+                    min_x, max_x = x0, x1
+                else:
+                    min_x, max_x = x1, x0
+                if x2 < min_x:
+                    min_x = x2
+                elif x2 > max_x:
+                    max_x = x2
+                ext = max_x - min_x
+
+                if y0 < y1:
+                    min_y, max_y = y0, y1
+                else:
+                    min_y, max_y = y1, y0
+                if y2 < min_y:
+                    min_y = y2
+                elif y2 > max_y:
+                    max_y = y2
+                dy = max_y - min_y
+                if dy > ext:
+                    ext = dy
+
+                if z0 < z1:
+                    min_z, max_z = z0, z1
+                else:
+                    min_z, max_z = z1, z0
+                if z2 < min_z:
+                    min_z = z2
+                elif z2 > max_z:
+                    max_z = z2
+                dz = max_z - min_z
+                if dz > ext:
+                    ext = dz
+
+                if not (ext > 0.0 and isfinite(ext)):
+                    rejected += 1
+                    if len(reasons) < 10:
+                        reasons.append(f"face {fi}: zero extent")
+                    continue
+                ax = x1 - x0
+                ay = y1 - y0
+                az = z1 - z0
+                bx = x2 - x0
+                by = y2 - y0
+                bz = z2 - z0
+                nx = ay * bz - az * by
+                ny = az * bx - ax * bz
+                nz = ax * by - ay * bx
+                if sqrt(nx * nx + ny * ny + nz * nz) <= DEGENERATE_TOL * ext * ext:
+                    rejected += 1
+                    if len(reasons) < 10:
+                        reasons.append(f"face {fi}: degenerate (zero area / collinear)")
+                    continue
+                if has_uvs:
+                    t0 = corner + vt_base
+                    if flip:
+                        l_append(f"f {i2 + v_base}/{t0 + 2} {i1 + v_base}/{t0 + 1} {i0 + v_base}/{t0}")
+                    else:
+                        l_append(f"f {i0 + v_base}/{t0} {i1 + v_base}/{t0 + 1} {i2 + v_base}/{t0 + 2}")
+                else:
+                    if flip:
+                        l_append(f"f {i2 + v_base} {i1 + v_base} {i0 + v_base}")
+                    else:
+                        l_append(f"f {i0 + v_base} {i1 + v_base} {i2 + v_base}")
+                triangles += 1
+                written += 1
                 continue
             if c < 3:
                 warnings.append(f"{path}: degenerate face with {c} vertices skipped")
                 continue
+            face = indices[corner:k]
             fpts = [world[i] for i in face]
             reason = face_validity(fpts)
-            tris = None if reason else triangulate(fpts)
+            tris = None if reason else triangulate(fpts, _validated=True)
             if tris is None:
                 rejected += 1
-                reasons.append(f"face {fi}: {reason or 'not ear-clippable (self-intersecting?)'}")
+                if len(reasons) < 10:
+                    reasons.append(f"face {fi}: {reason or 'not ear-clippable (self-intersecting?)'}")
                 continue
             for tri in tris:
                 if flip:
                     tri = tri[::-1]
-                lines.append("f " + " ".join(
-                    str(face[j] + 1 + v_offset) +
-                    ("/" + str(corner+j+1+vt_offset) if uvs is not None else "") for j in tri))
+                if has_uvs:
+                    l_append(f"f {face[tri[0]] + v_base}/{corner + tri[0] + vt_base} "
+                             f"{face[tri[1]] + v_base}/{corner + tri[1] + vt_base} "
+                             f"{face[tri[2]] + v_base}/{corner + tri[2] + vt_base}")
+                else:
+                    l_append(f"f {face[tri[0]] + v_base} {face[tri[1]] + v_base} {face[tri[2]] + v_base}")
                 triangles += 1
             written += 1
         if rejected:

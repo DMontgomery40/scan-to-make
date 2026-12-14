@@ -35,19 +35,44 @@ struct PickedPhoto: Sendable {
             delegate.done = { continuation.resume(returning: $0) }
             presenter.present(picker, animated: true)
         }
-        var photos: [PickedPhoto] = []
-        for result in results {
+        struct ProviderBox: @unchecked Sendable { let provider: NSItemProvider }
+        let jobs: [(index: Int, box: ProviderBox, type: UTType, ext: String)] = results.enumerated().compactMap { index, result in
             for (type, ext) in [(UTType.heic, "heic"), (.jpeg, "jpg"), (.png, "png")] where result.itemProvider.hasItemConformingToTypeIdentifier(type.identifier) {
-                if let data = try? await load(result.itemProvider, type), !data.isEmpty, data.count <= CompanionClient.photoLimit {
-                    photos.append(PickedPhoto(data: data, ext: ext))
+                return (index, ProviderBox(provider: result.itemProvider), type, ext)
+            }
+            return nil
+        }
+        guard !jobs.isEmpty else { return [] }
+        let width = min(jobs.count, 4)
+        var ordered = [PickedPhoto?](repeating: nil, count: results.count)
+        await withTaskGroup(of: (Int, PickedPhoto?).self) { group in
+            var next = 0
+            while next < width {
+                let job = jobs[next]; next += 1
+                group.addTask {
+                    if let data = try? await Self.load(job.box.provider, job.type), !data.isEmpty, data.count <= CompanionClient.photoLimit {
+                        return (job.index, PickedPhoto(data: data, ext: job.ext))
+                    }
+                    return (job.index, nil)
                 }
-                break
+            }
+            while let (index, photo) = await group.next() {
+                ordered[index] = photo
+                if next < jobs.count {
+                    let job = jobs[next]; next += 1
+                    group.addTask {
+                        if let data = try? await Self.load(job.box.provider, job.type), !data.isEmpty, data.count <= CompanionClient.photoLimit {
+                            return (job.index, PickedPhoto(data: data, ext: job.ext))
+                        }
+                        return (job.index, nil)
+                    }
+                }
             }
         }
-        return photos
+        return ordered.compactMap { $0 }
     }
 
-    private static func load(_ provider: NSItemProvider, _ type: UTType) async throws -> Data {
+    private nonisolated static func load(_ provider: NSItemProvider, _ type: UTType) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, error in
                 if let data { continuation.resume(returning: data) } else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
@@ -70,7 +95,9 @@ struct PickedPhoto: Sendable {
             delegate.done = { continuation.resume(returning: $0) }
             presenter.present(camera, animated: true)
         }
-        guard let jpeg = image?.jpegData(compressionQuality: 0.9), !jpeg.isEmpty else { return nil }
+        guard let image else { return nil }
+        let jpeg = await Task.detached(priority: .userInitiated) { image.jpegData(compressionQuality: 0.9) }.value
+        guard let jpeg, !jpeg.isEmpty else { return nil }
         return PickedPhoto(data: jpeg, ext: "jpg")
     }
 

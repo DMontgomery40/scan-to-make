@@ -312,25 +312,61 @@ do {
         var backdropMasks: [String: URL] = [:]
         if backdropOption == "auto" {
             try FileManager.default.createDirectory(at: maskFolder, withIntermediateDirectories: true)
-            for (index, file) in files.enumerated() {
-                do {
-                    let sample = try loadCaptureSample(file)
-                    let frame = try BackdropKey.key(image: sample.image, depth: sample.depthDataMap.flatMap { DepthImage(buffer: $0) })
-                    if frame.isBackdrop {
-                        keyedPhotos.insert(file.lastPathComponent)
-                        if let mask = try BackdropKey.objectMask(image: sample.image, frame: frame) {
-                            let url = maskFolder.appendingPathComponent(file.deletingPathExtension().lastPathComponent + ".png")
-                            try mask.writePNG(to: url)
-                            backdropMasks[file.lastPathComponent] = url
-                        } else {
-                            // Vision found no foreground: this photo keeps Apple's own masking (and its backdrop).
-                            emit(["warning": "no-object-mask", "photo": file.lastPathComponent])
+            struct BackdropOutcome: Sendable {
+                let name: String
+                let isBackdrop: Bool
+                let maskURL: URL?
+                let noObjectMask: Bool
+                let error: String?
+            }
+            let maxConcurrency = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount))
+            await withTaskGroup(of: BackdropOutcome.self) { group in
+                var nextIndex = 0
+                var completed = 0
+                let totalFiles = files.count
+                func enqueue(_ file: URL) {
+                    group.addTask {
+                        do {
+                            let sample = try loadCaptureSample(file)
+                            let frame = try BackdropKey.key(image: sample.image, depth: sample.depthDataMap.flatMap { DepthImage(buffer: $0) })
+                            if frame.isBackdrop {
+                                if let mask = try BackdropKey.objectMask(image: sample.image, frame: frame) {
+                                    let url = maskFolder.appendingPathComponent(file.deletingPathExtension().lastPathComponent + ".png")
+                                    try mask.writePNG(to: url)
+                                    return BackdropOutcome(name: file.lastPathComponent, isBackdrop: true, maskURL: url, noObjectMask: false, error: nil)
+                                } else {
+                                    return BackdropOutcome(name: file.lastPathComponent, isBackdrop: true, maskURL: nil, noObjectMask: true, error: nil)
+                                }
+                            }
+                            return BackdropOutcome(name: file.lastPathComponent, isBackdrop: false, maskURL: nil, noObjectMask: false, error: nil)
+                        } catch {
+                            return BackdropOutcome(name: file.lastPathComponent, isBackdrop: false, maskURL: nil, noObjectMask: false, error: String(describing: error))
                         }
                     }
-                } catch {
-                    emit(["skipped": file.lastPathComponent, "reason": String(describing: error), "stage": "backdrop"])
                 }
-                emit(["stage": "backdrop", "done": index + 1, "total": files.count])
+                while nextIndex < min(maxConcurrency, totalFiles) {
+                    enqueue(files[nextIndex])
+                    nextIndex += 1
+                }
+                for await outcome in group {
+                    if let err = outcome.error {
+                        emit(["skipped": outcome.name, "reason": err, "stage": "backdrop"])
+                    } else if outcome.isBackdrop {
+                        keyedPhotos.insert(outcome.name)
+                        if let url = outcome.maskURL {
+                            backdropMasks[outcome.name] = url
+                        } else if outcome.noObjectMask {
+                            // Vision found no foreground: this photo keeps Apple's own masking (and its backdrop).
+                            emit(["warning": "no-object-mask", "photo": outcome.name])
+                        }
+                    }
+                    completed += 1
+                    emit(["stage": "backdrop", "done": completed, "total": totalFiles])
+                    if nextIndex < totalFiles {
+                        enqueue(files[nextIndex])
+                        nextIndex += 1
+                    }
+                }
             }
             if keyedPhotos.count * 4 < files.count { keyedPhotos.removeAll(); backdropMasks.removeAll() }   // under a quarter: no backdrop
             emit(["backdrop": keyedPhotos.count])

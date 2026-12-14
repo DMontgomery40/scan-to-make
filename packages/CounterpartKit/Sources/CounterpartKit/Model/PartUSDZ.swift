@@ -118,29 +118,56 @@ public enum PartUSDZ {
         let out = try FileHandle(forWritingTo: url)
         defer { try? out.close() }
         var buffer = [UInt8](); buffer.reserveCapacity(1 << 22)
+        var digitScratch = [UInt8](repeating: 0, count: 24)
         func text(_ s: String) { buffer.append(contentsOf: s.utf8) }
         func flush(force: Bool = false) throws {
             guard force || buffer.count > 1 << 22 else { return }
             try out.write(contentsOf: buffer); buffer.removeAll(keepingCapacity: true)
         }
-        /// A number with `places` decimals, without Foundation's formatter (millions of them). Total (#840): a value that
-        /// isn't a finite number within `Int64` is written as 0 rather than converted, which trapped.
+        func appendNonNegative(_ value: Int64) {
+            if value == 0 { buffer.append(48); return }
+            var v = value
+            var pos = 24
+            while v > 0 {
+                pos -= 1
+                digitScratch[pos] = 48 &+ UInt8(v % 10)
+                v /= 10
+            }
+            buffer.append(contentsOf: digitScratch[pos..<24])
+        }
+        func appendFixedDigits(_ value: Int64, places: Int) {
+            var v = value
+            let start = 24 - places
+            var pos = 24
+            while pos > start {
+                pos -= 1
+                digitScratch[pos] = 48 &+ UInt8(v % 10)
+                v /= 10
+            }
+            buffer.append(contentsOf: digitScratch[start..<24])
+        }
+        /// A number with `places` decimals, without Foundation's formatter or String allocations (millions of them).
+        /// Total (#840): a value that isn't a finite number within `Int64` is written as 0 rather than converted, which trapped.
         func number(_ v: Float, places: Int, scale: Float) {
             let scaled = (Double(v) * Double(scale)).rounded()
             // Every value is checked before it becomes an Int64, the scale too (review R3 on #843).
-            guard scaled.isFinite, abs(scaled) < 1e15, Double(scale) >= 1, Double(scale) < 1e15 else { text("0"); return }
+            guard scaled.isFinite, abs(scaled) < 1e15, Double(scale) >= 1, Double(scale) < 1e15 else { buffer.append(48); return }
             let unit = Int64(Double(scale).rounded())
             var n = Int64(scaled)
-            if n < 0 { buffer.append(UInt8(ascii: "-")); n = -n }
+            if n < 0 { buffer.append(45); n = -n }
             let whole = n / unit, fraction = n % unit
-            text(String(whole)); buffer.append(UInt8(ascii: "."))
-            let digits = String(fraction)
-            for _ in 0..<max(0, places - digits.count) { buffer.append(UInt8(ascii: "0")) }
-            text(digits)
+            appendNonNegative(whole)
+            buffer.append(46)
+            appendFixedDigits(fraction, places: places)
         }
         func vector(_ v: SIMD3<Float>, places: Int, scale: Float) {
-            buffer.append(UInt8(ascii: "(")); number(v.x, places: places, scale: scale); text(", ")
-            number(v.y, places: places, scale: scale); text(", "); number(v.z, places: places, scale: scale); buffer.append(UInt8(ascii: ")"))
+            buffer.append(40)
+            number(v.x, places: places, scale: scale)
+            buffer.append(44); buffer.append(32)
+            number(v.y, places: places, scale: scale)
+            buffer.append(44); buffer.append(32)
+            number(v.z, places: places, scale: scale)
+            buffer.append(41)
         }
         let single = groups.count == 1
         text("""
@@ -165,20 +192,34 @@ public enum PartUSDZ {
             let kept = group.kept, normals = group.normals
             let lo = group.low + shift, hi = group.high + shift
             text("    def Mesh \"\(mesh)\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n        float3[] extent = [")
-            vector(lo, places: 6, scale: 1e6); text(", "); vector(hi, places: 6, scale: 1e6)
+            vector(lo, places: 6, scale: 1e6); buffer.append(44); buffer.append(32); vector(hi, places: 6, scale: 1e6)
             text("]\n        int[] faceVertexCounts = [")
-            for i in 0..<kept.count { text(i == 0 ? "3" : ", 3"); if i % 65_536 == 0 { try flush() } }
+            for i in 0..<kept.count {
+                if i > 0 { buffer.append(44); buffer.append(32) }
+                buffer.append(51)
+                if i % 65_536 == 0 { try flush() }
+            }
             text("]\n        int[] faceVertexIndices = [")
-            for i in 0..<(kept.count * 3) { if i > 0 { text(", ") }; text(String(i)); if i % 65_536 == 0 { try flush() } }
+            for i in 0..<(kept.count * 3) {
+                if i > 0 { buffer.append(44); buffer.append(32) }
+                appendNonNegative(Int64(i))
+                if i % 65_536 == 0 { try flush() }
+            }
             text("]\n        rel material:binding = </Part/Materials/\(material)>\n        normal3f[] normals = [")
-            // Flat, per corner, as the stage draws it (`ModelStage.geometry`): a printed part's edges stay sharp.
+            // Flat, per face (`uniform`), as the stage draws it (`ModelStage.geometry`): a printed part's edges stay sharp.
             for (i, n) in normals.enumerated() {
-                for k in 0..<3 { if i > 0 || k > 0 { text(", ") }; vector(n, places: 4, scale: 1e4) }
+                if i > 0 { buffer.append(44); buffer.append(32) }
+                vector(n, places: 4, scale: 1e4)
                 if i % 16_384 == 0 { guard !Task.isCancelled else { throw Failure.cancelled }; try flush() }
             }
-            text("] (\n            interpolation = \"vertex\"\n        )\n        uniform token orientation = \"rightHanded\"\n        point3f[] points = [")
+            text("] (\n            interpolation = \"uniform\"\n        )\n        uniform token orientation = \"rightHanded\"\n        point3f[] points = [")
             for (i, t) in kept.enumerated() {
-                for (k, p) in [t.0, t.1, t.2].enumerated() { if i > 0 || k > 0 { text(", ") }; vector(p + shift, places: 6, scale: 1e6) }
+                if i > 0 { buffer.append(44); buffer.append(32) }
+                vector(t.0 + shift, places: 6, scale: 1e6)
+                buffer.append(44); buffer.append(32)
+                vector(t.1 + shift, places: 6, scale: 1e6)
+                buffer.append(44); buffer.append(32)
+                vector(t.2 + shift, places: 6, scale: 1e6)
                 if i % 16_384 == 0 { guard !Task.isCancelled else { throw Failure.cancelled }; try flush() }
             }
             text("]\n        uniform token subdivisionScheme = \"none\"\n    }\n\n")

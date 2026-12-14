@@ -22,12 +22,11 @@ export async function readScanMaterials(folder:string,obj:Buffer,hashes:Record<s
   if(!bytes.length||sha(bytes)!==digest||name.endsWith('.png')&&!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('Scan material identity mismatch');
   assets[name]=bytes;
  }
- const lines=function*(bytes:Buffer){
-  new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  for(const raw of meshTextLines(bytes)){const line=raw.split('#')[0]!.trim();if(line)yield line;}
- };
+ const decoder=new TextDecoder('utf-8',{fatal:true});
+ const stripComment=(raw:string)=>{const hash=raw.indexOf('#');return (hash>=0?raw.slice(0,hash):raw).trim();};
  const used=new Set<string>(),declared=new Set<string>();
- for(const line of lines(obj)){
+ for(const raw of meshTextLines(decoder.decode(obj),['mtllib','usemtl'])){
+  const line=stripComment(raw);if(!line)continue;
   const fields=line.split(/\s+/);
   if(fields[0]==='mtllib'&&(fields.length!==2||fields[1]!=='mesh.mtl'||!assets['mesh.mtl']))throw Error('Missing referenced material library');
   if(fields[0]==='usemtl'){
@@ -35,7 +34,9 @@ export async function readScanMaterials(folder:string,obj:Buffer,hashes:Record<s
    used.add(fields[1]!);
   }
  }
- for(const line of lines(assets['mesh.mtl']??Buffer.alloc(0))){
+ const mtlText=assets['mesh.mtl']?decoder.decode(assets['mesh.mtl']):'';
+ for(const raw of meshTextLines(mtlText)){
+  const line=stripComment(raw);if(!line)continue;
   const [directive,...values]=line.split(/\s+/);
   if(directive==='newmtl'&&values.length===1&&/^[A-Za-z0-9_.-]+$/.test(values[0]!)){
    if(declared.has(values[0]!))throw Error('Duplicate material name');

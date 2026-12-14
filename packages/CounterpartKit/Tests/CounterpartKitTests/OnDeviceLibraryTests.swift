@@ -54,6 +54,7 @@ final class OnDeviceLibraryTests: XCTestCase {
         XCTAssertTrue(picture.path.hasPrefix(base.path), "Application Support's library, not Caches")
 
         // A relaunch: a new library object reads the same index.
+        library.flush()
         let again = OnDeviceLibrary(base: base)
         again.use(mac: "https://mac:9077")
         XCTAssertEqual(again.file(project: Self.id, name: "pictures/a.png", version: 10), picture)
@@ -248,6 +249,7 @@ final class OnDeviceLibraryTests: XCTestCase {
         let calls = fake.calls.count
         do { _ = try await c.download(p, "model.stl"); XCTFail() } catch let error as CompanionError { XCTAssertEqual(error.code, "file-too-large") }
         XCTAssertEqual(fake.calls.count, calls, "remembered, not asked again")
+        library.flush()
         XCTAssertTrue(OnDeviceLibrary(base: base).then { $0.use(mac: "m") }.isTooLarge(project: p.id, name: "model.stl", version: Int64(p.mediaVersion)), "across launches")
     }
 

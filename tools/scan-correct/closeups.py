@@ -34,10 +34,16 @@ def analyse(obj,source,bm,stats,reference,limit,labels):
     centres=np.array([tuple(f.calc_center_median()) for f in bm.faces])
     groups={}
     warnings=[]
+    half_extent=np.maximum(extent/2,1e-6)
     def side(point):
-        relative=(np.array(point)-centre)/np.maximum(extent/2,1e-6)
+        relative=(np.array(point)-centre)/half_extent
         axis=int(np.argmax(np.abs(relative)))
         return SIDES[axis*2+(1 if relative[axis]<0 else 0)]
+    rel_all=(centres-centre)/half_extent
+    axes_all=np.argmax(np.abs(rel_all),axis=1)
+    neg_all=rel_all[np.arange(len(centres)),axes_all]<0
+    side_idx=axes_all*2+neg_all.astype(np.int64)
+    side_totals=np.bincount(side_idx,weights=areas,minlength=6)
     def add(code,faces,score,details):
         faces=sorted(set(int(i) for i in faces))
         if not faces:return
@@ -60,19 +66,30 @@ def analyse(obj,source,bm,stats,reference,limit,labels):
     except ValueError:
         classification=None
         warnings.append('Texture evidence unavailable; geometry heuristics only.')
+    mask_vals=None
+    if mask is not None:
+        mask_vals=np.empty(len(mask.data),dtype=np.int32)
+        mask.data.foreach_get('value',mask_vals)
     coarse=defaultdict(list)
     for fi,f in enumerate(bm.faces):
         if areas[fi]>median*20 and max(abs(x) for x in f.normal)>.75:
-            coarse[side(centres[fi])].append(fi)
+            coarse[SIDES[int(side_idx[fi])]].append(fi)
+    total_area=float(areas.sum())
     for direction,faces in coarse.items():
-        supported=sum(areas[i] for i in faces if mask is not None and i<len(mask.data) and mask.data[i].value==1)
-        fraction=float(supported/areas[faces].sum())
-        total_side=sum(areas[i] for i in range(len(areas)) if side(centres[i])==direction)
-        coverage=float(areas[faces].sum()/max(total_side,1e-12))
-        affected=float(areas[faces].sum()/areas.sum())
+        faces_arr=np.array(faces,dtype=np.int64)
+        face_area_sum=float(areas[faces_arr].sum())
+        if mask_vals is not None:
+            valid_m=faces_arr<len(mask_vals)
+            supported=float(areas[faces_arr[valid_m]][mask_vals[faces_arr[valid_m]]==1].sum())
+        else:
+            supported=0.0
+        fraction=float(supported/face_area_sum)
+        total_side=float(side_totals[SIDES.index(direction)])
+        coverage=float(face_area_sum/max(total_side,1e-12))
+        affected=float(face_area_sum/total_area)
         score=min(99,round(70+10*fraction+12*coverage+8*math.sqrt(affected)))
         add('inferred_fill',faces,score,
-            {'coarseAreaMm2':round(float(areas[faces].sum()),6),'coarseCoverageFraction':round(coverage,6),'textureFilledFraction':round(fraction,6),
+            {'coarseAreaMm2':round(face_area_sum,6),'coarseCoverageFraction':round(coverage,6),'textureFilledFraction':round(fraction,6),
              'method':'large near-axis faces versus median tessellation; saturation supports but does not prove fill'})
     # Fit each connected opening, rather than aiming at its incident walls.
     boundary=[e for e in bm.edges if e.is_boundary]
@@ -111,31 +128,57 @@ def analyse(obj,source,bm,stats,reference,limit,labels):
             'openingEdges':[[list(e.verts[0].co),list(e.verts[1].co)] for e in component]}
 
     # Local normal curvature and normal-projected neighbour residual, without fitting a product model.
-    residual=np.zeros(len(bm.verts));curvature=np.zeros(len(bm.verts));neighbours=[];eligible=[]
-    work=0
-    for i,vertex in enumerate(bm.verts):
-        adjacent=[e.other_vert(vertex) for e in vertex.link_edges]
-        neighbours.append([v.index for v in adjacent])
-        work+=len(adjacent)
-        if work>3000000:raise ValueError('advice adjacency work cap exceeded')
-        if not adjacent or vertex.is_boundary or any(e.is_manifold and abs(e.calc_face_angle_signed())>math.pi/4 for e in vertex.link_edges):
-            continue
-        points=np.array([tuple(v.co) for v in adjacent]);normal=np.array(vertex.normal)
-        residual[i]=abs(float((coords[i]-points.mean(0))@normal))
-        lengths=np.linalg.norm(points-coords[i],axis=1)
-        angles=[math.acos(max(-1,min(1,vertex.normal.dot(v.normal)))) for v in adjacent]
-        curvature[i]=float(np.mean(angles)/max(float(lengths.mean()),1e-6))
-        eligible.append(i)
-    for i in eligible:
-        local=float(np.median(curvature[neighbours[i]]))
-        if residual[i]>max(.1,longest*.002) and abs(curvature[i]-local)>max(.015,local*.15):
-            add('surface_lumpy',[f.index for f in bm.verts[i].link_faces],
-                min(84,round(72+residual[i]/longest*100)),
-                {'normalResidualMm':round(float(residual[i]),6),'curvaturePerMm':round(float(curvature[i]),6),
-                 'method':'local normal curvature variation; smooth intentional details may also trigger'})
+    n_verts=len(bm.verts)
+    n_edges=len(bm.edges)
+    if 2*n_edges>3000000:
+        raise ValueError('advice adjacency work cap exceeded')
+    residual=np.zeros(n_verts)
+    curvature=np.zeros(n_verts)
+    candidates=[]
+    if n_edges:
+        e_u=np.array([e.verts[0].index for e in bm.edges],dtype=np.int64)
+        e_v=np.array([e.verts[1].index for e in bm.edges],dtype=np.int64)
+        vnormals=np.array([tuple(v.normal) for v in bm.verts],dtype=np.float64)
+        deg=np.bincount(e_u,minlength=n_verts)+np.bincount(e_v,minlength=n_verts)
+        safe_deg=np.maximum(deg,1)
+        nbr_sum=np.column_stack((
+            np.bincount(e_u,weights=coords[e_v,0],minlength=n_verts)+np.bincount(e_v,weights=coords[e_u,0],minlength=n_verts),
+            np.bincount(e_u,weights=coords[e_v,1],minlength=n_verts)+np.bincount(e_v,weights=coords[e_u,1],minlength=n_verts),
+            np.bincount(e_u,weights=coords[e_v,2],minlength=n_verts)+np.bincount(e_v,weights=coords[e_u,2],minlength=n_verts),
+        ))
+        residual_all=np.abs(np.einsum('ij,ij->i',coords-nbr_sum/safe_deg[:,None],vnormals))
+        edge_len=np.linalg.norm(coords[e_u]-coords[e_v],axis=1)
+        edge_ang=np.arccos(np.clip(np.einsum('ij,ij->i',vnormals[e_u],vnormals[e_v]),-1.0,1.0))
+        len_sum=np.bincount(e_u,weights=edge_len,minlength=n_verts)+np.bincount(e_v,weights=edge_len,minlength=n_verts)
+        ang_sum=np.bincount(e_u,weights=edge_ang,minlength=n_verts)+np.bincount(e_v,weights=edge_ang,minlength=n_verts)
+        curvature_all=(ang_sum/safe_deg)/np.maximum(len_sum/safe_deg,1e-6)
+        ineligible=np.array([v.is_boundary for v in bm.verts],dtype=bool)
+        ineligible|=(deg==0)
+        pi_4=math.pi/4
+        concave_limit=longest*.2
+        for ei,e in enumerate(bm.edges):
+            if e.is_manifold:
+                ang=e.calc_face_angle_signed()
+                if abs(ang)>pi_4:
+                    ineligible[e_u[ei]]=True
+                    ineligible[e_v[ei]]=True
+                if ang<-.3 and edge_len[ei]<concave_limit:
+                    candidates.append(e)
+        eligible_mask=~ineligible
+        residual=np.where(eligible_mask,residual_all,0.0)
+        curvature=np.where(eligible_mask,curvature_all,0.0)
+        res_thresh=max(.1,longest*.002)
+        for i in np.flatnonzero(eligible_mask&(residual>res_thresh)):
+            v=bm.verts[int(i)]
+            nbrs=[e.other_vert(v).index for e in v.link_edges]
+            local=float(np.median(curvature[nbrs]))
+            if abs(curvature[i]-local)>max(.015,local*.15):
+                add('surface_lumpy',[f.index for f in v.link_faces],
+                    min(84,round(72+residual[i]/longest*100)),
+                    {'normalResidualMm':round(float(residual[i]),6),'curvaturePerMm':round(float(curvature[i]),6),
+                     'method':'local normal curvature variation; smooth intentional details may also trigger'})
 
     # Small connected concave edges distinguish blind pockets/holes from convex outside corners.
-    candidates=[e for e in bm.edges if e.is_manifold and e.calc_length()<longest*.2 and e.calc_face_angle_signed()<-.3]
     incident=defaultdict(list)
     for index,e in enumerate(candidates):
         for v in e.verts:incident[v.index].append(index)
@@ -156,14 +199,15 @@ def analyse(obj,source,bm,stats,reference,limit,labels):
         try:
             sampled=evidence.samples(source,2000,0,texture=True)
             found=evidence.clusters(sampled,.32,max(.4,longest*.015),4)
-            tree=BVHTree.FromBMesh(bm)
-            for cluster in found:
-                if max(cluster['extentsMm'])>longest*.25:continue
-                hit=tree.find_nearest(Vector(cluster['centreMm']))
-                if hit[0] is None:continue
-                fi=hit[2]
-                if (mask is not None and fi<len(mask.data) and mask.data[fi].value==1) or areas[fi]>median*20:continue
-                add('dark_texture',[fi],62,{'samples':cluster['samples'],'method':'dark texture cluster; may be marking, shadow or fine feature'})
+            small_clusters=[cluster for cluster in found if max(cluster['extentsMm'])<=longest*.25]
+            if small_clusters:
+                tree=BVHTree.FromBMesh(bm)
+                for cluster in small_clusters:
+                    hit=tree.find_nearest(Vector(cluster['centreMm']))
+                    if hit[0] is None:continue
+                    fi=hit[2]
+                    if (mask_vals is not None and fi<len(mask_vals) and mask_vals[fi]==1) or areas[fi]>median*20:continue
+                    add('dark_texture',[fi],62,{'samples':cluster['samples'],'method':'dark texture cluster; may be marking, shadow or fine feature'})
         except ValueError:
             warnings.append('Texture clustering reached its work cap; no texture-cluster targets emitted.')
     comparison=None
@@ -215,9 +259,13 @@ def render_target(obj,bm,target,path,resolution,core):
     for name,colour in [('neutral',(.55,.55,.55,1)),('highlight',(1,.24,.025,1))]:
         material=bpy.data.materials.new(name);material.diffuse_color=colour;material.use_nodes=False
         obj.data.materials.append(material)
-    faces=set(target.pop('_faces'))
+    faces=target.pop('_faces')
     opening=target.pop('_openingEdges')
-    for face in obj.data.polygons:face.material_index=1 if not opening and face.index in faces else 0
+    mat_idx=np.zeros(len(obj.data.polygons),dtype=np.int32)
+    if not opening and faces:
+        mat_idx[list(faces)]=1
+    obj.data.polygons.foreach_set('material_index',mat_idx)
+    obj.data.update()
     scene=bpy.context.scene;scene.render.engine='BLENDER_WORKBENCH'
     scene.display.shading.light='STUDIO';scene.display.shading.color_type='MATERIAL'
     scene.display.shading.show_shadows=False;scene.display.shading.show_cavity=False
@@ -231,7 +279,8 @@ def render_target(obj,bm,target,path,resolution,core):
     point=Vector(target['targetMm']);direction=Vector(target['viewDirection'])
     camera.location=point+direction*target['distanceMm'];camera.rotation_euler=(point-camera.location).to_track_quat('-Z','Y').to_euler()
     bounds=target['regionBoundsMm'];region=(Vector(bounds['max'])-Vector(bounds['min'])).length
-    overall=max(max(v.co[i] for v in bm.verts)-min(v.co[i] for v in bm.verts) for i in range(3))
+    bbox=np.array([corner[:] for corner in obj.bound_box],dtype=np.float64)
+    overall=float(np.ptp(bbox,axis=0).max())
     rim=None
     if opening:
         curve=bpy.data.curves.new('opening-rim','CURVE');curve.dimensions='3D'
