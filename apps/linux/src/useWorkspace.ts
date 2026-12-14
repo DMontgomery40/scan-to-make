@@ -10,6 +10,7 @@ export function useWorkspace(enabled: boolean) {
   const [connected, setConnected] = useState(false);
   // What the companion keeps (`status.get`), read with each refresh until it answers once.
   const [capabilities, setCapabilities] = useState<Record<string, unknown>>();
+  const hasCapabilities = useRef(false);
   const [mcpReplies, setMcpReplies] = useState<Record<string, string>>({});
   const [mcpEvents, setMcpEvents] = useState<Record<string, string>>({});
   const mcpNotices = {...mcpReplies, ...mcpEvents};
@@ -60,7 +61,15 @@ export function useWorkspace(enabled: boolean) {
         );
         setPrinters(b.destinations);
         setConnected(true);
-        void call<{ capabilities?: Record<string, unknown> }>("status.get").then((s) => setCapabilities(s.capabilities ?? {}), () => {});
+        if (!hasCapabilities.current) {
+          void call<{ capabilities?: Record<string, unknown> }>("status.get").then(
+            (s) => {
+              hasCapabilities.current = true;
+              setCapabilities(s.capabilities ?? {});
+            },
+            () => {},
+          );
+        }
         setError("");
       }
     } catch (e) {
@@ -127,12 +136,24 @@ export function useWorkspace(enabled: boolean) {
       }
     };
     void jobsRead();
-    const interval = setInterval(() => {
-      if (!document.hidden) {
-        void refresh();
-        void confirmations();
-      }
-    }, 5000);
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    let eventsConnected = true;
+    const schedulePoll = () => {
+      clearTimeout(pollTimer);
+      if (!live) return;
+      pollTimer = setTimeout(
+        () => {
+          if (!live) return;
+          if (!document.hidden) {
+            void refresh();
+            void confirmations();
+          }
+          schedulePoll();
+        },
+        eventsConnected ? 30_000 : 5_000,
+      );
+    };
+    schedulePoll();
     const jobsTimer = setInterval(() => {
       if (!document.hidden) void jobsRead();
     }, 15000);
@@ -150,6 +171,10 @@ export function useWorkspace(enabled: boolean) {
             limit: 100,
           });
           if (!live) return;
+          if (!eventsConnected) {
+            eventsConnected = true;
+            schedulePoll();
+          }
           cursor.current = page.next;
           designRevisions.current = noteDesignChanges(designRevisions.current, page.events);
           if (page.events.length || page.reset || page.truncated) {
@@ -162,6 +187,10 @@ export function useWorkspace(enabled: boolean) {
           }
         } catch {
           if (live) {
+            if (eventsConnected) {
+              eventsConnected = false;
+              schedulePoll();
+            }
             setConnected(false);
             await new Promise((resolve) => setTimeout(resolve, 3000));
             void refresh();
@@ -179,7 +208,7 @@ export function useWorkspace(enabled: boolean) {
     document.addEventListener("visibilitychange", foreground);
     return () => {
       live = false;
-      clearInterval(interval);
+      clearTimeout(pollTimer);
       clearInterval(jobsTimer);
       document.removeEventListener("visibilitychange", foreground);
     };

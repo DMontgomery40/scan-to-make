@@ -3,11 +3,33 @@
  * capture-import and the AI-tweak bundle collector both read lines and names through these helpers.
  */
 
+function isLineBreak(c:number):boolean {
+ return c===0x0a||c===0x0d||c===0x0b||c===0x0c||(c>=0x1c&&c<=0x1e)||c===0x85||c===0x2028||c===0x2029;
+}
+
 /** Text lines as the mesh tools read them: Python splitlines() boundaries, trimmed, comments dropped. */
-export function* meshTextLines(bytes?:Buffer){
- // Iterate rather than allocating an array containing every line of a large OBJ.
- for(const [raw] of (bytes?.toString('utf8')??'').matchAll(/[^\r\n\v\f\u001c-\u001e\u0085\u2028\u2029]+/g)){
-  const line=raw.trim();if(line&&!line.startsWith('#'))yield line;
+export function* meshTextLines(bytes?:Buffer|string,prefixes?:readonly string[]){
+ if(!bytes)return;
+ const text=typeof bytes==='string'?bytes:bytes.toString('utf8');
+ const len=text.length;
+ let start=0;
+ for(let i=0;i<=len;i++){
+  if(i===len||isLineBreak(text.charCodeAt(i))){
+   if(i>start){
+    let p=start;
+    while(p<i&&(text.charCodeAt(p)===0x20||text.charCodeAt(p)===0x09))p++;
+    if(p<i){
+     const first=text.charCodeAt(p);
+     if(first!==0x23){
+      if(!prefixes||first>=0x80||prefixes.some(prefix=>text.startsWith(prefix,p))){
+       const line=text.slice(p,i).trim();
+       if(line&&line.charCodeAt(0)!==0x23)yield line;
+      }
+     }
+    }
+   }
+   start=i+1;
+  }
  }
 }
 

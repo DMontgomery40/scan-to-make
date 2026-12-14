@@ -6,6 +6,7 @@ import {reapWorkerGroup, WorkerLifetime} from '../worker-group.js';
 export type ScanThumbnail = (file: FileHandle, signal: AbortSignal) => Promise<Buffer | undefined>;
 const MAX_BYTES = 256 * 1024;
 const MAX_CACHED = 4 * 1024 * 1024;
+const MAX_CONCURRENCY = 4;
 
 // The Linux payload already includes Pillow for its JPEG and PNG captures.
 const resize = `import sys
@@ -56,18 +57,21 @@ const makeThumbnail: ScanThumbnail = async (file, signal) => {
 export class ScanThumbnails {
   readonly #workers = new WorkerLifetime();
   readonly #cache = new Map<string, Buffer>();
+  readonly #inFlight = new Map<string, {promise: Promise<Buffer | undefined>; waiters: number; controller: AbortController}>();
+  readonly #concurrency: number;
   #bytes = 0;
-  #busy = false;
+  #active = 0;
   readonly #waiting = new Set<() => void>();
 
   // The HTTP route keeps a file open until this request settles. Drop a
-  // cancelled waiter immediately, without letting anyone pass the active draw.
+  // cancelled waiter immediately, without letting anyone pass an active draw.
   async #acquire(signal: AbortSignal): Promise<void> {
-    if (!this.#busy) { this.#busy = true; return; }
+    if (this.#active < this.#concurrency) { this.#active++; return; }
     return new Promise<void>((resolve, reject) => {
       const next = () => {
         this.#waiting.delete(next);
         signal.removeEventListener('abort', abort);
+        this.#active++;
         resolve();
       };
       const abort = () => { this.#waiting.delete(next); reject(signal.reason); };
@@ -76,38 +80,88 @@ export class ScanThumbnails {
     });
   }
 
-  constructor(private readonly draw: ScanThumbnail = makeThumbnail) {}
+  #release(): void {
+    this.#active--;
+    const next = this.#waiting.values().next().value;
+    if (next) next();
+  }
+
+  constructor(private readonly draw: ScanThumbnail = makeThumbnail, concurrency = MAX_CONCURRENCY) {
+    this.#concurrency = Math.max(1, Math.floor(concurrency));
+  }
 
   get(file: FileHandle, tag: string, caller: AbortSignal): Promise<Buffer | undefined> {
     if (caller.aborted) return Promise.reject(caller.reason);
-    return this.#workers.run(async signal => {
-      await this.#acquire(signal);
-      try {
-        signal.throwIfAborted();
-        const hit = this.#cache.get(tag);
-        if (hit) return hit;
-        const bytes = await this.draw(file, signal);
-        signal.throwIfAborted();
-        if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES ||
-            bytes.readUInt16BE() !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
-        this.#bytes += bytes.length;
-        this.#cache.set(tag, bytes);
-        for (const [key, old] of this.#cache) {
-          if (this.#bytes <= MAX_CACHED && this.#cache.size <= 128) break;
-          this.#cache.delete(key);
-          this.#bytes -= old.length;
+    const cached = this.#cache.get(tag);
+    if (cached) return Promise.resolve(cached);
+    let flight = this.#inFlight.get(tag);
+    if (!flight) {
+      const controller = new AbortController();
+      const promise = this.#workers.run(async signal => {
+        await this.#acquire(signal);
+        try {
+          signal.throwIfAborted();
+          const hit = this.#cache.get(tag);
+          if (hit) return hit;
+          const bytes = await this.draw(file, signal);
+          signal.throwIfAborted();
+          if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES ||
+              bytes.readUInt16BE() !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
+          const previous = this.#cache.get(tag);
+          if (previous) {
+            this.#bytes -= previous.length;
+            this.#cache.delete(tag);
+          }
+          this.#bytes += bytes.length;
+          this.#cache.set(tag, bytes);
+          for (const [key, old] of this.#cache) {
+            if (this.#bytes <= MAX_CACHED && this.#cache.size <= 128) break;
+            this.#cache.delete(key);
+            this.#bytes -= old.length;
+          }
+          return bytes;
+        } finally {
+          this.#release();
         }
-        return bytes;
-      } finally {
-        const next = this.#waiting.values().next().value;
-        if (next) next();
-        else this.#busy = false;
-      }
-    }, caller);
+      }, controller.signal).finally(() => {
+        if (this.#inFlight.get(tag) === entry) this.#inFlight.delete(tag);
+      });
+      const entry = {promise, waiters: 0, controller};
+      this.#inFlight.set(tag, entry);
+      flight = entry;
+    }
+    const active = flight;
+    active.waiters++;
+    return new Promise<Buffer | undefined>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        active.waiters--;
+        if (active.waiters === 0) active.controller.abort(caller.reason);
+        reject(caller.reason);
+      };
+      caller.addEventListener('abort', onAbort, {once: true});
+      active.promise.then(
+        value => {
+          if (settled) return;
+          settled = true;
+          caller.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        error => {
+          if (settled) return;
+          settled = true;
+          caller.removeEventListener('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   async close(): Promise<void> {
     await this.#workers.close();
+    this.#inFlight.clear();
     this.#cache.clear();
     this.#bytes = 0;
   }

@@ -2,6 +2,51 @@ import { useEffect, useRef, useState } from "react";
 import { artifact } from "./bridge";
 import type { Project } from "./types";
 import { canLocate, filePath, gallery, drawnColour, photoPicture, still, sizeText, stageStill, pictureClock, type GalleryKind, type Still } from "./gallery";
+const PICTURE_CACHE_MAX = 128;
+const pictureCache = new Map<string, string>();
+function pictureKey(id: string, path: string): string {
+  return `${id}\0${path}`;
+}
+function getCachedPicture(key: string): string | undefined {
+  const url = pictureCache.get(key);
+  if (url === undefined) return undefined;
+  pictureCache.delete(key);
+  pictureCache.set(key, url);
+  return url;
+}
+function putCachedPicture(key: string, url: string): string {
+  const existing = pictureCache.get(key);
+  if (existing !== undefined) {
+    pictureCache.delete(key);
+    if (existing !== url) URL.revokeObjectURL(existing);
+  }
+  pictureCache.set(key, url);
+  while (pictureCache.size > PICTURE_CACHE_MAX) {
+    const oldestKey = pictureCache.keys().next().value!;
+    const oldestUrl = pictureCache.get(oldestKey)!;
+    pictureCache.delete(oldestKey);
+    URL.revokeObjectURL(oldestUrl);
+  }
+  return url;
+}
+function evictCachedPicture(key: string, expectedUrl?: string): void {
+  const existing = pictureCache.get(key);
+  if (existing !== undefined && (!expectedUrl || existing === expectedUrl)) {
+    pictureCache.delete(key);
+    URL.revokeObjectURL(existing);
+  }
+}
+function hasValidNormals(geometry: {
+  getAttribute: (name: string) => { array: ArrayLike<number>; count: number } | undefined;
+}): boolean {
+  const normal = geometry.getAttribute("normal");
+  if (!normal || normal.count === 0) return false;
+  const arr = normal.array;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] !== 0) return true;
+  }
+  return false;
+}
 export function Picture({
   id,
   path,
@@ -19,19 +64,36 @@ export function Picture({
   /** What the placeholder says while the picture comes. */
   loadingText?: string;
 }) {
-  const [src, setSrc] = useState<string>();
+  const key = path ? pictureKey(id, path) : undefined;
+  const [src, setSrc] = useState<string | undefined>(() =>
+    key ? getCachedPicture(key) : undefined,
+  );
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let live = true,
-      url: string | undefined;
-    setSrc(undefined);
+    let live = true;
     setFailed(false);
-    if (path)
-      void artifact(id, path).then(
-        (bytes) => {
-          if (!live) return;
-          const ext = path.split(".").pop()?.toLowerCase();
-          url = URL.createObjectURL(
+    if (!path || !key) {
+      setSrc(undefined);
+      return;
+    }
+    const cached = getCachedPicture(key);
+    if (cached) {
+      setSrc(cached);
+      return;
+    }
+    setSrc(undefined);
+    void artifact(id, path).then(
+      (bytes) => {
+        if (!live) return;
+        const already = getCachedPicture(key);
+        if (already) {
+          setSrc(already);
+          return;
+        }
+        const ext = path.split(".").pop()?.toLowerCase();
+        const url = putCachedPicture(
+          key,
+          URL.createObjectURL(
             new Blob([bytes as BlobPart], {
               type:
                 ext === "png"
@@ -40,27 +102,28 @@ export function Picture({
                     ? "image/webp"
                     : "image/jpeg",
             }),
-          );
-          setSrc(url);
-        },
-        () => {
-          if (live) {
-            setFailed(true);
-            onFailed?.();
-          }
-        },
-      );
+          ),
+        );
+        setSrc(url);
+      },
+      () => {
+        if (live) {
+          setFailed(true);
+          onFailed?.();
+        }
+      },
+    );
     return () => {
       live = false;
-      if (url) URL.revokeObjectURL(url);
     };
-  }, [id, path]);
+  }, [id, path, key]);
   return src ? (
     <img
       className={className}
       src={src}
       alt={alt}
       onError={() => {
+        if (key) evictCachedPicture(key, src);
         setFailed(true);
         setSrc(undefined);
         onFailed?.();
@@ -81,6 +144,12 @@ export const NEUTRAL_MATERIAL = 0x94949a;
 export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: string; parts?: { bytes: Uint8Array; tint?: string }[] }) {
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<(a: string) => void>(() => {});
+  const sceneState = useRef<{
+    materials: { color: { setHex: (hex: number) => unknown } }[];
+    render: () => void;
+  } | null>(null);
+  const tintRef = useRef(tint);
+  tintRef.current = tint;
   const [error, setError] = useState("");
   const [facts, setFacts] = useState("");
   useEffect(() => {
@@ -95,15 +164,22 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
       .then(([T, { STLLoader }, { OrbitControls }]) => {
         if (disposed || !element.current) return;
         let renderer: InstanceType<typeof T.WebGLRenderer> | undefined;
-        const pieces = parts ?? (bytes ? [{ bytes, tint }] : []);
+        const pieces = parts ?? (bytes ? [{ bytes, tint: tintRef.current }] : []);
         const geometries: ReturnType<InstanceType<typeof STLLoader>["parse"]>[] = [];
         const materials: InstanceType<typeof T.MeshStandardMaterial>[] = [];
         try {
           const box = new T.Box3();
           for (const piece of pieces) {
-            const geometry = new STLLoader().parse(
-              piece.bytes.buffer.slice(piece.bytes.byteOffset, piece.bytes.byteOffset + piece.bytes.byteLength) as ArrayBuffer,
-            );
+            const buffer =
+              piece.bytes.byteOffset === 0 &&
+              piece.bytes.byteLength === piece.bytes.buffer.byteLength &&
+              piece.bytes.buffer instanceof ArrayBuffer
+                ? piece.bytes.buffer
+                : (piece.bytes.buffer.slice(
+                    piece.bytes.byteOffset,
+                    piece.bytes.byteOffset + piece.bytes.byteLength,
+                  ) as ArrayBuffer);
+            const geometry = new STLLoader().parse(buffer);
             geometries.push(geometry);
             if (!geometry.getAttribute("position")?.count)
               throw new Error("This STL has no viewable geometry.");
@@ -114,7 +190,9 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
           const centre = box.getCenter(new T.Vector3());
           for (const geometry of geometries) {
             geometry.translate(-centre.x, -centre.y, -centre.z);
-            geometry.computeVertexNormals();
+            if (!hasValidNormals(geometry)) {
+              geometry.computeVertexNormals();
+            }
           }
           const span = box.getSize(new T.Vector3());
           const radius = Math.max(span.x, span.y, span.z);
@@ -203,6 +281,7 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
             controls.update();
             render();
           };
+          sceneState.current = { materials, render };
           controls.update();
           resize();
           const gl = renderer.getContext();
@@ -211,6 +290,7 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
             `${(geometries.reduce((n, g) => n + g.getAttribute("position").count, 0) / 3) | 0} triangles${geometries.length > 1 ? ` in ${geometries.length} parts` : ""} · WebGL 2 · ${info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)}`,
           );
           cleanup = () => {
+            sceneState.current = null;
             cancelAnimationFrame(frame);
             observer.disconnect();
             document.removeEventListener("visibilitychange", render);
@@ -238,7 +318,15 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
       disposed = true;
       cleanup();
     };
-  }, [bytes, tint, parts]);
+  }, [bytes, parts]);
+  useEffect(() => {
+    if (parts || !sceneState.current) return;
+    const hex = tint ? parseInt(tint.slice(1), 16) : NEUTRAL_MATERIAL;
+    for (const material of sceneState.current.materials) {
+      material.color.setHex(hex);
+    }
+    sceneState.current.render();
+  }, [tint, parts]);
   return (
     <div className="model-view">
       <div className="canvas" ref={element} />

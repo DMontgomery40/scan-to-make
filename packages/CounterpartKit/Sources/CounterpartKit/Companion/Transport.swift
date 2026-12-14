@@ -75,6 +75,30 @@ struct HTTPLineBuffer {
         bytes.append(byte)
         return nil
     }
+    mutating func append(_ chunk: Data, emit: (Data) throws -> Void) throws {
+        var cursor = chunk.startIndex
+        let end = chunk.endIndex
+        while cursor < end {
+            if let nl = chunk[cursor..<end].firstIndex(of: 10) {
+                let segmentLen = chunk.distance(from: cursor, to: nl)
+                guard bytes.count + segmentLen < limit else { throw TransportError("too-large") }
+                if bytes.isEmpty {
+                    try emit(Data(chunk[cursor..<nl]))
+                } else {
+                    bytes.append(contentsOf: chunk[cursor..<nl])
+                    let complete = Data(bytes)
+                    bytes.removeAll(keepingCapacity: true)
+                    try emit(complete)
+                }
+                cursor = chunk.index(after: nl)
+            } else {
+                let remainingLen = chunk.distance(from: cursor, to: end)
+                guard bytes.count + remainingLen <= limit else { throw TransportError("too-large") }
+                bytes.append(contentsOf: chunk[cursor..<end])
+                return
+            }
+        }
+    }
     var isEmpty: Bool { bytes.isEmpty }
 }
 
@@ -86,20 +110,31 @@ public struct PinnedTransport: HTTPTransport {
 
     public func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         let exchange = Exchange(trust: trust, limit: limit)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = request.timeoutInterval
-        configuration.timeoutIntervalForResource = resourceTimeout
-        let session = URLSession(configuration: configuration, delegate: exchange, delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
+        let pooled = SessionPool.shared.session(for: trust, resourceTimeout: resourceTimeout)
+        let session = pooled ?? {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpShouldSetCookies = false
+            configuration.timeoutIntervalForRequest = request.timeoutInterval
+            configuration.timeoutIntervalForResource = resourceTimeout
+            return URLSession(configuration: configuration)
+        }()
+        defer { if pooled == nil { session.finishTasksAndInvalidate() } }
         let task = session.dataTask(with: request)
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                exchange.start(task, continuation)
+        task.delegate = exchange
+        do {
+            let reply = try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    exchange.start(task, continuation)
+                }
+            } onCancel: {
+                task.cancel()
             }
-        } onCancel: {
-            task.cancel()
+            if let reused = exchange.reusedConnection { MediaTrace.record("request.connection", ["reused": String(reused)]) }
+            return reply
+        } catch {
+            if exchange.rejectedPin { SessionPool.shared.drop(trust) }
+            throw error
         }
     }
 
@@ -154,53 +189,67 @@ public struct PinnedTransport: HTTPTransport {
 
     public func lines(_ request: URLRequest, trust: TrustPolicy, lineLimit: Int,
                       response: (HTTPReply) throws -> Void, line: (Data) throws -> Void) async throws {
-        let delegate = TrustDelegate(trust: trust)
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.urlCache = nil
-        configuration.httpShouldSetCookies = false
-        configuration.timeoutIntervalForRequest = request.timeoutInterval
-        configuration.timeoutIntervalForResource = 86_400
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         do {
-            // A cancel must never invalidate the session before `bytes(for:)` has made its task. URLSession raises an
+            // A cancel must never invalidate the session before the task has been made. URLSession raises an
             // Objective-C exception for a task made on an invalidated session; no Swift `catch` sees it and the app
             // dies. A camera view that went away as its stream started did exactly that (Nov 10: 24 simulator crash
-            // reports, all here). So a cancel stops the session's tasks, and the session stays valid until this returns.
+            // reports, all here). So a cancel stops the task, and the session stays valid until this returns.
             try Task.checkCancellation()
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.urlCache = nil
+            configuration.httpShouldSetCookies = false
+            configuration.timeoutIntervalForRequest = request.timeoutInterval
+            configuration.timeoutIntervalForResource = 86_400
+            let (stream, continuation) = AsyncThrowingStream<LineStreamEvent, Error>.makeStream()
+            let delegate = LineStreamDelegate(trust: trust, continuation: continuation)
+            let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+            defer {
+                continuation.finish()
+                session.invalidateAndCancel()
+            }
+            let task = session.dataTask(with: request)
             try await withTaskCancellationHandler {
-                let (bytes, answer) = try await session.bytes(for: request, delegate: delegate)
-                var headers: [String: String] = [:]
-                for (key, value) in (answer as? HTTPURLResponse)?.allHeaderFields ?? [:] {
-                    if let key = key as? String, let value = value as? String { headers[key] = value }
+                task.resume()
+                var iterator = stream.makeAsyncIterator()
+                guard let first = try await iterator.next() else {
+                    try Task.checkCancellation()
+                    throw TransportError("network")
                 }
-                var reply = HTTPReply(status: (answer as? HTTPURLResponse)?.statusCode ?? 0, body: Data(), headers: headers)
+                guard case .response(var reply) = first else { throw TransportError("network") }
                 if reply.status != 200 {
-                    for try await byte in bytes {
+                    while let event = try await iterator.next() {
                         try Task.checkCancellation()
-                        guard reply.body.count < 16_384 else { throw TransportError("too-large") }
-                        reply.body.append(byte)
+                        if case .chunk(let chunk) = event {
+                            guard reply.body.count + chunk.count <= 16_384 else { throw TransportError("too-large") }
+                            reply.body.append(chunk)
+                        }
                     }
+                    try Task.checkCancellation()
                     try response(reply)
                     return
                 }
                 try response(reply)
                 var buffer = HTTPLineBuffer(limit: lineLimit)
-                for try await byte in bytes {
-                    // The cancellation handler stops the network task even on an
-                    // incomplete line. Check here before delivering a buffered frame.
-                    if let complete = try buffer.append(byte) {
-                        try Task.checkCancellation()
-                        try line(complete)
+                while let event = try await iterator.next() {
+                    if case .chunk(let chunk) = event {
+                        // The cancellation handler stops the network task even on an
+                        // incomplete line. Check before delivering each buffered frame.
+                        try buffer.append(chunk) { complete in
+                            try Task.checkCancellation()
+                            try line(complete)
+                        }
                     }
                 }
                 try Task.checkCancellation()
                 guard buffer.isEmpty else { throw TransportError("network") }
-            } onCancel: { session.getAllTasks { tasks in for task in tasks { task.cancel() } } }
+            } onCancel: {
+                task.cancel()
+                continuation.finish(throwing: CancellationError())
+            }
         } catch {
             if Task.isCancelled || error is CancellationError { throw TransportError("cancelled") }
             if error is CompanionError || error is TransportError { throw error }
-            throw TransportError(delegate.rejectedPin ? "certificate-changed" : Self.code(for: error))
+            throw TransportError(Self.code(for: error))
         }
     }
 
@@ -307,6 +356,43 @@ public struct PinnedTransport: HTTPTransport {
             } else { result = .success(HTTPReply(status: status, body: received, headers: headers)) }
             lock.unlock()
             continuation?.resume(with: result)
+        }
+    }
+
+    private enum LineStreamEvent: Sendable {
+        case response(HTTPReply)
+        case chunk(Data)
+    }
+
+    private final class LineStreamDelegate: TrustDelegate, URLSessionDataDelegate, @unchecked Sendable {
+        private let continuation: AsyncThrowingStream<LineStreamEvent, Error>.Continuation
+
+        init(trust: TrustPolicy, continuation: AsyncThrowingStream<LineStreamEvent, Error>.Continuation) {
+            self.continuation = continuation
+            super.init(trust: trust)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            var headers: [String: String] = [:]
+            for (key, value) in (response as? HTTPURLResponse)?.allHeaderFields ?? [:] {
+                if let key = key as? String, let value = value as? String { headers[key] = value }
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            continuation.yield(.response(HTTPReply(status: status, body: Data(), headers: headers)))
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if !data.isEmpty { continuation.yield(.chunk(data)) }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let error {
+                continuation.finish(throwing: TransportError(rejectedPin ? "certificate-changed" : PinnedTransport.code(for: error)))
+            } else {
+                continuation.finish()
+            }
         }
     }
 }

@@ -18,8 +18,11 @@ import com.scantomake.counterpart.app.Counterpart
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectGallery
 import com.scantomake.counterpart.api.stageRgb
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 /** The dark stage (#22242B) every layout draws parts on. */
 private val STAGE = floatArrayOf(0x22 / 255f, 0x24 / 255f, 0x2B / 255f)
@@ -43,10 +46,20 @@ fun PartsStage(project: Project, parts: List<ProjectGallery.DrawnPart>, label: S
         val companion = Counterpart.instance.companion
         // The renderer's triangle budget is shared, so many parts never become an unbounded GPU allocation.
         val budget = maxOf(2_000, StlParser.MAX_RENDERED_TRIANGLES / parts.size)
-        val loaded = withContext(Dispatchers.IO) {
-            try {
-                parts.map { part -> (StlParser.parse(companion.download(project, part.mesh, revalidate = true).readBytes(), budget) ?: return@withContext null) to stageRgb(part.colour) }
-            } catch (_: Exception) { null }
+        val loaded = try {
+            coroutineScope {
+                parts.map { part ->
+                    async(Dispatchers.IO) {
+                        val mesh = StlParser.parse(companion.download(project, part.mesh, revalidate = true).readBytes(), budget)
+                            ?: throw IllegalStateException("unparseable part mesh")
+                        mesh to stageRgb(part.colour)
+                    }
+                }.awaitAll()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
         if (loaded == null) failed = true else meshes = loaded
     }

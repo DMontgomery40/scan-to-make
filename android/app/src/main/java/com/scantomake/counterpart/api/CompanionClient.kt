@@ -64,7 +64,7 @@ class CompanionClient(
     val failures: RecentFailures? = null,
 ) {
     /** `X-Scan-Device-Model`: the hardware model ("Pixel 8"), shown in the Mac's device list. */
-    val deviceModel: String? = deviceModel?.takeIf { Pattern("[A-Za-z0-9,._ -]{1,64}").matches(it) }
+    val deviceModel: String? = deviceModel?.takeIf { DEVICE_MODEL_PATTERN.matches(it) }
     /** `X-Scan-Device-Name`: the phone's own name, percent-encoded as encodeURIComponent does. */
     val deviceName: String? = deviceName?.takeIf { it.length <= 80 }?.let(::encodeURIComponent)
 
@@ -77,42 +77,60 @@ class CompanionClient(
         const val DEPTH_LIMIT = 8 * 1024 * 1024
         const val UUID = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 
+        private const val ONE = "/v1/objects/$UUID"
+        private val UUID_PATTERN = Pattern(UUID)
+        private val DEVICE_MODEL_PATTERN = Pattern("[A-Za-z0-9,._ -]{1,64}")
+        private val REVIEW_ID_PATTERN = Pattern("[0-9a-f-]{36}", caseInsensitive = true)
+        private val ONE_PATTERN = Pattern(ONE)
+        private val GET_PASS_ACTIVITY = Pattern("$ONE/passes/(0|[1-9][0-9]{0,15})/activity")
+        private val GET_OBJECT_FILE = Pattern("$ONE/(model\\.stl|reconstruction-preview\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|current/parts/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures|parts)/)?[^/]+)")
+        private val GET_OBJECT_PRINTER = Pattern("$ONE/(filaments|colour-mapping|camera\\.jpg)")
+        private val GET_PRINTER_CAMERA = Pattern("/v1/objects/printers/[^/]+/camera\\.jpg")
+        private val PRINTER_ROUTE = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route")
+        private val PATCH_SETTINGS = Pattern("$ONE/settings")
+        private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
+        private val PUT_SCAN = Pattern("$ONE/scan")
+        private val POST_BLENDER = Pattern("/v1/blender/(check|update)")
+        private val POST_IMPORT = Pattern("$ONE/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
+        private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
+        private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
+        private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
+        private val POST_PRINTER_MCP = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")
+        private val POST_PRINTER_SETUP = Pattern("/v1/printers/setup/(discover|check|obtain|add)")
+
         /** The scope a route needs (its path without the query), or null when the phone never calls it. */
         fun scope(method: String, path: String): String? {
-            val one = "/v1/objects/$UUID"
-            fun m(pattern: String) = Pattern(pattern).matches(path)
             when (method) {
                 "GET" -> {
-                    if (path == "/v1/printers/mcps") return "projects:read"
-                    if (path == "/v1/blender") return "projects:read"
-                    if (m("/v1/objects(?:/printers)?") || m(one) || m("$one/passes/(0|[1-9][0-9]{0,15})/activity")) return "projects:read"
-                    if (m("/healthz")) return "generation:health"
-                    if (m("/v1/events") || m("/v1/settings") || m("/v1/settings/cad") || m("/v1/devices")) return "projects:read"
-                    if (m("$one/(model\\.stl|reconstruction-preview\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|current/parts/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures|parts)/)?[^/]+)")) return "projects:read"
-                    if (m("$one/(filaments|colour-mapping|camera\\.jpg)") || m("/v1/objects/printers/[^/]+/camera\\.jpg")) return "printer-handoff:use"
-                    if (m("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route")) return "printer-handoff:use"
+                    if (path == "/v1/printers/mcps" || path == "/v1/blender") return "projects:read"
+                    if (path == "/v1/objects" || path == "/v1/objects/printers" || ONE_PATTERN.matches(path) || GET_PASS_ACTIVITY.matches(path)) return "projects:read"
+                    if (path == "/healthz") return "generation:health"
+                    if (path == "/v1/events" || path == "/v1/settings" || path == "/v1/settings/cad" || path == "/v1/devices") return "projects:read"
+                    if (GET_OBJECT_FILE.matches(path)) return "projects:read"
+                    if (GET_OBJECT_PRINTER.matches(path) || GET_PRINTER_CAMERA.matches(path)) return "printer-handoff:use"
+                    if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
                 }
                 "PATCH" -> {
-                    if (m(one)) return "captures:import"
-                    if (m("$one/settings")) return "captures:import"
-                    if (m("/v1/settings")) return "projects:write"
+                    if (ONE_PATTERN.matches(path)) return "captures:import"
+                    if (PATCH_SETTINGS.matches(path)) return "captures:import"
+                    if (path == "/v1/settings") return "projects:write"
                 }
                 "DELETE" -> {
-                    if (m(one)) return "captures:import"
-                    if (m("/v1/devices/[^/]+")) return "projects:write"
+                    if (ONE_PATTERN.matches(path)) return "captures:import"
+                    if (DELETE_DEVICE.matches(path)) return "projects:write"
                 }
-                "PUT" -> if (m("$one/scan")) return "captures:import"
+                "PUT" -> if (PUT_SCAN.matches(path)) return "captures:import"
                 "POST" -> {
-                    if (m("/v1/blender/(check|update)")) return "projects:write"
-                    if (m("/v1/objects") || m("$one/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")) return "captures:import"
-                    if (m("$one/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")) return "printer-handoff:use"
-                    if (m("/v1/devices/live-activity-tokens")) return "projects:write"
-                    if (m("/v1/settings/(ai/test|fusion/setup|cad/setup)")) return "projects:write"
-                    if (m("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")) return "projects:write"
-                    if (m("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route")) return "printer-handoff:use"
-                    if (m("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")) return "projects:write"
+                    if (POST_BLENDER.matches(path)) return "projects:write"
+                    if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
+                    if (POST_PRINT.matches(path)) return "printer-handoff:use"
+                    if (path == "/v1/devices/live-activity-tokens") return "projects:write"
+                    if (POST_SETTINGS_ACTION.matches(path)) return "projects:write"
+                    if (POST_MCP_UPDATE.matches(path)) return "projects:write"
+                    if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
+                    if (POST_PRINTER_MCP.matches(path)) return "projects:write"
                     // Add printer (the computer also checks printing, `printer-handoff:use`; every phone pairing has both).
-                    if (m("/v1/printers/setup/(discover|check|obtain|add)")) return "projects:write"
+                    if (POST_PRINTER_SETUP.matches(path)) return "projects:write"
                 }
             }
             return null
@@ -307,7 +325,7 @@ class CompanionClient(
 
     /** The current reconstruction review's preview STL (≤ 64 MiB), only ever by its exact review id. */
     suspend fun reconstructionPreview(id: String, reviewId: String): ByteArray {
-        if (!Pattern("[0-9a-f-]{36}", caseInsensitive = true).matches(reviewId))
+        if (!REVIEW_ID_PATTERN.matches(reviewId))
             throw CompanionException("invalid-review", "That question has been answered or replaced. Look again.")
         val path = "/v1/objects/$id/reconstruction-preview.stl?reviewId=${encodeQueryValue(reviewId)}"
         val reply = send("GET", path, limit = SCAN_LIMIT).checked(path.substringBefore("?"))
@@ -406,7 +424,7 @@ class CompanionClient(
      * remade after the project is ready, with no new pass (a 304 keeps the copy).
      */
     suspend fun download(project: Project, name: String, revalidate: Boolean = false, grid: Boolean = false): File {
-        if (!Pattern(UUID).matches(project.id) || !allowed.matches(name) || name.contains("..")) throw CompanionException.transport("invalid-request")
+        if (!UUID_PATTERN.matches(project.id) || !allowed.matches(name) || name.contains("..")) throw CompanionException.transport("invalid-request")
         val version = project.mediaVersion.toString()
         val folder = File(File(cache, project.id), version)
         var filename = name.replace("/", "_")

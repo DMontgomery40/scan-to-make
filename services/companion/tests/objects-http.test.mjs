@@ -1137,7 +1137,7 @@ test('stopping the scan grid aborts the decoder and drops all waiting cells', as
     started();
     await new Promise(resolve => signal.addEventListener('abort', resolve, {once: true}));
     stopped = true;
-  });
+  }, 1);
   const caller = new AbortController();
   const requests = Promise.allSettled(Array.from({length: 5}, (_, i) => previews.get(null, String(i), caller.signal)));
   await ready;
@@ -1158,7 +1158,7 @@ test('a cancelled thumbnail waiter releases its file before an earlier decoder f
   const previews = new ScanThumbnails(async file => {
     calls.push(file);
     if (file === 'first') { start(); await waiting; }
-  });
+  }, 1);
   const owner = new AbortController(), cancelled = new AbortController();
   const first = previews.get('first', 'first', owner.signal);
   await entered;
@@ -1170,4 +1170,37 @@ test('a cancelled thumbnail waiter releases its file before an earlier decoder f
     assert.deepEqual(calls, ['first']);
   } finally { release(); await Promise.all([first, last]); await previews.close(); }
   assert.deepEqual(calls, ['first', 'last']);
+});
+
+test('thumbnail cache hits return immediately without waiting on active decoders and concurrency is bounded', {timeout:3000}, async () => {
+  const {ScanThumbnails} = await import('../dist/objects/scan-thumbnails.js');
+  const jpeg = Buffer.from([0xff, 0xd8, 0x00, 0xff, 0xd9]);
+  let active = 0, maxActive = 0, draws = 0;
+  const gates = [];
+  const previews = new ScanThumbnails(async file => {
+    draws++;
+    if (file === 'seed') return jpeg;
+    active++;
+    maxActive = Math.max(maxActive, active);
+    await new Promise(resolve => gates.push(resolve));
+    active--;
+    return jpeg;
+  });
+  const caller = new AbortController();
+  assert.deepEqual(await previews.get('seed', 'cached', caller.signal), jpeg);
+  const inFlight = Array.from({length: 6}, (_, i) => previews.get(`f${i}`, `tag-${i}`, caller.signal));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(maxActive, 4);
+  // Cached tag resolves immediately even while all 4 decoder slots are occupied.
+  assert.deepEqual(await previews.get('seed', 'cached', caller.signal), jpeg);
+  assert.equal(draws, 5);
+  let released = 0;
+  while (released < 6) {
+    const gate = gates.shift();
+    if (gate) { gate(); released++; }
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await Promise.all(inFlight);
+  assert.equal(maxActive, 4);
+  await previews.close();
 });

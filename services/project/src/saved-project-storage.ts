@@ -72,16 +72,24 @@ export class FileSavedProjectStorage implements SavedProjectStorage {
     try { file = await open(join(this.directory, `${fileKey(id)}.json`), constants.O_RDONLY | constants.O_NOFOLLOW); }
     catch (error) { if (isMissing(error)) return null; throw error; }
     try {
-      if (!(await file.stat()).isFile()) throw new Error('Saved project must be a regular file');
+      const info = await file.stat();
+      if (!info.isFile()) throw new Error('Saved project must be a regular file');
+      if (info.size > this.maxBytes) throw new Error('Saved project exceeds byte limit');
       // Bound allocation and reads even if another local process changes the file.
-      const bytes = Buffer.alloc(this.maxBytes + 1);
+      let bytes = Buffer.allocUnsafe(Math.min(info.size + 1, this.maxBytes + 1));
       let length = 0;
-      while (length < bytes.length) {
+      for (;;) {
+        if (length === bytes.length) {
+          if (length > this.maxBytes) throw new Error('Saved project exceeds byte limit');
+          const next = Buffer.allocUnsafe(Math.min(bytes.length * 2, this.maxBytes + 1));
+          bytes.copy(next, 0, 0, length);
+          bytes = next;
+        }
         const result = await file.read(bytes, length, bytes.length - length, null);
         if (result.bytesRead === 0) break;
         length += result.bytesRead;
+        if (length > this.maxBytes) throw new Error('Saved project exceeds byte limit');
       }
-      if (length > this.maxBytes) throw new Error('Saved project exceeds byte limit');
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length));
     } finally { await file.close(); }
   }

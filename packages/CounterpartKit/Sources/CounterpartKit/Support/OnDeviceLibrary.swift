@@ -98,15 +98,27 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    private let saveQueue = DispatchQueue(label: "com.scantomake.on-device-library.save", qos: .utility)
     /// The folder holding every Mac's library; each Mac's is a folder named by a hash of its identity.
     public let base: URL
     private var mac: String?
+    private var macFolder: URL?
     // Invalidate outstanding writes even if the person clears and pairs the very same Mac again.
     private var generation: UInt64 = 0
     var transferGeneration: UInt64 { lock.withLock { generation } }
     private var index = Index()
+    private var indexDirty = false
+    private var saveWorkItem: DispatchWorkItem?
 
     public init(base: URL) { self.base = base }
+
+    deinit {
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+        if indexDirty, let root = macFolder {
+            Self.writeIndex(index, to: root)
+        }
+    }
 
     /// The app's library folder: Application Support, never Caches (which iOS may empty at any time).
     public static var defaultBase: URL {
@@ -116,7 +128,7 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     // MARK: Which Mac
 
     /// The folder of the Mac now in use, or nil while none is paired.
-    public var root: URL? { lock.withLock { mac.map(folder) } }
+    public var root: URL? { lock.withLock { macFolder } }
     public var isActive: Bool { lock.withLock { mac != nil } }
 
     private func folder(_ mac: String) -> URL {
@@ -127,38 +139,74 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// library goes: a pairing to a different Mac clears what was kept for the old one. Call only with a pairing that was
     /// read, never because a read failed (a locked phone's Keychain read is not a pairing change, board X96).
     public func use(mac identity: String) {
+        let shouldSwitch = lock.withLock { () -> Bool in
+            guard mac != identity else { return false }
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            indexDirty = false
+            return true
+        }
+        guard shouldSwitch else { return }
+        saveQueue.sync {}
+        let keep = folder(identity)
+        for other in (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] where other.standardizedFileURL != keep.standardizedFileURL {
+            try? FileManager.default.removeItem(at: other)
+        }
+        prepare(keep)
+        let loaded = Self.read(keep)
         lock.withLock {
-            guard mac != identity else { return }
             generation &+= 1
             mac = identity
-            let keep = folder(identity)
-            for other in (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [] where other.standardizedFileURL != keep.standardizedFileURL {
-                try? FileManager.default.removeItem(at: other)
-            }
-            prepare(keep)
-            index = Self.read(keep)
+            macFolder = keep
+            index = loaded
         }
     }
 
     /// Unpaired: everything kept for any Mac goes.
     public func unpair() {
         lock.withLock {
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            indexDirty = false
             generation &+= 1
             mac = nil
+            macFolder = nil
             index = Index()
-            try? FileManager.default.removeItem(at: base)
         }
+        saveQueue.sync {}
+        try? FileManager.default.removeItem(at: base)
     }
 
     /// Clear (Settings): this Mac's files go; the library starts empty and fills again.
     public func clear() {
-        lock.withLock {
-            guard let mac else { return }
-            let root = folder(mac)
+        let root: URL? = lock.withLock {
+            guard let root = macFolder else { return nil }
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            indexDirty = false
             generation &+= 1
-            try? FileManager.default.removeItem(at: root)
             index = Index()
-            prepare(root)
+            return root
+        }
+        guard let root else { return }
+        saveQueue.sync {}
+        try? FileManager.default.removeItem(at: root)
+        prepare(root)
+    }
+
+    /// Writes any pending debounced index changes to disk immediately.
+    public func flush() {
+        let pending: (root: URL, snapshot: Index, gen: UInt64)? = lock.withLock {
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            guard indexDirty, let root = macFolder else { return nil }
+            indexDirty = false
+            return (root, index, generation)
+        }
+        guard let pending else { return }
+        saveQueue.sync {
+            let stillCurrent = lock.withLock { generation == pending.gen && macFolder == pending.root }
+            if stillCurrent { Self.writeIndex(pending.snapshot, to: pending.root) }
         }
     }
 
@@ -167,22 +215,24 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// This version of the file, when the library has it. A Mac picture (`pictures/…`) is named by what it draws, so the
     /// library's copy of that name is the file at any project version.
     public func file(project: String, name: String, version: Int64, file: String? = nil) -> URL? {
-        lock.withLock {
-            guard let mac, let entry = index.entries[Self.key(project, name)],
+        let candidate: URL? = lock.withLock {
+            guard let root = macFolder, let entry = index.entries[Self.key(project, name)],
                   entry.version == version || Self.namedByContent(name),
                   file == nil || entry.variant == file else { return nil }
-            let url = folder(mac).appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
-            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+            return root.appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
         }
+        guard let candidate else { return nil }
+        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
     /// The newest copy the library has of this file, of any version: what a screen draws at once.
     public func latest(project: String, name: String) -> (url: URL, version: Int64)? {
-        lock.withLock {
-            guard let mac, let entry = index.entries[Self.key(project, name)] else { return nil }
-            let url = folder(mac).appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
-            return FileManager.default.fileExists(atPath: url.path) ? (url, entry.version) : nil
+        let candidate: (url: URL, version: Int64)? = lock.withLock {
+            guard let root = macFolder, let entry = index.entries[Self.key(project, name)] else { return nil }
+            return (root.appending(path: project, directoryHint: .isDirectory).appending(path: entry.file), entry.version)
         }
+        guard let candidate else { return nil }
+        return FileManager.default.fileExists(atPath: candidate.url.path) ? candidate : nil
     }
 
     public var entries: [Entry] { lock.withLock { Array(index.entries.values) } }
@@ -213,14 +263,21 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// was drawn from it (mesh, still) is reused as it is.
     @discardableResult
     public func revalidated(project: String, name: String, version: Int64, file: String, generation expected: UInt64? = nil) -> URL? {
-        lock.withLock {
+        let key = Self.key(project, name)
+        let candidate: URL? = lock.withLock {
             guard expected == nil || expected == generation else { return nil }
-            let key = Self.key(project, name)
-            guard let mac, var entry = index.entries[key], entry.variant == file else { return nil }
-            let url = folder(mac).appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
-            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            if version > entry.version { entry.version = version; index.entries[key] = entry; save(folder(mac)) }
-            return url
+            guard let root = macFolder, let entry = index.entries[key], entry.variant == file else { return nil }
+            return root.appending(path: project, directoryHint: .isDirectory).appending(path: entry.file)
+        }
+        guard let candidate, FileManager.default.fileExists(atPath: candidate.path) else { return nil }
+        return lock.withLock {
+            guard expected == nil || expected == generation, var entry = index.entries[key], entry.variant == file else { return nil }
+            if version > entry.version {
+                entry.version = version
+                index.entries[key] = entry
+                scheduleSaveLocked()
+            }
+            return candidate
         }
     }
 
@@ -234,39 +291,55 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// only now, after the new one is in place; other files of the project (another version's model, a picture) stay.
     @discardableResult
     public func commit(_ arrived: URL, project: String, name: String, version: Int64, file: String, etag: String? = nil, generation expected: UInt64? = nil) throws -> URL {
-        try lock.withLock {
+        let key = Self.key(project, name)
+        let (root, current): (URL, Entry?) = try lock.withLock {
             guard expected == nil || (expected == generation && !Task.isCancelled) else { throw CancellationError() }
-            guard let mac else { throw CocoaError(.fileNoSuchFile) }
-            let root = folder(mac)
-            prepare(root)
-            let key = Self.key(project, name)
-            if let current = index.entries[key], current.version > version || (current.version == version && current.variant == file) {
-                // A slow download of an older version finished after a newer one landed: the newer one stays.
-                return root.appending(path: project, directoryHint: .isDirectory).appending(path: current.file)
-            }
-            let projectFolder = root.appending(path: project, directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true, attributes: Self.protection)
-            // Each version has its own name, so the old file stays readable (and on screen) until the new one is whole.
-            let target = projectFolder.appending(path: "v\(version)-\(file)")
-            if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
-            try FileManager.default.moveItem(at: arrived, to: target)
-            try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: target.path)
-            let bytes = Int64((try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int) ?? 0)
-            if let previous = index.entries[key], previous.file != target.lastPathComponent {
-                try? FileManager.default.removeItem(at: projectFolder.appending(path: previous.file))
-            }
-            index.entries[key] = Entry(project: project, name: name, version: version, file: target.lastPathComponent, variant: file, bytes: bytes,
-                                       kind: Kind.of(name), storedAt: Date(), etag: etag)
-            save(root)
-            return target
+            guard let root = macFolder else { throw CocoaError(.fileNoSuchFile) }
+            return (root, index.entries[key])
         }
+        if let current, current.version > version || (current.version == version && current.variant == file) {
+            // A slow download of an older version finished after a newer one landed: the newer one stays.
+            return root.appending(path: project, directoryHint: .isDirectory).appending(path: current.file)
+        }
+        prepare(root)
+        let projectFolder = root.appending(path: project, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true, attributes: Self.protection)
+        // Each version has its own name, so the old file stays readable (and on screen) until the new one is whole.
+        let target = projectFolder.appending(path: "v\(version)-\(file)")
+        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+        try FileManager.default.moveItem(at: arrived, to: target)
+        try? FileManager.default.setAttributes(Self.protection, ofItemAtPath: target.path)
+        let bytes = Int64((try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int) ?? 0)
+
+        let outcome: (url: URL, remove: URL?)
+        do {
+            outcome = try lock.withLock {
+                guard expected == nil || (expected == generation && !Task.isCancelled), macFolder == root else {
+                    throw CancellationError()
+                }
+                if let existing = index.entries[key], existing.version > version || (existing.version == version && existing.variant == file) {
+                    let existingURL = projectFolder.appending(path: existing.file)
+                    return (existingURL, existing.file != target.lastPathComponent ? target : nil)
+                }
+                let previousURL = index.entries[key].flatMap { $0.file != target.lastPathComponent ? projectFolder.appending(path: $0.file) : nil }
+                index.entries[key] = Entry(project: project, name: name, version: version, file: target.lastPathComponent, variant: file, bytes: bytes,
+                                           kind: Kind.of(name), storedAt: Date(), etag: etag)
+                scheduleSaveLocked()
+                return (target, previousURL)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
+        if let remove = outcome.remove { try? FileManager.default.removeItem(at: remove) }
+        return outcome.url
     }
 
     public func markTooLarge(project: String, name: String, version: Int64, file: String, generation expected: UInt64? = nil) {
         lock.withLock {
             guard expected == nil || expected == generation else { return }
             index.tooLarge.insert("\(Self.key(project, name))#\(version)#\(file)")
-            if let mac { save(folder(mac)) }
+            if macFolder != nil { scheduleSaveLocked() }
         }
     }
 
@@ -274,24 +347,29 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     public func opened(_ project: String, at date: Date = Date()) {
         lock.withLock {
             index.opened[project] = date
-            if let mac { save(folder(mac)) }
+            if macFolder != nil { scheduleSaveLocked() }
         }
     }
 
     /// The project list says which projects exist: a deleted project's files go.
     public func prune(keeping projects: Set<String>) {
-        lock.withLock {
-            guard let mac else { return }
-            let root = folder(mac)
+        let work: (root: URL, folders: [URL], snapshot: Index, gen: UInt64)? = lock.withLock {
+            guard let root = macFolder else { return nil }
             let gone = Set(index.entries.values.map(\.project)).union(index.opened.keys).subtracting(projects)
-            guard !gone.isEmpty else { return }
-            for project in gone {
-                try? FileManager.default.removeItem(at: root.appending(path: project, directoryHint: .isDirectory))
-                index.opened[project] = nil
-            }
+            guard !gone.isEmpty else { return nil }
+            for project in gone { index.opened[project] = nil }
             index.entries = index.entries.filter { !gone.contains($0.value.project) }
             index.tooLarge = index.tooLarge.filter { key in !gone.contains(where: { key.hasPrefix($0 + "#") }) }
-            save(root)
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            indexDirty = false
+            return (root, gone.map { root.appending(path: $0, directoryHint: .isDirectory) }, index, generation)
+        }
+        guard let work else { return }
+        for folder in work.folders { try? FileManager.default.removeItem(at: folder) }
+        saveQueue.sync {
+            let stillCurrent = lock.withLock { generation == work.gen && macFolder == work.root }
+            if stillCurrent { Self.writeIndex(work.snapshot, to: work.root) }
         }
     }
 
@@ -300,14 +378,14 @@ public final class OnDeviceLibrary: @unchecked Sendable {
     /// what went, in order.
     @discardableResult
     public func evict(keep: Keep, ceiling: Int64? = nil) -> [Entry] {
-        lock.withLock {
-            guard let mac else { return [] }
-            let root = folder(mac)
+        let work: (root: URL, removed: [Entry], files: [URL], snapshot: Index, gen: UInt64)? = lock.withLock {
+            guard let root = macFolder else { return nil }
             let limit = ceiling ?? keep.ceiling
             var total = index.entries.values.reduce(0) { $0 + $1.bytes }
             var removed: [Entry] = []
+            var files: [URL] = []
             func remove(_ entry: Entry) {
-                try? FileManager.default.removeItem(at: root.appending(path: entry.project, directoryHint: .isDirectory).appending(path: entry.file))
+                files.append(root.appending(path: entry.project, directoryHint: .isDirectory).appending(path: entry.file))
                 index.entries[Self.key(entry.project, entry.name)] = nil
                 total -= entry.bytes
                 removed.append(entry)
@@ -316,9 +394,19 @@ public final class OnDeviceLibrary: @unchecked Sendable {
             if total > limit {
                 for entry in index.entries.values.sorted(by: order) where total > limit { remove(entry) }
             }
-            if !removed.isEmpty { save(root) }
-            return removed
+            guard !removed.isEmpty else { return nil }
+            saveWorkItem?.cancel()
+            saveWorkItem = nil
+            indexDirty = false
+            return (root, removed, files, index, generation)
         }
+        guard let work else { return [] }
+        for file in work.files { try? FileManager.default.removeItem(at: file) }
+        saveQueue.sync {
+            let stillCurrent = lock.withLock { generation == work.gen && macFolder == work.root }
+            if stillCurrent { Self.writeIndex(work.snapshot, to: work.root) }
+        }
+        return work.removed
     }
 
     /// Eviction order: by kind (scans, models, pictures), then by when the project was last opened (oldest first), then
@@ -364,8 +452,30 @@ public final class OnDeviceLibrary: @unchecked Sendable {
         return index
     }
 
-    private func save(_ root: URL) {
-        guard let data = try? JSONEncoder().encode(index) else { return }
+    private func scheduleSaveLocked() {
+        indexDirty = true
+        saveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.writeDirtyIndex()
+        }
+        saveWorkItem = item
+        saveQueue.asyncAfter(deadline: .now() + .milliseconds(300), execute: item)
+    }
+
+    private func writeDirtyIndex() {
+        let pending: (root: URL, snapshot: Index, gen: UInt64)? = lock.withLock {
+            guard indexDirty, let root = macFolder else { return nil }
+            indexDirty = false
+            saveWorkItem = nil
+            return (root, index, generation)
+        }
+        guard let pending else { return }
+        let stillCurrent = lock.withLock { generation == pending.gen && macFolder == pending.root }
+        if stillCurrent { Self.writeIndex(pending.snapshot, to: pending.root) }
+    }
+
+    private static func writeIndex(_ snapshot: Index, to root: URL) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
         #if os(iOS)
         try? data.write(to: root.appending(path: "index.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else

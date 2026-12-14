@@ -135,12 +135,18 @@ export class EventLog {
   page(after: number, limit = 100): EventsPage {
     const latest = this.#lastSeq;
     if (after > latest) return {events: [], next: latest, latest, reset: true};
-    if (limit <= 0) return {events: [], next: latest, latest};
+    if (limit <= 0 || after === latest) return {events: [], next: latest, latest};
     const size = Math.min(limit, MAX_PAGE);
     // With nothing retained, everything up to latest was pruned.
     const oldest = this.#events[0]?.seq ?? latest + 1;
     const truncated = after < oldest - 1 ? true : undefined;
-    const events = this.#events.filter(event => event.seq > after).slice(0, size);
+    let lo = 0, hi = this.#events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.#events[mid]!.seq <= after) lo = mid + 1;
+      else hi = mid;
+    }
+    const events = this.#events.slice(lo, lo + size);
     return {events: structuredClone(events), next: events.at(-1)?.seq ?? after, latest, ...(truncated ? {truncated} : {})};
   }
 

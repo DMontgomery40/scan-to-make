@@ -55,6 +55,8 @@ class AppState(private val app: Counterpart) {
     }
     val capabilities = MutableStateFlow<Set<String>>(emptySet())
     val sending = MutableStateFlow<Set<String>>(emptySet())
+    /** Project IDs with a finished scan on this phone; refreshed off the UI recomposition path. */
+    val localScans = MutableStateFlow<Set<String>>(emptySet())
     val sendFailures = MutableStateFlow<Map<String, String>>(emptyMap())
     val macName = MutableStateFlow(app.prefs.getString(MAC_NAME_KEY, null))
     val eventsSupported = MutableStateFlow<Boolean?>(null)
@@ -112,6 +114,7 @@ class AppState(private val app: Counterpart) {
 
     init {
         readStatus()
+        refreshLocalScans()
         restoreKnown()
         scope.launch {
             app.pairingStore.changes.collect {
@@ -157,9 +160,18 @@ class AppState(private val app: Counterpart) {
             if (!temp.renameTo(knownFile)) temp.delete()
         } } } }
     }
+    fun refreshLocalScans() {
+        val root = java.io.File(app.filesDir, "Captures")
+        localScans.value = root.listFiles()?.filter { it.isDirectory && java.io.File(it, "finished").exists() }?.map { it.name }?.toSet() ?: emptySet()
+    }
+
+    fun setLocalScan(projectId: String, finished: Boolean) {
+        localScans.update { if (finished) it + projectId else it - projectId }
+    }
+
     fun printerName(p: Project): String? = p.print?.destination?.name ?: catalog.value?.resolved(p.printerDestinationId)?.name
     /** The page's words, with what this computer can keep (review S1: an older one without `projectSettings` asks nothing after a print). */
-    fun words(p: Project) = ProjectWords(p, sending = p.id in sending.value, localScan = Media.captureFinished(app, p.id), printerName = printerName(p),
+    fun words(p: Project) = ProjectWords(p, sending = p.id in sending.value, localScan = p.id in localScans.value, printerName = printerName(p),
         projectSettings = "projectSettings" in capabilities.value)
     val anyRunning: Boolean get() = projects.value.any { words(it).busy } || sending.value.isNotEmpty()
 

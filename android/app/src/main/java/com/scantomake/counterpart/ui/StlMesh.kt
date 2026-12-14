@@ -21,13 +21,15 @@ class StlMesh(
 
 object StlParser {
     const val MAX_RENDERED_TRIANGLES = 120_000
+    private const val MAX_ASCII_VERTICES = 3_000_000
+    private val POW10 = floatArrayOf(1f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f)
 
     fun parse(bytes: ByteArray, maxTriangles: Int = MAX_RENDERED_TRIANGLES): StlMesh? {
         if (bytes.isEmpty() || maxTriangles <= 0) return null
         // An ASCII file can have 84 header-looking bytes; a binary header that begins "solid" is the
         // classic ambiguity, so text that reads as STL text is parsed as text first.
-        val head = bytes.copyOf(minOf(bytes.size, 1024)).toString(Charsets.US_ASCII)
-        if (head.startsWith("solid") && head.contains("facet")) return parseAscii(bytes, maxTriangles)
+        val headLen = minOf(bytes.size, 1024)
+        if (startsWithAscii(bytes, headLen, "solid") && containsAscii(bytes, headLen, "facet")) return parseAscii(bytes, maxTriangles)
         return parseBinary(bytes, maxTriangles) ?: parseAscii(bytes, maxTriangles)
     }
 
@@ -46,11 +48,11 @@ object StlParser {
         val normals = FloatArray(rendered * 9)
         val lo = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
         val hi = floatArrayOf(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        val v = FloatArray(9)
         var out = 0
         var tri = 0
         while (tri < count) {
             val base = 84 + tri * 50 + 12
-            val v = FloatArray(9)
             var finite = true
             for (i in 0 until 9) { v[i] = buffer.getFloat(base + i * 4); if (!v[i].isFinite()) finite = false }
             if (finite) {
@@ -64,19 +66,65 @@ object StlParser {
     }
 
     private fun parseAscii(bytes: ByteArray, maxTriangles: Int): StlMesh? {
-        val text = bytes.toString(Charsets.US_ASCII)
-        if (!text.startsWith("solid") || !text.contains("facet")) return null
-        val vertices = ArrayList<FloatArray>()
-        for (line in text.lineSequence()) {
-            val parts = line.trim().split(Regex("\\s+"))
-            if (parts.size == 4 && parts[0] == "vertex") {
-                val v = floatArrayOf(parts[1].toFloatOrNull() ?: return null, parts[2].toFloatOrNull() ?: return null, parts[3].toFloatOrNull() ?: return null)
-                if (v.any { !it.isFinite() }) return null
-                vertices += v
-                if (vertices.size > 3_000_000) return null
+        val len = bytes.size
+        if (!startsWithAscii(bytes, len, "solid") || !containsAscii(bytes, len, "facet")) return null
+        var coords = FloatArray(1024 * 3)
+        var vertexCount = 0
+        var pos = 0
+        while (pos < len) {
+            val lineStart = pos
+            while (pos < len) {
+                val b = bytes[pos].toInt()
+                if (b == '\n'.code || b == '\r'.code) break
+                pos++
+            }
+            val lineEnd = pos
+            if (pos < len) {
+                if (bytes[pos].toInt() == '\r'.code && pos + 1 < len && bytes[pos + 1].toInt() == '\n'.code) pos += 2
+                else pos++
+            }
+            var i = lineStart
+            while (i < lineEnd && isAsciiSpace(bytes[i])) i++
+            var end = lineEnd
+            while (end > i && isAsciiSpace(bytes[end - 1])) end--
+            // Match `"vertex"` followed by whitespace and exactly 3 float tokens.
+            if (end - i > 6 &&
+                bytes[i].toInt() == 'v'.code && bytes[i + 1].toInt() == 'e'.code &&
+                bytes[i + 2].toInt() == 'r'.code && bytes[i + 3].toInt() == 't'.code &&
+                bytes[i + 4].toInt() == 'e'.code && bytes[i + 5].toInt() == 'x'.code &&
+                isAsciiSpace(bytes[i + 6])
+            ) {
+                var p = i + 6
+                while (p < end && isAsciiSpace(bytes[p])) p++
+                val t1s = p
+                while (p < end && !isAsciiSpace(bytes[p])) p++
+                val t1e = p
+                while (p < end && isAsciiSpace(bytes[p])) p++
+                val t2s = p
+                while (p < end && !isAsciiSpace(bytes[p])) p++
+                val t2e = p
+                while (p < end && isAsciiSpace(bytes[p])) p++
+                val t3s = p
+                while (p < end && !isAsciiSpace(bytes[p])) p++
+                val t3e = p
+                // Exactly 4 whitespace-separated tokens on the line.
+                if (t1e > t1s && t2e > t2s && t3e > t3s && p == end) {
+                    val x = parseAsciiFloat(bytes, t1s, t1e)
+                    val y = parseAsciiFloat(bytes, t2s, t2e)
+                    val z = parseAsciiFloat(bytes, t3s, t3e)
+                    if (!x.isFinite() || !y.isFinite() || !z.isFinite()) return null
+                    if (vertexCount >= MAX_ASCII_VERTICES) return null
+                    val needed = (vertexCount + 1) * 3
+                    if (needed > coords.size) {
+                        coords = coords.copyOf(minOf(coords.size * 2, MAX_ASCII_VERTICES * 3))
+                    }
+                    val o = vertexCount * 3
+                    coords[o] = x; coords[o + 1] = y; coords[o + 2] = z
+                    vertexCount++
+                }
             }
         }
-        val count = vertices.size / 3
+        val count = vertexCount / 3
         if (count == 0) return null
         val stride = (count + maxTriangles - 1) / maxTriangles
         val rendered = (count + stride - 1) / stride
@@ -84,17 +132,116 @@ object StlParser {
         val normals = FloatArray(rendered * 9)
         val lo = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
         val hi = floatArrayOf(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+        val v = FloatArray(9)
         var out = 0
         var tri = 0
         while (tri < count) {
-            val v = FloatArray(9)
-            for (k in 0 until 3) { val p = vertices[tri * 3 + k]; v[k * 3] = p[0]; v[k * 3 + 1] = p[1]; v[k * 3 + 2] = p[2] }
+            val base = tri * 9
+            coords.copyInto(v, 0, base, base + 9)
             writeTriangle(v, positions, normals, out, lo, hi)
             out += 1
             tri += stride
         }
         return finish(positions, normals, out, lo, hi, count)
     }
+
+    private fun isAsciiSpace(b: Byte): Boolean {
+        val c = b.toInt()
+        return c == ' '.code || c == '\t'.code || c == '\u000B'.code || c == '\u000C'.code
+    }
+
+    private fun startsWithAscii(bytes: ByteArray, limit: Int, prefix: String): Boolean {
+        if (limit < prefix.length) return false
+        for (i in prefix.indices) if (bytes[i].toInt() != prefix[i].code) return false
+        return true
+    }
+
+    private fun containsAscii(bytes: ByteArray, limit: Int, needle: String): Boolean {
+        val n = needle.length
+        if (n == 0) return true
+        val maxStart = limit - n
+        val first = needle[0].code
+        var i = 0
+        while (i <= maxStart) {
+            if (bytes[i].toInt() == first) {
+                var j = 1
+                while (j < n && bytes[i + j].toInt() == needle[j].code) j++
+                if (j == n) return true
+            }
+            i++
+        }
+        return false
+    }
+
+    private fun parseAsciiFloat(bytes: ByteArray, start: Int, end: Int): Float {
+        if (start >= end) return Float.NaN
+        var p = start
+        var neg = false
+        when (bytes[p].toInt()) {
+            '-'.code -> { neg = true; p++ }
+            '+'.code -> p++
+        }
+        if (p >= end) return Float.NaN
+        var mantissa = 0L
+        var digits = 0
+        var fracDigits = 0
+        var sawDot = false
+        var exact = true
+        while (p < end) {
+            val c = bytes[p].toInt()
+            if (c in '0'.code..'9'.code) {
+                digits++
+                val d = c - '0'.code
+                if (mantissa <= 16_777_215L) {
+                    mantissa = mantissa * 10L + d
+                    if (mantissa > 16_777_215L) exact = false
+                } else {
+                    exact = false
+                }
+                if (sawDot) fracDigits++
+                p++
+            } else if (c == '.'.code && !sawDot) {
+                sawDot = true
+                p++
+            } else {
+                break
+            }
+        }
+        if (digits == 0) return fallbackFloat(bytes, start, end)
+        var exp = 0
+        if (p < end && (bytes[p].toInt() == 'e'.code || bytes[p].toInt() == 'E'.code)) {
+            p++
+            var expNeg = false
+            if (p < end) {
+                when (bytes[p].toInt()) {
+                    '-'.code -> { expNeg = true; p++ }
+                    '+'.code -> p++
+                }
+            }
+            var expDigits = 0
+            while (p < end) {
+                val c = bytes[p].toInt()
+                if (c in '0'.code..'9'.code) {
+                    expDigits++
+                    if (exp < 1000) exp = exp * 10 + (c - '0'.code)
+                    p++
+                } else {
+                    break
+                }
+            }
+            if (expDigits == 0) return fallbackFloat(bytes, start, end)
+            if (expNeg) exp = -exp
+        }
+        if (p != end) return fallbackFloat(bytes, start, end)
+        if (mantissa == 0L) return if (neg) -0f else 0f
+        val totalExp = exp - fracDigits
+        if (!exact || totalExp < -10 || totalExp > 10) return fallbackFloat(bytes, start, end)
+        val value = if (totalExp >= 0) mantissa.toFloat() * POW10[totalExp] else mantissa.toFloat() / POW10[-totalExp]
+        return if (neg) -value else value
+    }
+
+    private fun fallbackFloat(bytes: ByteArray, start: Int, end: Int): Float =
+        String(bytes, start, end - start, Charsets.US_ASCII).toFloatOrNull() ?: Float.NaN
 
     private fun writeTriangle(v: FloatArray, positions: FloatArray, normals: FloatArray, tri: Int, lo: FloatArray, hi: FloatArray) {
         val o = tri * 9

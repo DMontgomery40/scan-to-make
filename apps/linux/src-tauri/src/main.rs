@@ -11,14 +11,17 @@ use std::{
 use tauri::{Manager, State};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::Semaphore,
+    sync::{RwLock, Semaphore},
     time::{timeout, Duration},
 };
+const OBJECT_CACHE_TTL: Duration = Duration::from_secs(2);
 struct Bridge {
     regular: Arc<Semaphore>,
     answers: Arc<Semaphore>,
     artifacts: Arc<Semaphore>,
     inputs: Mutex<HashMap<String, (PathBuf, String, Instant)>>,
+    socket_path: RwLock<Option<PathBuf>>,
+    object_cache: RwLock<HashMap<String, (Value, Instant)>>,
 }
 type Result<T> = std::result::Result<T, String>;
 async fn helper(app: &tauri::AppHandle, args: &[&str], input: Option<Value>) -> Result<Value> {
@@ -114,18 +117,93 @@ async fn socket(app: &tauri::AppHandle) -> Result<PathBuf> {
     }
     Ok(path)
 }
+fn is_socket_connect_error(err: &str) -> bool {
+    matches!(
+        err,
+        "The companion is not running. Start it in Settings."
+            | "The companion is not answering. Refresh its status."
+            | "Invalid control socket."
+    )
+}
+fn is_read_only_control(method: &str) -> bool {
+    matches!(
+        method,
+        "status.get"
+            | "jobs.list"
+            | "jobs.active"
+            | "objects.list"
+            | "objects.get"
+            | "objects.settings.get"
+            | "objects.passActivity"
+            | "objects.printers"
+            | "objects.filaments"
+            | "objects.colourMapping"
+            | "objects.camera"
+            | "confirmations.list"
+            | "events.wait"
+            | "printers.mcps"
+            | "printers.discover"
+            | "printers.check"
+            | "printers.route"
+            | "printers.camera"
+            | "devices.list"
+            | "pairing.isActive"
+            | "nearby.list"
+            | "modelAccess.get"
+            | "modelAccess.check"
+            | "settings.get"
+            | "blender.status"
+            | "blender.check"
+            | "cad.status"
+    )
+}
 async fn request(app: &tauri::AppHandle, method: &str, params: Value) -> Result<Value> {
-    protocol::request(&socket(app).await?, method, params).await
+    let state = app.state::<Bridge>();
+    let cached = state.socket_path.read().await.clone();
+    if let Some(path) = cached {
+        match protocol::request(&path, method, params.clone()).await {
+            Ok(value) => return Ok(value),
+            Err(err) if is_socket_connect_error(&err) => {
+                // Only retry on pre-connect failure (zero bytes written) in case the companion
+                // restarted or its socket path changed.
+                *state.socket_path.write().await = None;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    let path = socket(app).await?;
+    *state.socket_path.write().await = Some(path.clone());
+    protocol::request(&path, method, params).await
 }
 #[tauri::command]
-async fn host_action(app: tauri::AppHandle, action: String) -> Result<Value> {
-    match action.as_str() {
+async fn host_action(
+    app: tauri::AppHandle,
+    state: State<'_, Bridge>,
+    action: String,
+) -> Result<Value> {
+    if matches!(action.as_str(), "setup" | "start" | "stop") {
+        *state.socket_path.write().await = None;
+    }
+    let result = match action.as_str() {
         "status" => helper(&app, &["status"], None).await,
         "setup" => helper(&app, &["setup"], None).await,
         "start" => helper(&app, &["service", "start"], None).await,
         "stop" => helper(&app, &["service", "stop"], None).await,
         _ => Err("Unknown host action.".into()),
+    };
+    if matches!(action.as_str(), "setup" | "start" | "stop") {
+        *state.socket_path.write().await = None;
+    } else if action == "status" {
+        if let Ok(ref status) = result {
+            if let Some(p) = status["controlSocket"].as_str() {
+                let path = PathBuf::from(p);
+                if path.is_absolute() {
+                    *state.socket_path.write().await = Some(path);
+                }
+            }
+        }
     }
+    result
 }
 #[tauri::command]
 async fn control(
@@ -150,7 +228,11 @@ async fn control(
     let _permit = pool
         .try_acquire()
         .map_err(|_| "Several requests are already in progress. Wait a moment.")?;
-    request(&app, &method, params).await
+    let reply = request(&app, &method, params).await;
+    if !is_read_only_control(&method) {
+        state.object_cache.write().await.clear();
+    }
+    reply
 }
 /// Settings → About → Export Diagnostics… (#799): the companion's `diagnostics.bundle`, saved as a ZIP where the
 /// person chooses. The export still saves, with a note, when the companion doesn't answer.
@@ -334,7 +416,7 @@ fn read_scoped(root: &Path, path: &str) -> Result<Vec<u8>> {
             "This preview is not a regular file under 64 MB. Open it in your modeling app.".into(),
         );
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     std::io::Read::read_to_end(
         &mut std::io::Read::take(file, 64 * 1024 * 1024 + 1),
         &mut bytes,
@@ -345,12 +427,45 @@ fn read_scoped(root: &Path, path: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-async fn project_file(app: &tauri::AppHandle, id: &str, path: &str) -> Result<(PathBuf, Vec<u8>)> {
-    let value = request(app, "objects.get", json!({"id":id})).await?;
-    let o = &value["object"];
-    if !referenced(o, path) {
-        return Err("This file is not a preview belonging to this project.".into());
+async fn fetch_and_cache_object(app: &tauri::AppHandle, id: &str) -> Result<Value> {
+    let value = request(app, "objects.get", json!({"id": id})).await?;
+    let state = app.state::<Bridge>();
+    let mut cache = state.object_cache.write().await;
+    if cache.len() >= 64 {
+        cache.retain(|_, (_, at)| at.elapsed() < OBJECT_CACHE_TTL);
+        if cache.len() >= 64 {
+            cache.clear();
+        }
     }
+    cache.insert(id.to_owned(), (value.clone(), Instant::now()));
+    Ok(value)
+}
+async fn project_file(app: &tauri::AppHandle, id: &str, path: &str) -> Result<(PathBuf, Vec<u8>)> {
+    let state = app.state::<Bridge>();
+    let cached = {
+        let cache = state.object_cache.read().await;
+        cache
+            .get(id)
+            .filter(|(_, at)| at.elapsed() < OBJECT_CACHE_TTL)
+            .map(|(v, _)| v.clone())
+    };
+    let (value, from_cache) = match cached {
+        Some(v) => (v, true),
+        None => (fetch_and_cache_object(app, id).await?, false),
+    };
+    let value = if referenced(&value["object"], path) {
+        value
+    } else if from_cache {
+        // Re-check fresh companion state in case a newly created artifact appeared within the TTL.
+        let fresh = fetch_and_cache_object(app, id).await?;
+        if !referenced(&fresh["object"], path) {
+            return Err("This file is not a preview belonging to this project.".into());
+        }
+        fresh
+    } else {
+        return Err("This file is not a preview belonging to this project.".into());
+    };
+    let o = &value["object"];
     let ext = Path::new(path)
         .extension()
         .and_then(|s| s.to_str())
@@ -543,11 +658,15 @@ async fn import_selected(
             }
         }
     }
+    if imported > 0 {
+        state.object_cache.write().await.clear();
+    }
     Ok(json!({"object":object,"imported":imported,"errors":errors}))
 }
 #[tauri::command]
 async fn import_files(
     app: tauri::AppHandle,
+    state: State<'_, Bridge>,
     id: String,
     kind: String,
     for_message: bool,
@@ -592,6 +711,9 @@ async fn import_files(
                 break;
             }
         }
+    }
+    if imported > 0 {
+        state.object_cache.write().await.clear();
     }
     Ok(json!({"object":object,"photoNames":names,"imported":imported,"errors":errors}))
 }
@@ -781,8 +903,10 @@ fn main() {
         .manage(Bridge {
             regular: Arc::new(Semaphore::new(8)),
             answers: Arc::new(Semaphore::new(3)),
-            artifacts: Arc::new(Semaphore::new(2)),
+            artifacts: Arc::new(Semaphore::new(8)),
             inputs: Mutex::new(HashMap::new()),
+            socket_path: RwLock::new(None),
+            object_cache: RwLock::new(HashMap::new()),
         })
         .invoke_handler(tauri::generate_handler![
             host_action,
@@ -876,6 +1000,41 @@ mod tests {
         assert!(reconstruction_preview_path(&wrong_preview, id).is_err());
         // The private preview is not a generally referenced artifact either.
         assert!(!referenced(&o, &format!("reconstruction/preview-{id}.stl")));
+    }
+    #[test]
+    fn socket_connect_retry_only_matches_pre_connect_errors() {
+        assert!(is_socket_connect_error("The companion is not running. Start it in Settings."));
+        assert!(is_socket_connect_error("The companion is not answering. Refresh its status."));
+        assert!(is_socket_connect_error("Invalid control socket."));
+        // Never retry after connecting or writing bytes.
+        assert!(!is_socket_connect_error(
+            "Connection lost. The operation may have been accepted; refresh before trying again."
+        ));
+        assert!(!is_socket_connect_error(
+            "The companion closed the request. Its outcome may be unknown; refresh before trying again."
+        ));
+        assert!(!is_socket_connect_error(
+            "The companion did not reply in time. The operation may still finish; refresh before trying again."
+        ));
+        assert!(!is_socket_connect_error("The companion socket is not private to your account."));
+    }
+    #[test]
+    fn read_only_control_classification_separates_mutations() {
+        for ro in ["status.get", "objects.get", "objects.list", "events.wait", "confirmations.list"] {
+            assert!(is_read_only_control(ro), "{ro} should be read-only");
+        }
+        for rw in [
+            "objects.create",
+            "objects.correct",
+            "objects.delete",
+            "objects.print",
+            "objects.selectPlate",
+            "objects.answerAsk",
+            "confirmations.answer",
+            "settings.set",
+        ] {
+            assert!(!is_read_only_control(rw), "{rw} should invalidate object cache");
+        }
     }
 }
 #[cfg(test)]

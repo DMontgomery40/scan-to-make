@@ -1135,32 +1135,47 @@ final class CompanionClientTests: XCTestCase {
     func testAWalkAroundSendsEveryImageThenThePreviewWithProgress() async throws {
         let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
         let names = (1...60).map { String(format: "%04d.heic", $0) }
-        final class Log: @unchecked Sendable { var sent: [String] = []; var shares: [Double] = []; var fail: Int? }
+        final class Log: @unchecked Sendable {
+            let lock = NSLock()
+            var sent: [String] = []
+            var shares: [Double] = []
+            var fail: Int?
+        }
         let log = Log()
         let fake = FakeTransport { request, _ in
             if request.httpMethod == "GET" {
-                let have = log.sent.filter { $0.contains("/capture?") }.map { String($0.split(separator: "=").last!) }
+                let have = log.lock.withLock {
+                    log.sent.filter { $0.contains("/capture?") }.map { String($0.split(separator: "=").last!) }
+                }
                 return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": [], "capture": have]])
             }
-            if let fail = log.fail, log.sent.count == fail { log.fail = nil; return HTTPReply(status: 503, body: Data()) }
-            log.sent.append(request.url!.path + "?" + (request.url!.query ?? ""))
+            let shouldFail: Bool = log.lock.withLock {
+                if let fail = log.fail, log.sent.count == fail { log.fail = nil; return true }
+                log.sent.append(request.url!.path + "?" + (request.url!.query ?? ""))
+                return false
+            }
+            if shouldFail { return HTTPReply(status: 503, body: Data()) }
             return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
         }
         let uploader = ProjectUploader(client: try client(fake))
         let files = names.map { UploadFile(kind: .capture, name: $0, source: .bytes(Data($0.utf8)), type: "image/heic") }
             + [UploadFile(kind: .scan, name: "scan.usdz", source: .bytes(Data("preview".utf8)), type: "model/vnd.usdz+zip", preview: true)]
         log.fail = 25
-        do { try await uploader.send(files, to: id) { log.shares.append($0) }; XCTFail("the fake drops the 26th file") } catch {}
-        XCTAssertEqual(log.sent.count, 25)
-        XCTAssertEqual(log.shares.last ?? -1, 25.0 / 61.0, accuracy: 0.0001)
-        log.shares = []
-        let count = try await uploader.send(files, to: id) { log.shares.append($0) }
-        XCTAssertEqual(count, 35, "only the frames the Mac didn't have")
-        XCTAssertEqual(log.sent.count, 61)
-        XCTAssertEqual(log.sent.last, "/v1/objects/\(id)/scan?preview=true", "the phone's model goes last, after every image, marked as the preview")
-        XCTAssertTrue(log.sent.dropLast().allSatisfy { $0.contains("/capture?name=") })
-        XCTAssertEqual(log.shares.first ?? -1, 25.0 / 61.0, accuracy: 0.0001, "a resumed send starts from what arrived")
-        XCTAssertEqual(log.shares.last, 1)
+        do { try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }; XCTFail("the fake drops the 26th file") } catch {}
+        let firstCount = log.lock.withLock { log.sent.count }
+        XCTAssertGreaterThanOrEqual(firstCount, 25)
+        XCTAssertLessThanOrEqual(firstCount, 28)
+        XCTAssertFalse(log.lock.withLock { log.sent }.contains { $0.contains("/scan") }, "the preview never goes before every image succeeds")
+        log.lock.withLock { log.shares = [] }
+        let count = try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }
+        XCTAssertEqual(count, 60 - firstCount, "only the frames the Mac didn't have")
+        let allSent = log.lock.withLock { log.sent }
+        XCTAssertEqual(allSent.count, 61)
+        XCTAssertEqual(allSent.last, "/v1/objects/\(id)/scan?preview=true", "the phone's model goes last, after every image, marked as the preview")
+        XCTAssertTrue(allSent.dropLast().allSatisfy { $0.contains("/capture?name=") })
+        let resumedShares = log.lock.withLock { log.shares }
+        XCTAssertEqual(resumedShares.first ?? -1, Double(firstCount) / 61.0, accuracy: 0.0001, "a resumed send starts from what arrived")
+        XCTAssertEqual(resumedShares.last, 1)
     }
 }
 

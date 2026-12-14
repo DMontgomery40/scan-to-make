@@ -47,7 +47,7 @@ interface QueueEntry {
  runner:ScanRunner;jobId:string;r:Request;stillIds?:string[];authorize?:()=>Promise<void>;
  controller:AbortController;done:Promise<void>;finish:()=>void;store:ScanProcessingStore;
 }
-interface DirectoryQueue {pending:QueueEntry[];running?:QueueEntry;enqueueChain:Promise<unknown>;indexChain:Promise<unknown>;indexDirty:boolean}
+interface DirectoryQueue {pending:QueueEntry[];running?:QueueEntry;enqueueChain:Promise<unknown>;indexChain:Promise<unknown>;indexDirty:boolean;indexCache?:ScanJobIndexEntry[]}
 // One FIFO queue per capture directory in this process: cleanup always starts
 // on arrival, so a second scan waits its turn instead of failing busy. The key
 // is resolved, like the instance lock, so two spellings share one queue.
@@ -143,15 +143,17 @@ export class ScanProcessingStore {
   try{await write(temp,Buffer.from(JSON.stringify(ScanProcessingJobSchema.parse(job))+'\n'));await rename(temp,join(folder,`${job.jobId}.json`));await sync(folder);}finally{await rm(temp,{force:true});}
   // The index is derived data: its failure must never flip a published job
   // to failed. Mark it dirty so the next index read rebuilds from records.
-  await this.updateIndex(job).catch(()=>{this.queue().indexDirty=true;});
+  await this.updateIndex(job).catch(()=>{const q=this.queue();q.indexDirty=true;q.indexCache=undefined;});
  }
  private indexPath(){return join(this.directory,'scan-job-index.json');}
  private async readIndexFile():Promise<ScanJobIndexEntry[]|undefined>{
   try{return IndexSchema.parse(JSON.parse((await readBoundedCaptureFile(this.indexPath(),16*1024*1024)).toString('utf8'))).jobs;}catch{return undefined;}
  }
- private async writeIndexFile(jobs:ScanJobIndexEntry[]){
+ private async writeIndexFile(jobs:ScanJobIndexEntry[]):Promise<ScanJobIndexEntry[]>{
+  const sorted=[...jobs].sort(byNewest);
   await mkdir(this.directory,{recursive:true,mode:0o700});const temp=join(this.directory,`.tmp-index-${randomUUID()}`);
-  try{await write(temp,Buffer.from(JSON.stringify(IndexSchema.parse({version:1,jobs:[...jobs].sort(byNewest)}))+'\n'));await rename(temp,this.indexPath());await sync(this.directory);}finally{await rm(temp,{force:true});}
+  try{await write(temp,Buffer.from(JSON.stringify({version:1,jobs:sorted})+'\n'));await rename(temp,this.indexPath());await sync(this.directory);}finally{await rm(temp,{force:true});}
+  return sorted;
  }
  private async scanIndexEntries():Promise<ScanJobIndexEntry[]>{
   const entries:ScanJobIndexEntry[]=[];
@@ -175,10 +177,10 @@ export class ScanProcessingStore {
   const run=queue.indexChain.then(async()=>{
    // A dirty index (an earlier write failed after its record landed) is
    // rebuilt from records before upserting, or that job stays missing.
-   const jobs=queue.indexDirty?await this.scanIndexEntries():await this.readIndexFile()??await this.scanIndexEntries();
+   const jobs=queue.indexDirty?await this.scanIndexEntries():queue.indexCache?[...queue.indexCache]:await this.readIndexFile()??await this.scanIndexEntries();
    const entry=indexEntry(job),at=jobs.findIndex(item=>item.jobId===job.jobId);
    if(at>=0)jobs[at]=entry;else jobs.push(entry);
-   await this.writeIndexFile(jobs);queue.indexDirty=false;
+   queue.indexCache=await this.writeIndexFile(jobs);queue.indexDirty=false;
   });
   queue.indexChain=run.catch(()=>undefined);return run;
  }
@@ -191,7 +193,7 @@ export class ScanProcessingStore {
   const queue=this.queue();
   const run=queue.indexChain.then(async()=>{
    const entries=await this.scanIndexEntries();
-   await this.writeIndexFile(entries);queue.indexDirty=false;return entries;
+   const sorted=await this.writeIndexFile(entries);queue.indexCache=sorted;queue.indexDirty=false;return sorted;
   });
   queue.indexChain=run.catch(()=>undefined);return run;
  }
@@ -461,7 +463,7 @@ export class ScanProcessingStore {
      const legacy=job.stages.find(s=>s.kind===kind);if(legacy){legacy.status=status;legacy.startedAt=stage.startedAt;legacy.finishedAt=stage.finishedAt;}
      await this.persist(r,job);
     },async(adviceOutput,adviceNames)=>{
-     const artifacts=await this.collectArtifacts(adviceOutput,adviceNames);
+     const artifacts=await this.collectArtifacts(adviceOutput,adviceNames,0,{rewrite:false});
      // Publishing no longer re-checks the enqueue revision: the project may
      // have been edited while the job queued or ran. Authorization is still
      // re-checked, and the project must still exist.
@@ -499,8 +501,8 @@ export class ScanProcessingStore {
    const finalMaterials=await readScanMaterials(output,finalObj,cleanup?(extraReport.correction as {outputs?:Record<string,unknown>}).outputs:repair.outputSha256);
    const modelAssets=scanModelManifest(job.jobId,finalObj,finalMaterials);
    await rm(join(output,'report.json'));await write(join(output,'report.json'),Buffer.from(JSON.stringify({...extraReport,repair,modelAssets,measurement:metrics,reference:job.reference,comparison:job.comparison,previewOnly:true})+'\n'));
-   for(const [name,bytes] of Object.entries(finalMaterials)){await rm(join(output,name));await write(join(output,name),bytes);}
-   const artifacts=await this.collectArtifacts(output,[...names,...extraNames],Object.values(finalMaterials).reduce((total,bytes)=>total+bytes.length,0));
+   if(!cleanup)for(const [name,bytes] of Object.entries(finalMaterials)){await rm(join(output,name));await write(join(output,name),bytes);}
+   const artifacts=await this.collectArtifacts(output,[...names,...extraNames],Object.values(finalMaterials).reduce((total,bytes)=>total+bytes.length,0),{existing:cleanup?job.artifacts:undefined,rewrite:!cleanup});
    await sync(output);
    await authorize?.();controller.signal.throwIfAborted();await this.assertProjectExists(r.projectId);
    const destination=join(this.folder(r),job.jobId);
@@ -529,14 +531,22 @@ export class ScanProcessingStore {
    }
   }finally{clearTimeout(timer);if(staging)await rm(staging,{recursive:true,force:true});}
  }
- private async collectArtifacts(output:string,artifactNames:readonly string[],materialBytes=0){
+ private async collectArtifacts(output:string,artifactNames:readonly string[],materialBytes=0,options:{existing?:NonNullable<ScanProcessingJob['artifacts']>;rewrite?:boolean}={}){
   const artifacts={} as NonNullable<ScanProcessingJob['artifacts']>;let total=materialBytes;
+  const rewrite=options.rewrite??true;
   for(const candidate of artifactNames){
    const name=ScanArtifactNameSchema.parse(candidate);
+   const prior=options.existing?.[name];
+   if(prior){
+    total+=prior.byteLength;
+    if(total>256*1024*1024)throw new Error('Invalid scan output');
+    artifacts[name]=prior;
+    continue;
+   }
    const limit=name.endsWith('.png')?8*1024*1024:name.endsWith('.json')?2*1024*1024:name.endsWith('.jsonl')?16*1024*1024:64*1024*1024;
    const bytes=await readBoundedCaptureFile(join(output,name),limit);total+=bytes.length;
    if(!bytes.length||total>256*1024*1024||name.endsWith('.png')&&!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw new Error('Invalid scan output');
-   await rm(join(output,name));await write(join(output,name),bytes);
+   if(rewrite&&name!=='report.json'){await rm(join(output,name));await write(join(output,name),bytes);}
    artifacts[name]={sha256:sha(bytes),byteLength:bytes.length,mediaType:name.endsWith('.png')?'image/png':name.endsWith('.stl')?'model/stl':name.endsWith('.obj')?'model/obj':name.endsWith('.jsonl')?'application/x-ndjson':'application/json'};
   }
   return artifacts;
@@ -618,8 +628,36 @@ export class ScanProcessingStore {
  }
  async modelAsset(input:Request,jobId:string,name:string){
   if(!ScanModelAssetNameSchema.safeParse(name).success)throw new ScanProcessingFailure('not-found');
-  const {job,model,bytes}=await this.modelAssets(input,jobId),ref=model.files.find(f=>f.name===name);
-  if(!ref)throw new ScanProcessingFailure('not-found');return {job,ref,bytes:bytes[name]!};
+  const request=requestSchema.parse(input);
+  const {job,bytes:report}=await this.artifact(request,jobId,'report.json');
+  let retained:unknown;
+  try{retained=JSON.parse(report.toString('utf8')).modelAssets;}catch{throw new ScanProcessingFailure('processing-unavailable');}
+  if(retained===undefined){
+   const {model,bytes}=await this.modelAssets(request,jobId),ref=model.files.find(f=>f.name===name);
+   if(!ref)throw new ScanProcessingFailure('not-found');return {job,ref,bytes:bytes[name]!};
+  }
+  let model:ReturnType<typeof ScanModelAssetsSchema.parse>;
+  try{
+   model=ScanModelAssetsSchema.parse(retained);
+   if(model.jobId!==jobId)throw Error('Model job mismatch');
+   const entry=model.files.find(f=>f.name===model.entrypoint)!;
+   const objRef=job.artifacts?.['repaired.obj'];
+   if(!objRef||entry.sha256!==objRef.sha256||entry.byteLength!==objRef.byteLength)throw Error('Model identity mismatch');
+  }catch{throw new ScanProcessingFailure('processing-unavailable');}
+  const ref=model.files.find(f=>f.name===name);
+  if(!ref)throw new ScanProcessingFailure('not-found');
+  try{
+   const dir=join(this.folder(request),jobId);
+   const verifyFile=async(file:typeof ref)=>{
+    const data=await readBoundedCaptureFile(join(dir,file.name),Math.min(file.byteLength,64*1024*1024));
+    if(data.length!==file.byteLength||sha(data)!==file.sha256||file.name.endsWith('.png')&&!data.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw Error('Model asset identity mismatch');
+    return data;
+   };
+   const bytes=await verifyFile(ref);
+   // Never serve the entrypoint OBJ if any of its retained dependencies are unverifiable.
+   if(ref.name===model.entrypoint)await Promise.all(model.files.filter(f=>f.name!==model.entrypoint).map(verifyFile));
+   return {job,ref,bytes};
+  }catch{throw new ScanProcessingFailure('processing-unavailable');}
  }
  // Routes through the process-wide registry: any same-process instance cancels the owning one.
  // Cross-process ownership is excluded by the listener instance lock (one companion per directory).

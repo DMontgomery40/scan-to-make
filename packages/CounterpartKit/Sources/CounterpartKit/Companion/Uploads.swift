@@ -59,34 +59,71 @@ public actor ProjectUploader {
         var sent = 0, arrived = files.count - missing.count
         func report() { if !files.isEmpty { progress?(Double(arrived) / Double(files.count)) } }
         report()
-        for file in missing {
-            let bytes: Data?
-            switch file.source {
-            case .bytes(let data): bytes = data
-            case .file(let url): bytes = try? Data(contentsOf: url, options: .mappedIfSafe)
+        let others = missing.filter { $0.kind != .scan }
+        let scans = missing.filter { $0.kind == .scan }
+        let client = self.client
+        if !others.isEmpty {
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                let width = min(4, others.count)
+                var nextIndex = 0
+                while nextIndex < width {
+                    let file = others[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+                    }
+                }
+                do {
+                    while try await group.next() != nil {
+                        sent += 1
+                        arrived += 1
+                        report()
+                        if nextIndex < others.count {
+                            let file = others[nextIndex]
+                            nextIndex += 1
+                            group.addTask {
+                                try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+                            }
+                        }
+                    }
+                } catch {
+                    group.cancelAll()
+                    throw error
+                }
             }
-            let limit = file.kind == .scan ? CompanionClient.scanLimit : file.kind == .depth ? CompanionClient.depthLimit : CompanionClient.photoLimit
-            guard let bytes, !bytes.isEmpty, bytes.count <= limit else {
-                throw CompanionError(code: "unreadable-file", message: "A file from this scan couldn't be read.")
-            }
-            let path: String, method: String
-            if file.kind == .scan { path = "/v1/objects/\(projectId)/scan" + (file.preview ? "?preview=true" : ""); method = "PUT" }
-            else {
-                let route = file.kind == .depth ? "capture-depth" : file.kind == .capture ? "capture" : "photos"
-                let name = file.name.addingPercentEncoding(withAllowedCharacters: Self.queryValue) ?? file.name
-                path = "/v1/objects/\(projectId)/\(route)?name=\(name)" + (file.kind == .photo && forMessage ? "&forMessage=true" : ""); method = "POST"
-            }
-            let reply = try await client.send(method, path, body: bytes, contentType: file.type)
-            if reply.status == 409 { throw CompanionError(code: "conflict", message: "This is already being touched up.") }
-            guard (200..<300).contains(reply.status) else {
-                throw reply.status == 404 ? CompanionError(code: "not-found", message: "This is no longer on your Mac.")
-                    : CompanionError(code: "upload-failed", message: "Your Mac didn't accept a file from this scan. Try again.")
-            }
-            if file.kind != .scan { sent += 1 }
+        }
+        for file in scans {
+            try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
             arrived += 1
             report()
         }
         return sent
+    }
+
+    private nonisolated static func uploadOne(_ file: UploadFile, to projectId: String, forMessage: Bool, client: CompanionClient) async throws {
+        try Task.checkCancellation()
+        let bytes: Data?
+        switch file.source {
+        case .bytes(let data): bytes = data
+        case .file(let url): bytes = try? Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        let limit = file.kind == .scan ? CompanionClient.scanLimit : file.kind == .depth ? CompanionClient.depthLimit : CompanionClient.photoLimit
+        guard let bytes, !bytes.isEmpty, bytes.count <= limit else {
+            throw CompanionError(code: "unreadable-file", message: "A file from this scan couldn't be read.")
+        }
+        let path: String, method: String
+        if file.kind == .scan { path = "/v1/objects/\(projectId)/scan" + (file.preview ? "?preview=true" : ""); method = "PUT" }
+        else {
+            let route = file.kind == .depth ? "capture-depth" : file.kind == .capture ? "capture" : "photos"
+            let name = file.name.addingPercentEncoding(withAllowedCharacters: Self.queryValue) ?? file.name
+            path = "/v1/objects/\(projectId)/\(route)?name=\(name)" + (file.kind == .photo && forMessage ? "&forMessage=true" : ""); method = "POST"
+        }
+        let reply = try await client.send(method, path, body: bytes, contentType: file.type)
+        if reply.status == 409 { throw CompanionError(code: "conflict", message: "This is already being touched up.") }
+        guard (200..<300).contains(reply.status) else {
+            throw reply.status == 404 ? CompanionError(code: "not-found", message: "This is no longer on your Mac.")
+                : CompanionError(code: "upload-failed", message: "Your Mac didn't accept a file from this scan. Try again.")
+        }
     }
 
     /// `captureDepth` isn't part of `Project` (the screens never show it); read it from the raw reply shape.

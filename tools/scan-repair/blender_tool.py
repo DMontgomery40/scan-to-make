@@ -89,6 +89,29 @@ def axes(bm):
     return coords, centre, basis
 
 
+def _turn(axis, degrees):
+    angle = math.radians(degrees)
+    c, s = math.cos(angle), math.sin(angle)
+    r = np.eye(3)
+    i, j = (axis+1)%3, (axis+2)%3
+    r[i,i] = r[j,j] = c
+    r[i,j], r[j,i] = -s, s
+    return r
+
+
+_COARSE_ROTATIONS = np.array([
+    _turn(0, x) @ _turn(1, y) @ _turn(2, z)
+    for x in range(0, 180, 30)
+    for y in range(-90, 91, 30)
+    for z in range(0, 180, 30)
+])
+_REFINE_STEPS = (10, 2, .5, .1, .02, .005)
+_STEP_ROTATIONS = {
+    step: np.array([_turn(axis, step * sign) for axis in range(3) for sign in (-1, 1)])
+    for step in _REFINE_STEPS
+}
+
+
 def box_frame(coords, centre, pca):
     """Bounded minimum-volume box search; hull preserves every support plane."""
     hull = bmesh.new()
@@ -100,28 +123,25 @@ def box_frame(coords, centre, pca):
                            if isinstance(v, bmesh.types.BMVert)]) - centre
     finally:
         hull.free()
+    n_pts = len(points)
     # Planar inputs can have zero volume; area then span break objective ties.
-    def score(frame):
-        ext = np.ptp(points @ frame, axis=0)
-        return (float(np.prod(ext)), float(ext[0]*ext[1]+ext[1]*ext[2]+ext[0]*ext[2]),
-                float(ext.sum()))
+    def score_batch(frames):
+        k = len(frames)
+        proj = (points @ frames.transpose(1, 0, 2).reshape(3, k * 3)).reshape(n_pts, k, 3)
+        ext = proj.max(axis=0) - proj.min(axis=0)
+        vol = ext[:, 0] * ext[:, 1] * ext[:, 2]
+        area = ext[:, 0] * ext[:, 1] + ext[:, 1] * ext[:, 2] + ext[:, 0] * ext[:, 2]
+        span = ext.sum(axis=1)
+        return vol, area, span
 
-    def turn(axis, degrees):
-        angle = math.radians(degrees)
-        c, s = math.cos(angle), math.sin(angle)
-        r = np.eye(3)
-        i, j = (axis+1)%3, (axis+2)%3
-        r[i,i] = r[j,j] = c
-        r[i,j], r[j,i] = -s, s
-        return r
-
-    candidates = [(score(pca), pca), (score(np.eye(3)), np.eye(3))]
     # Coarse Euler sweep explores rotations away from the PCA basin.
-    for x in range(0, 180, 30):
-        for y in range(-90, 91, 30):
-            for z in range(0, 180, 30):
-                frame = pca @ turn(0,x) @ turn(1,y) @ turn(2,z)
-                candidates.append((score(frame), frame))
+    coarse_frames = np.empty((2 + len(_COARSE_ROTATIONS), 3, 3), dtype=np.float64)
+    coarse_frames[0] = pca
+    coarse_frames[1] = np.eye(3)
+    coarse_frames[2:] = pca @ _COARSE_ROTATIONS
+    vol, area, span = score_batch(coarse_frames)
+    candidates = [((float(vol[k]), float(area[k]), float(span[k])), coarse_frames[k])
+                  for k in range(len(coarse_frames))]
     candidates.sort(key=lambda item: item[0])
     seeds = []
     for candidate in candidates:
@@ -133,17 +153,21 @@ def box_frame(coords, centre, pca):
             break
     refined = []
     for value, frame in seeds:
-        for step in (10, 2, .5, .1, .02, .005):
+        for step in _REFINE_STEPS:
+            step_rots = _STEP_ROTATIONS[step]
             for _ in range(40):
-                trials = [(value, frame)]
-                for axis in range(3):
-                    for sign in (-1, 1):
-                        rotated = frame @ turn(axis, step*sign)
-                        trials.append((score(rotated), rotated))
-                best_value, best_frame = min(trials, key=lambda item: item[0])
-                if best_value >= value:
+                rot = frame @ step_rots
+                rvol, rarea, rspan = score_batch(rot)
+                best_idx = -1
+                best_value = value
+                for k in range(6):
+                    cand = (float(rvol[k]), float(rarea[k]), float(rspan[k]))
+                    if cand < best_value:
+                        best_value = cand
+                        best_idx = k
+                if best_idx < 0:
                     break
-                value, frame = best_value, best_frame
+                value, frame = best_value, rot[best_idx]
         refined.append((value, frame))
     _, frame = min(refined, key=lambda item: item[0])
     # Stable output convention: long to short; deterministic signs; right handed.
@@ -157,6 +181,15 @@ def box_frame(coords, centre, pca):
     return {"boxExtentsMm":np.ptp((coords-centre) @ frame,axis=0).tolist(),
             "boxRotation":frame.T.tolist(), "boxInputCentreMm":centre.tolist(),
             "boxMethod":"convex hull; PCA seed; 30deg rotation sweep; four seeds refined to 0.005deg"}
+
+
+def is_watertight(bm):
+    return bool(bm.faces) and all(e.is_manifold and e.is_contiguous for e in bm.edges)
+
+
+def bbox_extents(bm):
+    coords = np.array([tuple(v.co) for v in bm.verts])
+    return np.ptp(coords, axis=0)
 
 
 def stats(bm):
@@ -176,7 +209,7 @@ def stats(bm):
             "max":coords.max(axis=0).tolist(),"extents":np.ptp(coords,axis=0).tolist()},
             "principalExtentsMm":np.ptp(principal,axis=0).tolist(),
             "volumeMm3":abs(bm.calc_volume(signed=True)) if closed else None,
-            "surfaceAreaMm2":sum(f.calc_area() for f in bm.faces),
+            "surfaceAreaMm2":float(areas.sum()),
             "coarseFillFaces":int(coarse.sum()),"coarseFillAreaMm2":float(areas[coarse].sum()),
             **box_frame(coords, centre, basis)}
 
@@ -485,31 +518,57 @@ def fair(bm, layer, crease):
                 row.append(r); col.append(column[u]); val.append(w)
             else:
                 known[r] += w*np.array(u.co)
-    row, col, val = np.array(row), np.array(col), np.array(val)
+    row, col, val = np.array(row, dtype=np.intp), np.array(col, dtype=np.intp), np.array(val, dtype=np.float64)
+    n_rows, n_unknown = len(rows), len(unknown)
+    # Direct solve on the normal equations for modest patches avoids thousands of CG steps.
+    if n_unknown <= 500:
+        A = np.zeros((n_rows, n_unknown), dtype=np.float64)
+        A[row, col] = val
+        ata = A.T @ A
+        b_direct = -(A.T @ known)
+        try:
+            x_direct = np.linalg.solve(ata, b_direct)
+            res = b_direct - ata @ x_direct
+            b_norm = np.maximum(np.linalg.norm(b_direct, axis=0), 1e-300)
+            rel = float(np.max(np.linalg.norm(res, axis=0) / b_norm))
+            if rel <= 1e-13:
+                for v, p in zip(unknown, x_direct):
+                    v.co = Vector(p)
+                return 1, rel
+        except np.linalg.LinAlgError:
+            pass
+    fwd = np.empty((3, n_rows), dtype=np.float64)
+    bck = np.empty((3, n_unknown), dtype=np.float64)
     def forward(x):
-        return np.stack([np.bincount(row,val*x[col,k],len(rows)) for k in range(3)],axis=1)
+        for k in range(3):
+            fwd[k] = np.bincount(row, val * x[k, col], n_rows)
+        return fwd
     def back(y):
-        return np.stack([np.bincount(col,val*y[row,k],len(unknown)) for k in range(3)],axis=1)
+        for k in range(3):
+            bck[k] = np.bincount(col, val * y[k, row], n_unknown)
+        return bck
     # Jacobi-preconditioned conjugate gradients on A^T A x = -A^T c, per coordinate.
-    inverse = 1/np.maximum(np.bincount(col,val*val,len(unknown)),1e-300)[:,None]
-    x = np.array([tuple(v.co) for v in unknown])
-    b = -back(known)
-    residual = b-back(forward(x))
-    z = inverse*residual
-    direction, rz, steps = z.copy(), (residual*z).sum(0), 0
-    while steps < 20000 and np.any(np.linalg.norm(residual,axis=0) > 1e-13*np.maximum(np.linalg.norm(b,axis=0),1e-300)):
+    inverse = 1.0 / np.maximum(np.bincount(col, val * val, n_unknown), 1e-300)
+    x = np.array([tuple(v.co) for v in unknown], dtype=np.float64).T.copy()
+    b = -back(known.T)
+    b_norm = np.maximum(np.linalg.norm(b, axis=1), 1e-300)
+    tol_sq = (1e-13 * b_norm) ** 2
+    residual = b - back(forward(x))
+    z = residual * inverse
+    direction, rz, steps = z.copy(), (residual * z).sum(1), 0
+    while steps < 20000 and np.any((residual * residual).sum(1) > tol_sq):
         product = back(forward(direction))
-        alpha = rz/np.maximum((direction*product).sum(0),1e-300)
-        x += alpha*direction
-        residual -= alpha*product
-        z = inverse*residual
-        new = (residual*z).sum(0)
-        direction = z+(new/np.maximum(rz,1e-300))*direction
-        rz, steps = new, steps+1
-    for v,p in zip(unknown,x):
+        alpha = rz / np.maximum((direction * product).sum(1), 1e-300)
+        x += alpha[:, None] * direction
+        residual -= alpha[:, None] * product
+        z = residual * inverse
+        new = (residual * z).sum(1)
+        direction = z + (new / np.maximum(rz, 1e-300))[:, None] * direction
+        rz, steps = new, steps + 1
+    for v, p in zip(unknown, x.T):
         v.co = Vector(p)
-    residual = float(np.max(np.linalg.norm(residual,axis=0)/np.maximum(np.linalg.norm(b,axis=0),1e-300)))
-    return steps, residual
+    rel = float(np.max(np.linalg.norm(residual, axis=1) / b_norm))
+    return steps, rel
 
 
 def refill_coarse(bm, a):
@@ -520,17 +579,19 @@ def refill_coarse(bm, a):
     # One threshold for the whole pass; area-matched equilateral triangles for the patch.
     limit = 10*float(np.median(areas))
     target = math.sqrt(4*float(np.median(areas))/math.sqrt(3))
-    faces = {f for r in coarse_regions(bm,crease,limit,layer) for f in r}
+    initial_regions = coarse_regions(bm,crease,limit,layer)
+    faces = {f for r in initial_regions for f in r}
     # Captured vertices touch a face outside every coarse region; none may move.
     captured = [(v,v.co.copy()) for v in bm.verts if any(g not in faces for g in v.link_faces)]
     regions, removed, removed_area, skipped, surface = 0, 0, 0.0, [], []
     # Each patch gets its own id, so crease edges between neighbouring patches stay rim.
-    # Regions are collected again after every swap because rebuilding edits the mesh.
-    while True:
-        pending = coarse_regions(bm,crease,limit,layer)
-        if not pending:
-            break
-        region, regions = pending[0], regions+1
+    # rebuild() only deletes faces/edges/verts strictly inside that disk region and leaves
+    # rim verts/edges untouched, so other disjoint coarse regions remain valid BMFace refs.
+    for region in initial_regions:
+        region = [f for f in region if f.is_valid]
+        if not region:
+            continue
+        regions += 1
         area = sum(f.calc_area() for f in region)
         coarse = [[tuple(v.co) for v in f.verts] for f in region]
         reason = rebuild(bm,region,layer,target,regions)
@@ -626,13 +687,16 @@ def export(bm,out,uv=False,libraries=(),materials=()):
         f.write("# units: mm\n")
         if libraries:
             f.write("mtllib "+" ".join(libraries)+"\n")
-        for v in bm.verts:
-            f.write("v "+" ".join(format(c,".9g") for c in v.co)+"\n")
+        f.write("".join(f"v {v.co.x:.9g} {v.co.y:.9g} {v.co.z:.9g}\n" for v in bm.verts))
         if layer:
-            for face in bm.faces:
-                for loop in face.loops:
-                    f.write("vt "+" ".join(format(c,".9g") for c in loop[layer].uv)+"\n")
+            f.write("".join(
+                f"vt {uv_co.x:.9g} {uv_co.y:.9g}\n"
+                for face in bm.faces for loop in face.loops for uv_co in (loop[layer].uv,)
+            ))
         current, corner = None, 1
+        n_materials = len(materials)
+        face_lines = []
+        append = face_lines.append
         for number,face in enumerate(bm.faces,1):
             guess = inferred is not None and face[inferred] > 0
             if guess:
@@ -641,7 +705,7 @@ def export(bm,out,uv=False,libraries=(),materials=()):
                     ranges[-1][1] = number
                 else:
                     ranges.append([number,number])
-            name = materials[face.material_index] if face.material_index < len(materials) else None
+            name = materials[face.material_index] if face.material_index < n_materials else None
             # Inferred faces carry no captured texture, even before any captured face.
             if guess and materials:
                 name = "unbound"
@@ -649,22 +713,46 @@ def export(bm,out,uv=False,libraries=(),materials=()):
             # as capture-mesh-convert writes; otherwise it inherits the previous texture.
             name = name or (current and "unbound")
             if name and name != current:
-                f.write("usemtl "+name+"\n")
+                append("usemtl "+name+"\n")
                 current = name
+            verts = face.verts
             if layer:
-                f.write("f "+" ".join("%d/%d" % (v.index+1,corner+i) for i,v in enumerate(face.verts))+"\n")
-                corner += len(face.verts)
+                if len(verts) == 3:
+                    append(f"f {verts[0].index+1}/{corner} {verts[1].index+1}/{corner+1} {verts[2].index+1}/{corner+2}\n")
+                    corner += 3
+                else:
+                    append("f "+" ".join("%d/%d" % (v.index+1,corner+i) for i,v in enumerate(verts))+"\n")
+                    corner += len(verts)
             else:
-                f.write("f "+" ".join(str(v.index+1) for v in face.verts)+"\n")
-    tri = bm.copy()
-    bmesh.ops.triangulate(tri,faces=list(tri.faces))
-    tri.normal_update()
+                if len(verts) == 3:
+                    append(f"f {verts[0].index+1} {verts[1].index+1} {verts[2].index+1}\n")
+                else:
+                    append("f "+" ".join(str(v.index+1) for v in verts)+"\n")
+        f.write("".join(face_lines))
+    already_tri = all(len(face.verts) == 3 for face in bm.faces)
+    if already_tri:
+        tri = bm
+        tri.normal_update()
+    else:
+        tri = bm.copy()
+        bmesh.ops.triangulate(tri,faces=list(tri.faces))
+        tri.normal_update()
+    n_faces = len(tri.faces)
+    stl_dtype = np.dtype([('n', '<3f4'), ('v', '<9f4'), ('attr', '<u2')])
+    arr = np.empty(n_faces, dtype=stl_dtype)
+    if n_faces:
+        tri.verts.index_update()
+        coords = np.array([tuple(v.co) for v in tri.verts], dtype='<f4')
+        face_verts = np.array([[v.index for v in face.verts] for face in tri.faces], dtype=np.intp)
+        arr['n'] = np.array([tuple(face.normal) for face in tri.faces], dtype='<f4')
+        arr['v'] = coords[face_verts].reshape(n_faces, 9)
+        arr['attr'] = 0
     with (out/"repaired.stl").open("wb") as f:
         f.write(b"scan-repair preview; units mm".ljust(80,b"\0"))
-        f.write(struct.pack("<I",len(tri.faces)))
-        for face in tri.faces:
-            f.write(struct.pack("<12fH",*face.normal,*(c for v in face.verts for c in v.co),0))
-    tri.free()
+        f.write(struct.pack("<I",n_faces))
+        f.write(arr.tobytes())
+    if not already_tri:
+        tri.free()
     return ranges
 
 
@@ -677,9 +765,12 @@ def repair(obj,bm,a):
     removed = 0
     bm.verts.index_update()
     groups = components(bm)
+    vert_group = {v: i for i, g in enumerate(groups) for v in g}
+    group_faces = [[] for _ in groups]
+    for f in bm.faces:
+        group_faces[vert_group[f.verts[0]]].append(f)
     scores = []
-    for group in groups:
-        faces = [f for f in bm.faces if f.verts[0] in group]
+    for group, faces in zip(groups, group_faces):
         if a["component_metric"]=="volume":
             # Signed tetrahedron sum; reject volume ranking of open components.
             if any(not e.is_manifold for v in group for e in v.link_edges):
@@ -710,9 +801,9 @@ def repair(obj,bm,a):
         ops.append(refill_coarse(bm,a))
     else:
         ops.append({"name":"refillCoarse","applied":False})
-    fallback = a["force_voxel"] or not stats(bm)["watertight"]
+    fallback = a["force_voxel"] or not is_watertight(bm)
     if fallback:
-        extent = max(stats(bm)["bboxMm"]["extents"])
+        extent = float(bbox_extents(bm).max())
         if extent/a["voxel_size_mm"] > 512:
             raise ValueError("voxel grid exceeds 512 cells per longest axis; increase voxel size")
         bm.to_mesh(obj.data)
@@ -755,7 +846,7 @@ def repair(obj,bm,a):
     ops.append({"name":"decimate","targetFaces":target,"ratio":ratio})
     normals(bm)
     ops.append({"name":"recalculateNormals","method":"consistent face winding"})
-    if not stats(bm)["watertight"]:
+    if not is_watertight(bm):
         raise ValueError("repair could not produce topologically watertight geometry; no successful report")
     dev = deviation(original,bm,a["deviation_samples"])
     original.free()

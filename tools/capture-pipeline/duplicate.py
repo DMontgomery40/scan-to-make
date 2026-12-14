@@ -96,29 +96,47 @@ def parse_triangle_obj(data, max_vertices, max_triangles):
 
 def topology(verts, tris):
     """Closedness/manifold/orientation/degeneracy in index space; no geometry is changed."""
-    directed, undirected = Counter(), Counter()
+    n_verts = len(verts)
+    n_tris = len(tris)
+    directed = Counter()
     degenerate, vol6 = 0, 0.0
+    used = set()
     for a, b, c in tris:
         pa, pb, pc = verts[a], verts[b], verts[c]
-        u = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2])
-        v = (pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2])
-        cr = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
-        if len({a, b, c}) != 3 or cr == (0.0, 0.0, 0.0):
+        u0, u1, u2 = pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]
+        v0, v1, v2 = pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]
+        if a == b or b == c or a == c or (
+            u1 * v2 - u2 * v1 == 0.0 and u2 * v0 - u0 * v2 == 0.0 and u0 * v1 - u1 * v0 == 0.0
+        ):
             degenerate += 1
         vol6 += pa[0] * (pb[1] * pc[2] - pb[2] * pc[1]) - pa[1] * (pb[0] * pc[2] - pb[2] * pc[0]) \
             + pa[2] * (pb[0] * pc[1] - pb[1] * pc[0])
-        for e in ((a, b), (b, c), (c, a)):
-            directed[e] += 1
-            undirected[tuple(sorted(e))] += 1
-    used = {i for t in tris for i in t}
+        directed[(a, b)] += 1
+        directed[(b, c)] += 1
+        directed[(c, a)] += 1
+        used.add(a)
+        used.add(b)
+        used.add(c)
+    boundary = 0
+    non_manifold = 0
+    inconsistent = 0
+    for (a, b), k in directed.items():
+        rev = directed.get((b, a), 0)
+        if k != 1 or rev != 1:
+            inconsistent += 1
+        if a <= b or rev == 0:
+            total = k if a == b else k + rev
+            if total == 1:
+                boundary += 1
+            elif total > 2:
+                non_manifold += 1
     return {
-        "vertexCount": len(verts),
-        "triangleCount": len(tris),
-        "unreferencedVertexCount": len(verts) - len(used),
-        "boundaryEdgeCount": sum(1 for k in undirected.values() if k == 1),
-        "nonManifoldEdgeCount": sum(1 for k in undirected.values() if k > 2),
-        "inconsistentlyOrientedEdgeCount": sum(1 for (a, b), k in directed.items()
-                                               if k != 1 or directed.get((b, a), 0) != 1),
+        "vertexCount": n_verts,
+        "triangleCount": n_tris,
+        "unreferencedVertexCount": n_verts - len(used),
+        "boundaryEdgeCount": boundary,
+        "nonManifoldEdgeCount": non_manifold,
+        "inconsistentlyOrientedEdgeCount": inconsistent,
         "degenerateTriangleCount": degenerate,
         "signedVolumeNative": vol6 / 6.0,
     }

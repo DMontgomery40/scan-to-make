@@ -71,7 +71,7 @@ export function snapshotCaptureMaterials(derived:Buffer,report:Buffer,assets:Rec
   if(copy.length!==item.bytes||ref(copy,'application/octet-stream').sha256!==item.sha256)throw new Error('Converter material identity mismatch');
   result[item.path]=copy;
  }
- for(const line of meshTextLines(derived)){
+ for(const line of meshTextLines(derived,['mtllib'])){
   const library=materialLibrary(line);
   if(library!==undefined&&(library!=='mesh.mtl'||!result['mesh.mtl']))throw new Error('Missing referenced material library');
  }
@@ -92,11 +92,22 @@ export function snapshotCaptureMaterials(derived:Buffer,report:Buffer,assets:Rec
 export async function readBoundedCaptureFile(path:string,maxBytes:number):Promise<Buffer> {
  const file=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
  try {
-  if(!(await file.stat()).isFile())throw new Error('Capture artifact must be a regular file');
-  const buffer=Buffer.alloc(maxBytes+1);let length=0;
-  while(length<buffer.length){const {bytesRead}=await file.read(buffer,length,buffer.length-length,null);if(!bytesRead)break;length+=bytesRead;}
-  if(length>maxBytes)throw new Error('Capture artifact exceeds byte limit');
-  return Buffer.from(buffer.subarray(0,length));
+  const info=await file.stat();
+  if(!info.isFile())throw new Error('Capture artifact must be a regular file');
+  if(info.size>maxBytes)throw new Error('Capture artifact exceeds byte limit');
+  let buffer=Buffer.allocUnsafe(Math.min(info.size+1,maxBytes+1));let length=0;
+  for(;;){
+   if(length===buffer.length){
+    if(length>maxBytes)throw new Error('Capture artifact exceeds byte limit');
+    const next=Buffer.allocUnsafe(Math.min(buffer.length*2,maxBytes+1));
+    buffer.copy(next,0,0,length);buffer=next;
+   }
+   const {bytesRead}=await file.read(buffer,length,buffer.length-length,null);
+   if(!bytesRead)break;
+   length+=bytesRead;
+   if(length>maxBytes)throw new Error('Capture artifact exceeds byte limit');
+  }
+  return length===buffer.length?buffer:buffer.length-length<=4096?buffer.subarray(0,length):Buffer.from(buffer.subarray(0,length));
  } finally {await file.close();}
 }
 /** Reused before converter cleanup and on reopen: only verified retained bytes. */

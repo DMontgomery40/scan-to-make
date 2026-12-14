@@ -162,19 +162,69 @@ public struct GrayImage: Equatable {
 
     /// Grows the mask by `radius` pixels (square neighbourhood, separable).
     public func dilated(by radius: Int) -> GrayImage {
-        var rows = GrayImage(width: width, height: height)
-        for y in 0..<height {
-            var last = -Int.max / 2
-            for x in 0..<width { if self[x, y] > 127 { last = x }; if x - last <= radius { rows[x, y] = 255 } }
-            last = Int.max / 2
-            for x in stride(from: width - 1, through: 0, by: -1) { if self[x, y] > 127 { last = x }; if last - x <= radius { rows[x, y] = 255 } }
+        guard width > 0 && height > 0 else { return GrayImage(width: width, height: height) }
+        let w = width, h = height
+        let r = max(0, min(radius, max(w, h)))
+        let r32 = Int32(r)
+        var rows = GrayImage(width: w, height: h)
+        pixels.withUnsafeBufferPointer { srcBuf in
+            rows.pixels.withUnsafeMutableBufferPointer { dstBuf in
+                let src = srcBuf.baseAddress!
+                let dst = dstBuf.baseAddress!
+                for y in 0..<h {
+                    let sRow = src.advanced(by: y * w)
+                    let dRow = dst.advanced(by: y * w)
+                    var last = -r - 1
+                    for x in 0..<w {
+                        if sRow[x] > 127 { last = x }
+                        if x &- last <= r { dRow[x] = 255 }
+                    }
+                    last = w &+ r
+                    var x = w &- 1
+                    while x >= 0 {
+                        if sRow[x] > 127 { last = x }
+                        if last &- x <= r { dRow[x] = 255 }
+                        x &-= 1
+                    }
+                }
+            }
         }
-        var out = GrayImage(width: width, height: height)
-        for x in 0..<width {
-            var last = -Int.max / 2
-            for y in 0..<height { if rows[x, y] > 127 { last = y }; if y - last <= radius { out[x, y] = 255 } }
-            last = Int.max / 2
-            for y in stride(from: height - 1, through: 0, by: -1) { if rows[x, y] > 127 { last = y }; if last - y <= radius { out[x, y] = 255 } }
+        var out = GrayImage(width: w, height: h)
+        var last = [Int32](repeating: -r32 &- 1, count: w)
+        rows.pixels.withUnsafeBufferPointer { rBuf in
+            out.pixels.withUnsafeMutableBufferPointer { oBuf in
+                last.withUnsafeMutableBufferPointer { lBuf in
+                    let rp = rBuf.baseAddress!
+                    let op = oBuf.baseAddress!
+                    let lp = lBuf.baseAddress!
+                    // Top-to-bottom row-major pass (sequential cache-friendly, NEON-vectorizable).
+                    for y in 0..<h {
+                        let y32 = Int32(y)
+                        let rRow = rp.advanced(by: y * w)
+                        let oRow = op.advanced(by: y * w)
+                        for x in 0..<w {
+                            let l = rRow[x] > 127 ? y32 : lp[x]
+                            lp[x] = l
+                            oRow[x] = (y32 &- l <= r32) ? 255 : 0
+                        }
+                    }
+                    let far = Int32(h) &+ r32
+                    for x in 0..<w { lp[x] = far }
+                    // Bottom-to-top row-major pass.
+                    var y = h &- 1
+                    while y >= 0 {
+                        let y32 = Int32(y)
+                        let rRow = rp.advanced(by: y * w)
+                        let oRow = op.advanced(by: y * w)
+                        for x in 0..<w {
+                            let l = rRow[x] > 127 ? y32 : lp[x]
+                            lp[x] = l
+                            if l &- y32 <= r32 { oRow[x] = 255 }
+                        }
+                        y &-= 1
+                    }
+                }
+            }
         }
         return out
     }

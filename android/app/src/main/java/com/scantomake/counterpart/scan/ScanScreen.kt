@@ -60,6 +60,7 @@ import com.google.ar.core.ArCoreApk
 import com.google.ar.core.CameraConfigFilter
 import com.google.ar.core.Config
 import com.google.ar.core.Session
+import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Media
 import com.scantomake.counterpart.core.WireJson
 import com.scantomake.counterpart.ui.CIcons
@@ -92,6 +93,7 @@ fun ScanScreen(projectId: String, done: () -> Unit) {
         if (!camera) permission.launch(Manifest.permission.CAMERA)
         // A new scan replaces whatever this project had recorded on the phone.
         folder.deleteRecursively(); folder.mkdirs()
+        runCatching { AppState.of(context).setLocalScan(projectId, false) }
         var a = ArCoreApk.getInstance().checkAvailability(context)
         while (a.isTransient) { delay(200); a = ArCoreApk.getInstance().checkAvailability(context) }
         availability = a
@@ -108,6 +110,7 @@ fun ScanScreen(projectId: String, done: () -> Unit) {
         if (frames >= MIN_FRAMES) {
             File(folder, "capture-kind").writeText(kind)
             File(folder, "finished").writeText(frames.toString())
+            runCatching { AppState.of(context).setLocalScan(projectId, true) }
         }
         done()
     }

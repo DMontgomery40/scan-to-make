@@ -262,6 +262,20 @@ struct PrintSheet: View {
         return sha
     }
 
+    private static let previewImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 12
+        return cache
+    }()
+
+    private static func decodedPreviewImage(_ view: PrintPreviewImages.Picture, sha256: String) -> UIImage? {
+        let key = "\(sha256)#\(view.id)#\(view.png.count)" as NSString
+        if let cached = previewImageCache.object(forKey: key) { return cached }
+        guard let data = view.pngData, let image = UIImage(data: data) else { return nil }
+        previewImageCache.setObject(image, forKey: key)
+        return image
+    }
+
     /// The two labelled pictures of the sliced file; while it slices, or when the MCP can't draw them, the reason.
     @ViewBuilder private var whatWillPrint: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -269,10 +283,10 @@ struct PrintSheet: View {
             if let previewWait {
                 Text(previewWait).font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 160)
-            } else if shownSlice != nil, let views = estimate?.preview?.views {
+            } else if let sha = shownSlice, let views = estimate?.preview?.views {
                 ForEach(views) { view in
                     VStack(alignment: .leading, spacing: 4) {
-                        if let data = view.pngData, let image = UIImage(data: data) {
+                        if let image = Self.decodedPreviewImage(view, sha256: sha) {
                             Image(uiImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                                 .frame(maxWidth: .infinity, maxHeight: 220).background(.white, in: .rect(cornerRadius: 16))
                                 .accessibilityLabel(view.label)

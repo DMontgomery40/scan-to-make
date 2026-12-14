@@ -382,12 +382,41 @@ def run_pipeline(photos_dir, work, timings, capture_key_value):
     return mesh_ply, centres, registered, total
 
 
+def _make_similarity(s, r, t):
+    return lambda p: scale_mod.apply_similarity(s, r, t, p)
+
+
+def _make_uniform_scale(s):
+    return lambda p: (s * p[0], s * p[1], s * p[2])
+
+
 def component_stats(mesh_obj, components):
     total = len(mesh_obj.vertices)
     stats = []
+    vs = mesh_obj.vertices
     for i, (verts, face_ids) in enumerate(components):
-        sub = mesh_mod.submesh(mesh_obj, face_ids)
-        lo, hi, ext = sub.extents()
+        it = iter(verts)
+        x0, y0, z0 = vs[next(it)]
+        min_x = max_x = x0
+        min_y = max_y = y0
+        min_z = max_z = z0
+        for vi in it:
+            x, y, z = vs[vi]
+            if x < min_x:
+                min_x = x
+            elif x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            elif y > max_y:
+                max_y = y
+            if z < min_z:
+                min_z = z
+            elif z > max_z:
+                max_z = z
+        lo = [min_x, min_y, min_z]
+        hi = [max_x, max_y, max_z]
+        ext = {"x": max_x - min_x, "y": max_y - min_y, "z": max_z - min_z}
         stats.append({"index": i, "vertices": len(verts), "faces": len(face_ids),
                       "share": round(len(verts) / total, 4),
                       "boundsMin": [round(v, 6) for v in lo],
@@ -485,7 +514,7 @@ def finish_from_mesh(raw_mesh, fit, anchor, options, work, output, receipt, timi
     to_metric = None
     if fit and fit["ok"]:
         s, r, t = fit["scaleMPerUnit"], fit["rotation"], tuple(fit["translation"])
-        to_metric = lambda p: scale_mod.apply_similarity(s, r, t, p)
+        to_metric = _make_similarity(s, r, t)
 
     # Object-identity gate. Nothing the tool computes proves which part
     # of the reconstruction is the intended object: the largest piece may
@@ -599,7 +628,7 @@ def finish_from_mesh(raw_mesh, fit, anchor, options, work, output, receipt, timi
                 options.measurement, mesh_sha, extents)
         except schemas.SchemaError as e:
             raise RunError("measurement-invalid", str(e)) from e
-        transform = lambda p: (s * p[0], s * p[1], s * p[2])
+        transform = _make_uniform_scale(s)
         # A measurement states a size only. Object identity comes from
         # the capture-object-region confirmation above, never from here.
         scale_report = {"method": "user-measurement", "scaleMPerUnit": s,

@@ -72,11 +72,46 @@ struct ModelMesh: Sendable {
     /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
     static func readAll(_ urls: [URL], materials: [Int], opaque: Bool) async -> [Piece]? {
         guard !Task.isCancelled, urls.count == materials.count else { return nil }
+        if urls.isEmpty { return [] }
         let worker = Task.detached(priority: .userInitiated) { () -> [Piece]? in
-            var pieces: [Piece] = []
-            for (url, material) in zip(urls, materials) {
-                guard let mesh = read(url) else { return nil }
-                pieces.append((mesh, material))
+            let limit = min(urls.count, max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8)))
+            var pieces: [Piece]
+            if limit == 1 {
+                guard let mesh = read(urls[0]) else { return nil }
+                pieces = [(mesh, materials[0])]
+            } else {
+                guard let parsed = await withTaskGroup(of: (Int, ModelMesh?).self, returning: [Piece]?.self, body: { group in
+                    var results = [Piece?](repeating: nil, count: urls.count)
+                    var nextIndex = 0
+                    while nextIndex < limit {
+                        let i = nextIndex
+                        let url = urls[i]
+                        nextIndex += 1
+                        group.addTask { (i, read(url)) }
+                    }
+                    while let (index, mesh) = await group.next() {
+                        guard let mesh else {
+                            group.cancelAll()
+                            return nil
+                        }
+                        results[index] = (mesh, materials[index])
+                        if nextIndex < urls.count {
+                            let i = nextIndex
+                            let url = urls[i]
+                            nextIndex += 1
+                            group.addTask { (i, read(url)) }
+                        }
+                    }
+                    guard !Task.isCancelled else { return nil }
+                    var ordered: [Piece] = []
+                    ordered.reserveCapacity(urls.count)
+                    for piece in results {
+                        guard let piece else { return nil }
+                        ordered.append(piece)
+                    }
+                    return ordered
+                }) else { return nil }
+                pieces = parsed
             }
             if opaque, !materials.isEmpty, !materials.allSatisfy({ $0 == materials[0] }),
                Set(materials).count < materials.count, separated(pieces) {

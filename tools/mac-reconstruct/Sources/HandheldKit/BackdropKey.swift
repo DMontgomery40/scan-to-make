@@ -120,15 +120,29 @@ public enum BackdropKey {
         // Per depth cell: how many pixels, how many of the colour, and the sum of their hues.
         let cw = max(1, depth?.width ?? 1), ch = max(1, depth?.height ?? 1)
         var total = [Int](repeating: 0, count: cw * ch), coloured = total, hues = [Float](repeating: 0, count: cw * ch)
-        for y in 0..<height {
-            let row = base.advanced(by: y * rowBytes), cellRow = min(ch - 1, y * ch / height) * cw
-            for x in 0..<width {
-                let p = row.advanced(by: x * 4)
-                let r = Int(p[2]), g = Int(p[1]), b = Int(p[0]), c = cellRow + min(cw - 1, x * cw / width)
-                total[c] += 1
-                if isBackdrop(r: r, g: g, b: b) {
-                    keyed.pixels[y * width + x] = 255; count += 1
-                    coloured[c] += 1; hues[c] += hue(r: r, g: g, b: b)
+        var xCell = [Int](repeating: 0, count: width)
+        for x in 0..<width { xCell[x] = min(cw - 1, x * cw / width) }
+        keyed.pixels.withUnsafeMutableBufferPointer { keyedPtr in
+            total.withUnsafeMutableBufferPointer { totalPtr in
+                coloured.withUnsafeMutableBufferPointer { colouredPtr in
+                    hues.withUnsafeMutableBufferPointer { huesPtr in
+                        xCell.withUnsafeBufferPointer { xCellPtr in
+                            for y in 0..<height {
+                                let row = base.advanced(by: y * rowBytes)
+                                let keyedRow = y * width
+                                let cellRow = min(ch - 1, y * ch / height) * cw
+                                for x in 0..<width {
+                                    let p = row.advanced(by: x * 4)
+                                    let r = Int(p[2]), g = Int(p[1]), b = Int(p[0]), c = cellRow + xCellPtr[x]
+                                    totalPtr[c] += 1
+                                    if isBackdrop(r: r, g: g, b: b) {
+                                        keyedPtr[keyedRow + x] = 255; count += 1
+                                        colouredPtr[c] += 1; huesPtr[c] += hue(r: r, g: g, b: b)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -208,12 +222,23 @@ public enum BackdropKey {
             }
         }
         // Keep = not backdrop, grown by `edge` so the key stops short of the object's edge.
-        var notKeyed = keyed
-        for y in 0..<height {
-            let row = min(cells.height - 1, y * cells.height / height) * cells.width
-            for x in 0..<width {
-                let i = y * width + x
-                notKeyed.pixels[i] = keyed.pixels[i] > 127 && !own[row + min(cells.width - 1, x * cells.width / width)] ? 0 : 255
+        var notKeyed = GrayImage(width: width, height: height)
+        var xCell = [Int](repeating: 0, count: width)
+        for x in 0..<width { xCell[x] = min(cells.width - 1, x * cells.width / width) }
+        keyed.pixels.withUnsafeBufferPointer { kPtr in
+            notKeyed.pixels.withUnsafeMutableBufferPointer { nkPtr in
+                own.withUnsafeBufferPointer { ownPtr in
+                    xCell.withUnsafeBufferPointer { xCellPtr in
+                        for y in 0..<height {
+                            let row = min(cells.height - 1, y * cells.height / height) * cells.width
+                            let pxRow = y * width
+                            for x in 0..<width {
+                                let i = pxRow + x
+                                nkPtr[i] = kPtr[i] > 127 && !ownPtr[row + xCellPtr[x]] ? 0 : 255
+                            }
+                        }
+                    }
+                }
             }
         }
         result.keep = edge > 0 ? notKeyed.dilated(by: edge) : notKeyed
@@ -245,7 +270,11 @@ public enum BackdropKey {
     /// half a millimetre at 0.17 m); thinner features of the object go with them. Nil when nothing is left.
     public static func objectMask(keep: GrayImage, foreground: GrayImage) -> GrayImage? {
         var mask = keep
-        for i in mask.pixels.indices where foreground.pixels[i] < 128 { mask.pixels[i] = 0 }
+        mask.pixels.withUnsafeMutableBufferPointer { mPtr in
+            foreground.pixels.withUnsafeBufferPointer { fPtr in
+                for i in 0..<mPtr.count where fPtr[i] < 128 { mPtr[i] = 0 }
+            }
+        }
         mask = opened(mask, by: cleanup)
         return mask.onCount > 0 ? mask : nil
     }
@@ -255,10 +284,16 @@ public enum BackdropKey {
 
     static func opened(_ mask: GrayImage, by radius: Int) -> GrayImage {
         guard radius > 0 else { return mask }
-        var inverse = mask
-        for i in inverse.pixels.indices { inverse.pixels[i] = mask.pixels[i] > 127 ? 0 : 255 }
+        var inverse = GrayImage(width: mask.width, height: mask.height)
+        mask.pixels.withUnsafeBufferPointer { mPtr in
+            inverse.pixels.withUnsafeMutableBufferPointer { iPtr in
+                for i in 0..<mPtr.count { iPtr[i] = mPtr[i] > 127 ? 0 : 255 }
+            }
+        }
         var eroded = inverse.dilated(by: radius)
-        for i in eroded.pixels.indices { eroded.pixels[i] = eroded.pixels[i] > 127 ? 0 : 255 }
+        eroded.pixels.withUnsafeMutableBufferPointer { ePtr in
+            for i in 0..<ePtr.count { ePtr[i] = ePtr[i] > 127 ? 0 : 255 }
+        }
         return eroded.dilated(by: radius)
     }
 

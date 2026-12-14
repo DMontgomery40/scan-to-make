@@ -40,9 +40,9 @@ def export_usdz(mesh, usdc_path, usdz_path):
     prim.CreateFaceVertexCountsAttr(Vt.IntArray([3] * len(mesh.faces)))
     prim.CreateFaceVertexIndicesAttr(
         Vt.IntArray([i for face in mesh.faces for i in face]))
-    prim.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
     lo = [min(v[i] for v in mesh.vertices) for i in range(3)]
     hi = [max(v[i] for v in mesh.vertices) for i in range(3)]
+    prim.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
     prim.CreateExtentAttr([Gf.Vec3f(*lo), Gf.Vec3f(*hi)])
     stage.Save()
     if not UsdUtils.CreateNewUsdzPackage(str(usdc_path), str(usdz_path)):

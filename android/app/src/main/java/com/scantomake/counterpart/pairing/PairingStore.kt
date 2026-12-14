@@ -55,17 +55,30 @@ class PairingException(val code: Code) : Exception(code.wire) {
  * holds the record (JSON), `installation` this install's stable 43-character identity.
  */
 class PairingStore(private val store: SecureStore, private val chosenName: () -> String? = { null }, private val systemName: () -> String = { "Android phone" }) {
+    private class Cached(val record: PairingRecord?)
+
     private val installationPattern = Pattern("[A-Za-z0-9_-]{43}")
+    private val cacheLock = Any()
+    @Volatile private var cached: Cached? = null
     private val _changes = MutableStateFlow(0)
     /** Bumped whenever a different pairing is saved or the pairing is forgotten. */
     val changes: StateFlow<Int> = _changes
 
     fun read(): PairingRecord? {
-        val data = try { store.read("current") } catch (_: Exception) { throw PairingException(PairingException.Code.SecureStorage) } ?: return null
-        val fields = if (data.size < 8192) parseObject(data) else null
-        val record = fields?.let { PairingRecord(it) } ?: throw PairingException(PairingException.Code.SecureStorage)
-        if (!record.isValid) throw PairingException(PairingException.Code.SecureStorage)
-        return record
+        cached?.let { return it.record }
+        return synchronized(cacheLock) {
+            cached?.let { return@synchronized it.record }
+            val data = try { store.read("current") } catch (_: Exception) { throw PairingException(PairingException.Code.SecureStorage) }
+            if (data == null) {
+                cached = Cached(null)
+                return@synchronized null
+            }
+            val fields = if (data.size < 8192) parseObject(data) else null
+            val record = fields?.let { PairingRecord(it) } ?: throw PairingException(PairingException.Code.SecureStorage)
+            if (!record.isValid) throw PairingException(PairingException.Code.SecureStorage)
+            cached = Cached(record)
+            record
+        }
     }
 
     fun status(nowMs: Long = System.currentTimeMillis()): PairingStatus = PairingStatus.of(read(), nowMs)
@@ -73,12 +86,19 @@ class PairingStore(private val store: SecureStore, private val chosenName: () ->
     /** `notify` is false when it is still the same pairing (a refresh or another address). */
     fun save(record: PairingRecord, notify: Boolean) {
         if (!record.isValid) throw PairingException(PairingException.Code.InvalidResponse)
-        store.write("current", WireJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), record.toJson()).toByteArray())
+        val encoded = WireJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), record.toJson()).toByteArray()
+        synchronized(cacheLock) {
+            store.write("current", encoded)
+            cached = Cached(record)
+        }
         if (notify) _changes.value += 1
     }
 
     fun disconnect() {
-        store.delete("current")
+        synchronized(cacheLock) {
+            store.delete("current")
+            cached = Cached(null)
+        }
         _changes.value += 1
     }
 

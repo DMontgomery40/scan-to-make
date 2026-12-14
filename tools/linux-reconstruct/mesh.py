@@ -18,6 +18,11 @@ _PLY_TYPES = {
 MAX_VERTICES = 20_000_000
 MAX_FACES = 40_000_000
 
+_PLY_VERT_STRUCT = struct.Struct("<fff")
+_PLY_FACE_STRUCT = struct.Struct("<Biii")
+_STL_FACE_STRUCT = struct.Struct("<12fH")
+_WRITE_CHUNK = 65536
+
 
 class MeshError(ValueError):
     pass
@@ -29,11 +34,34 @@ class Mesh:
         self.faces = faces          # list[(a,b,c)] ints
 
     def extents(self):
-        lo = [min(v[i] for v in self.vertices) for i in range(3)]
-        hi = [max(v[i] for v in self.vertices) for i in range(3)]
-        return lo, hi, {"x": hi[0] - lo[0], "y": hi[1] - lo[1], "z": hi[2] - lo[2]}
+        it = iter(self.vertices)
+        try:
+            x0, y0, z0 = next(it)
+        except StopIteration:
+            raise ValueError("min() iterable argument is empty") from None
+        min_x = max_x = x0
+        min_y = max_y = y0
+        min_z = max_z = z0
+        for x, y, z in it:
+            if x < min_x:
+                min_x = x
+            elif x > max_x:
+                max_x = x
+            if y < min_y:
+                min_y = y
+            elif y > max_y:
+                max_y = y
+            if z < min_z:
+                min_z = z
+            elif z > max_z:
+                max_z = z
+        lo = [min_x, min_y, min_z]
+        hi = [max_x, max_y, max_z]
+        return lo, hi, {"x": max_x - min_x, "y": max_y - min_y, "z": max_z - min_z}
 
     def signed_volume(self):
+        if len(self.faces) == 0:
+            return 0.0
         total = 0.0
         vs = self.vertices
         for a, b, c in self.faces:
@@ -41,25 +69,36 @@ class Mesh:
             bx, by, bz = vs[b]
             cx, cy, cz = vs[c]
             total += (ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx)
-                      + az * (bx * cy - by * cx)) / 6.0
-        return total
+                      + az * (bx * cy - by * cx))
+        return total / 6.0
 
     def validate(self):
         n = len(self.vertices)
-        if n < 4 or not self.faces:
+        if n < 4 or len(self.faces) == 0:
             raise MeshError("mesh is empty or degenerate")
-        for v in self.vertices:
-            if not all(math.isfinite(c) for c in v):
+        isfinite = math.isfinite
+        sqrt = math.sqrt
+        vs = self.vertices
+        for x, y, z in vs:
+            if not (isfinite(x) and isfinite(y) and isfinite(z)):
                 raise MeshError("mesh contains non-finite vertices")
         area2 = 0.0
-        vs = self.vertices
         for a, b, c in self.faces:
-            if not (0 <= a < n and 0 <= b < n and 0 <= c < n) or len({a, b, c}) != 3:
+            if not (0 <= a < n and 0 <= b < n and 0 <= c < n) or a == b or b == c or a == c:
                 raise MeshError("mesh contains an invalid face index")
-            ux, uy, uz = (vs[b][i] - vs[a][i] for i in range(3))
-            vx, vy, vz = (vs[c][i] - vs[a][i] for i in range(3))
-            area2 += math.sqrt((uy * vz - uz * vy) ** 2 + (uz * vx - ux * vz) ** 2
-                               + (ux * vy - uy * vx) ** 2)
+            ax, ay, az = vs[a]
+            bx, by, bz = vs[b]
+            cx, cy, cz = vs[c]
+            ux = bx - ax
+            uy = by - ay
+            uz = bz - az
+            vx = cx - ax
+            vy = cy - ay
+            vz = cz - az
+            nx = uy * vz - uz * vy
+            ny = uz * vx - ux * vz
+            nz = ux * vy - uy * vx
+            area2 += sqrt(nx * nx + ny * ny + nz * nz)
         if area2 <= 0:
             raise MeshError("mesh has zero total area")
 
@@ -123,27 +162,69 @@ def read_ply(path):
                         faces.append((idx[0], idx[k], idx[k + 1]))
     else:
         pos = body_start
+        raw_len = len(raw)
         for elem in elements:
             names = [p[0] for p in elem[2]]
             if elem[0] == "vertex":
-                pattern = "<" + "".join(_PLY_TYPES[p[1]][0] for p in elem[2] if not p[2])
-                size = struct.calcsize(pattern)
+                vcount = elem[1]
+                scalar_props = [p for p in elem[2] if not p[2]]
                 xi, yi, zi = names.index("x"), names.index("y"), names.index("z")
-                for i in range(elem[1]):
-                    vals = struct.unpack_from(pattern, raw, pos + i * size)
-                    vertices.append((float(vals[xi]), float(vals[yi]), float(vals[zi])))
-                pos += size * elem[1]
+                if vcount > 0:
+                    pattern = "<" + "".join(_PLY_TYPES[p[1]][0] for p in scalar_props)
+                    vstruct = struct.Struct(pattern)
+                    end = pos + vstruct.size * vcount
+                    if end > raw_len:
+                        raise MeshError("truncated PLY vertex data")
+                    mv = memoryview(raw)[pos:end]
+                    if (len(scalar_props) == 3 and (xi, yi, zi) == (0, 1, 2)
+                            and pattern in ("<fff", "<ddd")):
+                        vertices = list(vstruct.iter_unpack(mv))
+                    else:
+                        vertices = [(float(vals[xi]), float(vals[yi]), float(vals[zi]))
+                                    for vals in vstruct.iter_unpack(mv)]
+                    pos = end
             elif elem[0] == "face":
                 list_prop = next(p for p in elem[2] if p[2])
-                cf, _ = _PLY_TYPES[list_prop[3]]
+                cf, csize = _PLY_TYPES[list_prop[3]]
                 itf, _ = _PLY_TYPES[list_prop[4]]
-                for _ in range(elem[1]):
-                    (count,) = struct.unpack_from("<" + cf, raw, pos)
-                    pos += struct.calcsize("<" + cf)
-                    idx = struct.unpack_from("<" + itf * count, raw, pos)
-                    pos += struct.calcsize("<" + itf * count)
-                    for k in range(1, count - 1):
-                        faces.append((idx[0], idx[k], idx[k + 1]))
+                fcount = elem[1]
+                parsed = (fcount == 0)
+                if not parsed:
+                    tri_struct = struct.Struct("<" + cf + itf * 3)
+                    tri_end = pos + fcount * tri_struct.size
+                    if tri_end <= raw_len:
+                        tri_faces = []
+                        append_tri = tri_faces.append
+                        all_tri = True
+                        for n_v, a, b, c in tri_struct.iter_unpack(memoryview(raw)[pos:tri_end]):
+                            if n_v != 3:
+                                all_tri = False
+                                break
+                            append_tri((a, b, c))
+                        if all_tri:
+                            if not faces:
+                                faces = tri_faces
+                            else:
+                                faces.extend(tri_faces)
+                            pos = tri_end
+                            parsed = True
+                if not parsed:
+                    c_unpack = struct.Struct("<" + cf).unpack_from
+                    idx_structs = {}
+                    append_face = faces.append
+                    for _ in range(fcount):
+                        (count,) = c_unpack(raw, pos)
+                        pos += csize
+                        st = idx_structs.get(count)
+                        if st is None:
+                            st = struct.Struct("<" + itf * count)
+                            idx_structs[count] = st
+                        idx = st.unpack_from(raw, pos)
+                        pos += st.size
+                        if count >= 3:
+                            i0 = idx[0]
+                            for k in range(1, count - 1):
+                                append_face((i0, idx[k], idx[k + 1]))
             else:
                 raise MeshError(f"unsupported PLY element before face data: {elem[0]}")
     mesh = Mesh(vertices, faces)
@@ -152,17 +233,41 @@ def read_ply(path):
 
 
 def write_ply(path, mesh):
+    vs = mesh.vertices
+    fs = mesh.faces
     lines = ["ply", "format binary_little_endian 1.0",
-             f"element vertex {len(mesh.vertices)}",
+             f"element vertex {len(vs)}",
              "property float x", "property float y", "property float z",
-             f"element face {len(mesh.faces)}",
+             f"element face {len(fs)}",
              "property list uchar int vertex_indices", "end_header"]
     with open(path, "wb") as f:
         f.write(("\n".join(lines) + "\n").encode("ascii"))
-        for v in mesh.vertices:
-            f.write(struct.pack("<fff", *v))
-        for a, b, c in mesh.faces:
-            f.write(struct.pack("<Biii", 3, a, b, c))
+        if len(vs):
+            pack_v = _PLY_VERT_STRUCT.pack_into
+            vbuf = bytearray(min(len(vs), _WRITE_CHUNK) * 12)
+            for start in range(0, len(vs), _WRITE_CHUNK):
+                chunk = vs[start:start + _WRITE_CHUNK]
+                need = len(chunk) * 12
+                if need != len(vbuf):
+                    vbuf = bytearray(need)
+                off = 0
+                for x, y, z in chunk:
+                    pack_v(vbuf, off, x, y, z)
+                    off += 12
+                f.write(vbuf)
+        if len(fs):
+            pack_f = _PLY_FACE_STRUCT.pack_into
+            fbuf = bytearray(min(len(fs), _WRITE_CHUNK) * 13)
+            for start in range(0, len(fs), _WRITE_CHUNK):
+                chunk = fs[start:start + _WRITE_CHUNK]
+                need = len(chunk) * 13
+                if need != len(fbuf):
+                    fbuf = bytearray(need)
+                off = 0
+                for a, b, c in chunk:
+                    pack_f(fbuf, off, 3, a, b, c)
+                    off += 13
+                f.write(fbuf)
 
 
 def write_stl(path, mesh):
@@ -174,16 +279,39 @@ def write_stl(path, mesh):
     header = b"Counterpart reconstruction preview - arbitrary units, NOT metres"
     header = header[:80].ljust(80, b"\0")
     vs = mesh.vertices
+    fs = mesh.faces
     with open(path, "wb") as f:
         f.write(header)
-        f.write(struct.pack("<I", len(mesh.faces)))
-        for a, b, c in mesh.faces:
-            ux, uy, uz = (vs[b][i] - vs[a][i] for i in range(3))
-            vx, vy, vz = (vs[c][i] - vs[a][i] for i in range(3))
-            nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
-            length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
-            f.write(struct.pack("<3f9fH", nx / length, ny / length, nz / length,
-                                *vs[a], *vs[b], *vs[c], 0))
+        f.write(struct.pack("<I", len(fs)))
+        if not fs:
+            return
+        sqrt = math.sqrt
+        pack_stl = _STL_FACE_STRUCT.pack_into
+        buf = bytearray(min(len(fs), _WRITE_CHUNK) * 50)
+        for start in range(0, len(fs), _WRITE_CHUNK):
+            chunk = fs[start:start + _WRITE_CHUNK]
+            need = len(chunk) * 50
+            if need != len(buf):
+                buf = bytearray(need)
+            off = 0
+            for a, b, c in chunk:
+                ax, ay, az = vs[a]
+                bx, by, bz = vs[b]
+                cx, cy, cz = vs[c]
+                ux = bx - ax
+                uy = by - ay
+                uz = bz - az
+                vx = cx - ax
+                vy = cy - ay
+                vz = cz - az
+                nx = uy * vz - uz * vy
+                ny = uz * vx - ux * vz
+                nz = ux * vy - uy * vx
+                length = sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+                pack_stl(buf, off, nx / length, ny / length, nz / length,
+                         ax, ay, az, bx, by, bz, cx, cy, cz, 0)
+                off += 50
+            f.write(buf)
 
 
 def connected_components(mesh):

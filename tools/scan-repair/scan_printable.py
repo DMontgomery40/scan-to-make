@@ -82,26 +82,33 @@ def run(config):
     origin=Vector([(a+b)/2 for a,b in zip(before['bboxMm']['min'],before['bboxMm']['max'])])
     # Open boundaries have no signed enclosed volume; their tetrahedron sum
     # changes with translation and cannot identify an inward cavity shell.
-    original_signed=[sum(face_volume(f,origin) for f in bm.faces if f.verts[0] in g)
-        if all(e.is_manifold for v in g for e in v.link_edges) else None for g in groups]
+    vert_group={v:i for i,g in enumerate(groups) for v in g}
+    group_closed=[all(e.is_manifold for v in g for e in v.link_edges) for g in groups]
+    group_faces=[[] for _ in groups]
+    for f in bm.faces:
+        group_faces[vert_group[f.verts[0]]].append(f)
+    original_signed=[sum(face_volume(f,origin) for f in faces) if closed else None
+        for faces,closed in zip(group_faces,group_closed)]
     core.normals(bm)
     winding_changed=any(a.normal.dot(b.normal)<.999 for a,b in zip(original.faces,bm.faces))
     region=bm.faces.layers.int.new('stm_printable_region')
     inferred=bm.faces.layers.int.get(core.INFERRED) or bm.faces.layers.int.new(core.INFERRED)
     material_names=[m.name if m else 'unbound' for m in obj.data.materials]
     if len(groups)>128:raise ValueError('too many disconnected shells for bounded exact union')
+    group_faces=[[] for _ in groups]
+    for f in bm.faces:
+        group_faces[vert_group[f.verts[0]]].append(f)
     regions=[]
-    for i,group in enumerate(groups):
-        faces=[f for f in bm.faces if f.verts[0] in group]
+    for i,(group,faces,closed) in enumerate(zip(groups,group_faces,group_closed)):
         for f in faces:
             f[region]=i+1
             if f.material_index < len(material_names) and material_names[f.material_index]=='unbound':
                 f[inferred]=1
-        closed=all(e.is_manifold for v in group for e in v.link_edges)
+        contrib=sum(face_volume(f,origin) for f in faces)
         regions.append({'region':i+1,'inputClosed':closed,'inputFaces':len(faces),
             'materials':sorted({material_names[f.material_index] for f in faces if f.material_index<len(material_names)}),
-            'inputVolumeMm3':abs(sum(face_volume(f,origin) for f in faces)) if closed else None,
-            'inputBoundaryContributionMm3':sum(face_volume(f,origin) for f in faces)})
+            'inputVolumeMm3':abs(contrib) if closed else None,
+            'inputBoundaryContributionMm3':contrib})
     original_intersections,self_crossing_regions=intersections(bm,with_regions=True)
     boundary=[e for e in bm.edges if e.is_boundary]
     patches=bmesh.ops.holes_fill(bm,edges=boundary,sides=0)['faces'] if boundary else []
@@ -113,30 +120,63 @@ def run(config):
     core.normals(bm)
     # Classify against the CLOSED pre-union shells, including fixed-rim fills.
     # Otherwise the overlap inside a newly closed shell looks like lost exterior.
+    region_faces=[[] for _ in groups]
+    for f in bm.faces:
+        r_idx=f[region]
+        if 1<=r_idx<=len(groups):
+            region_faces[r_idx-1].append(f)
     solids=[]
-    for i,group in enumerate(groups):
-        faces=[f for f in bm.faces if f[region]==i+1]
+    for i,(group,faces) in enumerate(zip(groups,region_faces)):
         vertices=list(group);index={v:k for k,v in enumerate(vertices)}
         tree=BVHTree.FromPolygons([v.co for v in vertices],[[index[v] for v in f.verts] for f in faces])
         closed=bool(faces) and all(e.is_manifold for f in faces for e in f.edges)
         self_crossing=i+1 in self_crossing_regions
         bounds=([min(v.co[k] for v in vertices) for k in range(3)],[max(v.co[k] for v in vertices) for k in range(3)])
         solids.append((tree,closed,self_crossing,bounds))
+    all_closed=[(tree,low,high) for tree,closed,_,(low,high) in solids if closed]
+    other_closed=[[(tree,low,high) for j,(tree,closed,_,(low,high)) in enumerate(solids) if j!=i and closed]
+                  for i in range(len(solids))]
     samples=[]
+    seen_verts=set()
+    seen_edges=set()
     for face in bm.faces:
         if face[inferred]:continue
-        for point in [v.co.copy() for v in face.verts]+[e.verts[0].co.lerp(e.verts[1].co,.5) for e in face.edges]+[face.calc_center_median()]:
-            inside=False
-            for i,(tree,closed,self_crossing,(low,high)) in enumerate(solids):
-                if not closed or any(point[k]<low[k] or point[k]>high[k] for k in range(3)):continue
-                if i+1==face[region]:
-                    # For self-overlapping connected shells, an internal wall
-                    # has solid on BOTH sides. A real exterior does not.
-                    if not self_crossing:continue
-                    inside=contains(tree,point+face.normal*.0001) and contains(tree,point-face.normal*.0001)
-                else:inside=contains(tree,point)
-                if inside:break
-            if not inside:samples.append(point)
+        r=face[region]
+        if r in self_crossing_regions:
+            for point in [v.co.copy() for v in face.verts]+[e.verts[0].co.lerp(e.verts[1].co,.5) for e in face.edges]+[face.calc_center_median()]:
+                inside=False
+                for i,(tree,closed,self_crossing,(low,high)) in enumerate(solids):
+                    if not closed or point[0]<low[0] or point[0]>high[0] or point[1]<low[1] or point[1]>high[1] or point[2]<low[2] or point[2]>high[2]:continue
+                    if i+1==r:
+                        # For self-overlapping connected shells, an internal wall
+                        # has solid on BOTH sides. A real exterior does not.
+                        if not self_crossing:continue
+                        inside=contains(tree,point+face.normal*.0001) and contains(tree,point-face.normal*.0001)
+                    else:inside=contains(tree,point)
+                    if inside:break
+                if not inside:samples.append(point)
+        else:
+            pts=[face.calc_center_median()]
+            for v in face.verts:
+                if v not in seen_verts:
+                    seen_verts.add(v)
+                    pts.append(v.co.copy())
+            for e in face.edges:
+                if e not in seen_edges:
+                    seen_edges.add(e)
+                    pts.append(e.verts[0].co.lerp(e.verts[1].co,.5))
+            others=other_closed[r-1] if 1<=r<=len(solids) else all_closed
+            if not others:
+                samples.extend(pts)
+            else:
+                for point in pts:
+                    inside=False
+                    px,py,pz=point[0],point[1],point[2]
+                    for tree,low,high in others:
+                        if px<low[0] or px>high[0] or py<low[1] or py>high[1] or pz<low[2] or pz>high[2]:continue
+                        if contains(tree,point):
+                            inside=True;break
+                    if not inside:samples.append(point)
     changed=bool(patches) or len(groups)>1 or original_intersections>0 or winding_changed or bool(discarded_loose or loose_edges)
     core.normals(bm)
     bm.to_mesh(obj.data)
@@ -159,8 +199,13 @@ def run(config):
     deviation=max((target.find_nearest(p)[3] for p in samples),default=0.0)
     bounds=max(abs(a-b) for key in ('min','max') for a,b in zip(before['bboxMm'][key],after['bboxMm'][key]))
     layer=bm.faces.layers.int.get('stm_printable_region')
-    for r in regions:
-        contribution=sum(face_volume(f,origin) for f in bm.faces if layer and f[layer]==r['region'])
+    contribs=[0.0]*len(regions)
+    if layer:
+        for f in bm.faces:
+            r_idx=f[layer]
+            if 1<=r_idx<=len(regions):
+                contribs[r_idx-1]+=face_volume(f,origin)
+    for r,contribution in zip(regions,contribs):
         r['outputBoundaryContributionMm3']=contribution
         r['boundaryContributionChangeMm3']=contribution-r['inputBoundaryContributionMm3']
     problems=['inward-shell-requires-review'] if len(groups)>1 and any(v is not None and v<0 for v in original_signed) else []

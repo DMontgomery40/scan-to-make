@@ -1,9 +1,7 @@
 package com.scantomake.counterpart.scan
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
-import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.media.Image
@@ -55,7 +53,7 @@ class ArCapture(private val session: Session, private val folder: File, private 
                 private val displayRotation: () -> Int, private val update: (ScanProgress) -> Unit) : GLSurfaceView.Renderer {
     @Volatile var recording = false
     private val count = AtomicInteger(0)
-    private val encoder = Executors.newSingleThreadExecutor()
+    private val encoder = Executors.newFixedThreadPool(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
     /** One future per submitted frame, in capture order; finishing awaits these off the UI thread. */
     private val saves: MutableList<Future<CaptureCameraFrame>> = Collections.synchronizedList(mutableListOf())
     private var lastPose: Pose? = null
@@ -79,21 +77,112 @@ class ArCapture(private val session: Session, private val folder: File, private 
         private const val FRAGMENT = "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 v_TexCoord;" +
             "uniform samplerExternalOES s_Texture; void main() { gl_FragColor = texture2D(s_Texture, v_TexCoord); }"
 
-        /** YUV_420_888 to NV21, honouring row and pixel strides. */
+        /** YUV_420_888 to NV21, honouring row and pixel strides via row-bulk copies. */
         fun nv21(image: Image): ByteArray {
             val w = image.width; val h = image.height
             val out = ByteArray(w * h * 3 / 2)
             val y = image.planes[0]; val u = image.planes[1]; val v = image.planes[2]
-            var pos = 0
             val yBuf = y.buffer
-            for (row in 0 until h) { yBuf.position(row * y.rowStride); yBuf.get(out, pos, w); pos += w }
+            var pos = 0
+            if (y.rowStride == w && y.pixelStride == 1) {
+                yBuf.position(0)
+                yBuf.get(out, 0, w * h)
+                pos = w * h
+            } else {
+                for (row in 0 until h) { yBuf.position(row * y.rowStride); yBuf.get(out, pos, w); pos += w }
+            }
+            val cw = w / 2; val ch = h / 2
+            if (cw == 0 || ch == 0) return out
             val uBuf = u.buffer; val vBuf = v.buffer
-            for (row in 0 until h / 2) for (col in 0 until w / 2) {
-                val vi = row * v.rowStride + col * v.pixelStride
-                val ui = row * u.rowStride + col * u.pixelStride
-                out[pos++] = vBuf.get(vi); out[pos++] = uBuf.get(ui)
+            val vStride = v.pixelStride; val uStride = u.pixelStride
+            val vRowLen = (cw - 1) * vStride + 1
+            val uRowLen = (cw - 1) * uStride + 1
+            val vRow = ByteArray(vRowLen)
+            val uRow = ByteArray(uRowLen)
+            if (vStride == 2 && uStride == 2) {
+                for (row in 0 until ch) {
+                    vBuf.position(row * v.rowStride); vBuf.get(vRow, 0, vRowLen)
+                    uBuf.position(row * u.rowStride); uBuf.get(uRow, 0, uRowLen)
+                    var i = 0
+                    while (i < vRowLen) {
+                        out[pos++] = vRow[i]
+                        out[pos++] = uRow[i]
+                        i += 2
+                    }
+                }
+            } else {
+                for (row in 0 until ch) {
+                    vBuf.position(row * v.rowStride); vBuf.get(vRow, 0, vRowLen)
+                    uBuf.position(row * u.rowStride); uBuf.get(uRow, 0, uRowLen)
+                    var vi = 0; var ui = 0
+                    for (col in 0 until cw) {
+                        out[pos++] = vRow[vi]
+                        out[pos++] = uRow[ui]
+                        vi += vStride; ui += uStride
+                    }
+                }
             }
             return out
+        }
+
+        /** Clockwise quarter-turn rotation of an NV21 buffer, avoiding JPEG decode→rotate→re-encode. */
+        internal fun rotateNv21(src: ByteArray, w: Int, h: Int, rotationDeg: Int): Triple<ByteArray, Int, Int> {
+            val norm = ((rotationDeg % 360) + 360) % 360
+            if (norm == 0) return Triple(src, w, h)
+            val ySize = w * h
+            val uvSize = ySize / 2
+            val dst = ByteArray(ySize + uvSize)
+            val cw = w / 2
+            val ch = h / 2
+            return when (norm) {
+                90 -> {
+                    for (y in 0 until h) {
+                        val rowOff = y * w
+                        val dstCol = h - 1 - y
+                        for (x in 0 until w) dst[x * h + dstCol] = src[rowOff + x]
+                    }
+                    for (cy in 0 until ch) {
+                        val srcRow = ySize + cy * w
+                        val dstCol = (ch - 1 - cy) * 2
+                        for (cx in 0 until cw) {
+                            val s = srcRow + cx * 2
+                            val d = ySize + cx * h + dstCol
+                            dst[d] = src[s]
+                            dst[d + 1] = src[s + 1]
+                        }
+                    }
+                    Triple(dst, h, w)
+                }
+                180 -> {
+                    for (i in 0 until ySize) dst[ySize - 1 - i] = src[i]
+                    var i = 0
+                    while (i < uvSize) {
+                        val d = ySize + uvSize - 2 - i
+                        dst[d] = src[ySize + i]
+                        dst[d + 1] = src[ySize + i + 1]
+                        i += 2
+                    }
+                    Triple(dst, w, h)
+                }
+                270 -> {
+                    for (y in 0 until h) {
+                        val rowOff = y * w
+                        for (x in 0 until w) dst[(w - 1 - x) * h + y] = src[rowOff + x]
+                    }
+                    for (cy in 0 until ch) {
+                        val srcRow = ySize + cy * w
+                        val dstCol = cy * 2
+                        for (cx in 0 until cw) {
+                            val s = srcRow + cx * 2
+                            val d = ySize + (cw - 1 - cx) * h + dstCol
+                            dst[d] = src[s]
+                            dst[d + 1] = src[s + 1]
+                        }
+                    }
+                    Triple(dst, h, w)
+                }
+                else -> throw IllegalArgumentException("rotation must be a quarter turn")
+            }
         }
     }
 
@@ -259,20 +348,14 @@ class ArCapture(private val session: Session, private val folder: File, private 
      * Throws when the frame could not be saved, so finishing can say so instead of counting it.
      */
     private fun save(nv21: ByteArray, w: Int, h: Int, rotation: Int, target: File, name: String, snapshot: Snapshot): CaptureCameraFrame {
-        val out = ByteArrayOutputStream()
-        YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), 92, out)
-        var bytes = out.toByteArray()
-        if (bytes.isEmpty()) throw IllegalStateException("empty frame")
-        if (rotation % 360 != 0) {
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IllegalStateException("undecodable frame")
-            val turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
-            val o2 = ByteArrayOutputStream(); turned.compress(Bitmap.CompressFormat.JPEG, 92, o2); bytes = o2.toByteArray()
-            bitmap.recycle(); turned.recycle()
-            if (bytes.isEmpty()) throw IllegalStateException("empty rotated frame")
-        }
         val saved = CaptureCamera.savedIntrinsics(
             snapshot.fx, snapshot.fy, snapshot.cx, snapshot.cy,
             snapshot.intrinsicsWidth, snapshot.intrinsicsHeight, w, h, rotation)
+        val (rotated, outW, outH) = rotateNv21(nv21, w, h, rotation)
+        val out = ByteArrayOutputStream()
+        YuvImage(rotated, ImageFormat.NV21, outW, outH, null).compressToJpeg(Rect(0, 0, outW, outH), 92, out)
+        val bytes = out.toByteArray()
+        if (bytes.isEmpty()) throw IllegalStateException("empty frame")
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth != saved.width || bounds.outHeight != saved.height)

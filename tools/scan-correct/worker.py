@@ -23,6 +23,7 @@ from schema import validate
 OBSERVATIONS = {'initialize','export','measure','render','advise','sample_texture',
                 'sample_texture_region','find_features','fit_feature_plane',
                 'render_features','classify_regions','deviation'}
+READ_ONLY_OBSERVATIONS = OBSERVATIONS - {'initialize','classify_regions','advise'}
 
 
 def bm_from(obj):
@@ -67,10 +68,11 @@ def execute(config):
     operation,args = config['operation'],config['args']
     cap = config['max_faces']
     data = {}
+    before = None
     if operation=='initialize':
         obj,bm = core.load(args['mesh'],args['scale'])
         obj.name = 'current'
-        checked(bm,cap)
+        before = checked(bm,cap)
         obj['geometry_edited'] = False
         # Blender primitives may carry unused UVs without any material. Only
         # a textured input requires them for the captured appearance.
@@ -99,7 +101,8 @@ def execute(config):
         obj.hide_set(False)
         bm = bm_from(obj)
     try:
-        before = checked(bm,cap)
+        if before is None:
+            before = checked(bm,cap)
         if obj.get('source_has_texture') and operation in ('remesh','convex_hull'):
             raise ValueError('operation would discard captured UVs; choose a texture-preserving edit')
         if operation not in OBSERVATIONS:
@@ -273,12 +276,13 @@ def execute(config):
                     'materialFiles':material['files'],
                     'artifacts':{str(p.relative_to(directory)):core.sha(p)
                                  for p in sorted(out.rglob('*')) if p.is_file()}}
-        after = checked(bm,cap)
+        after = before if operation in OBSERVATIONS else checked(bm,cap)
         if operation=='scale_to_reference' and any(abs(a-b)>.05 for a,b in zip(after['boxExtentsMm'],args['target_mm'])):
             raise ValueError('reference box comparison failed after scaling')
-        bm.to_mesh(obj.data)
-        obj.data.update()
-        bpy.ops.wm.save_as_mainfile(filepath=str(directory/'pending.blend'),check_existing=False)
+        if operation not in READ_ONLY_OBSERVATIONS:
+            bm.to_mesh(obj.data)
+            obj.data.update()
+            bpy.ops.wm.save_as_mainfile(filepath=str(directory/'pending.blend'),check_existing=False)
         volume_delta = None if before['volumeMm3'] is None or after['volumeMm3'] is None else after['volumeMm3']-before['volumeMm3']
         return {'ok':True,'runtime':{'blenderVersion':bpy.app.version_string},'operation':operation,'before':before,'after':after,'effect':{
                 'volumeDeltaMm3':volume_delta,'facesDelta':after['faces']-before['faces'],
