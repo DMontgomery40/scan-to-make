@@ -22,11 +22,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
-
 from pipeline import _held, _normalize, dumps, run_pipeline, TOOLS
 
 SCHEMA = "scan-to-make.capture-duplicate/0.1.0"
@@ -103,40 +98,6 @@ def topology(verts, tris):
     """Closedness/manifold/orientation/degeneracy in index space; no geometry is changed."""
     n_verts = len(verts)
     n_tris = len(tris)
-    if np is not None and n_tris and n_verts < (1 << 31):
-        v = np.asarray(verts, dtype=np.float64)
-        t = np.asarray(tris, dtype=np.int64)
-        pa, pb, pc = v[t[:, 0]], v[t[:, 1]], v[t[:, 2]]
-        cr = np.cross(pb - pa, pc - pa)
-        deg_mask = ((t[:, 0] == t[:, 1]) | (t[:, 1] == t[:, 2]) | (t[:, 0] == t[:, 2])
-                    | ((cr[:, 0] == 0.0) & (cr[:, 1] == 0.0) & (cr[:, 2] == 0.0)))
-        degenerate = int(deg_mask.sum())
-        vol6 = float(np.einsum("ij,ij->i", pa, np.cross(pb, pc)).sum())
-        used_count = int(len(np.unique(t)))
-        e0 = np.concatenate((t[:, 0], t[:, 1], t[:, 2]))
-        e1 = np.concatenate((t[:, 1], t[:, 2], t[:, 0]))
-        lo = np.minimum(e0, e1)
-        hi = np.maximum(e0, e1)
-        _, undir_counts = np.unique((lo << 32) | hi, return_counts=True)
-        boundary = int((undir_counts == 1).sum())
-        non_manifold = int((undir_counts > 2).sum())
-        u_dir, dir_counts = np.unique((e0 << 32) | e1, return_counts=True)
-        rev_keys = ((u_dir & 0xFFFFFFFF) << 32) | (u_dir >> 32)
-        pos = np.searchsorted(u_dir, rev_keys)
-        safe_pos = np.minimum(pos, len(u_dir) - 1)
-        found = (pos < len(u_dir)) & (u_dir[safe_pos] == rev_keys)
-        rev_counts = np.where(found, dir_counts[safe_pos], 0)
-        inconsistent = int(((dir_counts != 1) | (rev_counts != 1)).sum())
-        return {
-            "vertexCount": n_verts,
-            "triangleCount": n_tris,
-            "unreferencedVertexCount": n_verts - used_count,
-            "boundaryEdgeCount": boundary,
-            "nonManifoldEdgeCount": non_manifold,
-            "inconsistentlyOrientedEdgeCount": inconsistent,
-            "degenerateTriangleCount": degenerate,
-            "signedVolumeNative": vol6 / 6.0,
-        }
     directed = Counter()
     degenerate, vol6 = 0, 0.0
     used = set()

@@ -13,11 +13,6 @@ import zipfile
 import sys
 from pathlib import Path
 
-try:
-    import numpy as _np
-except ImportError:
-    _np = None
-
 from textures import UnsupportedTexture, base_colour, surface_maps, uv_coordinates, safe_stem
 
 Ar = Gf = Sdf = Usd = UsdGeom = UsdUtils = None  # pxr is imported lazily so a missing install exits 2
@@ -387,22 +382,6 @@ def convert(src, out_obj, geometry_only=False):
         isfinite = math.isfinite
         if not n_points:
             world = []
-        elif is_affine and _np is not None:
-            pts_arr = _np.asarray(points, dtype=_np.float64)
-            if not _np.isfinite(pts_arr).all():
-                bad_i = int(_np.flatnonzero(~_np.isfinite(pts_arr).all(axis=1))[0])
-                bp = pts_arr[bad_i]
-                raise RuntimeError(f"{path}: non-finite point {(float(bp[0]), float(bp[1]), float(bp[2]))}")
-            px = pts_arr[:, 0]
-            py = pts_arr[:, 1]
-            pz = pts_arr[:, 2]
-            wx = px * m00 + py * m10 + pz * m20 + m30
-            wy = px * m01 + py * m11 + pz * m21 + m31
-            wz = px * m02 + py * m12 + pz * m22 + m32
-            if not (_np.isfinite(wx).all() and _np.isfinite(wy).all() and _np.isfinite(wz).all()):
-                raise RuntimeError(f"{path}: non-finite transformed point")
-            world = list(zip(wx.tolist(), wy.tolist(), wz.tolist()))
-            lines.extend(f"v {x!r} {y!r} {z!r}" for x, y, z in world)
         elif is_affine:
             try:
                 raw_pts = memoryview(points).tolist()

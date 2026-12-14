@@ -3,11 +3,6 @@ import io
 import math
 import re
 
-try:
-    import numpy as _np
-except ImportError:
-    _np = None
-
 
 class UnsupportedTexture(RuntimeError):
     pass
@@ -195,12 +190,6 @@ def uv_coordinates(prim, name, counts, indices, point_count):
     n_values = len(values)
     if n_values == 0:
         pairs = []
-    elif _np is not None:
-        arr = _np.asarray(values)
-        if arr.ndim != 2 or arr.shape[1] != 2 or not _np.issubdtype(arr.dtype, _np.number) or not _np.isfinite(arr).all():
-            raise RuntimeError("UVs must be finite float2 values")
-        arr_f64 = arr.astype(_np.float64, copy=False)
-        pairs = list(zip(arr_f64[:, 0].tolist(), arr_f64[:, 1].tolist()))
     else:
         isfinite = math.isfinite
         raw = None

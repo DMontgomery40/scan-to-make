@@ -33,11 +33,6 @@ import sys
 import time
 from pathlib import Path
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mesh as mesh_mod
 import scale as scale_mod
@@ -388,47 +383,16 @@ def run_pipeline(photos_dir, work, timings, capture_key_value):
 
 
 def _make_similarity(s, r, t):
-    fn = lambda p: scale_mod.apply_similarity(s, r, t, p)
-    if np is not None:
-        r_t = np.asarray(r, dtype=np.float64).T * float(s)
-        t_vec = np.asarray(t, dtype=np.float64)
-        fn._batch = lambda pts: np.asarray(pts, dtype=np.float64) @ r_t + t_vec
-    return fn
+    return lambda p: scale_mod.apply_similarity(s, r, t, p)
 
 
 def _make_uniform_scale(s):
-    fn = lambda p: (s * p[0], s * p[1], s * p[2])
-    if np is not None:
-        sf = float(s)
-        fn._batch = lambda pts: np.asarray(pts, dtype=np.float64) * sf
-    return fn
-
-
-def _transform_points(vertices, transform):
-    if np is not None:
-        batch = getattr(transform, "_batch", None)
-        if batch is not None:
-            return batch(vertices)
-        return np.array([transform(v) for v in vertices], dtype=np.float64)
-    return [transform(v) for v in vertices]
+    return lambda p: (s * p[0], s * p[1], s * p[2])
 
 
 def component_stats(mesh_obj, components):
     total = len(mesh_obj.vertices)
     stats = []
-    if np is not None and components:
-        all_verts = np.asarray(mesh_obj.vertices, dtype=np.float64)
-        for i, (verts, face_ids) in enumerate(components):
-            pts = all_verts[np.fromiter(verts, dtype=np.intp, count=len(verts))]
-            lo = pts.min(axis=0).tolist()
-            hi = pts.max(axis=0).tolist()
-            ext = {"x": hi[0] - lo[0], "y": hi[1] - lo[1], "z": hi[2] - lo[2]}
-            stats.append({"index": i, "vertices": len(verts), "faces": len(face_ids),
-                          "share": round(len(verts) / total, 4),
-                          "boundsMin": [round(v, 6) for v in lo],
-                          "boundsMax": [round(v, 6) for v in hi],
-                          "extents": {a: round(ext[a], 6) for a in ("x", "y", "z")}})
-        return stats
     vs = mesh_obj.vertices
     for i, (verts, face_ids) in enumerate(components):
         it = iter(verts)
@@ -477,16 +441,9 @@ def suggested_selection(mesh_obj, components, anchor_metric, to_metric):
                                  or significant > COMPONENT_MAX_SIGNIFICANT)}
     if anchor_metric is not None and to_metric is not None:
         centre_m, radius_m = anchor_metric["center"], anchor_metric["radiusM"] * 1.15
-        if np is not None:
-            metric = _transform_points(mesh_obj.vertices, to_metric)
-            diff = metric - np.asarray(centre_m, dtype=np.float64)
-            vert_in = np.einsum("ij,ij->i", diff, diff) <= radius_m * radius_m
-            faces_arr = np.asarray(mesh_obj.faces, dtype=np.intp)
-            region_faces = np.flatnonzero(vert_in[faces_arr].all(axis=1)).tolist()
-        else:
-            metric = [to_metric(v) for v in mesh_obj.vertices]
-            region_faces = [fi for fi, face in enumerate(mesh_obj.faces)
-                            if all(math.dist(metric[vi], centre_m) <= radius_m for vi in face)]
+        metric = [to_metric(v) for v in mesh_obj.vertices]
+        region_faces = [fi for fi, face in enumerate(mesh_obj.faces)
+                        if all(math.dist(metric[vi], centre_m) <= radius_m for vi in face)]
         if len(region_faces) >= 100:
             region = mesh_mod.submesh(mesh_obj, region_faces)
             largest = mesh_mod.connected_components(region)[0]
@@ -526,17 +483,9 @@ def apply_selection(mesh_obj, components, selection, anchor_metric, to_metric):
     # crop: faces fully inside the confirmed box (preview coordinates),
     # then the largest piece of what remains.
     lo, hi = selection["min"], selection["max"]
-    if np is not None:
-        verts_arr = np.asarray(mesh_obj.vertices, dtype=np.float64)
-        lo_arr = np.asarray(lo, dtype=np.float64)
-        hi_arr = np.asarray(hi, dtype=np.float64)
-        inside = ((verts_arr >= lo_arr) & (verts_arr <= hi_arr)).all(axis=1)
-        faces_arr = np.asarray(mesh_obj.faces, dtype=np.intp)
-        face_ids = np.flatnonzero(inside[faces_arr].all(axis=1)).tolist()
-    else:
-        inside = [all(lo[i] <= v[i] <= hi[i] for i in range(3)) for v in mesh_obj.vertices]
-        face_ids = [fi for fi, face in enumerate(mesh_obj.faces)
-                    if all(inside[vi] for vi in face)]
+    inside = [all(lo[i] <= v[i] <= hi[i] for i in range(3)) for v in mesh_obj.vertices]
+    face_ids = [fi for fi, face in enumerate(mesh_obj.faces)
+                if all(inside[vi] for vi in face)]
     if len(face_ids) < 4:
         raise RunError("object-region-invalid",
                        "the confirmed crop contains almost no geometry; "
@@ -597,15 +546,10 @@ def finish_from_mesh(raw_mesh, fit, anchor, options, work, output, receipt, timi
         _slo, _shi, sugg_ext = sugg_mesh.extents()
         sugg["extents"] = {a: round(sugg_ext[a], 6) for a in ("x", "y", "z")}
         if to_metric is not None:
-            if np is not None:
-                metric_pts = _transform_points(sugg_mesh.vertices, to_metric)
-                ext_m = (metric_pts.max(axis=0) - metric_pts.min(axis=0)).tolist()
-                sugg["extentsM"] = {a: round(ext_m[i], 6) for i, a in enumerate(("x", "y", "z"))}
-            else:
-                metric_pts = [to_metric(v) for v in sugg_mesh.vertices]
-                sugg["extentsM"] = {
-                    a: round(max(p[i] for p in metric_pts) - min(p[i] for p in metric_pts), 6)
-                    for i, a in enumerate(("x", "y", "z"))}
+            metric_pts = [to_metric(v) for v in sugg_mesh.vertices]
+            sugg["extentsM"] = {
+                a: round(max(p[i] for p in metric_pts) - min(p[i] for p in metric_pts), 6)
+                for i, a in enumerate(("x", "y", "z"))}
         region_receipt = {
             "version": RECEIPT_VERSION, "kind": "needs-object-region",
             "toolVersion": TOOL_VERSION, "captureKey": key,
@@ -722,27 +666,15 @@ def finish_from_mesh(raw_mesh, fit, anchor, options, work, output, receipt, timi
         return 4
 
     stage("exporting", 0.95)
-    if np is not None:
-        m_verts = _transform_points(selected.vertices, transform)
-        m_faces = np.asarray(selected.faces, dtype=np.int64)
-        metres = mesh_mod.Mesh(m_verts, m_faces)
-        # Recentre: footprint centre at origin, lowest point at y=0. Scale
-        # and orientation are untouched; only translation changes.
-        mlo, mhi, mext = metres.extents()
-        cx, cz = (mlo[0] + mhi[0]) / 2, (mlo[2] + mhi[2]) / 2
-        metres.vertices = m_verts - np.array([cx, mlo[1], cz], dtype=np.float64)
-        if metres.signed_volume() < 0:   # outward winding for right-handed USD
-            metres.faces = m_faces[:, [0, 2, 1]]
-    else:
-        metres = mesh_mod.Mesh([transform(v) for v in selected.vertices],
-                               list(selected.faces))
-        # Recentre: footprint centre at origin, lowest point at y=0. Scale
-        # and orientation are untouched; only translation changes.
-        mlo, mhi, mext = metres.extents()
-        cx, cz = (mlo[0] + mhi[0]) / 2, (mlo[2] + mhi[2]) / 2
-        metres.vertices = [(x - cx, y - mlo[1], z - cz) for x, y, z in metres.vertices]
-        if metres.signed_volume() < 0:   # outward winding for right-handed USD
-            metres.faces = [(a, c, b) for a, b, c in metres.faces]
+    metres = mesh_mod.Mesh([transform(v) for v in selected.vertices],
+                           list(selected.faces))
+    # Recentre: footprint centre at origin, lowest point at y=0. Scale
+    # and orientation are untouched; only translation changes.
+    mlo, mhi, mext = metres.extents()
+    cx, cz = (mlo[0] + mhi[0]) / 2, (mlo[2] + mhi[2]) / 2
+    metres.vertices = [(x - cx, y - mlo[1], z - cz) for x, y, z in metres.vertices]
+    if metres.signed_volume() < 0:   # outward winding for right-handed USD
+        metres.faces = [(a, c, b) for a, b, c in metres.faces]
     metres.validate()
     _lo, _hi, extents_m = metres.extents()
     if max(extents_m.values()) > 10.0 or min(extents_m.values()) <= 0:

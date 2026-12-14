@@ -256,22 +256,24 @@ class OnDeviceLibrary(val base: File) {
     private val json = Json { ignoreUnknownKeys = true }
     private fun read(root: File): Index = runCatching { json.decodeFromString(Index.serializer(), File(root, "index.json").readText()) }.getOrNull()
         ?.let { i -> i.copy(entries = i.entries.filterValues { File(File(root, it.project), it.file).exists() }) } ?: Index()
-    private fun flushIndex(expectedMac: String) = synchronized(saveLock) {
-        val (root, snapshot, version) = synchronized(lock) {
-            val currentMac = mac
-            if (currentMac != expectedMac || indexVersion <= savedVersion) return
-            Triple(folder(currentMac), index, indexVersion)
-        }
-        val temp = File(root, "index.json.${UUID.randomUUID()}.part")
-        val ok = runCatching {
-            root.mkdirs()
-            temp.writeText(json.encodeToString(Index.serializer(), snapshot))
-            temp.renameTo(File(root, "index.json"))
-        }.getOrDefault(false)
-        if (ok) {
-            synchronized(lock) { if (mac == expectedMac && version > savedVersion) savedVersion = version }
-        } else {
-            runCatching { temp.delete() }
+    private fun flushIndex(expectedMac: String) {
+        synchronized(saveLock) {
+            val (root, snapshot, version) = synchronized(lock) {
+                val currentMac = mac
+                if (currentMac != expectedMac || indexVersion <= savedVersion) return
+                Triple(folder(currentMac), index, indexVersion)
+            }
+            val temp = File(root, "index.json.${UUID.randomUUID()}.part")
+            val ok = runCatching {
+                root.mkdirs()
+                temp.writeText(json.encodeToString(Index.serializer(), snapshot))
+                temp.renameTo(File(root, "index.json"))
+            }.getOrDefault(false)
+            if (ok) {
+                synchronized(lock) { if (mac == expectedMac && version > savedVersion) savedVersion = version }
+            } else {
+                runCatching { temp.delete() }
+            }
         }
     }
 }

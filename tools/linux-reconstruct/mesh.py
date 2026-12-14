@@ -9,11 +9,6 @@ import math
 import struct
 from pathlib import Path
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
-
 _PLY_TYPES = {
     "char": ("b", 1), "int8": ("b", 1), "uchar": ("B", 1), "uint8": ("B", 1),
     "short": ("h", 2), "int16": ("h", 2), "ushort": ("H", 2), "uint16": ("H", 2),
@@ -28,36 +23,9 @@ _PLY_FACE_STRUCT = struct.Struct("<Biii")
 _STL_FACE_STRUCT = struct.Struct("<12fH")
 _WRITE_CHUNK = 65536
 
-if np is not None:
-    _NP_PLY_FACE_DTYPE = np.dtype([("n", "<u1"), ("v", "<i4", 3)])
-    _NP_STL_DTYPE = np.dtype([
-        ("n", "<f4", 3), ("v0", "<f4", 3), ("v1", "<f4", 3), ("v2", "<f4", 3),
-        ("attr", "<u2"),
-    ])
-
 
 class MeshError(ValueError):
     pass
-
-
-def _validate_numpy(verts, faces):
-    n = len(verts)
-    if n < 4 or len(faces) == 0:
-        raise MeshError("mesh is empty or degenerate")
-    if not np.all(np.isfinite(verts)):
-        raise MeshError("mesh contains non-finite vertices")
-    if (int(faces.min()) < 0 or int(faces.max()) >= n
-            or bool(np.any((faces[:, 0] == faces[:, 1])
-                           | (faces[:, 1] == faces[:, 2])
-                           | (faces[:, 0] == faces[:, 2])))):
-        raise MeshError("mesh contains an invalid face index")
-    v0 = verts[faces[:, 0]]
-    u = verts[faces[:, 1]] - v0
-    v = verts[faces[:, 2]] - v0
-    cross = np.cross(u, v)
-    area2 = float(np.sqrt(np.einsum("ij,ij->i", cross, cross)).sum())
-    if area2 <= 0:
-        raise MeshError("mesh has zero total area")
 
 
 class Mesh:
@@ -66,10 +34,6 @@ class Mesh:
         self.faces = faces          # list[(a,b,c)] ints
 
     def extents(self):
-        if np is not None and isinstance(self.vertices, np.ndarray) and len(self.vertices):
-            lo = self.vertices.min(axis=0).tolist()
-            hi = self.vertices.max(axis=0).tolist()
-            return lo, hi, {"x": hi[0] - lo[0], "y": hi[1] - lo[1], "z": hi[2] - lo[2]}
         it = iter(self.vertices)
         try:
             x0, y0, z0 = next(it)
@@ -98,14 +62,6 @@ class Mesh:
     def signed_volume(self):
         if len(self.faces) == 0:
             return 0.0
-        if np is not None and (isinstance(self.vertices, np.ndarray)
-                               or isinstance(self.faces, np.ndarray)):
-            pts = np.asarray(self.vertices, dtype=np.float64)
-            f = np.asarray(self.faces, dtype=np.intp)
-            v0 = pts[f[:, 0]]
-            v1 = pts[f[:, 1]]
-            v2 = pts[f[:, 2]]
-            return float(np.einsum("ij,ij->i", v0, np.cross(v1, v2)).sum() / 6.0)
         total = 0.0
         vs = self.vertices
         for a, b, c in self.faces:
@@ -120,12 +76,6 @@ class Mesh:
         n = len(self.vertices)
         if n < 4 or len(self.faces) == 0:
             raise MeshError("mesh is empty or degenerate")
-        if np is not None:
-            _validate_numpy(
-                np.asarray(self.vertices, dtype=np.float64),
-                np.asarray(self.faces, dtype=np.int64),
-            )
-            return
         isfinite = math.isfinite
         sqrt = math.sqrt
         vs = self.vertices
@@ -213,8 +163,6 @@ def read_ply(path):
     else:
         pos = body_start
         raw_len = len(raw)
-        verts_np = None
-        faces_np = None
         for elem in elements:
             names = [p[0] for p in elem[2]]
             if elem[0] == "vertex":
@@ -222,60 +170,26 @@ def read_ply(path):
                 scalar_props = [p for p in elem[2] if not p[2]]
                 xi, yi, zi = names.index("x"), names.index("y"), names.index("z")
                 if vcount > 0:
-                    if np is not None:
-                        v_dtype = np.dtype([
-                            (f"p{i}", "<" + _PLY_TYPES[p[1]][0])
-                            for i, p in enumerate(scalar_props)
-                        ])
-                        end = pos + v_dtype.itemsize * vcount
-                        if end > raw_len:
-                            raise MeshError("truncated PLY vertex data")
-                        v_arr = np.frombuffer(raw, dtype=v_dtype, count=vcount, offset=pos)
-                        vx = v_arr[f"p{xi}"].astype(np.float64, copy=False)
-                        vy = v_arr[f"p{yi}"].astype(np.float64, copy=False)
-                        vz = v_arr[f"p{zi}"].astype(np.float64, copy=False)
-                        verts_np = np.column_stack((vx, vy, vz))
-                        vertices = list(zip(vx.tolist(), vy.tolist(), vz.tolist()))
-                        pos = end
+                    pattern = "<" + "".join(_PLY_TYPES[p[1]][0] for p in scalar_props)
+                    vstruct = struct.Struct(pattern)
+                    end = pos + vstruct.size * vcount
+                    if end > raw_len:
+                        raise MeshError("truncated PLY vertex data")
+                    mv = memoryview(raw)[pos:end]
+                    if (len(scalar_props) == 3 and (xi, yi, zi) == (0, 1, 2)
+                            and pattern in ("<fff", "<ddd")):
+                        vertices = list(vstruct.iter_unpack(mv))
                     else:
-                        pattern = "<" + "".join(_PLY_TYPES[p[1]][0] for p in scalar_props)
-                        vstruct = struct.Struct(pattern)
-                        end = pos + vstruct.size * vcount
-                        if end > raw_len:
-                            raise MeshError("truncated PLY vertex data")
-                        mv = memoryview(raw)[pos:end]
-                        if (len(scalar_props) == 3 and (xi, yi, zi) == (0, 1, 2)
-                                and pattern in ("<fff", "<ddd")):
-                            vertices = list(vstruct.iter_unpack(mv))
-                        else:
-                            vertices = [(float(vals[xi]), float(vals[yi]), float(vals[zi]))
-                                        for vals in vstruct.iter_unpack(mv)]
-                        pos = end
+                        vertices = [(float(vals[xi]), float(vals[yi]), float(vals[zi]))
+                                    for vals in vstruct.iter_unpack(mv)]
+                    pos = end
             elif elem[0] == "face":
                 list_prop = next(p for p in elem[2] if p[2])
                 cf, csize = _PLY_TYPES[list_prop[3]]
                 itf, _ = _PLY_TYPES[list_prop[4]]
                 fcount = elem[1]
                 parsed = (fcount == 0)
-                if not parsed and np is not None:
-                    tri_dtype = np.dtype([("n", "<" + cf), ("v", "<" + itf, 3)])
-                    tri_end = pos + fcount * tri_dtype.itemsize
-                    if tri_end <= raw_len:
-                        f_arr = np.frombuffer(raw, dtype=tri_dtype, count=fcount, offset=pos)
-                        if bool(np.all(f_arr["n"] == 3)):
-                            fv = f_arr["v"]
-                            tri_faces = list(zip(
-                                fv[:, 0].tolist(), fv[:, 1].tolist(), fv[:, 2].tolist()
-                            ))
-                            if not faces:
-                                faces = tri_faces
-                                faces_np = fv.astype(np.int64, copy=False)
-                            else:
-                                faces.extend(tri_faces)
-                                faces_np = None
-                            pos = tri_end
-                            parsed = True
-                elif not parsed:
+                if not parsed:
                     tri_struct = struct.Struct("<" + cf + itf * 3)
                     tri_end = pos + fcount * tri_struct.size
                     if tri_end <= raw_len:
@@ -295,7 +209,6 @@ def read_ply(path):
                             pos = tri_end
                             parsed = True
                 if not parsed:
-                    faces_np = None
                     c_unpack = struct.Struct("<" + cf).unpack_from
                     idx_structs = {}
                     append_face = faces.append
@@ -315,10 +228,7 @@ def read_ply(path):
             else:
                 raise MeshError(f"unsupported PLY element before face data: {elem[0]}")
     mesh = Mesh(vertices, faces)
-    if np is not None and fmt == "binary_little_endian" and verts_np is not None and faces_np is not None:
-        _validate_numpy(verts_np, faces_np)
-    else:
-        mesh.validate()
+    mesh.validate()
     return mesh
 
 
@@ -333,40 +243,31 @@ def write_ply(path, mesh):
     with open(path, "wb") as f:
         f.write(("\n".join(lines) + "\n").encode("ascii"))
         if len(vs):
-            if np is not None and isinstance(vs, np.ndarray):
-                f.write(np.ascontiguousarray(vs, dtype="<f4").tobytes())
-            else:
-                pack_v = _PLY_VERT_STRUCT.pack_into
-                vbuf = bytearray(min(len(vs), _WRITE_CHUNK) * 12)
-                for start in range(0, len(vs), _WRITE_CHUNK):
-                    chunk = vs[start:start + _WRITE_CHUNK]
-                    need = len(chunk) * 12
-                    if need != len(vbuf):
-                        vbuf = bytearray(need)
-                    off = 0
-                    for x, y, z in chunk:
-                        pack_v(vbuf, off, x, y, z)
-                        off += 12
-                    f.write(vbuf)
+            pack_v = _PLY_VERT_STRUCT.pack_into
+            vbuf = bytearray(min(len(vs), _WRITE_CHUNK) * 12)
+            for start in range(0, len(vs), _WRITE_CHUNK):
+                chunk = vs[start:start + _WRITE_CHUNK]
+                need = len(chunk) * 12
+                if need != len(vbuf):
+                    vbuf = bytearray(need)
+                off = 0
+                for x, y, z in chunk:
+                    pack_v(vbuf, off, x, y, z)
+                    off += 12
+                f.write(vbuf)
         if len(fs):
-            if np is not None and isinstance(fs, np.ndarray):
-                fbuf = np.empty(len(fs), dtype=_NP_PLY_FACE_DTYPE)
-                fbuf["n"] = 3
-                fbuf["v"] = fs
-                f.write(fbuf.tobytes())
-            else:
-                pack_f = _PLY_FACE_STRUCT.pack_into
-                fbuf = bytearray(min(len(fs), _WRITE_CHUNK) * 13)
-                for start in range(0, len(fs), _WRITE_CHUNK):
-                    chunk = fs[start:start + _WRITE_CHUNK]
-                    need = len(chunk) * 13
-                    if need != len(fbuf):
-                        fbuf = bytearray(need)
-                    off = 0
-                    for a, b, c in chunk:
-                        pack_f(fbuf, off, 3, a, b, c)
-                        off += 13
-                    f.write(fbuf)
+            pack_f = _PLY_FACE_STRUCT.pack_into
+            fbuf = bytearray(min(len(fs), _WRITE_CHUNK) * 13)
+            for start in range(0, len(fs), _WRITE_CHUNK):
+                chunk = fs[start:start + _WRITE_CHUNK]
+                need = len(chunk) * 13
+                if need != len(fbuf):
+                    fbuf = bytearray(need)
+                off = 0
+                for a, b, c in chunk:
+                    pack_f(fbuf, off, 3, a, b, c)
+                    off += 13
+                f.write(fbuf)
 
 
 def write_stl(path, mesh):
@@ -383,24 +284,6 @@ def write_stl(path, mesh):
         f.write(header)
         f.write(struct.pack("<I", len(fs)))
         if not fs:
-            return
-        if np is not None:
-            pts = np.asarray(vs, dtype=np.float64)
-            fidx = np.asarray(fs, dtype=np.intp)
-            v0 = pts[fidx[:, 0]]
-            v1 = pts[fidx[:, 1]]
-            v2 = pts[fidx[:, 2]]
-            cross = np.cross(v1 - v0, v2 - v0)
-            lengths = np.sqrt(np.einsum("ij,ij->i", cross, cross))
-            lengths[lengths == 0.0] = 1.0
-            normals = cross / lengths[:, None]
-            buf = np.empty(len(fs), dtype=_NP_STL_DTYPE)
-            buf["n"] = normals
-            buf["v0"] = v0
-            buf["v1"] = v1
-            buf["v2"] = v2
-            buf["attr"] = 0
-            f.write(buf.tobytes())
             return
         sqrt = math.sqrt
         pack_stl = _STL_FACE_STRUCT.pack_into

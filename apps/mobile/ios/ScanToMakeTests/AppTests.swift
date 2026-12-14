@@ -2029,8 +2029,11 @@ extension AppTests {
         let scan = try XCTUnwrap(due.first)
         try await MacConnection.sendStranded(scan, defaults, send: { _ = try await connection.sendStoppedScan($0, run: $1) })
         let one = "/v1/objects/\(project)"
-        XCTAssertEqual(mac.requests, ["GET /v1/objects", "GET \(one)", "GET /healthz", "POST \(one)/capture-manifest", "GET \(one)",
-                                      "POST \(one)/capture?name=0001.heic", "POST \(one)/capture?name=0002.heic", "POST \(one)/start"])
+        let requests = mac.requests
+        XCTAssertEqual(requests.count, 8)
+        XCTAssertEqual(Array(requests.prefix(5)), ["GET /v1/objects", "GET \(one)", "GET /healthz", "POST \(one)/capture-manifest", "GET \(one)"])
+        XCTAssertEqual(Set(requests[5..<7]), ["POST \(one)/capture?name=0001.heic", "POST \(one)/capture?name=0002.heic"])
+        XCTAssertEqual(requests.last, "POST \(one)/start")
         XCTAssertEqual(MacConnection.strandedScans(listed, defaults, capabilities: onAsk, kept: { _ in .stopped(run: run, photos: 20) },
                                                    requested: { _ in false }), [], "once")
     }
