@@ -42,32 +42,72 @@ import CounterpartKit
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
         let content = response.notification.request.content
-        let fields = AppRoute.notificationFields(content.userInfo)
-        let action = response.actionIdentifier
-        if NotificationActions.Action(rawValue: action)?.background == true {
-            // Never opens a screen. The request is made before this returns, so iOS keeps the app running for it.
-            guard let command = NotificationActions.command(action: action, type: fields.type ?? "", projectId: fields.projectId ?? "",
-                                                            text: (response as? UNTextInputNotificationResponse)?.userText) else { return }
-            await run(command, title: content.title)
-            return
-        }
-        guard let route = AppRoute(notification: content.userInfo, action: action) else { return }
-        await MainActor.run {
-            if let app = self.app {
-                app.route = route
-            } else { self.pending = route }
+        handleResponse(
+            userInfo: content.userInfo,
+            action: response.actionIdentifier,
+            title: content.title,
+            userText: (response as? UNTextInputNotificationResponse)?.userText,
+            completionHandler: completionHandler
+        )
+    }
+
+    nonisolated func handleResponse(
+        userInfo: [AnyHashable: Any],
+        action: String,
+        title: String,
+        userText: String?,
+        completionHandler: @escaping @Sendable () -> Void
+    ) {
+        let fields = AppRoute.notificationFields(userInfo)
+        let isBackground = NotificationActions.Action(rawValue: action)?.background == true
+        let command = isBackground
+            ? NotificationActions.command(action: action, type: fields.type ?? "", projectId: fields.projectId ?? "", text: userText)
+            : nil
+        let route = isBackground ? nil : AppRoute(notification: userInfo, action: action)
+        // UIKit asserts main thread inside its notification completion handler when waking from the background
+        // (_updateSnapshotAndStateRestorationWithAction:windowScene:). Implementing the async overload on a
+        // nonisolated delegate hops back to the cooperative pool before calling UIKit's completion handler (#905).
+        Task { @MainActor in
+            if let command {
+                // Never opens a screen. The request finishes before the handler runs, so iOS keeps the app running for it.
+                await self.run(command, title: title)
+            } else if let route {
+                if let app = self.app {
+                    app.route = route
+                } else {
+                    self.pending = route
+                }
+            }
+            completionHandler()
         }
     }
 
     /// While the app is open, a notification shows unless the screen already shows its project: that project's
     /// page or its Printing screen (PRD §9.2: suppress only what the app already showed). Anywhere else (Home,
     /// Settings, another project's Print sheet) it shows as a banner.
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        let project = AppRoute.notificationFields(notification.request.content.userInfo).projectId
-        let showing = await MainActor.run { project.map { self.app?.isShowing($0) == true } ?? false }
-        return showing ? [] : [.banner, .list, .sound]
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        handleWillPresent(userInfo: notification.request.content.userInfo, completionHandler: completionHandler)
+    }
+
+    nonisolated func handleWillPresent(
+        userInfo: [AnyHashable: Any],
+        completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        let project = AppRoute.notificationFields(userInfo).projectId
+        Task { @MainActor in
+            let showing = project.map { self.app?.isShowing($0) == true } ?? false
+            completionHandler(showing ? [] : [.banner, .list, .sound])
+        }
     }
 
     // MARK: Background buttons

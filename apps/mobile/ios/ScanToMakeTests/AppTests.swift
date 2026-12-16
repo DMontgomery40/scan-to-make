@@ -2,6 +2,7 @@ import XCTest
 import QuickLook
 import UniformTypeIdentifiers
 import RealityKit
+import UserNotifications
 import CounterpartKit
 @testable import ScanToMake
 
@@ -2237,5 +2238,91 @@ extension AppTests {
         XCTAssertNil(store.fetch(one, "model.stl"))
         XCTAssertEqual(store.file(two, "model.stl"), file)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// #905: tapping a push from the background crashed on iOS 27.3 because the `nonisolated ... async`
+    /// delegate overload returned to UIKit's completion handler on the cooperative thread pool instead of
+    /// the main thread. Both delegate callbacks must invoke their completion handlers on the main thread.
+    func testNotificationDelegateCallsCompletionHandlersOnMainThread() async {
+        let notifications = MobileNotifications()
+        XCTAssertTrue(
+            notifications.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:)))
+        )
+        XCTAssertTrue(
+            notifications.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
+        )
+
+        // Opening a push before attach queues the route and still finishes on the main thread.
+        let coldWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: ["projectId": "p-cold", "type": "print.done"],
+                    action: UNNotificationDefaultActionIdentifier,
+                    title: "Done",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(coldWasMain, "didReceive completion handler must run on the main thread")
+
+        let app = AppModel(store: MemoryStore())
+        notifications.attach(app)
+        XCTAssertEqual(app.route, .project("p-cold"))
+
+        // Opening a push while attached (waking from background) routes immediately and finishes on main thread.
+        let warmWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: ["projectId": "p-warm", "type": "print.paused"],
+                    action: UNNotificationDefaultActionIdentifier,
+                    title: "Paused",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(warmWasMain, "didReceive completion handler must run on the main thread when attached")
+        XCTAssertEqual(app.route, .printing("p-warm"))
+
+        // A background action with an invalid payload does not route and still completes on the main thread.
+        let emptyBgWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: [:],
+                    action: NotificationActions.Action.pause.rawValue,
+                    title: "Pause",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(emptyBgWasMain)
+        XCTAssertEqual(app.route, .printing("p-warm"))
+
+        // willPresent invokes its completion handler on the main thread and suppresses banners for the visible project.
+        let (showWasMain, showOptions) = await withCheckedContinuation { (continuation: CheckedContinuation<(Bool, UNNotificationPresentationOptions), Never>) in
+            DispatchQueue.global().async {
+                notifications.handleWillPresent(userInfo: ["projectId": "p-visible"]) { options in
+                    continuation.resume(returning: (Thread.isMainThread, options))
+                }
+            }
+        }
+        XCTAssertTrue(showWasMain)
+        XCTAssertEqual(showOptions, [.banner, .list, .sound])
+
+        app.showing("p-visible", true)
+        let (hideWasMain, hideOptions) = await withCheckedContinuation { (continuation: CheckedContinuation<(Bool, UNNotificationPresentationOptions), Never>) in
+            DispatchQueue.global().async {
+                notifications.handleWillPresent(userInfo: ["projectId": "p-visible"]) { options in
+                    continuation.resume(returning: (Thread.isMainThread, options))
+                }
+            }
+        }
+        XCTAssertTrue(hideWasMain)
+        XCTAssertEqual(hideOptions, [])
     }
 }
