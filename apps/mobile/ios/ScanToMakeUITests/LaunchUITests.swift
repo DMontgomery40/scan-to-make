@@ -2673,8 +2673,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 20), "with projects present")
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Printers")).firstMatch.tap()
         let move = app.buttons["mcp-move-mcp-0000000000000002"]
-        XCTAssertTrue(move.waitForExistence(timeout: 5), app.debugDescription)
-        reveal(move, in: app.collectionViews.firstMatch)
+        XCTAssertTrue(scroll(app, to: move), app.debugDescription)
         move.tap()
         let waiting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "finishes its work on this printer")).firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 5))
@@ -2714,9 +2713,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["new-project"].waitForExistence(timeout: 20))
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Printers")).firstMatch.tap()
         let move = app.buttons["mcp-move-mcp-0000000000000002"]
-        XCTAssertTrue(move.waitForExistence(timeout: 5), app.debugDescription)
-        let list = app.collectionViews.firstMatch
-        reveal(move, in: list)
+        XCTAssertTrue(scroll(app, to: move), app.debugDescription)
         XCTAssertTrue(app.staticTexts["1.2.45"].exists, "#775: the version beside the name")
         XCTAssertTrue(app.staticTexts["Bambu Lab P1S runs your own copy (1.2.25)"].exists)
         XCTAssertEqual(move.label, "Use Counterpart’s mcp-3D-printer-server for Bambu Lab P1S instead of your own copy (1.2.25)")
@@ -2727,10 +2724,12 @@ final class LayoutParityUITests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Printers")).firstMatch.tap()
         }
         if completes {
+            let updated = app.staticTexts["Updated to 1.2.45"]
+            if reopen { XCTAssertTrue(scroll(app, to: updated), app.debugDescription) }
             XCTAssertTrue(move.waitForNonExistence(timeout: 5), "the completed move is no longer offered")
             XCTAssertFalse(app.staticTexts["Bambu Lab P1S runs your own copy (1.2.25)"].exists, "and its line is gone")
             XCTAssertTrue(app.staticTexts["Used by Bambu Lab P1S"].exists)
-            XCTAssertTrue(app.staticTexts["Updated to 1.2.45"].waitForExistence(timeout: 5), "completion remains under the original MCP ID")
+            XCTAssertTrue(updated.waitForExistence(timeout: 5), "completion remains under the original MCP ID")
         } else {
             XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "finishes its work on this printer")).firstMatch.waitForExistence(timeout: 5))
         }
