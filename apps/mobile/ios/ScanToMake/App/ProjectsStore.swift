@@ -118,7 +118,7 @@ import CounterpartKit
     /// Each Use Counterpart’s pressed this session, by install, with its package: how it ended stays on that MCP's row (#775).
     var attemptedMcpMoves: [String: String] = [:]
     /// What each printer last reported loaded, from a print sheet (the Mac reports spools per project).
-    var spools: [String: [PrinterFilament]] = [:]
+    var spools: [String: LoadedSpools] = [:]
     /// The Mac serves `/v1/events`; false after it answered "not supported".
     var events: Bool?
     var onPair: () -> Void = {}
@@ -173,9 +173,9 @@ import CounterpartKit
         for destination in catalog?.destinations ?? [] where destination.capabilities?.filaments != "none" {
             guard let project = projects.first(where: { catalog?.printerId(for: $0.printerDestinationId) == destination.id }),
                   let reported = try? await mac.filaments(project.id) else { continue }
-            // The default may have changed while this read ran: another printer's spools are never this one's.
-            let loaded = reported.filter { $0.destinationId == destination.id }
-            if !loaded.isEmpty { spools[destination.id] = loaded }
+            // The default may have changed while this read ran: another printer's spools are never this one's. What this
+            // printer reports now replaces what it reported before, also when nothing can be chosen (#912).
+            if let loaded = try? reported.checked(for: destination.id) { spools[destination.id] = loaded }
         }
     }
 

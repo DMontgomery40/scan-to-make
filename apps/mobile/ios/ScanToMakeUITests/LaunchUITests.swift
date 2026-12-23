@@ -2501,6 +2501,75 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(send.exists, "still this sheet: nothing was sent")
     }
 
+    // MARK: - #912, David: "it only listed 4 slots of ams for the h3c even though it USED to list them all"
+
+    private func blockedDocks(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "unavailable-spool-"))
+    }
+    /// The one-colour sheet's choices.
+    private func docks(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Dock "))
+    }
+    private func printable(_ app: XCUIApplication, _ enabled: Bool, within seconds: Double = 20) -> Bool {
+        let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == %@", NSNumber(value: enabled)), object: app.buttons["print-now"])
+        return XCTWaiter().wait(for: [state], timeout: seconds) == .completed
+    }
+
+    func testAllNineLoadedSpoolsCanBeChosenWithProjectsPresent() {
+        let app = launch(set: "spools-nine", screen: "print-one")
+        XCTAssertTrue(docks(app).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(docks(app).count, 9)
+        XCTAssertTrue(app.staticTexts["AMS · 9 slots"].exists)
+        XCTAssertEqual(blockedDocks(app).count, 0)
+        XCTAssertTrue(printable(app, true))
+    }
+
+    func testBlockedSpoolsAreListedWithTheirReasonsWithProjectsPresent() {
+        let app = launch(set: "spools-blocked", screen: "print-one")
+        XCTAssertTrue(docks(app).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(docks(app).count, 4, "only usable spools are buttons")
+        XCTAssertTrue(app.staticTexts["AMS · 4 of 9 available"].exists)
+        XCTAssertEqual(blockedDocks(app).count, 5)
+        let red = blockedDocks(app).matching(NSPredicate(format: "label BEGINSWITH %@", "Dock 5 · Red PLA Basic, not available.")).firstMatch
+        XCTAssertTrue(red.exists && red.label.contains("The printer hasn’t verified this dock’s hotend."), app.debugDescription)
+        let sensed = app.descendants(matching: .any)["unavailable-spool-8"].firstMatch
+        XCTAssertEqual(sensed.label, "Dock 9, not available. The printer senses a spool here but can’t say what it is.")
+        XCTAssertTrue(scroll(app, to: sensed), "the last one can be reached")
+        XCTAssertTrue(printable(app, true), "the chosen spool still prints")
+    }
+
+    func testNothingPrintsWhileEverySpoolIsBlockedAndReadAgainBringsThemBackWithProjectsPresent() {
+        for set in ["spools-back", "spools-back-colors"] {
+            let app = launch(set: set, screen: "print-one")
+            XCTAssertTrue(blockedDocks(app).firstMatch.waitForExistence(timeout: 20), set)
+            XCTAssertEqual(blockedDocks(app).count, 9, set)
+            XCTAssertTrue(app.descendants(matching: .any)["spools-problem"].firstMatch.exists, set)
+            XCTAssertFalse(app.buttons["print-now"].isEnabled, set)
+            let again = app.buttons["Read Again"].firstMatch
+            XCTAssertTrue(scroll(app, to: again), set)
+            again.tap()
+            XCTAssertTrue(printable(app, true), "\(set): all nine are back, with the suggestion chosen")
+            XCTAssertEqual(blockedDocks(app).count, 0, set)
+            app.terminate()
+        }
+    }
+
+    func testAPartWhoseSpoolIsBlockedWaitsForAnotherWithProjectsPresent() {
+        let app = launch(set: "spools-blocked-colors", screen: "print-one")
+        let letters = app.buttons["Spool for letters"]
+        XCTAssertTrue(letters.waitForExistence(timeout: 20))
+        XCTAssertEqual(letters.value as? String, "None chosen", "its suggested dock is blocked")
+        XCTAssertEqual(blockedDocks(app).count, 5)
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        XCTAssertTrue(scroll(app, to: letters))
+        letters.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Dock 7")).firstMatch.exists, "a blocked dock isn't in the menu")
+        let yellow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Dock 2")).firstMatch
+        XCTAssertTrue(yellow.waitForExistence(timeout: 5))
+        yellow.tap()
+        XCTAssertTrue(printable(app, true))
+    }
+
     func testPrintTogetherCreatesPlateWithProjectsPresent() {
         let app = launch(set: "plate-together", screen: "print-one")
         let together = app.buttons["print-together"]

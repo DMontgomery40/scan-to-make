@@ -42,7 +42,7 @@ protocol ObjectsCompanion: Sendable {
     func printers() async throws -> PrinterCatalog
     /// The printer for projects without their own (`capabilities.defaultPrinter`).
     func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog
-    func filaments(_ id: String) async throws -> [PrinterFilament]
+    func filaments(_ id: String) async throws -> LoadedSpools
     func colourMapping(_ id: String) async throws -> ColourMapping
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project
     func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project
@@ -107,7 +107,7 @@ extension ObjectsCompanion {
         if let photoNames { return try await correct(id, note: note, photos: photos, photoNames: photoNames) }
         return try await correct(id, note: note, photos: photos)
     }
-    func filaments(_ id: String) async throws -> [PrinterFilament] { throw ControlClientError.unavailable }
+    func filaments(_ id: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
     func colourMapping(_ id: String) async throws -> ColourMapping { throw ControlClientError.unavailable }
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project { throw ControlClientError.unavailable }
     func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
@@ -163,7 +163,7 @@ struct SocketObjects: ObjectsCompanion {
     func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
         try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "printers.setDefault")).setDefaultPrinter(destinationId)
     }
-    func filaments(_ id: String) async throws -> [PrinterFilament] { try await ControlClient(socketPath:path, timeout:30).filaments(id) }
+    func filaments(_ id: String) async throws -> LoadedSpools { try await ControlClient(socketPath:path, timeout:30).filaments(id) }
     func colourMapping(_ id: String) async throws -> ColourMapping { try await ControlClient(socketPath:path, timeout:30).colourMapping(id) }
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, filament:filament) }
     func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate, expectedDestinationId:expectedDestinationId) }
@@ -381,7 +381,7 @@ struct SocketObjects: ObjectsCompanion {
         try await companion.passActivity(id, index:index)
     }
 
-    func filaments(_ id: String) async throws -> [PrinterFilament] { try await companion.filaments(id) }
+    func filaments(_ id: String) async throws -> LoadedSpools { try await companion.filaments(id) }
 
     func colourMapping(_ id: String) async throws -> ColourMapping { try await companion.colourMapping(id) }
 
@@ -850,7 +850,10 @@ struct SocketObjects: ObjectsCompanion {
         var colours: [ProjectSettingsForm.Colour] = []
         var filamentProblem: String?
         do {
-            colours = try await companion.filaments(id).map { spool in
+            let loaded = try await companion.filaments(id)
+            // A blocked spool can't be a default; with nothing else loaded, say why there is no choice (#912).
+            filamentProblem = loaded.nothingToChoose
+            colours = loaded.filaments.map { spool in
                 .init(id: String(spool.slot), name: spool.title,
                       value: .object(spool.external ? ["external": .bool(true)] : ["amsSlot": .number(Double(spool.slot))]))
             }

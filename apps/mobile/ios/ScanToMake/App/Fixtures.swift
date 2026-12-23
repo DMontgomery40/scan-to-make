@@ -759,12 +759,14 @@ enum Fixtures {
         // `-CounterpartFixtureSet stale-printer` / `no-printers` (review F3): the mic mount, never sliced, with a printer
         // chosen that's no longer on the Mac, or with no printers set up at all.
         // `default-moves` (#913): the mic mount has no printer of its own, so it prints on the default.
-        if ["stale-printer", "no-printers", "printers-slow", "printers-refused", "default-moves"].contains(set) {
+        // `spools-…` (#912): it prints on the first printer, in two colours for `-colors`.
+        if ["stale-printer", "no-printers", "printers-slow", "printers-refused", "default-moves"].contains(set) || spoolSet != nil {
             shown = shown.map { project in
                 guard project["id"] as? String == ids.mic else { return project }
                 var changed = project
                 changed["print"] = nil
                 changed["printerDestinationId"] = set == "stale-printer" ? "removed-printer" : nil
+                if set.hasSuffix("-colors") { changed["current"] = ["model": "current/model.3mf", "renders": []] }
                 return changed
             }
         }
@@ -947,6 +949,32 @@ enum Fixtures {
         case "mcp-garage", "mcp-ender": []
         default: filaments
         }
+    }
+
+    /// `-CounterpartFixtureSet spools-nine|spools-blocked|spools-none|spools-back` (#912): the P1S's place taken by a printer
+    /// with nine loaded docks. All usable; five not usable now, the last only sensed; none usable; none on the first read
+    /// and all nine on the next. With `-colors` the mic mount has two colours, each with a spool of its own.
+    static var spoolSet: String? { Fixtures.set.hasPrefix("spools-") ? Fixtures.set.split(separator: "-").dropFirst().first.map(String.init) : nil }
+    nonisolated(unsafe) static var spoolReads = 0
+
+    /// What that printer has loaded, its choices under `key`.
+    static func docks(_ key: String) -> [String: Any] {
+        spoolReads += 1
+        let free = switch spoolSet { case "blocked": 4; case "none": 0; case "back": spoolReads == 1 ? 0 : 9; default: 9 }
+        let colours = ["#141414", "#FAC71A", "#BFEBDB", "#6B7385", "#C1272D", "#2E6FBB", "#F4F4F4", "#7C4F35", "#3E8E41"]
+        let names = ["Black", "Sunflower Yellow", "Teal", "Blue Gray", "Red", "Blue", "White", "Brown", "Green"]
+        let all: [[String: Any]] = (0..<9).map { dock in
+            ["slot": dock, "colour": colours[dock], "material": "PLA", "name": "\(names[dock]) PLA Basic", "filamentId": "GFA00", "destinationId": "current",
+             "label": "Dock \(dock + 1)", "feed": "ams"]
+        }
+        var usable = Array(all[..<free])
+        if !usable.isEmpty { usable[0]["suggested"] = true }
+        var blocked = all[free...].map { $0.merging(["reason": "The printer hasn’t verified this dock’s hotend."]) { $1 } }
+        // Sensed, with no details: only what the companion always sends.
+        if free == 4 { blocked[4] = ["slot": 8, "label": "Dock 9", "feed": "ams", "destinationId": "current", "reason": "The printer senses a spool here but can’t say what it is."] }
+        var reply: [String: Any] = [key: usable, "unavailable": blocked]
+        if free == 0 { reply["problem"] = "No loaded spool can print this now." }
+        return reply
     }
 
     static let filaments: [[String: Any]] = [
@@ -1333,6 +1361,7 @@ struct FixtureTransport: HTTPTransport {
                     Fixtures.missedFilamentRead = true
                     return json(["error": ["code": "invalid-state", "message": "Couldn't read the loaded spools."]], 409)
                 }
+                if Fixtures.spoolSet != nil, printer(of: id) == "current" { return json(Fixtures.docks("filaments")) }
                 return json(["filaments": Fixtures.filaments(for: printer(of: id))])
             }
             if parts[3] == "colour-mapping" {
@@ -1344,6 +1373,12 @@ struct FixtureTransport: HTTPTransport {
                         ["slot": 0, "colour": "#1A1A1A", "material": "PLA", "name": "Matte Charcoal Black PLA Basic", "filamentId": "GFA00", "label": "A1", "destinationId": "current", "feed": "ams"],
                         ["slot": 2, "colour": "#C9A26B", "material": "PLA", "name": "PLA Basic", "filamentId": "GFA00", "label": "A3", "destinationId": "current", "feed": "ams"]
                     ], "modelVersion": "fixture-sign-v1"])
+                }
+                // Its letters are proposed on dock 7, which `spools-blocked-colors` blocks (#912).
+                if Fixtures.spoolSet != nil, printer(of: id) == "current" {
+                    return json(Fixtures.docks("trays").merging(["filaments": [["index": 1, "name": "body", "colour": "#141414", "material": "PLA", "slot": 0, "distance": 0, "verdict": "same-colour"],
+                                                                               ["index": 2, "name": "letters", "colour": "#F4F4F4", "material": "PLA", "slot": 6, "distance": 0, "verdict": "same-colour"]],
+                                                                 "modelVersion": "fixture-docks-v1"]) { $1 })
                 }
                 // A two-colour pick, as the printer MCP proposes it: body on the black spool, letters on the closest yellow.
                 return json(["filaments": [["index": 1, "name": "body", "colour": "#111111", "material": "PLA", "slot": 0, "distance": 0.04, "verdict": "same-colour"],

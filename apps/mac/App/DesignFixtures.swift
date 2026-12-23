@@ -196,17 +196,17 @@ actor FixtureObjects: ObjectsCompanion {
         catalog = PrinterCatalog(destinations: catalog.destinations, defaultDestinationId: destinationId)
         return catalog
     }
-    func filaments(_ id: String) async throws -> [PrinterFilament] {
-        [PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic", filamentId: "GFA00", destinationId: "p1s", suggested: true, label: "A1", feed: "ams"),
+    func filaments(_ id: String) async throws -> LoadedSpools {
+        LoadedSpools(filaments: [PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic", filamentId: "GFA00", destinationId: "p1s", suggested: true, label: "A1", feed: "ams"),
          PrinterFilament(slot: 1, colour: "#FAC71A", material: "PLA", name: "Sunflower Yellow PLA Basic", filamentId: "GFA01", destinationId: "p1s", label: "A2", feed: "ams"),
          PrinterFilament(slot: 2, colour: "#BFEADB", material: "PETG", name: "Translucent Teal PETG Translucent", filamentId: "GFG00", destinationId: "p1s", label: "A3", feed: "ams"),
-         PrinterFilament(slot: 3, colour: "#6B7385", material: "PLA", name: "Blue Gray PLA Basic", filamentId: "GFA02", destinationId: "p1s", label: "A4", feed: "ams")]
+         PrinterFilament(slot: 3, colour: "#6B7385", material: "PLA", name: "Blue Gray PLA Basic", filamentId: "GFA02", destinationId: "p1s", label: "A4", feed: "ams")])
     }
     func colourMapping(_ id: String) async throws -> ColourMapping {
         ColourMapping(filaments: [
             ModelColourFilament(index: 1, name: "body", colour: "#111111", material: "PLA", slot: 0, distance: 0.01, verdict: "same-colour"),
             ModelColourFilament(index: 2, name: "letters", colour: "#FFD200", material: "PLA", slot: 1, distance: 0.03, verdict: "same-colour"),
-        ], trays: try await filaments(id))
+        ], trays: try await filaments(id).filaments)
     }
     func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { try change(id, ["state": "printing"]) }
     func status() async throws -> ControlStatus {

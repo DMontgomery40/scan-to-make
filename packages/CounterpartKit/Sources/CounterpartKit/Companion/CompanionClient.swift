@@ -294,7 +294,6 @@ public final class CompanionClient: @unchecked Sendable {
     private struct One: Decodable { var object: Project }
     private struct Many: Decodable { var objects: [Project] }
     private struct Deleted: Decodable { var deleted: Bool }
-    private struct Filaments: Decodable { var filaments: [PrinterFilament] }
     private struct SparesReply: Decodable { var spools: [SpareFilament] }
     private struct ActivityReply: Decodable { var activity: [Project.Activity] }
 
@@ -499,8 +498,8 @@ public final class CompanionClient: @unchecked Sendable {
     public func choosePrinterMcp(_ destinationId: String, backend: String) async throws -> String {
         try await request("PUT", Self.printerPath(destinationId, "mcp"), json: ["backend": backend], as: McpReply.self, timeout: 40).destinationId
     }
-    public func filaments(_ id: String) async throws -> [PrinterFilament] {
-        try await request("GET", "/v1/objects/\(id)/filaments", as: Filaments.self).filaments
+    public func filaments(_ id: String) async throws -> LoadedSpools {
+        try await request("GET", "/v1/objects/\(id)/filaments", as: LoadedSpools.self)
     }
     /// A multi-part model's filaments, the loaded spools, and the suggested spool for each colour.
     public func colourMapping(_ id: String) async throws -> ColourMapping {

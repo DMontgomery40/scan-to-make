@@ -528,6 +528,23 @@ import CounterpartKit
         XCTAssertFalse(requested.contains { $0.hasPrefix("POST") })
     }
 
+    /// #912: a printer whose spools are all blocked now shows that, never the spools it had before.
+    func testBlockedSpoolsReplaceWhatThePrinterHadLoaded() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        let project = try JSONDecoder().decode(Project.self, from: Data(#"{"id":"d79d4c15-d786-461c-b76e-ec687c8e2dad","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":[],"passes":[]}"#.utf8))
+        store.replace(project, ticket: store.startRequest())
+        await store.loadSpools()
+        XCTAssertEqual(store.spools["current"]?.filaments.map(\.slot), [0])
+        let printer = try XCTUnwrap(store.catalog?.destinations.first)
+        XCTAssertEqual(PrinterWords.state(printer, store: store), "Ready · Black loaded")
+        await mac.block()
+        await store.loadSpools()
+        XCTAssertEqual(store.spools["current"]?.filaments, [])
+        XCTAssertEqual(store.spools["current"]?.unavailable.map(\.title), ["Dock 1"])
+        XCTAssertEqual(PrinterWords.state(printer, store: store), "Ready")
+    }
+
     /// #720, on the device: a newer project version with the same model bytes asks the Mac with the kept file's tag, gets 304,
     /// and keeps the same file. The bytes come once.
     func testAnUnchangedModelIsNotDownloadedTwiceOnThisDevice() async throws {
@@ -1063,16 +1080,23 @@ private actor DefaultPrinterMac: HTTPTransport {
     private(set) var requested: [String] = []
     func answer(_ value: Answer) { next = value }
     func change(to id: String) { saved = id }
+    private var blocked = false
+    func block() { blocked = true }
     func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         let path = request.url?.path ?? ""
         requested.append("\(request.httpMethod ?? "GET") \(path)")
         func json(_ value: Any, _ status: Int = 200) throws -> HTTPReply { HTTPReply(status: status, body: try JSONSerialization.data(withJSONObject: value)) }
+        if path.hasSuffix("/filaments") {
+            let slot: [String: Any] = ["slot": 0, "label": "Dock 1", "feed": "ams", "destinationId": "current"]
+            return try json(blocked ? ["filaments": [], "unavailable": [slot.merging(["reason": "Its hotend hasn’t been verified."]) { $1 }]]
+                : ["filaments": [slot.merging(["name": "Black", "material": "PLA", "colour": "#000000", "filamentId": "GFA00"]) { $1 }]])
+        }
         if path.hasSuffix("/default") {
             if next == .refuse { return try json(["error": ["code": "conflict", "message": Self.refusal]], 409) }
             saved = path.split(separator: "/").map(String.init)[3]
             if next == .saveThenDrop { throw TransportError("network") }
         } else if path != "/v1/objects/printers" { return try json(["error": ["code": "not-found", "message": "Not found"]], 404) }
-        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
+        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "state": "ready"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
     }
 }
 

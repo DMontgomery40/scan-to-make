@@ -1,0 +1,185 @@
+import Foundation
+
+/// What tells one loaded spool from another, in either kit's `PrinterFilament`.
+public protocol LoadedSpool: Equatable, Sendable {
+    var slot: Int { get }
+    var destinationId: String { get }
+    var filamentId: String { get }
+    var material: String { get }
+    var colour: String { get }
+    var feed: String? { get }
+}
+
+/// A spool that is in the printer but can't be chosen now, with the companion's reason (#912, David: "it USED to list
+/// them all"). A type of its own, never a `PrinterFilament`: nothing that offers, suggests or sends spools can take one.
+/// Only the companion decides which spools these are. The printer can sense a spool without knowing what it is, so its
+/// name, material, colour and filament id can be missing; nothing is made up for them.
+public struct UnavailableSpool: Decodable, Identifiable, Equatable, Hashable, Sendable {
+    public let slot: Int
+    /// Where it sits, in the printer MCP's words.
+    public let label: String
+    public let feed: String
+    public let destinationId: String
+    /// Why, in the companion's words.
+    public let reason: String
+    public let name: String?, material: String?, colour: String?, filamentId: String?
+    public var id: String { "\(destinationId)#\(slot)" }
+
+    public init(slot: Int, label: String, feed: String, destinationId: String, reason: String, name: String? = nil,
+                material: String? = nil, colour: String? = nil, filamentId: String? = nil) {
+        self.slot = slot; self.label = label; self.feed = feed; self.destinationId = destinationId; self.reason = reason
+        self.name = name; self.material = material; self.colour = colour; self.filamentId = filamentId
+    }
+
+    /// "A5 · Green PETG", as an available spool reads; its place alone when the printer doesn't know what it is.
+    public var title: String { [label, name.said ?? material.said].compactMap { $0 }.joined(separator: " · ") }
+    public var isExternal: Bool { feed == "external" }
+
+    /// Red, green, blue in 0…1; nil when the colour isn't known.
+    public var rgb: (red: Double, green: Double, blue: Double)? {
+        guard let digits = colour?.drop(while: { $0 == "#" }).prefix(6), digits.count == 6, let value = Int(digits, radix: 16) else { return nil }
+        return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
+    }
+}
+
+/// A spool list that isn't the one asked for, as the print sheets say it.
+public enum SpoolReportError: String, Error {
+    case otherPrinter = "The spools belong to another printer. Read the spools again."
+    case changed = "The printer’s spool list changed. Read the spools again."
+}
+
+/// What a printer has loaded (`objects.filaments`): the spools to choose from, the ones that can't be used now, and why
+/// there may be nothing suitable. Each kit's `LoadedSpools` is this with its own `PrinterFilament`.
+public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable, Sendable {
+    /// The choices: never a spool that `unavailable` lists.
+    public let filaments: [Spool]
+    public let unavailable: [UnavailableSpool]
+    /// The companion's words when none of them suits the model.
+    public let problem: String?
+
+    public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+        var listed = Set<String>()
+        self.unavailable = unavailable.filter { listed.insert($0.id).inserted }
+        self.filaments = filaments.filter { !listed.contains("\($0.destinationId)#\($0.slot)") }
+        self.problem = problem.said
+    }
+
+    private enum CodingKeys: String, CodingKey { case filaments, unavailable, problem }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        // An older companion sends the spools alone.
+        try self.init(filaments: values.decode([Spool].self, forKey: .filaments),
+                      unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
+                      problem: values.decodeIfPresent(String.self, forKey: .problem))
+    }
+
+    /// Nothing was reported at all: no spool, blocked or not, and no reason.
+    public var isEmpty: Bool { filaments.isEmpty && unavailable.isEmpty && problem == nil }
+    /// Something here isn't resolved: a blocked spool, or none that suits. The sheets offer to read the spools again.
+    public var hasBlocked: Bool { !unavailable.isEmpty || problem != nil }
+    /// Why nothing can be chosen, when spools are loaded; nil when there is a choice, or nothing is loaded.
+    public var nothingToChoose: String? {
+        guard filaments.isEmpty else { return nil }
+        return problem ?? (unavailable.isEmpty ? nil : "None of the loaded spools can be used now.")
+    }
+
+    /// "AMS · 4 slots", or "AMS · 4 of 9 available" with blocked ones; nil with nothing but an external spool.
+    public var slotCount: String? {
+        let free = filaments.filter { $0.feed != "external" }.count, blocked = unavailable.filter { !$0.isExternal }.count
+        guard free + blocked > 0 else { return nil }
+        return blocked == 0 ? "AMS · \(free) slots" : "AMS · \(free) of \(free + blocked) available"
+    }
+
+    /// This printer's spools alone. A list that is all another printer's, or names one slot twice, is refused.
+    public func checked(for printer: String?) throws(SpoolReportError) -> Self {
+        let mine = filaments.filter { $0.destinationId == printer }, blocked = unavailable.filter { $0.destinationId == printer }
+        if mine.isEmpty && blocked.isEmpty && !(filaments.isEmpty && unavailable.isEmpty) { throw .otherPrinter }
+        guard Set(mine.map(\.slot)).count == mine.count else { throw .changed }
+        return Self(filaments: mine, unavailable: blocked, problem: problem)
+    }
+
+    /// The choice after the spools were read again: the same spool, still available, in the same slot. A replacement in
+    /// that slot, or a spool that is blocked now, needs a fresh choice. With no earlier choice, the suggestion.
+    public static func slot(keeping previous: Spool?, in spools: [Spool], suggested: Int?) -> Int? {
+        guard let previous else { return suggested.flatMap { slot in spools.contains { $0.slot == slot } ? slot : nil } }
+        return spools.first {
+            $0.destinationId == previous.destinationId && $0.slot == previous.slot && $0.filamentId == previous.filamentId
+                && $0.material == previous.material && $0.colour == previous.colour && $0.feed == previous.feed
+        }?.slot
+    }
+}
+
+/// One of a multi-part model's filaments, in either kit's `ModelColourFilament`.
+public protocol SpoolPart {
+    var index: Int { get }
+    /// The suggested spool.
+    var slot: Int? { get }
+}
+
+/// A model's filaments and the spools they can print from, in either kit's `ColourMapping`: one set of rules for what is
+/// suggested, kept, sent and ready on iPhone, iPad and Mac.
+public protocol SpoolMapping {
+    associatedtype Part: SpoolPart
+    associatedtype Spool: LoadedSpool & Decodable
+    var filaments: [Part] { get }
+    var trays: [Spool] { get }
+    var unavailable: [UnavailableSpool] { get }
+    var problem: String? { get }
+    var modelVersion: String? { get }
+}
+
+public extension SpoolMapping {
+    /// The same spools as a one-colour model's list.
+    var report: SpoolReport<Spool> { .init(filaments: trays, unavailable: unavailable, problem: problem) }
+
+    /// The suggested spool for each filament (filament index → slot): the sheet's starting choices. A suggestion that
+    /// isn't among the choices is none.
+    var suggestedSlots: [Int: Int] {
+        filaments.reduce(into: [:]) { slots, part in
+            if let slot = part.slot, trays.contains(where: { $0.slot == slot }) { slots[part.index] = slot }
+        }
+    }
+
+    /// The choices after the spools were read again: each part keeps its spool while that spool is still available and
+    /// the model is the one it was chosen for (`SpoolReport.slot(keeping:in:suggested:)`).
+    func slots(keeping previous: Self?, chosen: [Int: Int]) -> [Int: Int] {
+        let earlier = previous.flatMap { $0.modelVersion == modelVersion ? $0 : nil }
+        return filaments.reduce(into: [:]) { slots, part in
+            let old = earlier?.trays.first { $0.slot == chosen[part.index] }
+            slots[part.index] = SpoolReport.slot(keeping: old, in: trays, suggested: part.slot)
+        }
+    }
+
+    /// The chosen spools in filament order, when every colour has one: what Print and Estimate send.
+    func spools(slots: [Int: Int]) -> [Spool]? {
+        guard !filaments.isEmpty else { return nil }
+        let choices = filaments.compactMap { part in trays.first { $0.slot == slots[part.index] } }
+        return choices.count == filaments.count ? choices : nil
+    }
+
+    /// The chosen spools come from more than one feed (the printer MCP's `feed`): one print feeds from one.
+    func mixesFeeds(slots: [Int: Int]) -> Bool {
+        Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+    }
+
+    /// Whether these choices can be previewed and printed. Every part needs an available spool. A model that doesn't
+    /// name its parts leaves the match to the companion, unless it says none suits or every loaded spool is blocked.
+    func ready(slots: [Int: Int]) -> Bool {
+        guard !filaments.isEmpty else { return problem == nil && (!trays.isEmpty || unavailable.isEmpty) }
+        return spools(slots: slots) != nil && !mixesFeeds(slots: slots)
+    }
+
+    /// Why this can't be previewed when no choice here would change it: nothing to choose from, or no parts to choose for.
+    var stuck: String? { report.nothingToChoose ?? (filaments.isEmpty ? problem : nil) }
+
+    /// Refuses a mapping that isn't this printer's, or names one slot twice.
+    func check(for printer: String?) throws(SpoolReportError) {
+        guard trays.allSatisfy({ $0.destinationId == printer }), unavailable.allSatisfy({ $0.destinationId == printer }),
+              Set(trays.map(\.slot)).count == trays.count else { throw .changed }
+    }
+}
+
+private extension String? {
+    /// Nil for text that says nothing.
+    var said: String? { flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } }
+}

@@ -119,8 +119,7 @@ struct PrinterRow: View {
                     if store.showsAsDefault(printer) { DefaultPrinterTag() }
                 }
                 Text(PrinterWords.state(printer, store: store)).font(.subheadline).foregroundStyle(printer.isReady == true ? Color.okGreen : .secondary)
-                let spools = (store.spools[printer.id] ?? []).filter { !$0.isExternal }
-                if !spools.isEmpty { HStack(spacing: 4) { ForEach(spools) { SpoolDot(color: $0.color, size: 14) } } }
+                if let loaded = store.spools[printer.id], loaded.slotCount != nil { SpoolDots(loaded: loaded, size: 14) }
                 if let update = printer.capabilities?.update?.message {
                     Label(update, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.filament)
                 }
@@ -141,8 +140,8 @@ enum PrinterWords {
     @MainActor static func state(_ printer: PrinterDestination, store: ProjectsStore) -> String {
         switch printer.displayState {
         case "ready":
-            let spools = store.spools[printer.id] ?? []
-            if spools.count == 1, let loaded = spools.first { return "Ready · \(loaded.spoolName) loaded" }
+            let loaded = store.spools[printer.id] ?? .init()
+            if loaded.filaments.count == 1, !loaded.hasBlocked, let spool = loaded.filaments.first { return "Ready · \(spool.spoolName) loaded" }
             return "Ready"
         case "monitoring": return "Monitoring"
         case "busy": return store.printing(on: printer.id).map { "Printing " + ProjectWords.title($0) } ?? "Busy"
@@ -335,7 +334,15 @@ struct PrinterDetailView: View {
     }
 
     @ViewBuilder private func filamentCard(_ printer: PrinterDestination) -> some View {
-        let spools = store.spools[printer.id] ?? []
+        let loaded = store.spools[printer.id] ?? .init()
+        loadedCard(printer, spools: loaded.filaments, blocked: loaded.hasBlocked)
+        if loaded.hasBlocked {
+            UnavailableSpools(loaded.unavailable, problem: loaded.problem)
+                .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
+        }
+    }
+
+    @ViewBuilder private func loadedCard(_ printer: PrinterDestination, spools: [PrinterFilament], blocked: Bool) -> some View {
         // The progress report names the spool in use by its slot index ("1") or its label ("A1"); show it by the MCP's own label.
         let inUse = job?.print?.live?.activeFilament?.slot
         let inUseSpool = spools.first { inUse == String($0.slot) || (inUse != nil && inUse == $0.label) }
@@ -348,7 +355,8 @@ struct PrinterDetailView: View {
             }
             .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
         } else if spools.count > 1 {
-            HStack(spacing: 0) {
+            // Nine don't fit across a phone: they wrap.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 8, alignment: .top)], spacing: 14) {
                 ForEach(spools.filter { !$0.isExternal }) { spool in
                     VStack(spacing: 6) {
                         SpoolDot(color: spool.color, size: 40, selected: spool.slot == inUseSpool?.slot)
@@ -368,7 +376,7 @@ struct PrinterDetailView: View {
                 Spacer()
             }
             .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        } else {
+        } else if !blocked {
             // The Mac reports a printer's spools for a project's print sheet; there's no printer-only route yet.
             Text("Its filament shows here once you open Print for a project on \(printer.name).")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
