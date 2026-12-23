@@ -117,12 +117,11 @@ class AppStateTests {
         while (System.currentTimeMillis() < deadline && !done()) { dispatcher.scheduler.runCurrent(); Thread.sleep(20) }
     }
 
-    private fun printers(default: String) = mapOf("defaultDestinationId" to default,
-        "destinations" to listOf(mapOf("id" to "p1s", "name" to "P1S"), mapOf("id" to "h3c", "name" to "H3C")))
+    private fun printers(default: String) = printerSelection("defaultPrinter", if (default == H3C) "saved" else "before")
 
     /** #913: another device made the H3C the default (`settings.changed`, keys `defaultPrinter`): this phone reads it. */
     @Test fun aDefaultPrinterChangedOnAnotherDeviceIsReadAgain() {
-        var default = "p1s"
+        var default = P1S
         var events = 0
         transport.answer = { request, _ ->
             when (java.net.URI(request.url).path) {
@@ -131,8 +130,7 @@ class AppStateTests {
                 "/healthz" -> json(value = mapOf("name" to "Test computer"))
                 "/v1/events" -> when (events++) {
                     0 -> json(value = mapOf("next" to 5, "events" to emptyList<Any>()))
-                    1 -> { default = "h3c"; json(value = mapOf("next" to 6, "events" to listOf(mapOf("seq" to 6, "id" to "e6", "type" to "settings.changed",
-                        "title" to "Counterpart settings", "body" to "Settings updated", "notify" to "none", "data" to mapOf("keys" to listOf("defaultPrinter")))))) }
+                    1 -> { default = H3C; json(value = mapOf("next" to 6, "events" to listOf(printerSelection("defaultPrinter", "event") + ("seq" to 6)))) }
                     else -> HttpReply(503, ByteArray(0))
                 }
                 else -> json(404, mapOf("error" to "not-found"))
@@ -140,20 +138,20 @@ class AppStateTests {
         }
         pair()
         state.startFollowing()
-        runUntil { state.catalog.value?.defaultDestinationId == "h3c" }
-        assertEquals("requests: ${transport.paths.map { java.net.URI(it).path }}", "h3c", state.catalog.value?.defaultDestinationId)
+        runUntil { state.catalog.value?.defaultDestinationId == H3C }
+        assertEquals("requests: ${transport.paths.map { java.net.URI(it).path }}", H3C, state.catalog.value?.defaultDestinationId)
     }
 
     /** #913: the Printers screen reads the list every 10 s. A read that left before the save never brings the old default back. */
     @Test fun aPrinterListAskedForBeforeTheSaveNeverPutsTheOldDefaultBack() {
         val oldList = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var default = "p1s"
+        var default = P1S
         var reads = 0
         val slow = object : com.scantomake.counterpart.net.HttpTransport {
             override suspend fun send(request: com.scantomake.counterpart.net.HttpRequest, trust: com.scantomake.counterpart.net.TrustPolicy, limit: Int, resourceTimeoutMs: Long): HttpReply =
                 when (java.net.URI(request.url).path) {
                     "/v1/objects/printers" -> { reads++; val answer = json(value = printers(default)); if (reads == 1) oldList.await(); answer }
-                    "/v1/objects/printers/h3c/default" -> { default = "h3c"; json(value = printers(default)) }
+                    "/v1/objects/printers/$H3C/default" -> { default = H3C; json(value = printers(default)) }
                     else -> json(404, mapOf("error" to "not-found"))
                 }
         }
@@ -161,13 +159,13 @@ class AppStateTests {
         app.companion = CompanionClient(PairingClient(app.pairingStore, slow), slow, null, null, app.cacheDir)
         val poll = state.scope.launch { state.loadPrinters() }
         runUntil { reads == 1 }
-        val save = state.scope.launch { state.makeDefaultPrinter("h3c") }
+        val save = state.scope.launch { state.makeDefaultPrinter(H3C) }
         runUntil { save.isCompleted }
-        assertEquals("h3c", state.catalog.value?.defaultDestinationId)
+        assertEquals(H3C, state.catalog.value?.defaultDestinationId)
         oldList.complete(Unit)
         runUntil { poll.isCompleted }
         assertTrue(poll.isCompleted)
-        assertEquals("h3c", state.catalog.value?.defaultDestinationId)
+        assertEquals(H3C, state.catalog.value?.defaultDestinationId)
     }
 
     @Test fun pairingWhileVisibleLoadsProjectsWithoutAScreenCallbackOrRelaunch() {

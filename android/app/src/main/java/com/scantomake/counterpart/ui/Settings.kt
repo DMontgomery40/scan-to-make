@@ -78,7 +78,8 @@ fun PrintersScreen(back: () -> Unit) {
     var defaultProblem by remember { mutableStateOf<Pair<String, String>?>(null) }
     LaunchedEffect(defaultId) { defaultProblem = null }
     fun makeDefault(printer: String) {
-        if (savingDefault != null) return
+        // A connection that only shows status can't print, so nothing can print there by default. An offline printer can be it.
+        if (savingDefault != null || state.catalog.value?.resolved(printer)?.isMonitoring == true) return
         savingDefault = printer; defaultProblem = null
         // The app's scope: leaving this screen doesn't drop the computer's answer.
         state.scope.launch {
@@ -121,7 +122,7 @@ fun PrintersScreen(back: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         Text(d.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         if (d.id == defaultId) Text("Default", Modifier.testTag("default-printer"), color = Palette.filament, fontSize = 12.sp)
-                        else if ("defaultPrinter" in capabilities) TextButton(onClick = { makeDefault(d.id) }, enabled = savingDefault == null,
+                        else if ("defaultPrinter" in capabilities && !d.isMonitoring) TextButton(onClick = { makeDefault(d.id) }, enabled = savingDefault == null,
                             modifier = Modifier.testTag("make-default-${d.id}").semantics { contentDescription = "Make ${d.name} the default printer" }) {
                             Text(if (savingDefault == d.id) "Saving…" else "Make Default")
                         }

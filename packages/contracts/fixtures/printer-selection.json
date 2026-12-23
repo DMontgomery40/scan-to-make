@@ -1,0 +1,330 @@
+{
+  "defaultPrinter": {
+    "health": {"capabilities": {"defaultPrinter": true}},
+    "scopes": ["printer-handoff:use", "projects:write"],
+    "before": {
+      "defaultDestinationId": "current",
+      "destinations": [
+        {
+          "id": "current",
+          "name": "Your printer",
+          "backend": "bambu-printer-mcp",
+          "model": "p1s",
+          "address": "192.0.2.1",
+          "source": "current",
+          "origin": "printer-handoff",
+          "aliases": ["mcp-2526cd17ccd07550b1f4b87a"],
+          "mcps": [
+            {"backend": "bambu-printer-mcp", "destinationId": "current", "label": "bambu-printer-mcp"},
+            {"backend": "mcp-3d-printer-server", "destinationId": "mcp-2526cd17ccd07550b1f4b87a", "label": "mcp-3D-printer-server"}
+          ],
+          "state": "ready",
+          "stateCheckedAt": "2026-12-23T21:12:59.636Z",
+          "mcpLabel": "bambu-printer-mcp"
+        },
+        {
+          "id": "mcp-002ad67912afe98516804aef",
+          "name": "H3C",
+          "backend": "bambu-printer-mcp",
+          "model": "h3c",
+          "address": "192.0.2.2",
+          "source": "mcp-profile",
+          "origin": "codemode",
+          "state": "ready",
+          "stateCheckedAt": "2026-12-23T21:12:59.636Z",
+          "mcpLabel": "bambu-printer-mcp"
+        }
+      ]
+    },
+    "request": {"method": "POST", "path": "/v1/objects/printers/mcp-002ad67912afe98516804aef/default", "body": {}},
+    "saved": {
+      "defaultDestinationId": "mcp-002ad67912afe98516804aef",
+      "destinations": [
+        {
+          "id": "mcp-002ad67912afe98516804aef",
+          "name": "H3C",
+          "backend": "bambu-printer-mcp",
+          "model": "h3c",
+          "address": "192.0.2.2",
+          "source": "mcp-profile",
+          "origin": "codemode",
+          "state": "ready",
+          "stateCheckedAt": "2026-12-23T21:12:59.636Z",
+          "mcpLabel": "bambu-printer-mcp"
+        },
+        {
+          "id": "current",
+          "name": "Your printer",
+          "backend": "bambu-printer-mcp",
+          "model": "p1s",
+          "address": "192.0.2.1",
+          "source": "current",
+          "origin": "printer-handoff",
+          "aliases": ["mcp-2526cd17ccd07550b1f4b87a"],
+          "mcps": [
+            {"backend": "bambu-printer-mcp", "destinationId": "current", "label": "bambu-printer-mcp"},
+            {"backend": "mcp-3d-printer-server", "destinationId": "mcp-2526cd17ccd07550b1f4b87a", "label": "mcp-3D-printer-server"}
+          ],
+          "state": "ready",
+          "stateCheckedAt": "2026-12-23T21:12:59.636Z",
+          "mcpLabel": "bambu-printer-mcp"
+        }
+      ]
+    },
+    "event": {
+      "v": 1,
+      "seq": 1,
+      "id": "740a15d5-3b3d-4c33-ad51-474d22ab14da",
+      "at": "2026-12-23T21:12:59.694Z",
+      "type": "settings.changed",
+      "title": "Counterpart settings",
+      "body": "Settings updated",
+      "notify": "none",
+      "data": {"keys": ["defaultPrinter"]}
+    },
+    "gone": {
+      "status": 409,
+      "body": {
+        "error": {
+          "code": "invalid-state",
+          "message": "That printer is no longer available. Choose another printer.",
+          "sentence": "That printer is no longer available. Choose another printer."
+        }
+      }
+    },
+    "notSaved": {
+      "status": 409,
+      "body": {
+        "error": {
+          "code": "invalid-state",
+          "message": "Couldn’t save the default printer. Try again.",
+          "sentence": "Couldn’t save the default printer. Try again."
+        }
+      }
+    },
+    "missingScope": {"status": 403, "body": {"error": {"code": "forbidden", "message": "Remote access denied"}}},
+    "statusOnly": {
+      "destination": {
+        "id": "mcp-d52987a3fd89f9d16bb23ced",
+        "name": "H3C (status only)",
+        "backend": "bambu-printer-mcp",
+        "model": "h3c",
+        "address": "192.0.2.2",
+        "source": "mcp-profile",
+        "origin": "codemode",
+        "state": "unknown",
+        "capabilities": {
+          "server": {"name": "bambu-printer-mcp", "version": "1.0.0"},
+          "contract": "counterpart/1",
+          "statusOnly": true,
+          "progress": true,
+          "layers": true,
+          "camera": "none",
+          "filaments": "none",
+          "pause": false,
+          "resume": false,
+          "cancel": false,
+          "quality": false,
+          "strength": false,
+          "multiColour": false,
+          "copies": false,
+          "layerPauses": false,
+          "materialChoice": false,
+          "missing": ["camera", "filaments", "pause", "resume", "quality", "strength", "multi-colour"],
+          "update": {
+            "message": "Update bambu-printer-mcp to see camera and the loaded filament, pause and resume prints and choose quality, strength and colours per part.",
+            "package": "bambu-printer-mcp"
+          },
+          "detectedAt": "2026-12-23T21:22:16.760Z"
+        },
+        "mcpLabel": "bambu-printer-mcp"
+      },
+      "refused": {
+        "status": 409,
+        "body": {
+          "error": {
+            "code": "invalid-state",
+            "message": "This connection shows printer status only. Choose another printer to preview or print this model.",
+            "sentence": "This connection shows printer status only. Choose another printer to preview or print this model."
+          }
+        }
+      }
+    }
+  },
+  "print": {
+    "estimate": {
+      "destinationId": "mcp-002ad67912afe98516804aef",
+      "quality": "standard",
+      "strength": "standard",
+      "seconds": 60,
+      "grams": 1,
+      "sliceSha256": "a2816263f9607bc26ed645ad22e9d68cbcb4523a436944d764701ec0210959f9",
+      "preview": {
+        "sha256": "a2816263f9607bc26ed645ad22e9d68cbcb4523a436944d764701ec0210959f9",
+        "views": [
+          {"name": "top", "label": "Top, as it sits on the bed", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC", "width": 1, "height": 1},
+          {"name": "bed_side", "label": "Bed side, turned over toward you", "png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC", "width": 1, "height": 1}
+        ]
+      },
+      "slicedAt": "2026-12-23T21:12:59.530Z",
+      "spoolNote": "You chose AMS-3H 5 · Spool 5."
+    },
+    "request": {
+      "sliceSha256": "a2816263f9607bc26ed645ad22e9d68cbcb4523a436944d764701ec0210959f9",
+      "filament": {"slot": 32, "colour": "#F5A3C7", "material": "PETG", "filamentId": "GFG01", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 5"},
+      "expectedDestinationId": "mcp-002ad67912afe98516804aef"
+    },
+    "printerChanged": {
+      "status": 409,
+      "body": {
+        "error": {
+          "code": "invalid-state",
+          "message": "The printer changed since the preview. Open Print and check the printer again.",
+          "sentence": "The printer changed since the preview. Open Print and check the printer again."
+        }
+      }
+    }
+  },
+  "spools": {
+    "mixed": {
+      "filaments": [
+        {"slot": 28, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 1", "label": "AMS-3H 1", "feed": "ams", "suggested": true, "suggestion": "AMS-3H 1 · Spool 1 is the first loaded spool with a slicing profile."},
+        {"slot": 31, "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 4", "label": "AMS-3H 4", "feed": "ams"},
+        {"slot": 33, "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 6", "label": "AMS-3H 6", "feed": "ams"},
+        {"slot": 35, "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 8", "label": "AMS-3H 8", "feed": "ams"}
+      ],
+      "unavailable": [
+        {"slot": 29, "label": "AMS-3H 2", "name": "Spool 2", "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 2 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 30, "label": "AMS-3H 3", "name": "Spool 3", "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 3 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 32, "label": "AMS-3H 5", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 34, "label": "AMS-3H 7", "name": "Spool 7", "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 7 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 36, "label": "AMS-3H 9", "name": "Spool 9", "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 9 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"}
+      ]
+    },
+    "blocked": {
+      "filaments": [],
+      "unavailable": [
+        {"slot": 28, "label": "AMS-3H 1", "name": "Spool 1", "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 1 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 29, "label": "AMS-3H 2", "name": "Spool 2", "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 2 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 30, "label": "AMS-3H 3", "name": "Spool 3", "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 3 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 31, "label": "AMS-3H 4", "name": "Spool 4", "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 4 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 32, "label": "AMS-3H 5", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 33, "label": "AMS-3H 6", "name": "Spool 6", "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 6 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 34, "label": "AMS-3H 7", "name": "Spool 7", "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 7 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 35, "label": "AMS-3H 8", "name": "Spool 8", "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 8 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 36, "label": "AMS-3H 9", "name": "Spool 9", "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 9 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"}
+      ],
+      "problem": "The hotend in dock 1 is unverified. Re-read it, then refresh the spools."
+    },
+    "recovered": {
+      "filaments": [
+        {"slot": 28, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 1", "label": "AMS-3H 1", "feed": "ams", "suggested": true, "suggestion": "AMS-3H 1 · Spool 1 is the first loaded spool with a slicing profile."},
+        {"slot": 29, "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 2", "label": "AMS-3H 2", "feed": "ams"},
+        {"slot": 30, "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 3", "label": "AMS-3H 3", "feed": "ams"},
+        {"slot": 31, "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 4", "label": "AMS-3H 4", "feed": "ams"},
+        {"slot": 32, "colour": "#F5A3C7", "material": "PETG", "filamentId": "GFG01", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 5", "label": "AMS-3H 5", "feed": "ams"},
+        {"slot": 33, "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 6", "label": "AMS-3H 6", "feed": "ams"},
+        {"slot": 34, "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 7", "label": "AMS-3H 7", "feed": "ams"},
+        {"slot": 35, "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 8", "label": "AMS-3H 8", "feed": "ams"},
+        {"slot": 36, "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 9", "label": "AMS-3H 9", "feed": "ams"}
+      ],
+      "unavailable": []
+    },
+    "omitted": {
+      "filaments": [
+        {"slot": 0, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "current", "name": "Spool 1", "label": "A1", "feed": "ams", "suggested": true, "suggestion": "A1 · Spool 1 is the first loaded spool with a slicing profile."},
+        {"slot": 1, "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "destinationId": "current", "name": "Spool 2", "label": "A2", "feed": "ams"}
+      ]
+    }
+  },
+  "colours": {
+    "mixed": {
+      "filaments": [
+        {"index": 1, "name": "body", "colour": "#000000", "slot": 28, "distance": 0, "verdict": "same-colour"},
+        {"index": 2, "name": "letters", "colour": "#F5A3C7", "slot": 33, "distance": 0.22761196219843066, "verdict": "closest", "note": "#F5A3C7 isn’t loaded. Closest loaded: AMS-3H 6 Spool 6."}
+      ],
+      "trays": [
+        {"slot": 28, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 1", "label": "AMS-3H 1", "feed": "ams"},
+        {"slot": 31, "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 4", "label": "AMS-3H 4", "feed": "ams"},
+        {"slot": 33, "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 6", "label": "AMS-3H 6", "feed": "ams"},
+        {"slot": 35, "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 8", "label": "AMS-3H 8", "feed": "ams"}
+      ],
+      "modelVersion": "ab0d96b339c206cced7320f89f99e8a8f116825af180faabdda5c49748c56abd",
+      "unavailable": [
+        {"slot": 29, "label": "AMS-3H 2", "name": "Spool 2", "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 2 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 30, "label": "AMS-3H 3", "name": "Spool 3", "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 3 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 32, "label": "AMS-3H 5", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 34, "label": "AMS-3H 7", "name": "Spool 7", "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 7 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 36, "label": "AMS-3H 9", "name": "Spool 9", "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 9 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"}
+      ]
+    },
+    "blocked": {
+      "filaments": [{"index": 1, "name": "body", "colour": "#000000", "verdict": "none"}, {"index": 2, "name": "letters", "colour": "#F5A3C7", "verdict": "none"}],
+      "trays": [],
+      "modelVersion": "ab0d96b339c206cced7320f89f99e8a8f116825af180faabdda5c49748c56abd",
+      "unavailable": [
+        {"slot": 28, "label": "AMS-3H 1", "name": "Spool 1", "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 1 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 29, "label": "AMS-3H 2", "name": "Spool 2", "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 2 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 30, "label": "AMS-3H 3", "name": "Spool 3", "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 3 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 31, "label": "AMS-3H 4", "name": "Spool 4", "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 4 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 32, "label": "AMS-3H 5", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 33, "label": "AMS-3H 6", "name": "Spool 6", "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 6 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 34, "label": "AMS-3H 7", "name": "Spool 7", "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 7 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 35, "label": "AMS-3H 8", "name": "Spool 8", "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 8 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"},
+        {"slot": 36, "label": "AMS-3H 9", "name": "Spool 9", "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "feed": "ams", "reason": "The hotend in dock 9 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"}
+      ],
+      "problem": "The hotend in dock 1 is unverified. Re-read it, then refresh the spools."
+    },
+    "recovered": {
+      "filaments": [
+        {"index": 1, "name": "body", "colour": "#000000", "slot": 28, "distance": 0, "verdict": "same-colour"},
+        {"index": 2, "name": "letters", "colour": "#F5A3C7", "slot": 32, "distance": 0, "verdict": "same-colour"}
+      ],
+      "trays": [
+        {"slot": 28, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 1", "label": "AMS-3H 1", "feed": "ams"},
+        {"slot": 29, "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 2", "label": "AMS-3H 2", "feed": "ams"},
+        {"slot": 30, "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 3", "label": "AMS-3H 3", "feed": "ams"},
+        {"slot": 31, "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 4", "label": "AMS-3H 4", "feed": "ams"},
+        {"slot": 32, "colour": "#F5A3C7", "material": "PETG", "filamentId": "GFG01", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 5", "label": "AMS-3H 5", "feed": "ams"},
+        {"slot": 33, "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 6", "label": "AMS-3H 6", "feed": "ams"},
+        {"slot": 34, "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 7", "label": "AMS-3H 7", "feed": "ams"},
+        {"slot": 35, "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 8", "label": "AMS-3H 8", "feed": "ams"},
+        {"slot": 36, "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 9", "label": "AMS-3H 9", "feed": "ams"}
+      ],
+      "modelVersion": "ab0d96b339c206cced7320f89f99e8a8f116825af180faabdda5c49748c56abd",
+      "unavailable": []
+    },
+    "omitted": {
+      "filaments": [
+        {"index": 1, "name": "body", "colour": "#000000", "slot": 0, "distance": 0, "verdict": "same-colour"},
+        {"index": 2, "name": "letters", "colour": "#F5A3C7", "slot": 1, "distance": 0.22119762996670325, "verdict": "closest", "note": "#F5A3C7 isn’t loaded. Closest loaded: A2 Spool 2."}
+      ],
+      "trays": [
+        {"slot": 0, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "current", "name": "Spool 1", "label": "A1", "feed": "ams"},
+        {"slot": 1, "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "destinationId": "current", "name": "Spool 2", "label": "A2", "feed": "ams"}
+      ],
+      "modelVersion": "ab0d96b339c206cced7320f89f99e8a8f116825af180faabdda5c49748c56abd"
+    },
+    "refused": {
+      "filaments": [
+        {"index": 1, "name": "body", "colour": "#000000", "material": "PLA", "slot": 28, "distance": 0, "verdict": "same-colour"},
+        {"index": 2, "name": "letters", "colour": "#F5A3C7", "material": "PETG", "verdict": "none"}
+      ],
+      "trays": [
+        {"slot": 28, "colour": "#000000", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 1", "label": "AMS-3H 1", "feed": "ams"},
+        {"slot": 29, "colour": "#FFFFFF", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 2", "label": "AMS-3H 2", "feed": "ams"},
+        {"slot": 30, "colour": "#FEC600", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 3", "label": "AMS-3H 3", "feed": "ams"},
+        {"slot": 31, "colour": "#5B6579", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 4", "label": "AMS-3H 4", "feed": "ams"},
+        {"slot": 33, "colour": "#77EDD7", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 6", "label": "AMS-3H 6", "feed": "ams"},
+        {"slot": 34, "colour": "#7F5240", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 7", "label": "AMS-3H 7", "feed": "ams"},
+        {"slot": 35, "colour": "#C12E1F", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 8", "label": "AMS-3H 8", "feed": "ams"},
+        {"slot": 36, "colour": "#0A2989", "material": "PLA", "filamentId": "GFA00", "destinationId": "mcp-002ad67912afe98516804aef", "name": "Spool 9", "label": "AMS-3H 9", "feed": "ams"}
+      ],
+      "modelVersion": "a757851f19437ab5638d192f4534889f8a5085b0696fab580ae3f76b2ad26cca",
+      "unavailable": [
+        {"slot": 32, "label": "AMS-3H 5", "name": "Spool 5", "colour": "#F5A3C7", "material": "PETG", "filamentId": "GFG01", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", "destinationId": "mcp-002ad67912afe98516804aef"}
+      ],
+      "problem": "The hotend in dock 5 is unverified. Re-read it, then refresh the spools."
+    }
+  }
+}
