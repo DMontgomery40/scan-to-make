@@ -123,7 +123,10 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var expectedPlate by remember(id) { mutableStateOf(project.selectedPlate?.id) }
     var choosingPlate by remember { mutableStateOf(false) }
     val plateChanged = !choosingPlate && project.selectedPlate?.id != expectedPlate
-    var destinationId by remember { mutableStateOf(project.printerDestinationId ?: catalog?.defaultDestinationId) }
+    // The printer picked in this sheet, until the project has it. Opening the sheet picks nothing: a project without a
+    // printer of its own is never given one here, and keeps following the computer's default (#913).
+    var picked by remember { mutableStateOf<String?>(null) }
+    val destinationId = picked ?: project.printerDestinationId ?: catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
     var quality by remember { mutableStateOf(PrintQuality.Standard) }
     var strength by remember { mutableStateOf(PrintStrength.Standard) }
     var copies by remember { mutableStateOf(1) }
@@ -193,9 +196,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val plateId = project.selectedPlate?.id
 
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
-    LaunchedEffect(catalog?.defaultDestinationId) {
-        if (destinationId == null) destinationId = catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
-    }
+    LaunchedEffect(project.printerDestinationId) { picked = null }
     // An offline printer is read again until it reconnects; its spools are read only then.
     LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
     // "I checked" was about the plate it was ticked for.
@@ -208,7 +209,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         if (!canPrepare) { spoolReads.cancel(); return@LaunchedEffect }
         var selected = false
         try {
-            if (destinationId != null && destinationId != project.printerDestinationId) state.show(app.companion.selectPrinter(id, destinationId!!))
+            picked?.takeIf { it != project.printerDestinationId }?.let { state.show(app.companion.selectPrinter(id, it)) }
             selected = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { if (spoolReads.isCurrent(read)) printerProblem = e.message ?: "The printer couldn't be selected." }
@@ -286,7 +287,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 val selected = d.id == destination?.id
                 // Offline printers are dimmed and can't be chosen; a saved one stays selected and says why.
                 Row(Modifier.fillMaxWidth().testTag("print-destination-${d.id}").alpha(if (d.isOffline) 0.5f else 1f).clip(RoundedCornerShape(16.dp)).background(Palette.card)
-                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && d.canPreparePrint) { destinationId = d.id }.padding(14.dp),
+                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && d.canPreparePrint) { if (!selected) picked = d.id }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(CIcons.Printer, null, tint = if (selected) Palette.filament else Palette.secondary); Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text(d.stateWords, color = Palette.secondary, fontSize = 12.sp) }
@@ -443,9 +444,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             scope.launch {
                 try {
                     state.show(app.companion.print(id, PrintChoice(singleSpool, selectedQuality, selectedStrength, checked, selectedCopies,
-                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate))
+                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate,
+                        // The printer this preview was sliced for, as the computer named it: if the default moved since, it refuses.
+                        expectedDestinationId = estimate?.destinationId?.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }))
                     printing()
-                } catch (e: CompanionException) { problem = e.message } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
+                } catch (e: CompanionException) {
+                    problem = e.message
+                    // Refused because the default moved: show the printer the computer uses now, and preview it there.
+                    if ("defaultPrinter" in capabilities) state.scope.launch { state.loadPrinters() }
+                } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
             }
         }
     }

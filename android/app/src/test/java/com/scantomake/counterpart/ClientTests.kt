@@ -17,6 +17,7 @@ import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintLive
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintStrength
+import com.scantomake.counterpart.api.makeDefaultPrinter
 import com.scantomake.counterpart.api.printerPrintRoute
 import com.scantomake.counterpart.api.choosePrinterMcp
 import com.scantomake.counterpart.api.updatePrinterMcp
@@ -473,6 +474,51 @@ class CompanionClientTests {
         assertEquals("projects:write", CompanionClient.scope("POST", "/v1/printers/mcp/mcp-0123456789abcdef/update"))
         assertNull(CompanionClient.scope("POST", "/v1/printers/mcp/bad-id/update"))
         assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/route/extra"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/objects/printers/current/default"))
+        assertNull(CompanionClient.scope("GET", "/v1/objects/printers/current/default"))
+        assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/default/extra"))
+    }
+
+    /** #913: the default is saved by the computer, and its answer is the printer list (the same shape `GET` sends). */
+    @Test fun makingAPrinterTheDefaultSendsNothingButItsIdAndReadsTheSavedList() = runBlocking {
+        var reply = """{"defaultDestinationId":"mcp-0a1b","destinations":[{"id":"current","name":"P1S"},{"id":"mcp-0a1b","name":"H3C"}]}"""
+        var status = 200
+        val fake = FakeTransport { _, _ -> HttpReply(status, reply.toByteArray()) }
+        val c = client(fake)
+        val saved = c.makeDefaultPrinter("mcp-0a1b")
+        assertEquals("POST", fake.calls.single().request.method)
+        assertEquals("/v1/objects/printers/mcp-0a1b/default", java.net.URI(fake.calls.single().request.url).path)
+        assertEquals("{}", String(fake.calls.single().request.body!!))
+        assertEquals("H3C", saved.resolved(null)!!.name)
+        assertEquals(2, saved.destinations.size)
+
+        suspend fun refused(): CompanionException = try { c.makeDefaultPrinter("mcp-0a1b"); throw AssertionError("not refused") } catch (e: CompanionException) { e }
+        // A reply that isn't a printer list is an error, never "no printers".
+        for (bad in listOf("{}", """{"ok":true}""", """{"defaultDestinationId":"mcp-0a1b","destinations":"none"}""")) { reply = bad; assertEquals(bad, "invalid-response", refused().code) }
+        // Only a computer that has the route is asked: a 404 is the printer, not an old computer.
+        status = 404
+        reply = """{"error":{"code":"not-found","message":"Not found"}}"""
+        assertEquals("That printer is no longer on your computer. Choose another printer.", refused().message)
+        reply = """{"error":{"code":"not-found","message":"x","sentence":"That printer was removed on your computer."}}"""
+        assertEquals("That printer was removed on your computer.", refused().message)
+        status = 409
+        reply = """{"error":{"code":"invalid-state","message":"x","sentence":"The computer couldn’t save its settings."}}"""
+        assertEquals("The computer couldn’t save its settings.", refused().message)
+
+        val calls = fake.calls.size
+        try { c.makeDefaultPrinter("../bad"); fail("Invalid printer escaped validation") } catch (e: CompanionException) { assertEquals("invalid-request", e.code) }
+        assertEquals(calls, fake.calls.size)
+    }
+
+    @Test fun printNamesThePrinterItsPreviewWasSlicedForOnlyWhenAsked() = runBlocking {
+        val fake = FakeTransport { _, _ -> json(200, mapOf("object" to mapOf("id" to id, "state" to "printing", "createdAtMs" to 1, "updatedAtMs" to 2))) }
+        val c = client(fake)
+        val choice = PrintChoice(sliceSha256 = "a".repeat(64))
+        c.print(id, choice, "plate-1", "h3c")
+        c.print(id, choice)
+        val bodies = fake.calls.map { parseObject(it.request.body!!)!! }
+        assertEquals(choice.body + mapOf("expectedPlate" to JsonPrimitive("plate-1"), "expectedDestinationId" to JsonPrimitive("h3c")), bodies[0].toMap())
+        assertEquals(choice.body, bodies[1])
     }
 
     @Test fun printerSettingsSendExactChoicesAndKeepTheReportedResult() = runBlocking {

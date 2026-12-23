@@ -96,6 +96,7 @@ class CompanionClient(
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
         private val POST_PRINTER_MCP = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")
+        private val POST_DEFAULT_PRINTER = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/default")
         private val POST_PRINTER_SETUP = Pattern("/v1/printers/setup/(discover|check|obtain|add)")
         private val FILAMENT_ITEM = Pattern("/v1/filaments/$UUID")
         /** Print Together asks the companion to arrange and slice-check up to 64 models: allow it the companion's 180 s. */
@@ -139,7 +140,7 @@ class CompanionClient(
                     if (POST_SETTINGS_ACTION.matches(path)) return "projects:write"
                     if (POST_MCP_UPDATE.matches(path)) return "projects:write"
                     if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
-                    if (POST_PRINTER_MCP.matches(path)) return "projects:write"
+                    if (POST_PRINTER_MCP.matches(path) || POST_DEFAULT_PRINTER.matches(path)) return "projects:write"
                     // Add printer (the computer also checks printing, `printer-handoff:use`; every phone pairing has both).
                     if (POST_PRINTER_SETUP.matches(path)) return "projects:write"
                 }
@@ -166,6 +167,9 @@ class CompanionClient(
                 reply.status == 404 && path.startsWith("/v1/objects/") && path.endsWith("/filaments") -> CompanionException("not-set-up", "Update Counterpart on your computer to choose a filament here.")
                 reply.status == 404 && path.endsWith("/camera.jpg") && code == "not-found" && message?.contains("camera") == true ->
                     CompanionException("no-camera", "This printer has no camera Counterpart can use.")
+                // Sent only to a computer that has the route (`defaultPrinter`): the printer is what's missing.
+                reply.status == 404 && POST_DEFAULT_PRINTER.matches(path) ->
+                    CompanionException("not-found", error?.get("sentence").str?.takeIf { it.isNotBlank() } ?: "That printer is no longer on your computer. Choose another printer.")
                 reply.status == 404 && (newer || code == "method-not-allowed") -> CompanionException.unsupported
                 reply.status == 405 -> CompanionException.unsupported
                 // The computer's own sentence, whatever the status, when it says it's written for the person (Nov 6).
@@ -413,10 +417,15 @@ class CompanionClient(
     suspend fun estimate(id: String, destinationId: String?, choice: PrintChoice): SliceEstimate =
         WireJson.decodeFromJsonElement(request("POST", "/v1/objects/$id/estimate", choice.estimateBody(destinationId), timeoutMs = ESTIMATE_TIMEOUT_MS))
 
-    /** Starts preparing the print. The printer MCP still asks its own confirmation. */
-    suspend fun print(id: String, choice: PrintChoice, expectedPlate: String? = null): Project {
-        val body = if (expectedPlate == null) choice.body else JsonObject(choice.body + ("expectedPlate" to JsonPrimitive(expectedPlate)))
-        return one(request("POST", "/v1/objects/$id/print", body))
+    /**
+     * Starts preparing the print. The printer MCP still asks its own confirmation. [expectedDestinationId] is the printer
+     * the shown preview was sliced for (`SliceEstimate.destinationId`): the computer refuses the print when it would go to
+     * another one. Only a computer with `/healthz` `defaultPrinter` takes it.
+     */
+    suspend fun print(id: String, choice: PrintChoice, expectedPlate: String? = null, expectedDestinationId: String? = null): Project {
+        val expected = listOfNotNull(expectedPlate?.let { "expectedPlate" to JsonPrimitive(it) },
+            expectedDestinationId?.let { "expectedDestinationId" to JsonPrimitive(it) })
+        return one(request("POST", "/v1/objects/$id/print", JsonObject(choice.body + expected)))
     }
     suspend fun answerPrintConfirmation(id: String, response: JsonObject): Project = one(request("POST", "/v1/objects/$id/print-confirmation", response))
 

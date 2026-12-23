@@ -2282,4 +2282,253 @@ class HomeLayoutTests {
         compose.onAllNodes(hasText("The printer isn't answering right now.", substring = true)).assertCountEquals(0)
         compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
     }
+
+    // MARK: Default printer (#913). David, Dec 23: "it won't let me change default printer"
+
+    /** A computer with two printers that keeps its default, as `GET` and `POST …/default` answer it. */
+    private inner class DefaultPrinterComputer(var default: String = "p1s", val capable: Boolean = true) {
+        var beforeSaving: suspend () -> Unit = {}
+        /** What the computer answers a save with instead, after (true) or without keeping it. */
+        var refusal: (() -> HttpReply)? = null
+        var keepsRefused = false
+        var printers = listOf(PrinterDestination("p1s", "P1S", state = "ready"), PrinterDestination("h3c", "H3C", state = "ready"))
+        val capabilities get() = if (capable) mapOf("defaultPrinter" to true) else emptyMap()
+        private fun list() = json(200, mapOf("defaultDestinationId" to default,
+            "destinations" to printers.map { mapOf("id" to it.id, "name" to it.name, "state" to it.state) }))
+        /** What the project endpoints answer, by path (the print sheet's tests). */
+        var project: suspend (String, com.scantomake.counterpart.net.HttpRequest) -> HttpReply? = { _, _ -> null }
+        val transport = SuspendingTransport { request ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/healthz" -> json(200, mapOf("status" to "ok", "capabilities" to capabilities))
+                path == "/v1/objects/printers" -> list()
+                path.startsWith("/v1/objects/printers/") && path.endsWith("/default") -> {
+                    beforeSaving()
+                    val refused = refusal
+                    if (refused == null || keepsRefused) default = path.removePrefix("/v1/objects/printers/").removeSuffix("/default")
+                    refused?.invoke() ?: list()
+                }
+                else -> project(path, request) ?: json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        val saves: List<String> get() = transport.paths.filter { it.endsWith("/default") }
+        fun connect() {
+            useCompanion(transport)
+            state.loaded.value = true
+            state.capabilities.value = capabilities.keys
+            state.capabilitiesLoaded.value = true
+            state.catalog.value = PrinterCatalog(printers, default)
+        }
+    }
+
+    private fun waitForDefault(printer: String) = compose.waitUntil(5_000) {
+        compose.onAllNodes(hasTestTag("default-printer") and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("printer-card-$printer"))).fetchSemanticsNodes().size == 1
+    }
+
+    /** Home → Printers → Make Default: it waits, moves the badge when the computer has it, and is still there after a reload. */
+    @Test fun thePrintersScreenMakesAnotherPrinterTheDefaultWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val saving = kotlinx.coroutines.CompletableDeferred<Unit>()
+        computer.beforeSaving = { saving.await() }
+        computer.printers += PrinterDestination("a1", "A1", state = "offline")
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent {
+            WithApp {
+                var showPrinters by remember { mutableStateOf(false) }
+                if (showPrinters) PrintersScreen(back = { showPrinters = false })
+                else HomeScreen(open = { _, _ -> }, newProject = {}, printers = { showPrinters = true }, settings = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Printers", substring = true).performClick()
+        waitForDefault("p1s")
+        compose.onNodeWithText("Projects print here unless you choose another printer for them.").assertExists()
+        compose.onAllNodesWithTag("make-default-p1s").assertCountEquals(0)
+
+        // While the computer saves it: the old default stays marked, and nothing else can be chosen.
+        compose.onNodeWithContentDescription("Make H3C the default printer").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithTag("make-default-h3c").assertIsNotEnabled().assertTextEquals("Saving…")
+        compose.onNodeWithTag("make-default-a1").assertIsNotEnabled()
+        waitForDefault("p1s")
+        saving.complete(Unit)
+        waitForDefault("h3c")
+        assertEquals(listOf("POST /v1/objects/printers/h3c/default"), computer.saves)
+        compose.onNodeWithTag("make-default-p1s").assertTextEquals("Make Default").assertIsEnabled()
+
+        // Leaving and coming back reads the computer's list again: the choice is still there.
+        val reads = computer.transport.paths.count { it == "GET /v1/objects/printers" }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Printers", substring = true).performClick()
+        compose.waitUntil(5_000) { computer.transport.paths.count { it == "GET /v1/objects/printers" } > reads }
+        waitForDefault("h3c")
+
+        // An offline printer can be the default too, and the first one can have it back.
+        compose.onNodeWithTag("make-default-a1").performScrollTo().performClick()
+        waitForDefault("a1")
+        compose.onNodeWithTag("make-default-p1s").performScrollTo().performClick()
+        waitForDefault("p1s")
+        assertEquals(listOf("h3c", "a1", "p1s"), computer.saves.map { it.removeSuffix("/default").substringAfterLast('/') })
+    }
+
+    /** A refused save says why on that printer, keeps the old default and can be tried again. */
+    @Test fun aDefaultTheComputerCouldntSaveSaysWhyAndCanBeTriedAgainWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val words = "The computer couldn’t save its settings. Try again."
+        computer.refusal = { json(409, mapOf("error" to mapOf("code" to "invalid-state", "message" to words, "sentence" to words))) }
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-h3c").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(words) and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("printer-card-h3c"))).fetchSemanticsNodes().size == 1 }
+        waitForDefault("p1s")
+        computer.refusal = null
+        compose.onNodeWithTag("make-default-h3c").assertIsEnabled().performClick()
+        waitForDefault("h3c")
+        compose.onAllNodes(hasText(words)).assertCountEquals(0)
+    }
+
+    /** The save arrived but its answer didn't: the list is read again, and shows the default the computer has. */
+    @Test fun aDefaultWhoseAnswerWasLostShowsWhatTheComputerHasWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        computer.refusal = { throw TransportException("timeout") }
+        computer.keepsRefused = true
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-h3c").performScrollTo().performClick()
+        waitForDefault("h3c")
+        compose.waitForIdle()
+        compose.onAllNodes(hasText(com.scantomake.counterpart.api.CompanionException.unreachable.message)).assertCountEquals(0)
+        assertEquals("sent once", 1, computer.saves.size)
+    }
+
+    /** The printer was removed on the computer meanwhile: its card goes, and the reason is still said. */
+    @Test fun aDefaultForAPrinterThatWasRemovedSaysSoWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        computer.refusal = { computer.printers = computer.printers.take(1); json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found"))) }
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-h3c").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("printer-card-h3c").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("That printer is no longer on your computer. Choose another printer.").assertExists()
+        waitForDefault("p1s")
+    }
+
+    /** An older computer keeps the default itself: the badge stays, and the screen says how to change it from here. */
+    @Test fun anOlderComputersDefaultIsShownWithoutAButtonWithProjectsPresent() {
+        val computer = DefaultPrinterComputer(capable = false)
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        waitForDefault("p1s")
+        compose.onAllNodesWithTag("make-default-h3c").assertCountEquals(0)
+        compose.onNodeWithText("Update Counterpart on your computer to change the default printer here.").assertExists()
+    }
+
+    private fun printing(computer: DefaultPrinterComputer, pinned: String? = null, print: (com.scantomake.counterpart.net.HttpRequest) -> HttpReply = { objectReply(stl(PROJECT, "Caliper card", state = "printing")) }) {
+        var pin = pinned
+        fun card() = stl(PROJECT, "Caliper card", pin?.let { ",\"printerDestinationId\":\"$it\"" } ?: "")
+        computer.project = { path, request ->
+            val on = pin ?: computer.default
+            when (path) {
+                "/v1/objects/$PROJECT/printer" -> { pin = WireJson.parseToJsonElement(String(request.body!!)).jsonObject["destinationId"]!!.jsonPrimitive.content; objectReply(card()) }
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to listOf(mapOf("slot" to 0, "colour" to "#141414", "material" to "PLA", "name" to "Black on $on",
+                    "filamentId" to "GFA00", "destinationId" to on, "label" to "A1", "suggested" to true))))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                // The computer names the printer it sliced for.
+                "/v1/objects/$PROJECT/estimate" -> HttpReply(200, contractFixture("print-estimate-preview.json").readText().replace("\"p1s\"", "\"sliced-on-$on\"").toByteArray())
+                "/v1/objects/$PROJECT/print" -> print(request)
+                else -> null
+            }
+        }
+        computer.connect()
+        state.projects.value = listOf(card(), stl(T_CLIP, "Cable clip"))
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+    }
+
+    private fun waitForPreview(computer: DefaultPrinterComputer, count: Int = 1) {
+        compose.waitUntil(10_000) { computer.transport.paths.count { it.endsWith("/estimate") } >= count }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Print") and isEnabled() and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private fun pressPrint() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).performClick()
+    private fun DefaultPrinterComputer.pins() = transport.paths.filter { it == "POST /v1/objects/$PROJECT/printer" }
+    private fun DefaultPrinterComputer.printed(): JsonObject {
+        compose.waitUntil(5_000) { transport.paths.any { it.endsWith("/$PROJECT/print") } }
+        return WireJson.parseToJsonElement(String(synchronized(transport.calls) { transport.calls.last { it.url.endsWith("/$PROJECT/print") } }.body!!)).jsonObject
+    }
+
+    /** Opening Print on a project without its own printer previews on the default and pins nothing; Print names the printer
+     *  the computer said it sliced for. */
+    @Test fun openingPrintNeverPinsTheDefaultAndPrintNamesThePreviewsPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer)
+        waitForPreview(computer)
+        compose.onNodeWithText("Black on p1s", substring = true).assertExists()
+        pressPrint()
+        assertEquals("sliced-on-p1s", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        assertEquals(emptyList<String>(), computer.pins())
+    }
+
+    /** An older computer refuses keys it doesn't know: it is never sent one. */
+    @Test fun anOlderComputerIsNotSentTheExpectedPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer(capable = false)
+        printing(computer)
+        waitForPreview(computer)
+        pressPrint()
+        assertNull(computer.printed()["expectedDestinationId"])
+        assertEquals(emptyList<String>(), computer.pins())
+    }
+
+    /** The default moves while Print is open: a project without its own printer follows it, spools and preview included. A
+     *  printer picked in the sheet is then the project's own. */
+    @Test fun printFollowsANewDefaultUntilAPrinterIsPickedWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer)
+        waitForPreview(computer)
+        computer.default = "h3c"
+        state.catalog.value = PrinterCatalog(computer.printers, "h3c")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on h3c", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 2)
+        // The printer already in use isn't a new choice.
+        compose.onNodeWithTag("print-destination-h3c").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), computer.pins())
+        compose.onNodeWithTag("print-destination-p1s").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on p1s", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 3)
+        assertEquals(1, computer.pins().size)
+        pressPrint()
+        assertEquals("sliced-on-p1s", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+    }
+
+    /** A project with its own printer stays on it when the default moves. */
+    @Test fun aProjectWithItsOwnPrinterKeepsItWhenTheDefaultMovesWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer, pinned = "p1s")
+        waitForPreview(computer)
+        computer.default = "h3c"
+        state.catalog.value = PrinterCatalog(computer.printers, "h3c")
+        compose.waitForIdle()
+        pressPrint()
+        assertEquals("sliced-on-p1s", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        assertEquals(emptyList<String>(), computer.pins())
+        assertEquals(1, computer.transport.paths.count { it.endsWith("/estimate") })
+    }
+
+    /** The default moved and this phone hadn't heard: the computer refuses, the sheet says why and previews on the new one. */
+    @Test fun aPrintRefusedBecauseTheDefaultMovedShowsWhyAndTheNewPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val words = "The printer changed since the preview. Check the new preview, then print."
+        printing(computer) { json(409, mapOf("error" to mapOf("code" to "invalid-state", "message" to words, "sentence" to words))) }
+        waitForPreview(computer)
+        computer.default = "h3c"
+        pressPrint()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(words)).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("sliced-on-p1s", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on h3c", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 2)
+        compose.onNodeWithText(words).assertExists()
+        assertEquals(emptyList<String>(), computer.pins())
+    }
 }
