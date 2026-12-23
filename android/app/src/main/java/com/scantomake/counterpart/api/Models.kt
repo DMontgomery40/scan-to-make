@@ -412,10 +412,13 @@ data class PrinterCatalog(val destinations: List<PrinterDestination> = emptyList
     }
 }
 
-/** A spool the printer reports (`GET /v1/objects/<id>/filaments`). */
+/**
+ * A spool the printer reports (`GET /v1/objects/<id>/filaments`). What it is goes back with the print as its identity, so
+ * a row missing any of it isn't one to choose: the reply is refused rather than filled in.
+ */
 @Serializable
-data class PrinterFilament(val slot: Int, val colour: String = "#888888", val material: String = "", val name: String = "",
-                           val filamentId: String = "", val destinationId: String = "", val suggested: Boolean? = null,
+data class PrinterFilament(val slot: Int, val colour: String, val material: String, val name: String,
+                           val filamentId: String, val destinationId: String, val suggested: Boolean? = null,
                            /** Where the spool sits, in the printer MCP's own words. */
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
@@ -440,12 +443,15 @@ data class PrinterFilament(val slot: Int, val colour: String = "#888888", val ma
 /**
  * A spool the printer holds but can't print from now, with the computer's [reason] (#912). Its own type, so it is never
  * offered as a choice, suggested or sent with a print. A computer that doesn't send any leaves the list out.
+ *
+ * A printer can feel a spool it knows nothing else about: [name], [material], [colour] and [filamentId] are null then,
+ * and nothing stands in for them.
  */
 @Serializable
-data class UnavailableSpool(val slot: Int, val label: String? = null, val colour: String = "#888888", val name: String = "", val material: String = "",
-                            val filamentId: String = "", val destinationId: String = "", val feed: String? = null, val reason: String = "") {
-    /** "Dock 5 · Black PLA Basic", as a choosable spool reads. */
-    val title: String get() = listOfNotNull(label, name.ifBlank { material }.ifBlank { null }).joinToString(" · ")
+data class UnavailableSpool(val slot: Int, val label: String, val feed: String, val destinationId: String, val reason: String,
+                            val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null) {
+    /** "Dock 5 · Black PLA Basic", as a choosable spool reads; "Dock 5" when that is all the printer knows. */
+    val title: String get() = listOfNotNull(label, listOf(name, material).firstOrNull { !it.isNullOrBlank() }).joinToString(" · ")
 }
 
 /** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */

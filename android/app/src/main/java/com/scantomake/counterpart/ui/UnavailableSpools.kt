@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,16 +27,19 @@ import com.scantomake.counterpart.api.UnavailableSpool
 
 /**
  * A spool that is loaded but can't print now (#912), dimmed, with the computer's reason. Every one is listed, so the
- * sheet always shows as many spools as the printer holds; none of them can be chosen. [dot] is off in a menu of names.
+ * sheet always shows as many spools as the printer holds; none of them can be chosen. [dot] is off in a menu of names;
+ * it is an empty ring when the printer doesn't know the colour.
  */
 @Composable
 fun UnavailableSpoolRow(spool: UnavailableSpool, dot: Boolean = true) {
     Row(Modifier.fillMaxWidth().testTag("unavailable-spool-${spool.slot}").semantics(mergeDescendants = true) { disabled() }.padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (dot) Box(Modifier.size(22.dp).alpha(0.5f).clip(CircleShape).background(hexColor(spool.colour)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape))
+        if (dot) Box(Modifier.size(22.dp).alpha(0.5f).clip(CircleShape).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) {
+            spool.colour?.let { Box(Modifier.fillMaxSize().testTag("unavailable-colour-${spool.slot}").background(hexColor(it))) }
+        }
         Column(Modifier.weight(1f)) {
             Text(spool.title, color = Palette.secondary, fontSize = 14.sp)
-            if (spool.reason.isNotBlank()) Text(spool.reason, color = Palette.secondary, fontSize = 12.sp)
+            Text(spool.reason, color = Palette.secondary, fontSize = 12.sp)
         }
     }
 }
