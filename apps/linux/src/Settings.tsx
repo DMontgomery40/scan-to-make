@@ -1,3 +1,4 @@
+import { FilamentLibrary } from "./FilamentLibrary";
 import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, printerStatus, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
@@ -771,6 +772,7 @@ function Printers({
           one.
         </p>
       )}
+      <FilamentLibrary />
       <h3>Printer software</h3>
       {autoUpdate.shown && (
         <>

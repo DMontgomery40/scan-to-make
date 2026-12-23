@@ -301,6 +301,22 @@ export interface InheritedHistory {
   from: { id: string; title: string };
   items: { at: number; who: "you" | "app" | string; text: string; from?: { id: string; title: string } }[];
 }
+export interface PrinterCatalog {
+  defaultDestinationId?: string;
+  destinations: Printer[];
+}
+export interface SpareFilament {
+  id: string;
+  material: string;
+  colour: string;
+  name?: string;
+}
+export type SpareFilamentDraft = Omit<SpareFilament, "id"> & { id?: string };
+export interface PlateLayoutItem {
+  id: string;
+  updatedAtMs: number;
+  filament: number;
+}
 export interface Printer {
   id: string;
   name: string;
@@ -311,7 +327,10 @@ export interface Printer {
   origin?: string;
   folder?: string;
   mcpId?: string;
-  capabilities?: Record<string, unknown>;
+  capabilities?: Record<string, unknown> & {
+    plateLayout?: boolean;
+    plateFilamentLimit?: number;
+  };
   mcps?: { backend: string; destinationId: string }[];
   /** Other catalog ids that now stand for this same printer, as the Mac resolves them. Absent on older Macs. */
   aliases?: string[];

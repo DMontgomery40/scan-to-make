@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ar, canLocate, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ProjectPage } from "../src/ProjectView";
 import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designThumbnail, inheritedConversation, sealedLine, showingDesign, twoTruthsLine, viewingLine } from "../src/designs";
@@ -28,7 +28,7 @@ import {
   AFTER_PRINTING,
   didItFitQuestion,
   projectGroups,
-  isMonitoring, printDestination, printerStatus, printerSummary,
+  plateEligible, plateItems, spareProblem, isMonitoring, printDestination, printerStatus, printerSummary,
   ReadOrder,
   estimateRequest,
   freezePlate,
@@ -1976,4 +1976,349 @@ test("a retained picture distinguishes edited renders, while content-named pictu
   assert.notEqual(pictureKey("hook", render, 1), pictureKey("base", render, 1));
   const drawing = "pictures/part-a-b.png";
   assert.equal(pictureKey("hook", drawing, 1), pictureKey("hook", drawing, 2));
+});
+
+function pendingReply() {
+  let resolve!: (value: unknown) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<unknown>((ok, fail) => { resolve = ok; reject = fail; });
+  return {promise, resolve, reject};
+}
+
+function desktopButton(page: HTMLElement, text: string) {
+  const button = [...page.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
+  assert.ok(button, "Missing button " + text);
+  return button;
+}
+async function press(page: HTMLElement, text: string) {
+  await act(async () => { desktopButton(page, text).click(); });
+}
+async function fillInput(page: HTMLElement, selector: string, value: string) {
+  const input = page.querySelector<HTMLInputElement>(selector)!;
+  await act(async () => {
+    input.value = value;
+    input.dispatchEvent(new window.Event("input", {bubbles:true}));
+  });
+}
+async function chooseOption(page: HTMLElement, selector: string, value: string) {
+  const select = page.querySelector<HTMLSelectElement>(selector)!;
+  await act(async () => {
+    select.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
+    select.dispatchEvent(new window.Event("change", {bubbles:true}));
+  });
+}
+const waitForSlice = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 660)); });
+
+test("Filament Library validates labels and RGB without treating a spare as a loaded tray", () => {
+  const spare = {material:"PLA", colour:"#12ab56"};
+  assert.equal(spareProblem(spare), undefined);
+  assert.equal(spareProblem({...spare, material:"m".repeat(48), name:"n".repeat(80)}), undefined);
+  for (const material of [" ", "m".repeat(49), "A\nB", "A\u200bB"]) assert.ok(spareProblem({...spare, material}));
+  for (const colour of ["red", "FFFFFF", "#FFFFF", "#FFFFFF88", "#GABCDE"]) assert.ok(spareProblem({...spare, colour}));
+  assert.ok(spareProblem({...spare, name:"n".repeat(81)}));
+});
+
+test("Settings with projects present opens Filament Library, searches, adds, edits and confirms removal", async () => {
+  const { App } = await import("../src/App.tsx");
+  const old = {id:"old", material:"PETG", name:"Ocean", colour:"#ABCDEF"};
+  const saved = {id:"new", material:"PLA", name:"Walnut", colour:"#123ABC"};
+  const writes: unknown[] = [];
+  await withDesktop((method, params) => {
+    if (method === "objects.list") return { objects: [project] };
+    if (method === "objects.printers") return { destinations: [] };
+    if (method === "jobs.active") return {items: []};
+    if (method === "printers.mcps") return {packages:[]};
+    if (method === "filaments.list") return {spools:[old]};
+    writes.push([method,params]);
+    return {spools:method === "filaments.remove" ? [old] : [old,{id:"new", ...params}]};
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    await act(async () => { [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Settings"))!.click(); });
+    await press(page, "Filament Library…");
+    const search = 'dialog dialog input[type="search"]';
+    for (const value of ["petg", "oCean", "#abc", "PLA"]) {
+      await fillInput(page, search, value);
+      assert.equal(page.textContent!.includes("Ocean"), value !== "PLA");
+    }
+    await press(page, "Add Spool…");
+    assert.ok(desktopButton(page,"Save").disabled);
+    await fillInput(page, '[aria-label="Material"]', " PLA ");
+    await fillInput(page, '[aria-label="Hex color"]', "#BAD");
+    assert.ok(desktopButton(page,"Save").disabled);
+    await fillInput(page, 'input[type="color"]', "#123abc");
+    await fillInput(page, '[aria-label="Spool name"]', " Walnut ");
+    await press(page, "Save");
+    assert.match(page.textContent!, /Walnut.*PLA · #123ABC/);
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Edit Walnut"]')!.click(); });
+    await fillInput(page, '[aria-label="Spool name"]', "");
+    await press(page, "Save");
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Remove PLA"]')!.click(); });
+    assert.match(page.textContent!, /Remove this spare/);
+    assert.equal(writes.length, 2);
+    await press(page, "Remove");
+    assert.deepEqual(writes, [
+      ["filaments.save", {material:"PLA",name:"Walnut",colour:saved.colour}],
+      ["filaments.save", {id:"new",material:"PLA",colour:saved.colour}],
+      ["filaments.remove", {id:"new"}],
+    ]);
+    assert.doesNotMatch(page.textContent!, /#123ABC/);
+  });
+});
+
+test("an uncertain spare save requires a reload and the 256-spool cap only blocks adding", async () => {
+  const { FilamentLibrary } = await import("../src/FilamentLibrary");
+  let reads = 0, writes = 0;
+  await withDesktop(method => {
+    if (method === "filaments.list") return {spools: ++reads === 1 ? [] :
+      Array.from({length:256}, (_, i) => ({id:String(i),material:"PLA",colour:"#EEFFFF"}))};
+    writes++;
+    throw {refused:false, message:"connection lost"};
+  }, async (page,show) => {
+    await show(createElement("div",null,project.title,createElement(FilamentLibrary)));
+    await press(page,"Filament Library…");
+    await press(page,"Add Spool…");
+    await fillInput(page,'[aria-label="Material"]',"PLA");
+    await press(page,"Save");
+    assert.match(page.textContent!,/Reload the library/);
+    assert.doesNotMatch(page.textContent!,/Save|Add Spool/);
+    await press(page,"Reload Library");
+    assert.ok(desktopButton(page,"Add Spool…").disabled);
+    assert.equal(desktopButton(page,"Edit…").disabled,false);
+    assert.equal(writes,1);
+    assert.equal(reads,2);
+  });
+});
+
+const livePrinter = {id:"h3c",name:"H3C",backend:"test",state:"ready",capabilities:{plateLayout:true,plateFilamentLimit:2}};
+const offlinePrinter = {id:"p1s",name:"P1S",backend:"test",state:"offline",aliases:["old"]};
+const stl = {...project, printerDestinationId:"h3c", current:{model:"current/part.STL",renders:[]}};
+const bracket = {...stl,id:"b",title:"Bracket",updatedAtMs:2};
+const foot = {...stl,id:"f",title:"Foot",updatedAtMs:3};
+const dock = {destinationId:"h3c",slot:0,material:"PLA",name:"Black",colour:"#000000",filamentId:"one",label:"Dock 1 · 0.4 mm · Standard flow",suggested:true};
+
+test("Print Together only offers finished STLs and numbers groups in pick order after removal", () => {
+  for (const state of ["ready","printed","confirmed","sent","failed"]) assert.ok(plateEligible({...stl,state}));
+  for (const state of ["new","printing","touching-up","waiting"]) assert.ok(!plateEligible({...stl,state}));
+  assert.ok(!plateEligible({...stl,current:{...stl.current,draft:{}}}));
+  assert.ok(!plateEligible({...stl,current:{...stl.current,model:"current/plate.3mf"}}));
+  assert.ok(!plateEligible({...stl,print:{...stl.print,uncertain:true}} as Project));
+  assert.ok(!plateEligible({...stl,plates:stl.plates!.map(p => ({...p,uncertain:true}))}));
+  const group = Symbol();
+  const picks = new Map([[stl,Symbol()],[bracket,group],[foot,group]]);
+  assert.deepEqual(plateItems(picks,false).map(i => i.filament),[1,2,2]);
+  picks.delete(bracket);
+  picks.set(bracket,Symbol());
+  assert.deepEqual(plateItems(picks,false).map(i => i.filament),[1,2,3]);
+  assert.deepEqual(plateItems(picks,true).map(i => i.filament),[1,1,1]);
+});
+
+async function togglePart(page: HTMLElement, name: string) {
+  const input = [...page.querySelectorAll<HTMLInputElement>('.library-row input')].find(i => i.closest("label")!.textContent!.includes(name))!;
+  await act(async () => { input.checked = !input.checked; input.click(); });
+}
+
+test("Print Together searches, enforces the color limit, groups selected STLs and opens a freshly mapped plate", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const made = {...stl,id:"made",title:"Combined projects",current:{model:"current/plate.3mf",renders:[]}};
+  const projects = [stl,bracket,foot,{...bracket,id:"draft",title:"Not finished",current:{...stl.current,draft:{}}}];
+  const writes: unknown[] = [], applied: Project[] = [], estimates: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.makePlate") { writes.push(params); return {object:made}; }
+    if (method === "objects.filaments") return {filaments:[dock]};
+    if (method === "objects.colourMapping") return params.id === made.id
+      ? {trays:[dock],filaments:[{name:"Combined base",index:1,slot:0}],modelVersion:"new"}
+      : {trays:[],filaments:[]};
+    if (method === "objects.estimate") { estimates.push(params.id); return {destinationId:"h3c"}; }
+    return {object:params.id === made.id ? made : stl};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:stl,projects,printers:[livePrinter],apply:p=>applied.push(p),onClose(){}}));
+    await press(page,"Print Together…");
+    assert.ok(desktopButton(page,"Create Plate").disabled);
+    assert.doesNotMatch(page.textContent!, /Not finished/);
+    await fillInput(page,'input[type="search"]',"brack");
+    assert.doesNotMatch(page.textContent!, /Foot/);
+    await togglePart(page,"Bracket");
+    await fillInput(page,'input[type="search"]',"");
+    await togglePart(page,"Foot");
+    assert.match(page.textContent!,/supports up to 2 colors/);
+    assert.ok(desktopButton(page,"Create Plate").disabled);
+    await press(page,"One shared spool");
+    assert.match(page.textContent!,/3 selected · 1 color/);
+    await press(page,"A spool per project");
+    const color = 'select[aria-label="Color for Foot"]';
+    await chooseOption(page,color,"b");
+    assert.equal(desktopButton(page,"Create Plate").disabled,false);
+    await chooseOption(page,color,"own");
+    assert.ok(desktopButton(page,"Create Plate").disabled);
+    await chooseOption(page,color,"p");
+    await press(page,"Create Plate");
+    assert.deepEqual(writes,[{destinationId:"h3c",items:[
+      {id:"p",updatedAtMs:1,filament:1},{id:"b",updatedAtMs:2,filament:2},{id:"f",updatedAtMs:3,filament:1}
+    ]}]);
+    assert.deepEqual(applied,[made]);
+    assert.match(page.textContent!, /Combined projects/);
+    assert.match(page.textContent!, /Combined base.*Dock 1 · 0.4 mm · Standard flow/);
+    assert.doesNotMatch(page.textContent!, /Print Together|Loaded filament/);
+    await waitForSlice();
+    assert.deepEqual(estimates,["made"]);
+  });
+});
+
+test("an uncertain plate reply locks creation and sends one shared spool only once", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const writes: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.makePlate") { writes.push(params); throw new Error("lost"); }
+    return {filaments:[],trays:[]};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:stl,projects:[stl,foot],printers:[livePrinter],apply(){},onClose(){}}));
+    await press(page,"Print Together…");
+    await togglePart(page,"Foot");
+    await press(page,"One shared spool");
+    await press(page,"Create Plate");
+    assert.match(page.textContent!,/Check your projects/);
+    assert.ok(desktopButton(page,"Create Plate").disabled);
+    assert.deepEqual(writes,[{destinationId:"h3c",items:[{id:"p",updatedAtMs:1,filament:1},{id:"f",updatedAtMs:3,filament:1}]}]);
+  });
+});
+
+test("offline defaults and pinned aliases stay offline with no reads until an explicit printer switch", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const calls: string[] = [];
+  const printers = [offlinePrinter, livePrinter];
+  const saved = {...stl,printerDestinationId:"old"};
+  await withDesktop((method,params) => {
+    calls.push(method);
+    if (method === "objects.selectPrinter") {
+      assert.deepEqual(params,{id:stl.id,destinationId:"h3c"});
+      return {object:stl};
+    }
+    if (method === "objects.filaments") return {filaments:[dock]};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return {destinationId:"h3c",warnings:["Fresh preview"]};
+    return {object:stl};
+  }, async (page,show) => {
+    for (const [printerDestinationId,defaultDestinationId] of [[undefined,"p1s"],["old","h3c"]]) {
+      await show(createElement(PrintSheet,{project:{...saved,printerDestinationId},projects:[stl,foot],printers,defaultDestinationId,apply(){},onClose(){}}));
+      assert.match(page.textContent!,/P1S is offline. Choose another printer or wait for it to reconnect\./);
+      assert.doesNotMatch(page.textContent!,/Print Together/);
+      assert.ok(desktopButton(page,"Print on P1S").disabled);
+      assert.equal(calls.length,0);
+    }
+    await chooseOption(page,"select","h3c");
+    assert.equal(calls[0],"objects.selectPrinter");
+    assert.match(page.textContent!,/Dock 1/);
+    await waitForSlice();
+    assert.match(page.textContent!,/Fresh preview/);
+    assert.doesNotMatch(page.textContent!,/P1S is offline/);
+  });
+});
+
+test("a reconnected catalog default loads inventory without pinning a project", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const saved = {...stl,printerDestinationId:undefined};
+  const calls: string[] = [];
+  await withDesktop(method => {
+    calls.push(method);
+    if (method === "objects.get") return {object:saved};
+    if (method === "objects.estimate") return {destinationId:"p1s",warnings:["Reconnected preview"]};
+    return {trays:[],filaments:[]};
+  }, async (page,show) => {
+    const sheet = (state:string) => createElement(PrintSheet,{project:saved,printers:[{...offlinePrinter,state},livePrinter],defaultDestinationId:"p1s",apply(){},onClose(){}});
+    await show(sheet("offline"));
+    assert.equal(calls.length,0);
+    await show(sheet("ready"));
+    await waitForSlice();
+    assert.match(page.textContent!,/Reconnected preview/);
+    assert.doesNotMatch(page.textContent!,/Print Together/);
+    assert.ok(!calls.includes("objects.selectPrinter"));
+  });
+});
+
+test("a late P1S inventory error and mapping never replace the H3C dock selection, even after a project revision", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const oldFeed = pendingReply();
+  const oldMapping = pendingReply();
+  const oldRevision = pendingReply();
+  const printers = [{...offlinePrinter,state:"ready"},livePrinter];
+  let saved = {...stl,printerDestinationId:"p1s"};
+  const profiles = [dock,{...dock,slot:1,suggested:false,label:"Dock 2 · 0.6 mm · High flow"}];
+  const requests: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.selectPrinter") saved = stl;
+    if (method === "objects.filaments") return saved.printerDestinationId === "p1s"
+      ? oldFeed.promise : saved.updatedAtMs === 1 ? oldRevision.promise : {filaments:profiles};
+    if (method === "objects.colourMapping") return saved.printerDestinationId === "p1s" ? oldMapping.promise : {filaments:[],trays:[]};
+    if (method === "objects.estimate") {
+      requests.push(params.filament);
+      return {destinationId:"h3c"};
+    }
+    return {object:saved};
+  }, async (page,show) => {
+    const sheet = () => createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}});
+    await show(sheet());
+    await chooseOption(page,"select","h3c");
+    saved = {...stl,updatedAtMs:2};
+    await show(sheet());
+    assert.match(page.textContent!,/Dock 2 · 0.6 mm · High flow/);
+    await act(async () => {
+      oldFeed.reject(new Error("Late P1S error"));
+      oldMapping.resolve({trays:[],filaments:[{index:1,name:"Old P1S part"}]});
+      oldRevision.resolve({filaments:[{...dock,label:"Stale spool"}]});
+    });
+    assert.doesNotMatch(page.textContent!,/Late P1S error|Old P1S part|Stale spool/);
+    await waitForSlice();
+    const option = [...page.querySelectorAll("option")].find(o => o.textContent?.includes("Dock 2"))!;
+    await act(async () => {
+      option.selected = true;
+      option.closest("select")!.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+    await waitForSlice();
+    assert.deepEqual(requests,profiles);
+  });
+});
+
+test("a late failed estimate cannot overwrite a different printer’s successful preview", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const old = pendingReply();
+  let saved = {...stl,printerDestinationId:"p1s"};
+  const estimates: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.selectPrinter") saved = stl;
+    if (method === "objects.estimate") {
+      estimates.push(params.destinationId);
+      return params.destinationId === "p1s" ? old.promise : {destinationId:"h3c",warnings:["H3C preview"]};
+    }
+    if (method === "objects.colourMapping" || method === "objects.filaments") return {trays:[],filaments:[]};
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:saved,printers:[{...offlinePrinter,state:"ready"},livePrinter],apply(){},onClose(){}}));
+    await waitForSlice();
+    await chooseOption(page,"select","h3c");
+    await waitForSlice();
+    await act(async () => { old.reject(new Error("Old preview failed")); });
+    assert.deepEqual(estimates,["p1s","h3c"]);
+    assert.match(page.textContent!,/H3C preview/);
+    assert.doesNotMatch(page.textContent!,/Old preview failed/);
+  });
+});
+
+test("Print Together keeps the starting project and stops at 64 selections", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const projects = Array.from({length:64}, (_,i) => ({...stl,id:"part-"+i,title:"Part "+i}));
+  await withDesktop(() => ({filaments:[],trays:[]}), async (page,show) => {
+    await show(createElement(PrintSheet,{project:stl,projects,printers:[livePrinter],apply(){},onClose(){}}));
+    await press(page,"Print Together…");
+    await press(page,"One shared spool");
+    const inputs = page.querySelectorAll<HTMLInputElement>(".library-row input");
+    assert.ok(inputs[0].disabled);
+    for (let i=1; i<=63; i++) {
+      await act(async () => { inputs[i].checked = true; inputs[i].click(); });
+    }
+    assert.ok(inputs[64].disabled);
+    assert.match(page.textContent!, /64 selected · 1 color/);
+    await togglePart(page, "Part 0");
+    assert.equal(inputs[64].disabled,false);
+  });
 });

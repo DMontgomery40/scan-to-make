@@ -295,6 +295,7 @@ export function App() {
               changes={changes}
               project={current}
               printers={workspace.printers}
+              defaultDestinationId={workspace.defaultDestinationId}
               apply={workspace.apply}
               mutate={workspace.mutate}
               capabilities={workspace.capabilities}
