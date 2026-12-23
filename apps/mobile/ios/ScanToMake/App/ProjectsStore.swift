@@ -398,13 +398,23 @@ import CounterpartKit
         do {
             let latest = try await mac.printers()
             guard !Task.isCancelled, printerReads.accept(read) else { return true }
+            let previous = savedDefaultPrinter
             show(latest)
+            await refreshProjectDefaults(after: previous)
             return true
         } catch {
             guard !Task.isCancelled, printerReads.isCurrent(read) else { return false }
             if catalog == nil { printerProblem = "Couldn't read the printers configured on your Mac." }
             return false
         }
+    }
+
+    private func refreshProjectDefaults(after previous: String?) async {
+        // An unpinned project's saved spool is projected by the Mac for the current printer.
+        guard previous != savedDefaultPrinter, projects.contains(where: {
+            $0.printerDestinationId == nil && $0.settings?.printDefaults != nil
+        }) else { return }
+        await load()
     }
 
     private func show(_ latest: PrinterCatalog) {
@@ -426,9 +436,11 @@ import CounterpartKit
             answered()
             // Its answer is the newest word on the printers: a read already under way can't put the old default back.
             printerReads.supersede()
+            let previous = savedDefaultPrinter
             show(latest)
             if savedDefaultPrinter == id { defaultPrinterChange.finish() }
             else { defaultPrinterChange.fail(DefaultPrinterChange.kept(latest.destination(savedDefaultPrinter)?.name), saved: savedDefaultPrinter) }
+            await refreshProjectDefaults(after: previous)
         } catch {
             guard reads.isCurrent(connection) else { return }
             let failure = error as? CompanionError ?? .unreachable

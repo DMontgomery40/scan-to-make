@@ -510,6 +510,9 @@ import CounterpartKit
     func testAnEventReadsTheDefaultPrinterChangedOnTheMac() async throws {
         let mac = DefaultPrinterMac()
         let store = await store(mac)
+        let project = try JSONDecoder().decode(Project.self, from: Data(#"{"id":"d79d4c15-d786-461c-b76e-ec687c8e2dad","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":[],"passes":[],"settings":{"printDefaults":{"colour":{"amsSlot":3},"copies":2}}}"#.utf8))
+        store.replace(project, ticket: store.startRequest())
+        XCTAssertNotNil(store.projects.first?.settings?.printDefaults?.colour)
         await mac.change(to: "h3c")
         func event(_ keys: String) throws -> CounterpartEvent {
             try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":1,"id":"e","at":"2026-12-23T10:00:00Z","type":"settings.changed","title":"","body":"","notify":"none","data":{"keys":["\#(keys)"]}}"#.utf8))
@@ -518,6 +521,8 @@ import CounterpartKit
         XCTAssertEqual(store.savedDefaultPrinter, "current")
         await store.receive(try event("defaultPrinter"))
         XCTAssertEqual(store.savedDefaultPrinter, "h3c")
+        XCTAssertNil(store.projects.first?.settings?.printDefaults?.colour)
+        XCTAssertEqual(store.projects.first?.settings?.printDefaults?.copies, 2)
     }
 
     func testAnOlderMacsDefaultPrinterIsShownAndNeverSent() async throws {
@@ -1103,6 +1108,11 @@ private actor DefaultPrinterMac: HTTPTransport {
         let path = request.url?.path ?? ""
         requested.append("\(request.httpMethod ?? "GET") \(path)")
         func json(_ value: Any, _ status: Int = 200) throws -> HTTPReply { HTTPReply(status: status, body: try JSONSerialization.data(withJSONObject: value)) }
+        if path == "/v1/objects" {
+            let project: [String: Any] = ["id": "d79d4c15-d786-461c-b76e-ec687c8e2dad", "createdAtMs": 1, "updatedAtMs": 2,
+                "state": "ready", "photos": [], "passes": [], "settings": ["printDefaults": ["copies": 2]]]
+            return try json(["objects": [project]])
+        }
         if path.hasSuffix("/filaments") {
             let slot: [String: Any] = ["slot": 0, "label": "Dock 1", "feed": "ams", "destinationId": "current"]
             return try json(blocked ? ["filaments": [], "unavailable": [slot.merging(["reason": "Its hotend hasn’t been verified."]) { $1 }]]
