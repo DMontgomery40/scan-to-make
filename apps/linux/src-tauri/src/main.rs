@@ -117,14 +117,6 @@ async fn socket(app: &tauri::AppHandle) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn is_socket_connect_error(err: &str) -> bool {
-    matches!(
-        err,
-        "The companion is not running. Start it in Settings."
-            | "The companion is not answering. Refresh its status."
-            | "Invalid control socket."
-    )
-}
 fn is_read_only_control(method: &str) -> bool {
     matches!(
         method,
@@ -137,6 +129,7 @@ fn is_read_only_control(method: &str) -> bool {
             | "objects.passActivity"
             | "objects.printers"
             | "objects.filaments"
+            | "filaments.list"
             | "objects.colourMapping"
             | "objects.camera"
             | "confirmations.list"
@@ -158,12 +151,21 @@ fn is_read_only_control(method: &str) -> bool {
     )
 }
 async fn request(app: &tauri::AppHandle, method: &str, params: Value) -> Result<Value> {
+    control_request(app, method, params)
+        .await
+        .map_err(protocol::Failure::message)
+}
+async fn control_request(
+    app: &tauri::AppHandle,
+    method: &str,
+    params: Value,
+) -> std::result::Result<Value, protocol::Failure> {
     let state = app.state::<Bridge>();
     let cached = state.socket_path.read().await.clone();
     if let Some(path) = cached {
         match protocol::request(&path, method, params.clone()).await {
             Ok(value) => return Ok(value),
-            Err(err) if is_socket_connect_error(&err) => {
+            Err(protocol::Failure::Connect(_)) => {
                 // Only retry on pre-connect failure (zero bytes written) in case the companion
                 // restarted or its socket path changed.
                 *state.socket_path.write().await = None;
@@ -171,7 +173,7 @@ async fn request(app: &tauri::AppHandle, method: &str, params: Value) -> Result<
             Err(err) => return Err(err),
         }
     }
-    let path = socket(app).await?;
+    let path = socket(app).await.map_err(protocol::Failure::Connect)?;
     *state.socket_path.write().await = Some(path.clone());
     protocol::request(&path, method, params).await
 }
@@ -211,8 +213,16 @@ async fn control(
     state: State<'_, Bridge>,
     method: String,
     params: Value,
-) -> Result<Value> {
-    protocol::validate(&method, &params)?;
+) -> std::result::Result<Value, Value> {
+    let report = |error: protocol::Failure| {
+        if matches!(method.as_str(), "objects.makePlate" | "filaments.save" | "filaments.remove") {
+            let refused = !matches!(error, protocol::Failure::Uncertain(_));
+            json!({"refused": refused, "message": error.message()})
+        } else {
+            Value::String(error.message())
+        }
+    };
+    protocol::validate(&method, &params).map_err(|message| report(protocol::Failure::Refused(message)))?;
     // Reserve capacity for answers. No mutex is held while waiting for an MCP's question.
     let pool = if matches!(
         method.as_str(),
@@ -225,10 +235,10 @@ async fn control(
     } else {
         &state.regular
     };
-    let _permit = pool
-        .try_acquire()
-        .map_err(|_| "Several requests are already in progress. Wait a moment.")?;
-    let reply = request(&app, &method, params).await;
+    let _permit = pool.try_acquire().map_err(|_| {
+        report(protocol::Failure::Refused("Several requests are already in progress. Wait a moment.".into()))
+    })?;
+    let reply = control_request(&app, &method, params).await.map_err(report);
     if !is_read_only_control(&method) {
         state.object_cache.write().await.clear();
     }
@@ -1002,28 +1012,14 @@ mod tests {
         assert!(!referenced(&o, &format!("reconstruction/preview-{id}.stl")));
     }
     #[test]
-    fn socket_connect_retry_only_matches_pre_connect_errors() {
-        assert!(is_socket_connect_error("The companion is not running. Start it in Settings."));
-        assert!(is_socket_connect_error("The companion is not answering. Refresh its status."));
-        assert!(is_socket_connect_error("Invalid control socket."));
-        // Never retry after connecting or writing bytes.
-        assert!(!is_socket_connect_error(
-            "Connection lost. The operation may have been accepted; refresh before trying again."
-        ));
-        assert!(!is_socket_connect_error(
-            "The companion closed the request. Its outcome may be unknown; refresh before trying again."
-        ));
-        assert!(!is_socket_connect_error(
-            "The companion did not reply in time. The operation may still finish; refresh before trying again."
-        ));
-        assert!(!is_socket_connect_error("The companion socket is not private to your account."));
-    }
-    #[test]
     fn read_only_control_classification_separates_mutations() {
-        for ro in ["status.get", "objects.get", "objects.list", "events.wait", "confirmations.list"] {
+        for ro in ["filaments.list", "status.get", "objects.get", "objects.list", "events.wait", "confirmations.list"] {
             assert!(is_read_only_control(ro), "{ro} should be read-only");
         }
         for rw in [
+            "objects.makePlate",
+            "filaments.save",
+            "filaments.remove",
             "objects.create",
             "objects.correct",
             "objects.delete",

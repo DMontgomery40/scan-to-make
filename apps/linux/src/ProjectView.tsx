@@ -468,6 +468,7 @@ export function ProjectPage({
   onView: setViewing,
   project: p,
   printers,
+  defaultDestinationId,
   apply,
   mutate,
   onBack,
@@ -489,6 +490,7 @@ export function ProjectPage({
   capabilities?: Record<string, unknown>;
   project: Project;
   printers: Printer[];
+  defaultDestinationId?: string;
   apply: (p: Project) => void;
   mutate: Mutate;
   onBack: () => void;
@@ -1094,7 +1096,9 @@ export function ProjectPage({
       {print && (
         <PrintSheet
           project={p}
+          projects={projects}
           printers={printers}
+          defaultDestinationId={defaultDestinationId}
           apply={apply}
           onClose={() => setPrint(false)}
         />

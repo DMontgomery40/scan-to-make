@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
 import { ReadOrder, newerProject, noteDesignChanges, withDesignRevision, mcpUpdateNotices, mcpWaitClock, mcpPhase, MCP_UNHEARD, type McpPhase } from "./domain";
-import type { Project, Printer, RawQuestion } from "./types";
+import type { Project, PrinterCatalog, RawQuestion } from "./types";
 export function useWorkspace(enabled: boolean) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [printers, setPrinters] = useState<Printer[]>([]);
+  const [catalog, setCatalog] = useState<PrinterCatalog>({ destinations: [] });
   const [questions, setQuestions] = useState<RawQuestion[]>([]);
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
@@ -45,7 +45,7 @@ export function useWorkspace(enabled: boolean) {
     try {
       const [a, b] = await Promise.all([
         call<{ objects: Project[] }>("objects.list"),
-        call<{ destinations: Printer[] }>("objects.printers"),
+        call<PrinterCatalog>("objects.printers"),
       ]);
       if (order.current.accept(ticket)) {
         setProjects((old) =>
@@ -59,7 +59,7 @@ export function useWorkspace(enabled: boolean) {
             ),
           ),
         );
-        setPrinters(b.destinations);
+        setCatalog(b);
         setConnected(true);
         if (!hasCapabilities.current) {
           void call<{ capabilities?: Record<string, unknown> }>("status.get").then(
@@ -215,7 +215,8 @@ export function useWorkspace(enabled: boolean) {
   }, [enabled, refresh]);
   return {
     projects,
-    printers,
+    printers: catalog.destinations,
+    defaultDestinationId: catalog.defaultDestinationId,
     questions,
     error,
     connected,

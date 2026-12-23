@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { HostStatus, ModelChoice, Project } from "./types";
+import type { HostStatus, ModelChoice, Project, PlateLayoutItem, SpareFilament, SpareFilamentDraft } from "./types";
 export const call = <T>(method: string, params: object = {}): Promise<T> =>
   invoke("control", { method, params });
 export function readPrinterSoftware(retry: boolean) {
@@ -58,3 +58,18 @@ export const importSelected = (id: string, tokens: string[]) =>
   );
 export const releaseInputs = (tokens: string[]) =>
   invoke("release_inputs", { tokens });
+
+type Library = { spools: SpareFilament[] };
+export const listFilaments = () => call<Library>("filaments.list");
+export const saveFilament = (draft: SpareFilamentDraft) => call<Library>("filaments.save", draft);
+export const removeFilament = (id: string) => call<Library>("filaments.remove", { id });
+export const makePlate = (destinationId: string, items: PlateLayoutItem[]) =>
+  call<{ object: Project }>("objects.makePlate", { destinationId, items });
+
+// Only a definite refusal from the bridge permits another submission.
+export function uncertainWrite(error: unknown) {
+  return !(typeof error === "object" && error !== null && "refused" in error && error.refused === true);
+}
+export function writeMessage(error: unknown) {
+  return error && typeof error === "object" && "message" in error ? String(error.message) : String(error);
+}
