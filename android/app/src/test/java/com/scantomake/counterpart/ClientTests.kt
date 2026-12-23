@@ -479,6 +479,33 @@ class CompanionClientTests {
         assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/default/extra"))
     }
 
+    /** #912: spools that are loaded but can't print now come beside the choices, from both reads, with the computer's reason. */
+    @Test fun loadedSpoolsThatCantBeUsedAreReadApartFromTheChoices() = runBlocking {
+        val open = """{"slot":0,"label":"Dock 1","colour":"#141414","name":"Black PLA Basic","material":"PLA","filamentId":"GFA00","destinationId":"h3c","feed":"ams"}"""
+        val blocked = """{"slot":4,"label":"Dock 5","colour":"#FFFFFF","name":"White PLA Basic","material":"PLA","filamentId":"GFA00","destinationId":"h3c","feed":"ams","reason":"Dock 5’s hotend hasn’t been checked."}"""
+        var reply = """{"filaments":[$open],"unavailable":[$blocked],"problem":"No loaded spool suits this model."}"""
+        val fake = FakeTransport { _, _ -> HttpReply(200, reply.toByteArray()) }
+        val spools = client(fake).filaments(id)
+        assertEquals(listOf(0), spools.filaments.map { it.slot })
+        assertEquals("Dock 5 · White PLA Basic", spools.unavailable.single().title)
+        assertEquals("Dock 5’s hotend hasn’t been checked.", spools.unavailable.single().reason)
+        assertEquals("No loaded spool suits this model.", spools.problem)
+
+        // The mapping: a proposal can't reach a blocked spool, whatever slot it names.
+        reply = """{"filaments":[{"index":1,"name":"body","slot":0},{"index":2,"name":"letters","slot":4}],"trays":[$open],"unavailable":[$blocked],"modelVersion":"v1","problem":"White can’t be printed now."}"""
+        val mapping = client(fake).colourMapping(id)
+        assertEquals(listOf(4), mapping.unavailable.map { it.slot })
+        assertEquals("White can’t be printed now.", mapping.problem)
+        assertNull(mapping.spools(mapping.proposedSlots))
+        assertEquals(listOf(0, 0), mapping.spools(mapOf(1 to 0, 2 to 0))!!.map { it.slot })
+
+        // A computer from before this sends neither: nothing is blocked, nothing is wrong.
+        reply = """{"filaments":[$open]}"""
+        client(fake).filaments(id).let { assertEquals(1, it.filaments.size); assertTrue(it.unavailable.isEmpty()); assertNull(it.problem) }
+        reply = """{"filaments":[{"index":1,"slot":0}],"trays":[$open],"modelVersion":"v1"}"""
+        client(fake).colourMapping(id).let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(1, it.spools(it.proposedSlots)!!.size) }
+    }
+
     /** #913: the default is saved by the computer, and its answer is the printer list (the same shape `GET` sends). */
     @Test fun makingAPrinterTheDefaultSendsNothingButItsIdAndReadsTheSavedList() = runBlocking {
         var reply = """{"defaultDestinationId":"mcp-0a1b","destinations":[{"id":"current","name":"P1S"},{"id":"mcp-0a1b","name":"H3C"}]}"""

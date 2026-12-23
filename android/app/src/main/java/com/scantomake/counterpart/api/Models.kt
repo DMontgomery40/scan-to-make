@@ -437,6 +437,21 @@ data class PrinterFilament(val slot: Int, val colour: String = "#888888", val ma
         "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)))
 }
 
+/**
+ * A spool the printer holds but can't print from now, with the computer's [reason] (#912). Its own type, so it is never
+ * offered as a choice, suggested or sent with a print. A computer that doesn't send any leaves the list out.
+ */
+@Serializable
+data class UnavailableSpool(val slot: Int, val label: String? = null, val colour: String = "#888888", val name: String = "", val material: String = "",
+                            val filamentId: String = "", val destinationId: String = "", val feed: String? = null, val reason: String = "") {
+    /** "Dock 5 · Black PLA Basic", as a choosable spool reads. */
+    val title: String get() = listOfNotNull(label, name.ifBlank { material }.ifBlank { null }).joinToString(" · ")
+}
+
+/** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */
+@Serializable
+data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null)
+
 /** One part of a multi-colour model with the spool the printer MCP proposes for it (`GET /v1/objects/<id>/colour-mapping`). */
 @Serializable
 data class ModelColourFilament(val index: Int, val name: String? = null, val colour: String? = null, val material: String? = null,
@@ -445,7 +460,9 @@ data class ModelColourFilament(val index: Int, val name: String? = null, val col
 /** A multi-colour model's parts and the printer's spools: which spool each part prints from, as the printer MCP proposes. */
 @Serializable
 data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(), val trays: List<PrinterFilament> = emptyList(),
-                         val modelVersion: String? = null) {
+                         val modelVersion: String? = null,
+                         /** Loaded spools no part can use now (#912), and the computer's words when none suits the model. */
+                         val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null) {
     /** The MCP's proposal per part (part index → slot): where the sheet starts. */
     val proposedSlots: Map<Int, Int> get() = filaments.mapNotNull { f -> f.slot?.let { f.index to it } }.toMap()
     /** The chosen spool for every part, in the model's order; null until every part has one. */

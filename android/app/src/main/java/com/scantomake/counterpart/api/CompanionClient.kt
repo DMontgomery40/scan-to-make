@@ -373,7 +373,7 @@ class CompanionClient(
     }
 
     suspend fun printers(): PrinterCatalog = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/printers"))
-    suspend fun filaments(id: String): List<PrinterFilament> = request("GET", "/v1/objects/$id/filaments").opt<List<PrinterFilament>>("filaments") ?: emptyList()
+    suspend fun filaments(id: String): LoadedSpools = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/filaments"))
     suspend fun colourMapping(id: String): ColourMapping = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/colour-mapping"))
     suspend fun selectPrinter(id: String, destinationId: String) = one(request("POST", "/v1/objects/$id/printer", jsonOf("destinationId" to destinationId)))
 
