@@ -257,11 +257,11 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const printerSetupCache=join(dataRoot,'printers','mcp-setup.json');
   /** After Add, Remove or a Printer MCP choice: the catalog reads every source again (in place), new printers get
    * their services, and a removed one's MCP session closes. */
-  const reloadPrinters=async()=>{
+  const reloadPrinters=async(removedId?:string)=>{
     const catalog=printerCatalog, services=printerDestinations;
     if(!catalog||!services||!printHandoff)return;
     const before=new Set(catalog.entries().map(entry=>entry.id));
-    await catalog.reload();
+    await catalog.reload(removedId);
     for(const destination of catalog.destinations)if(!services.has(destination.id)){
       // `current` keeps the phone handoff route's services: its pooled session answers through that relay, so a second
       // relay would never see the MCP's questions. Any destination starts with its saved Update override, as at start.

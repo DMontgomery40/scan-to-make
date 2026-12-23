@@ -109,7 +109,7 @@ export const parameters = {
     // `SizesAnswerSchema`).
     sizes: SizesAnswerSchema.shape.sizes.optional(), measured: SizesAnswerSchema.shape.measured}),
   'objects.answerReconstruction': z.strictObject({id: z.uuid(), reviewId: z.uuid(), answer: ReconstructionAnswerSchema}),
-  'objects.print': z.strictObject({...printChoices, expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
+  'objects.print': z.strictObject({...printChoices, expectedDestinationId: z.string().min(1).max(256).optional(), expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
     checked: z.boolean().optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.pausePrint': z.strictObject({id: z.uuid()}),
@@ -117,6 +117,7 @@ export const parameters = {
   'objects.cancelPrint': z.strictObject({id: z.uuid()}),
   'objects.camera': z.strictObject({id: z.uuid()}),
   'printers.camera': z.strictObject({destinationId: z.string().min(1).max(256)}),
+  'printers.setDefault': z.strictObject({destinationId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/)}),
   'printers.route': z.strictObject({destinationId: z.string().min(1).max(256), route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional()}),
   'printers.mcps': z.strictObject({retry: z.boolean().optional()}),
   'printers.installMcp': z.strictObject({package: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server'])}),

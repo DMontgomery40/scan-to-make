@@ -7,6 +7,7 @@ import {PrinterSession} from '@scan-to-make/printer-handoff';
 import {RemoteAuthStore} from '../dist/remote-auth.js';
 import {startCompanionServer} from '../dist/server.js';
 import {ObjectStore} from '../dist/objects/store.js';
+import {createControlDispatcher} from '../dist/local-control-services.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {loadPrinterCatalog} from '../dist/objects/printers.js';
 import {PrinterDirectory} from '../dist/printing/directory.js';
@@ -15,7 +16,7 @@ import {PrinterSetup} from '../dist/printing/setup.js';
 import {hostEnvironment} from '../dist/printing/mcp-install.js';
 import {tempDir} from './support/temp.mjs';
 
-async function fixture(t) {
+async function fixture(t, second = false) {
   const home = await tempDir('phone-printer-settings-');
   t.after(() => rm(home, {recursive: true, force: true}));
   const clone = join(home, 'generic');
@@ -28,7 +29,16 @@ async function fixture(t) {
   const config = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true', cwd: home}};
   const env = {...hostEnvironment(join(home, 'data')), home};
   const profilesPath = join(env.appPrinters, 'profiles.json');
-  const catalog = await loadPrinterCatalog(config, {homeDirectory: home, sourcePaths: [configPath], profilesPath});
+  if (second) {
+    const extra = join(home, 'other');
+    await mkdir(extra);
+    await writeFile(join(extra, '.env'), 'PRINTER_HOST=192.0.2.2\nBAMBU_SERIAL=32X00B123456789\nBAMBU_MODEL=h3c\n');
+    const sources = JSON.parse(await readFile(configPath, 'utf8'));
+    sources.mcpServers.other = {command: 'node', args: [join(extra, 'bambu-printer-mcp/dist/index.js')], cwd: extra};
+    await writeFile(configPath, JSON.stringify(sources));
+  }
+  const load = () => loadPrinterCatalog(config, {homeDirectory: home, sourcePaths: [configPath], profilesPath});
+  const catalog = await load();
   const calls = [];
   let route = 'lan', liveBusy = false, routeBarrier, reloadBarrier;
   const sessions = new Map(catalog.entries().map(entry => [entry.id, new PrinterSession(entry.id, entry.config, {clientFactory: () => ({
@@ -69,7 +79,7 @@ async function fixture(t) {
       response.on('end', () => resolve({status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString())}));
     }); req.on('error', reject); req.end(body === undefined ? undefined : JSON.stringify(body));
   });
-  return {call, setup, readOnly, printOnly, settingsOnly, objects, store, gate, catalog, calls, liveBusy: value => { liveBusy = value; }, holdRoute: () => {
+  return {home, call, load, setup, readOnly, printOnly, settingsOnly, objects, store, gate, catalog, calls, liveBusy: value => { liveBusy = value; }, holdRoute: () => {
     const barrier = {started: Promise.withResolvers(), finished: Promise.withResolvers()};
     routeBarrier = barrier;
     return {started: barrier.started.promise, release: () => barrier.finished.resolve()};
@@ -84,6 +94,7 @@ test('paired phone reads and changes the actual MCP route and switches the exist
   const f = await fixture(t);
   const health = await f.call('/healthz');
   assert.equal(health.body.capabilities.printerSettings, true);
+  assert.equal(health.body.capabilities.defaultPrinter, true);
   assert.equal(health.body.capabilities.printLayerPauses, true);
   const path = '/v1/objects/printers/current';
   const read = await f.call(path + '/route');
@@ -294,4 +305,78 @@ test('a Mac restart hold also covers the paired phone’s setup calls (#838)', a
   }
   assert.equal(f.setup.working(), false);
   assert.equal((await f.call('/v1/printers/mcps')).status, 200, 'the installed list is still readable');
+});
+
+test('the paired phone can change the default and restart with only normal status reads', async t => {
+  const f = await fixture(t, true);
+  const original = await f.call('/v1/objects/printers');
+  assert.equal(original.body.destinations.length, 2);
+  assert.equal(original.body.defaultDestinationId, 'current');
+  const other = original.body.destinations.find(p => p.id !== 'current');
+  const path = '/v1/objects/printers/' + other.id + '/default';
+  const changed = await f.call(path, 'POST', {});
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assert.equal(changed.body.defaultDestinationId, other.id);
+  assert.equal((await f.call('/v1/objects/printers')).body.defaultDestinationId, other.id);
+  assert.equal((await f.load()).defaultDestinationId, other.id);
+  assert.ok(f.calls.every(call => call.name === 'counterpart_print_progress'));
+});
+
+test('Only print plus settings can change the default. A failed save leaves the old choice visible.', async t => {
+  const f = await fixture(t, true);
+  const other = f.catalog.destinations.find(p => p.id !== 'current').id;
+  const path = '/v1/objects/printers/' + other + '/default';
+  for (const auth of [f.readOnly, f.printOnly, f.settingsOnly])
+    assert.equal((await f.call(path, 'POST', {}, auth)).status, 403);
+  for (const body of [{destinationId: 'current'}, {extra: true}, []])
+    assert.equal((await f.call(path, 'POST', body)).status, 400);
+  assert.equal((await f.call(path, 'PUT', {})).status, 405);
+  assert.equal((await f.call('/v1/objects/printers/missing/default', 'POST', {})).status, 409);
+  const directory = join(hostEnvironment(join(f.home,'data')).appPrinters, 'default-printer.json');
+  await mkdir(directory, {recursive: true});
+  const failed = await f.call(path, 'POST', {});
+  assert.equal(failed.status, 409);
+  assert.ok(!JSON.stringify(failed.body).includes(f.home));
+  assert.equal(f.catalog.defaultDestinationId, 'current');
+  await rm(directory, {recursive: true});
+  assert.equal((await f.call(path, 'POST', {})).status, 200);
+  assert.ok(!/32X00B|192\.0\.2\./.test(await readFile(directory, 'utf8')));
+});
+
+test('A local default follows the same printer through its other MCP and rejects a different serial at the old address', async t => {
+  const f = await fixture(t, true);
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: f.objects});
+  const other = f.catalog.destinations.find(p => p.id !== 'current').id;
+  const selected = await dispatch('printers.setDefault', {destinationId: other});
+  assert.equal(f.objects.defaultPrinterAvailable, true);
+  assert.equal(selected.defaultDestinationId, other);
+  const profile = join(f.home, 'other', '.env');
+  const saved = await readFile(profile, 'utf8');
+  await writeFile(profile, saved.replace('32X00B', '32X00C'));
+  assert.equal((await f.load()).defaultDestinationId, 'current');
+  await assert.rejects(dispatch('printers.setDefault', {destinationId: other}), error => error.code === 'conflict');
+  await writeFile(profile, saved);
+  const original = await dispatch('printers.setDefault', {destinationId: 'current'});
+  assert.equal(original.defaultDestinationId, 'current');
+  await f.setup.chooseMcp('current', 'mcp-3d-printer-server');
+  const winner = f.catalog.canonical('current');
+  assert.notEqual(winner, 'current');
+  assert.equal(f.catalog.defaultDestinationId, winner);
+  assert.equal((await f.load()).defaultDestinationId, winner);
+  assert.equal((await dispatch('printers.setDefault', {destinationId: 'current'})).defaultDestinationId, winner);
+});
+
+test('Catalog reloads serialize with default saves. Removing the last matching profile forgets the choice.', async t => {
+  const f = await fixture(t, true);
+  const other = f.catalog.destinations.find(p => p.id !== 'current').id;
+  await Promise.all([f.catalog.setDefault(other), f.catalog.reload(), f.catalog.setDefault('current'), f.catalog.reload()]);
+  assert.equal((await f.load()).defaultDestinationId, 'current');
+  assert.equal(f.catalog.defaultDestinationId, 'current');
+  await f.catalog.setDefault(other);
+  const source = join(f.home, 'mcp.json'), saved = await readFile(source, 'utf8');
+  await writeFile(source, '{"mcpServers":{}}');
+  await f.catalog.reload(other);
+  assert.equal(f.catalog.defaultDestinationId, 'current');
+  await writeFile(source, saved);
+  assert.equal((await f.load()).defaultDestinationId, 'current');
 });

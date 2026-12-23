@@ -471,3 +471,47 @@ test('the native design pass follows the chosen active profile and passes only t
   assert.deepEqual(await dispatch('filaments.remove',{id:spools[0].id}),{spools:[]});
   assert.deepEqual(await inputs[0].readSpares(),[], 'a queued design reads the latest library');
 });
+
+test('a switch after preview rejects even identical sliced files, including an ambiguous older client', async t => {
+  const {service, object, catalog, calls} = await fixture(t);
+  const first = await service.estimate(object.id);
+  catalog.defaultDestinationId = 'second';
+  const second = await service.estimate(object.id);
+  assert.equal(first.sliceSha256, second.sliceSha256);
+  await assert.rejects(service.print(object.id, {expectedDestinationId:first.destinationId, sliceSha256:first.sliceSha256}), /printer.*changed/i);
+  await assert.rejects(service.print(object.id, {sliceSha256:first.sliceSha256}), /printer.*changed/i);
+  assert.equal(calls.length, 0);
+  await service.print(object.id, {expectedDestinationId:second.destinationId, sliceSha256:second.sliceSha256});
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const question = (await service.get(object.id)).printConfirmation;
+  catalog.defaultDestinationId = 'current';
+  await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept',content:{confirmed:true}}), /printer.*changed/i);
+  await service.settled(object.id);
+  assert.deepEqual(calls.map(c => c.destination), ['second']);
+});
+
+test('an explicit project printer survives a default switch while a confirmation waits', async t => {
+  const {service, object, catalog, answers} = await fixture(t);
+  await service.selectPrinter(object.id, 'current');
+  await service.print(object.id, {expectedDestinationId:'current'});
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const question = (await service.get(object.id)).printConfirmation;
+  catalog.defaultDestinationId = 'second';
+  await service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}});
+  await service.settled(object.id);
+  assert.equal(answers[0].destination, 'current');
+  assert.equal(answers[0].answer.action, 'accept');
+});
+
+test('an unpinned project retains its quality but never offers a tray saved on a different printer', async t => {
+  const {service, object, catalog, store} = await fixture(t);
+  const defaults = {quality:'fine', colour:{amsSlot:3}};
+  await service.setProjectSettings(object.id, {printDefaults:defaults});
+  assert.deepEqual((await service.get(object.id)).preferences.printDefaults, defaults);
+  catalog.defaultDestinationId = 'second';
+  assert.deepEqual((await service.get(object.id)).preferences.printDefaults, {quality:'fine'});
+  assert.deepEqual((await service.list())[0].preferences.printDefaults, {quality:'fine'});
+  assert.equal((await store.get(object.id)).printerDestinationId, undefined);
+  catalog.defaultDestinationId = 'current';
+  assert.deepEqual((await service.get(object.id)).preferences.printDefaults, defaults);
+});
