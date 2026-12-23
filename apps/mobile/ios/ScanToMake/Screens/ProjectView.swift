@@ -1888,7 +1888,10 @@ private struct PhoneProjectSettings: View {
         var colours: [ProjectSettingsForm.Colour] = []
         var filamentProblem: String?
         do {
-            colours = try await store.mac.filaments(id).map { spool in
+            let loaded = try await store.mac.filaments(id)
+            // A blocked spool can't be a default; with nothing else loaded, say why there is no choice (#912).
+            filamentProblem = loaded.nothingToChoose
+            colours = loaded.filaments.map { spool in
                 .init(id: String(spool.slot), name: spool.title,
                     value: .object(spool.isExternal ? ["external": .bool(true)] : ["amsSlot": .number(Double(spool.slot))]))
             }

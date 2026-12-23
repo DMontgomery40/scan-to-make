@@ -240,7 +240,7 @@ public struct PlateLayoutItem: Codable, Equatable, Sendable {
 }
 
 /// A spool the printer reports (`GET /v1/objects/<id>/filaments`): an AMS slot or the external spool.
-public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Sendable {
+public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Sendable, LoadedSpool {
     public var slot: Int
     /// `#RRGGBB` or `#RRGGBBAA`.
     public var colour: String
@@ -294,9 +294,12 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     }
 }
 
+/// What a printer has loaded (`GET /v1/objects/<id>/filaments`): the spools to choose from, and the ones it can't use now.
+public typealias LoadedSpools = SpoolReport<PrinterFilament>
+
 /// One filament of a multi-part model, with the spool the Mac suggests for it
 /// (`GET /v1/objects/<id>/colour-mapping`; the same shape the Mac app reads over its control socket).
-public struct ModelColourFilament: Codable, Identifiable, Equatable, Hashable, Sendable {
+public struct ModelColourFilament: Codable, Identifiable, Equatable, Hashable, Sendable, SpoolPart {
     /// 1-based project filament, as the 3MF numbers them.
     public var index: Int
     public var name: String?
@@ -322,28 +325,30 @@ public struct ModelColourFilament: Codable, Identifiable, Equatable, Hashable, S
     }
 }
 
-/// A multi-part model's filaments and the printer's loaded spools: which spool each colour prints from.
-public struct ColourMapping: Codable, Equatable, Sendable {
-    public var filaments: [ModelColourFilament]
-    public var trays: [PrinterFilament]
+/// A multi-part model's filaments and the printer's loaded spools: which spool each colour prints from. What is suggested,
+/// kept, sent and ready is `SpoolMapping`'s.
+public struct ColourMapping: Decodable, Equatable, Sendable, SpoolMapping {
+    public let filaments: [ModelColourFilament]
+    /// The choices: never a spool that `unavailable` lists.
+    public let trays: [PrinterFilament]
+    /// The loaded spools that can't be used now, and the companion's words when none suits (#912).
+    public let unavailable: [UnavailableSpool]
+    public let problem: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
-    public var modelVersion: String?
-    public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil) {
-        self.filaments = filaments; self.trays = trays; self.modelVersion = modelVersion
+    public let modelVersion: String?
+    public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
+                unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
+        self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem
     }
-    /// The suggested spool for each filament (filament index → slot): the sheet's starting choices.
-    public var suggestedSlots: [Int: Int] {
-        Dictionary(uniqueKeysWithValues: filaments.compactMap { filament in filament.slot.map { (filament.index, $0) } })
-    }
-    /// The chosen spools in filament order, when every colour has one: what Print and Estimate send.
-    public func spools(slots: [Int: Int]) -> [PrinterFilament]? {
-        guard !filaments.isEmpty else { return nil }
-        let choices = filaments.compactMap { filament in trays.first { $0.slot == slots[filament.index] } }
-        return choices.count == filaments.count ? choices : nil
-    }
-    /// The chosen spools come from more than one feed (the printer MCP's `feed`): one print feeds from one.
-    public func mixesFeeds(slots: [Int: Int]) -> Bool {
-        Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
+                      modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
+                      unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
+                      problem: values.decodeIfPresent(String.self, forKey: .problem))
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {

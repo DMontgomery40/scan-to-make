@@ -1,0 +1,182 @@
+import XCTest
+@testable import CounterpartKit
+#if canImport(AppKit)
+import AppKit
+import SwiftUI
+#endif
+
+/// #912, David: "it only listed 4 slots of ams for the h3c even though it USED to list them all". Nine loaded docks, of which
+/// the companion may say some can't be used now: every one is listed, and only the usable ones can be chosen or sent.
+final class LoadedSpoolsTests: XCTestCase {
+    private let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
+    private let reason = "Its hotend hasn’t been verified."
+    private func spool(_ slot: Int, suggested: Bool = false) -> [String: Any] {
+        ["slot": slot, "colour": "#1020\(slot + 10)", "material": "PLA", "name": "PLA \(slot)", "filamentId": "GFA00", "destinationId": "h3c",
+         "label": "Dock \(slot + 1)", "feed": "ams", "suggested": suggested]
+    }
+    private func blocked(_ slot: Int) -> [String: Any] { spool(slot).filter { $0.key != "suggested" }.merging(["reason": reason]) { $1 } }
+    /// What the printer senses without knowing what it is: only the fields the companion always sends.
+    private func sensed(_ slot: Int) -> [String: Any] { ["slot": slot, "label": "Dock \(slot + 1)", "feed": "ams", "destinationId": "h3c", "reason": reason] }
+
+    private func client(_ reply: [String: Any]) throws -> (CompanionClient, FakeTransport) {
+        let store = PairingStore(store: MemoryStore(), defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        try store.save(v2Record(), notify: false)
+        let transport = FakeTransport { _, _ in json(200, reply) }
+        return (CompanionClient(pairing: PairingClient(store: store, transport: transport), transport: transport), transport)
+    }
+    private func loaded(_ available: [[String: Any]], _ unavailable: [[String: Any]]? = nil, problem: String? = nil) async throws -> LoadedSpools {
+        var reply: [String: Any] = ["filaments": available]
+        reply["unavailable"] = unavailable; reply["problem"] = problem
+        return try await client(reply).0.filaments(id)
+    }
+    /// A two-colour model whose parts are suggested `body` and `letters`.
+    private func mapping(_ trays: [[String: Any]], _ unavailable: [[String: Any]]? = nil, problem: String? = nil, body: Int? = 0, letters: Int? = 6,
+                         parts: Bool = true, version: String = "v1") async throws -> ColourMapping {
+        var rows: [[String: Any]] = [["index": 1, "name": "body"], ["index": 2, "name": "letters"]]
+        rows[0]["slot"] = body; rows[1]["slot"] = letters
+        var reply: [String: Any] = ["filaments": parts ? rows : [], "trays": trays, "modelVersion": version]
+        reply["unavailable"] = unavailable; reply["problem"] = problem
+        return try await client(reply).0.colourMapping(id)
+    }
+
+    func testAllNineSpoolsCanBeChosen() async throws {
+        for list in [nil, []] as [[[String: Any]]?] {
+            let nine = try await loaded((0..<9).map { spool($0) }, list)
+            XCTAssertEqual(nine.filaments.map(\.slot), Array(0..<9))
+            XCTAssertFalse(nine.hasBlocked, "an older companion sends no list, a newer one may send an empty one")
+            XCTAssertNil(nine.nothingToChoose)
+            XCTAssertEqual(nine.slotCount, "AMS · 9 slots")
+            let map = try await mapping((0..<9).map { spool($0) }, list)
+            XCTAssertEqual(map.trays.count, 9)
+            XCTAssertEqual(map.suggestedSlots, [1: 0, 2: 6])
+            XCTAssertTrue(map.ready(slots: map.suggestedSlots))
+        }
+    }
+
+    func testFiveBlockedSpoolsAreListedWithTheirReasonAndNeverChosen() async throws {
+        let list = try await loaded((0..<4).map { spool($0) }, (4..<9).map { blocked($0) })
+        XCTAssertEqual(list.filaments.map(\.slot), [0, 1, 2, 3])
+        XCTAssertEqual(list.unavailable.map(\.slot), [4, 5, 6, 7, 8], "none is dropped")
+        XCTAssertEqual(list.unavailable.map(\.reason), Array(repeating: reason, count: 5))
+        XCTAssertEqual(list.unavailable[0].title, "Dock 5 · PLA 4")
+        XCTAssertEqual(list.slotCount, "AMS · 4 of 9 available")
+        XCTAssertNil(list.nothingToChoose)
+
+        let map = try await mapping((0..<4).map { spool($0) }, (4..<9).map { blocked($0) })
+        XCTAssertEqual(map.unavailable.count, 5)
+        XCTAssertEqual(map.suggestedSlots, [1: 0], "dock 7 is blocked, so letters has no suggestion")
+        XCTAssertNil(map.spools(slots: [1: 0, 2: 6]), "and can't be sent")
+        XCTAssertFalse(map.ready(slots: map.suggestedSlots))
+        XCTAssertTrue(map.ready(slots: [1: 0, 2: 3]), "a usable spool for every part")
+    }
+
+    func testABlockedSpoolIsNeverAChoiceEvenWhenItIsListedAsBoth() async throws {
+        let list = try await loaded([spool(0), spool(1, suggested: true)], [blocked(1), blocked(1)])
+        XCTAssertEqual(list.filaments.map(\.slot), [0])
+        XCTAssertEqual(list.unavailable.map(\.slot), [1], "once")
+        let map = try await mapping([spool(0), spool(6)], [blocked(6)])
+        XCTAssertEqual(map.trays.map(\.slot), [0])
+        XCTAssertEqual(map.suggestedSlots, [1: 0])
+    }
+
+    func testAllBlockedIsNotAnEmptyPrinterAndNothingIsReady() async throws {
+        let said = "No loaded spool can print this now."
+        for problem in [nil, said] {
+            let list = try await loaded([], (0..<9).map { blocked($0) }, problem: problem)
+            XCTAssertEqual(list.unavailable.count, 9)
+            XCTAssertFalse(list.isEmpty)
+            XCTAssertEqual(list.nothingToChoose, problem ?? "None of the loaded spools can be used now.")
+            XCTAssertEqual(list.slotCount, "AMS · 0 of 9 available")
+            let map = try await mapping([], (0..<9).map { blocked($0) }, problem: problem)
+            XCTAssertEqual(map.suggestedSlots, [:])
+            XCTAssertFalse(map.ready(slots: [1: 0, 2: 6]))
+            // A model that doesn't name its parts has no rows to resolve: it waits too.
+            let whole = try await mapping([], (0..<9).map { blocked($0) }, problem: problem, parts: false)
+            XCTAssertFalse(whole.ready(slots: [:]))
+            XCTAssertEqual(whole.stuck, problem ?? "None of the loaded spools can be used now.")
+        }
+        let empty = try await loaded([])
+        XCTAssertTrue(empty.isEmpty)
+        XCTAssertNil(empty.nothingToChoose, "nothing loaded is a different thing to say")
+    }
+
+    func testAProblemHoldsThePrintWhateverIsChosenUntilTheSpoolsAreReadAgain() async throws {
+        let map = try await mapping([spool(0), spool(1)], [blocked(6)], problem: "No loaded spool suits the letters.")
+        XCTAssertEqual(map.problem, "No loaded spool suits the letters.")
+        XCTAssertFalse(map.ready(slots: map.suggestedSlots))
+        XCTAssertFalse(map.ready(slots: [1: 0, 2: 1]), "the companion refuses it whatever is chosen")
+        XCTAssertEqual(map.stuck, "No loaded spool suits the letters.")
+        let again = try await mapping([spool(0), spool(1)], [blocked(6)])
+        XCTAssertTrue(again.ready(slots: again.slots(keeping: map, chosen: [1: 0, 2: 1])), "read again without the problem")
+        XCTAssertNil(again.stuck)
+        let whole = try await mapping([spool(0)], problem: "No loaded spool suits this model.", parts: false)
+        XCTAssertFalse(whole.ready(slots: [:]))
+        XCTAssertEqual(whole.stuck, "No loaded spool suits this model.")
+        let older = try await mapping([spool(0)], parts: false)
+        XCTAssertTrue(older.ready(slots: [:]), "the companion matches it, as before")
+    }
+
+    func testARereadKeepsAChoiceOnlyWhileThatSpoolIsStillAvailable() async throws {
+        let before = try await loaded((0..<9).map { spool($0, suggested: $0 == 0) })
+        let chosen = before.filaments[6]
+        XCTAssertEqual(LoadedSpools.slot(keeping: chosen, in: before.filaments, suggested: 0), 6)
+        let after = try await loaded((0..<4).map { spool($0) }, (4..<9).map { blocked($0) })
+        XCTAssertNil(LoadedSpools.slot(keeping: chosen, in: after.filaments, suggested: 0), "blocked now: a fresh choice, not another spool")
+        var swapped = spool(6); swapped["colour"] = "#FFFFFF"
+        let replaced = try await loaded([swapped])
+        XCTAssertNil(LoadedSpools.slot(keeping: chosen, in: replaced.filaments, suggested: 6), "another spool in its slot")
+        // Recovered: with no choice left, the suggestion.
+        XCTAssertEqual(LoadedSpools.slot(keeping: nil, in: before.filaments, suggested: 0), 0)
+        XCTAssertNil(LoadedSpools.slot(keeping: nil, in: after.filaments, suggested: 6), "a suggestion that isn't a choice is none")
+
+        let nine = try await mapping((0..<9).map { spool($0) }), four = try await mapping((0..<4).map { spool($0) }, (4..<9).map { blocked($0) })
+        XCTAssertEqual(four.slots(keeping: nine, chosen: [1: 2, 2: 6]), [1: 2], "body keeps dock 3; dock 7 is blocked")
+        XCTAssertEqual(nine.slots(keeping: four, chosen: [1: 2]), [1: 2, 2: 6], "recovered: letters gets its suggestion back")
+        let corrected = try await mapping((0..<9).map { spool($0) }, version: "v2")
+        XCTAssertEqual(corrected.slots(keeping: nine, chosen: [1: 2, 2: 3]), [1: 0, 2: 6], "another version of the model starts over")
+    }
+
+    func testASensedSpoolWithoutDetailsIsListedAsItIsAndAChoiceStaysStrict() async throws {
+        let list = try await loaded([spool(0)], [sensed(4)])
+        let dock = try XCTUnwrap(list.unavailable.first)
+        XCTAssertEqual(dock.title, "Dock 5", "its place alone: nothing is made up")
+        XCTAssertNil(dock.name); XCTAssertNil(dock.material); XCTAssertNil(dock.colour); XCTAssertNil(dock.filamentId); XCTAssertNil(dock.rgb)
+        XCTAssertEqual(dock.reason, reason)
+        let mapped = try await mapping([spool(0)], [sensed(4)])
+        XCTAssertEqual(mapped.unavailable, [dock])
+        for field in ["name", "material", "colour", "filamentId", "destinationId"] {
+            do { _ = try await loaded([spool(0).filter { $0.key != field }]); XCTFail("a choice needs its \(field)") } catch {}
+        }
+        for field in ["slot", "label", "feed", "destinationId", "reason"] {
+            do { _ = try await loaded([spool(0)], [sensed(4).filter { $0.key != field }]); XCTFail("a blocked spool needs its \(field)") } catch {}
+        }
+    }
+
+    func testOnlyThisPrintersSpoolsCount() async throws {
+        let mixed = try await loaded([spool(0), spool(1).merging(["destinationId": "p1s"]) { $1 }], [blocked(4), blocked(5).merging(["destinationId": "p1s"]) { $1 }])
+        let mine = try mixed.checked(for: "h3c")
+        XCTAssertEqual(mine.filaments.map(\.slot), [0]); XCTAssertEqual(mine.unavailable.map(\.slot), [4])
+        XCTAssertThrowsError(try mixed.checked(for: "garage")) { XCTAssertEqual($0 as? SpoolReportError, .otherPrinter) }
+        let twice = try await loaded([spool(0), spool(0)])
+        XCTAssertThrowsError(try twice.checked(for: "h3c")) { XCTAssertEqual($0 as? SpoolReportError, .changed) }
+        XCTAssertNoThrow(try LoadedSpools().checked(for: "h3c"))
+        let onlyBlocked = try await loaded([], [blocked(4)]).checked(for: "h3c")
+        XCTAssertEqual(onlyBlocked.unavailable.count, 1)
+        let map = try await mapping([spool(0)], [blocked(4)])
+        XCTAssertNoThrow(try map.check(for: "h3c"))
+        XCTAssertThrowsError(try map.check(for: "p1s"))
+    }
+
+    #if canImport(AppKit)
+    @MainActor func testEveryBlockedSpoolAndItsReasonTakesUpRoom() async throws {
+        func height(_ spools: [UnavailableSpool], _ problem: String? = nil) -> CGFloat {
+            NSHostingView(rootView: UnavailableSpools(spools, problem: problem).frame(width: 320)).fittingSize.height
+        }
+        let nine = try await loaded([], (0..<8).map { blocked($0) } + [sensed(8)]).unavailable
+        XCTAssertGreaterThan(height(nine), height(Array(nine.prefix(4))) + 100, "no cap at four")
+        XCTAssertGreaterThan(height(nine, "No loaded spool can print this now."), height(nine))
+        let quiet = UnavailableSpool(slot: 0, label: "Dock 1", feed: "ams", destinationId: "h3c", reason: "")
+        XCTAssertGreaterThan(height([nine[0]]), height([quiet]) - 1)
+    }
+    #endif
+}

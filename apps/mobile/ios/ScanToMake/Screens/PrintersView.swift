@@ -39,6 +39,7 @@ struct PrintersView: View {
                          ? "Printers live in bambu-printer-mcp and mcp-3D-printer-server on \(store.macName ?? "your Mac"). Add one here, or pick a printer to change its MCP or connection."
                          : store.macCapabilities.contains("printerChoices") ? "Add printers in Counterpart on your Mac. Pick a printer here to change its MCP or connection." : "These come from bambu-printer-mcp and mcp-3D-printer-server on your Mac. Add or change printers there; Counterpart picks them up.")
                 }
+                DefaultPrinterSection(store: store)
                 if store.capabilitiesLoaded || !(store.mcpCopies ?? []).isEmpty || store.mcpCopiesProblem != nil {
                     Section("Printer software") { MCPCopiesView(store: store) }
                 }
@@ -73,6 +74,35 @@ struct PrintersView: View {
     }
 }
 
+/// Default printer (#913), directly under the printers in Settings and in the Printers sheet: the control the Mac has
+/// (`DefaultPrinterPicker`), on the paired Mac's companion. An older companion's default is shown but can't be changed.
+struct DefaultPrinterSection: View {
+    let store: ProjectsStore
+
+    /// The printers as the control lists them; nil when there is nothing to choose, or the Mac hasn't said what it can do.
+    var picker: DefaultPrinterPicker? {
+        let printers = (store.catalog?.destinations ?? []).map {
+            DefaultPrinterPicker.Printer(id: $0.id, name: $0.name, detail: $0.address ?? $0.via, statusOnly: $0.isMonitoring)
+        }
+        guard store.capabilitiesLoaded, DefaultPrinterPicker.isUseful(printers: printers, saved: store.savedDefaultPrinter) else { return nil }
+        return DefaultPrinterPicker(printers: printers, saved: store.savedDefaultPrinter, change: store.defaultPrinterChange,
+                                    canChange: store.macCapabilities.contains("defaultPrinter")) { id in
+            Task { await store.setDefaultPrinter(id) }
+        }
+    }
+
+    var body: some View {
+        if let picker { Section { picker }.disabled(store.away) }
+    }
+}
+
+extension ProjectsStore {
+    /// This printer's row says Default: only where there is another printer it could have been.
+    func showsAsDefault(_ printer: PrinterDestination) -> Bool {
+        (catalog?.destinations.count ?? 0) > 1 && printer.id == savedDefaultPrinter
+    }
+}
+
 enum PrinterLink: Hashable { case printer(String), printing(String), filamentLibrary }
 
 struct PrinterRow: View {
@@ -84,10 +114,12 @@ struct PrinterRow: View {
             Image(systemName: "printer.fill").font(.title2).frame(width: 48, height: 48)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 3) {
-                Text(printer.name).font(.headline)
+                HStack(spacing: 8) {
+                    Text(printer.name).font(.headline)
+                    if store.showsAsDefault(printer) { DefaultPrinterTag() }
+                }
                 Text(PrinterWords.state(printer, store: store)).font(.subheadline).foregroundStyle(printer.isReady == true ? Color.okGreen : .secondary)
-                let spools = (store.spools[printer.id] ?? []).filter { !$0.isExternal }
-                if !spools.isEmpty { HStack(spacing: 4) { ForEach(spools) { SpoolDot(color: $0.color, size: 14) } } }
+                if let loaded = store.spools[printer.id], loaded.slotCount != nil { SpoolDots(loaded: loaded, size: 14) }
                 if let update = printer.capabilities?.update?.message {
                     Label(update, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.filament)
                 }
@@ -108,8 +140,8 @@ enum PrinterWords {
     @MainActor static func state(_ printer: PrinterDestination, store: ProjectsStore) -> String {
         switch printer.displayState {
         case "ready":
-            let spools = store.spools[printer.id] ?? []
-            if spools.count == 1, let loaded = spools.first { return "Ready · \(loaded.spoolName) loaded" }
+            let loaded = store.spools[printer.id] ?? .init()
+            if loaded.filaments.count == 1, !loaded.hasBlocked, let spool = loaded.filaments.first { return "Ready · \(spool.spoolName) loaded" }
             return "Ready"
         case "monitoring": return "Monitoring"
         case "busy": return store.printing(on: printer.id).map { "Printing " + ProjectWords.title($0) } ?? "Busy"
@@ -302,7 +334,15 @@ struct PrinterDetailView: View {
     }
 
     @ViewBuilder private func filamentCard(_ printer: PrinterDestination) -> some View {
-        let spools = store.spools[printer.id] ?? []
+        let loaded = store.spools[printer.id] ?? .init()
+        loadedCard(printer, spools: loaded.filaments, blocked: loaded.hasBlocked)
+        if loaded.hasBlocked {
+            UnavailableSpools(loaded.unavailable, problem: loaded.problem)
+                .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
+        }
+    }
+
+    @ViewBuilder private func loadedCard(_ printer: PrinterDestination, spools: [PrinterFilament], blocked: Bool) -> some View {
         // The progress report names the spool in use by its slot index ("1") or its label ("A1"); show it by the MCP's own label.
         let inUse = job?.print?.live?.activeFilament?.slot
         let inUseSpool = spools.first { inUse == String($0.slot) || (inUse != nil && inUse == $0.label) }
@@ -315,7 +355,8 @@ struct PrinterDetailView: View {
             }
             .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
         } else if spools.count > 1 {
-            HStack(spacing: 0) {
+            // Nine don't fit across a phone: they wrap.
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 8, alignment: .top)], spacing: 14) {
                 ForEach(spools.filter { !$0.isExternal }) { spool in
                     VStack(spacing: 6) {
                         SpoolDot(color: spool.color, size: 40, selected: spool.slot == inUseSpool?.slot)
@@ -335,7 +376,7 @@ struct PrinterDetailView: View {
                 Spacer()
             }
             .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        } else {
+        } else if !blocked {
             // The Mac reports a printer's spools for a project's print sheet; there's no printer-only route yet.
             Text("Its filament shows here once you open Print for a project on \(printer.name).")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

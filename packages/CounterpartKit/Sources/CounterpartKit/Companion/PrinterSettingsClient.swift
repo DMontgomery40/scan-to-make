@@ -42,6 +42,12 @@ public extension CompanionClient {
         return reply.route
     }
 
+    /// The printer for projects without their own (`defaultPrinter`). Returns the printers as `printers()` does; no
+    /// project's own printer changes.
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
+        try await request("POST", Self.printerPath(destinationId, "default"), json: [:], as: PrinterCatalog.self, timeout: 40)
+    }
+
     /// Changes the existing preference for a printer available through both installed MCPs.
     func choosePrinterMcpWithCatalog(_ destinationId: String, backend: String) async throws -> PrinterMCPSelection {
         guard Pattern("[A-Za-z0-9_-]{1,256}").matches(destinationId), ["bambu-printer-mcp", "mcp-3d-printer-server"].contains(backend) else {

@@ -84,6 +84,19 @@ struct SpoolDot: View {
     }
 }
 
+/// Every AMS spool a printer reports, as dots that wrap to as many rows as they need; the ones it can't use now are faded,
+/// with a line through them.
+struct SpoolDots: View {
+    let loaded: LoadedSpools
+    let size: CGFloat
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 3)], alignment: .leading, spacing: 3) {
+            ForEach(loaded.filaments.filter { !$0.isExternal }) { SpoolDot(color: $0.color, size: size) }
+            ForEach(loaded.unavailable.filter { !$0.isExternal }) { UnavailableSpoolDot($0, size: size) }
+        }
+    }
+}
+
 extension PrinterFilament {
     var color: Color { let c = rgb; return Color(red: c.red, green: c.green, blue: c.blue) }
 }

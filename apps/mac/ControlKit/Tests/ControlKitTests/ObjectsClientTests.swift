@@ -233,7 +233,7 @@ final class ObjectsClientTests: XCTestCase {
             XCTAssertEqual(request["method"] as? String, "objects.filaments")
             return [try reply(request, result:["filaments":[choice]])]
         }
-        let filament = try await ControlClient(socketPath:inventory.path).filaments(id)[0]
+        let filament = try await ControlClient(socketPath:inventory.path).filaments(id).filaments[0]
         XCTAssertEqual(filament.colour, "#FEC600")
         let print = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.print")
@@ -271,6 +271,77 @@ final class ObjectsClientTests: XCTestCase {
         }
         _ = try await ControlClient(socketPath:print.path).printObject(id, checked:false, settings:PrintSettings(), filaments:[mapping.trays[1], mapping.trays[0]], expectedPlate:"0:2")
         withExtendedLifetime((server, print)) {}
+    }
+
+    /// #913: the default printer is saved by its id alone, and the answer is the same list as `objects.printers`.
+    func testSettingTheDefaultPrinterSendsOnlyItsIdAndReturnsThePrinters() async throws {
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.setDefault")
+            XCTAssertEqual(request["params"] as? [String: String], ["destinationId": "h3c"], "no project and no pin is sent")
+            return [try reply(request, result: ["defaultDestinationId": "h3c", "destinations": [
+                ["id": "p1s", "name": "P1S", "backend": "test"], ["id": "h3c", "name": "H3C", "backend": "test", "state": "offline"]]])]
+        }
+        let printers = try await ControlClient(socketPath: server.path).setDefaultPrinter("h3c")
+        XCTAssertEqual(printers.defaultDestinationId, "h3c")
+        XCTAssertEqual(printers.destinations.map(\.id), ["p1s", "h3c"])
+        withExtendedLifetime(server) {}
+        let decode = { (text: String) in try JSONDecoder().decode(ControlStatus.Capabilities.self, from: Data(text.utf8)) }
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"defaultPrinter":true}"#).defaultPrinter)
+        XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).defaultPrinter, "an older companion")
+    }
+
+    /// Both forms of Print name the previewed printer, and only when there is one to name: an older companion refuses the field.
+    func testEveryPrintNamesThePreviewedPrinter() async throws {
+        let spool = try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
+            ["slot": 0, "colour": "#000000", "material": "PLA", "name": "Black", "filamentId": "GFA00", "destinationId": "h3c"]))
+        for expected in ["h3c", nil] {
+            for filaments in [[spool], []] {
+                let server = try UnixFixture { request in
+                    XCTAssertEqual(request["method"] as? String, "objects.print")
+                    let params = request["params"] as! [String: Any]
+                    XCTAssertEqual(params["expectedDestinationId"] as? String, expected)
+                    XCTAssertEqual(params["filaments"] != nil, !filaments.isEmpty)
+                    return [try objectReply(request)]
+                }
+                let client = try ControlClient(socketPath: server.path)
+                if filaments.isEmpty { _ = try await client.printObject(id, checked: false, settings: .init(), expectedDestinationId: expected) }
+                else { _ = try await client.printObject(id, checked: false, settings: .init(), filaments: filaments, expectedDestinationId: expected) }
+                withExtendedLifetime(server) {}
+            }
+        }
+    }
+
+    func testTheSettingsEventSaysWhenTheDefaultPrinterChanged() throws {
+        func event(_ type: String, _ data: String) throws -> CounterpartEvent {
+            try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":4,"id":"e4","at":"2026-12-23T10:00:00Z","type":"\#(type)","title":"Settings changed","body":"","notify":"none","data":\#(data)}"#.utf8))
+        }
+        XCTAssertTrue(try event("settings.changed", #"{"keys":["defaultPrinter"],"by":"phone"}"#).changesDefaultPrinter)
+        XCTAssertFalse(try event("settings.changed", #"{"keys":["general"]}"#).changesDefaultPrinter)
+        XCTAssertFalse(try event("settings.changed", "{}").changesDefaultPrinter)
+        XCTAssertFalse(try event("print.started", #"{"keys":["defaultPrinter"]}"#).changesDefaultPrinter)
+    }
+
+    /// #912: both lists carry the spools that can't be used now beside the choices, and an older companion sends neither.
+    /// The rules for them are the shared kit's (`LoadedSpoolsTests`).
+    func testBlockedSpoolsArriveBesideTheChoicesInBothLists() async throws {
+        let free: [String: Any] = ["slot": 0, "colour": "#000000", "material": "PLA", "name": "Black", "filamentId": "GFA00", "destinationId": "h3c", "label": "Dock 1", "feed": "ams"]
+        let blocked: [String: Any] = free.merging(["slot": 6, "label": "Dock 7", "reason": "Its hotend hasn’t been verified."]) { $1 }
+        let sensed: [String: Any] = ["slot": 8, "label": "Dock 9", "feed": "ams", "destinationId": "h3c", "reason": "The printer can’t say what this is."]
+        for older in [false, true] {
+            let extra: [String: Any] = older ? [:] : ["unavailable": [blocked, sensed], "problem": "No loaded spool suits the letters."]
+            let list = try UnixFixture { [try reply($0, result: ["filaments": [free]].merging(extra) { $1 })] }
+            let loaded = try await ControlClient(socketPath: list.path).filaments(id)
+            XCTAssertEqual(loaded.filaments.map(\.slot), [0])
+            XCTAssertEqual(loaded.unavailable.map(\.title), older ? [] : ["Dock 7 · Black", "Dock 9"])
+            XCTAssertEqual(loaded.problem, older ? nil : "No loaded spool suits the letters.")
+            let map = try UnixFixture { [try reply($0, result: ["filaments": [["index": 1, "slot": 0], ["index": 2, "slot": 6]], "trays": [free]].merging(extra) { $1 })] }
+            let mapping = try await ControlClient(socketPath: map.path).colourMapping(id)
+            XCTAssertEqual(mapping.unavailable, loaded.unavailable)
+            XCTAssertEqual(mapping.suggestedSlots, [1: 0], "never a blocked spool")
+            XCTAssertFalse(mapping.ready(slots: mapping.suggestedSlots))
+            XCTAssertEqual(mapping.ready(slots: [1: 0, 2: 0]), older, "with a problem, no choice makes it ready")
+            withExtendedLifetime((list, map)) {}
+        }
     }
 
     /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,

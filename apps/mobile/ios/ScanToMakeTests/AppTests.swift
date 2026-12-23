@@ -463,6 +463,91 @@ import CounterpartKit
         XCTAssertEqual(uses?.first?.canMove, true, "its explicit move action remains available")
     }
 
+    // MARK: - #913, David: "it won't let me change default printer"
+
+    private func store(_ mac: DefaultPrinterMac) async -> ProjectsStore {
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let store = ProjectsStore(mac: MacConnection(client: CompanionClient(pairing: pairing, transport: mac)), pairing: pairing)
+        store.macCapabilities = ["defaultPrinter"]; store.capabilitiesLoaded = true
+        await store.loadPrinters()
+        return store
+    }
+
+    func testChangingTheDefaultPrinterShowsWhatTheMacSaved() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        XCTAssertEqual(store.savedDefaultPrinter, "current")
+        XCTAssertEqual(DefaultPrinterSection(store: store).picker?.selection.wrappedValue, "current")
+        // A printer that only shows its status can't be the default: choosing it sends nothing (the POSTs below).
+        DefaultPrinterSection(store: store).picker?.selection.wrappedValue = "watched"
+        await Task.yield()
+        await store.setDefaultPrinter("h3c")
+        XCTAssertEqual(store.savedDefaultPrinter, "h3c")
+        XCTAssertEqual(store.defaultPrinterChange, .init())
+        XCTAssertEqual(DefaultPrinterSection(store: store).picker?.selection.wrappedValue, "h3c")
+        let h3c = try XCTUnwrap(store.catalog?.destinations.last)
+        XCTAssertTrue(store.showsAsDefault(h3c))
+        XCTAssertEqual(store.catalog?.printerId(for: "current"), "current", "a project's own printer stays")
+        let requested = await mac.requested
+        XCTAssertEqual(requested.filter { $0.hasPrefix("POST") }, ["POST /v1/objects/printers/h3c/default"], "no project is sent")
+    }
+
+    func testARefusedDefaultPrinterSaysWhyAndALostAnswerIsReadAgain() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        await mac.answer(.refuse)
+        await store.setDefaultPrinter("h3c")
+        XCTAssertEqual(store.savedDefaultPrinter, "current")
+        XCTAssertEqual(store.defaultPrinterChange.problem, DefaultPrinterMac.refusal)
+        XCTAssertNil(store.defaultPrinterChange.saving)
+        await mac.answer(.saveThenDrop)
+        await store.setDefaultPrinter("h3c")
+        XCTAssertEqual(store.savedDefaultPrinter, "h3c", "it was saved; only the answer was lost")
+        XCTAssertEqual(store.defaultPrinterChange, .init())
+    }
+
+    func testAnEventReadsTheDefaultPrinterChangedOnTheMac() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        await mac.change(to: "h3c")
+        func event(_ keys: String) throws -> CounterpartEvent {
+            try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":1,"id":"e","at":"2026-12-23T10:00:00Z","type":"settings.changed","title":"","body":"","notify":"none","data":{"keys":["\#(keys)"]}}"#.utf8))
+        }
+        await store.receive(try event("general"))
+        XCTAssertEqual(store.savedDefaultPrinter, "current")
+        await store.receive(try event("defaultPrinter"))
+        XCTAssertEqual(store.savedDefaultPrinter, "h3c")
+    }
+
+    func testAnOlderMacsDefaultPrinterIsShownAndNeverSent() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        store.macCapabilities = []
+        let picker = try XCTUnwrap(DefaultPrinterSection(store: store).picker)
+        XCTAssertTrue(picker.words.contains("print on P1S"))
+        picker.selection.wrappedValue = "h3c"
+        await store.setDefaultPrinter("h3c")
+        let requested = await mac.requested
+        XCTAssertFalse(requested.contains { $0.hasPrefix("POST") })
+    }
+
+    /// #912: a printer whose spools are all blocked now shows that, never the spools it had before.
+    func testBlockedSpoolsReplaceWhatThePrinterHadLoaded() async throws {
+        let mac = DefaultPrinterMac()
+        let store = await store(mac)
+        let project = try JSONDecoder().decode(Project.self, from: Data(#"{"id":"d79d4c15-d786-461c-b76e-ec687c8e2dad","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":[],"passes":[]}"#.utf8))
+        store.replace(project, ticket: store.startRequest())
+        await store.loadSpools()
+        XCTAssertEqual(store.spools["current"]?.filaments.map(\.slot), [0])
+        let printer = try XCTUnwrap(store.catalog?.destinations.first)
+        XCTAssertEqual(PrinterWords.state(printer, store: store), "Ready · Black loaded")
+        await mac.block()
+        await store.loadSpools()
+        XCTAssertEqual(store.spools["current"]?.filaments, [])
+        XCTAssertEqual(store.spools["current"]?.unavailable.map(\.title), ["Dock 1"])
+        XCTAssertEqual(PrinterWords.state(printer, store: store), "Ready")
+    }
+
     /// #720, on the device: a newer project version with the same model bytes asks the Mac with the kept file's tag, gets 304,
     /// and keeps the same file. The bytes come once.
     func testAnUnchangedModelIsNotDownloadedTwiceOnThisDevice() async throws {
@@ -986,6 +1071,36 @@ private actor CopyCatalogMac: HTTPTransport {
             result["defaultDestinationId"] = selected
         } else { throw TransportError("network") }
         return HTTPReply(status: 200, body: try JSONSerialization.data(withJSONObject: result))
+    }
+}
+
+/// Two printers and the default one, as the companion keeps it (#913).
+private actor DefaultPrinterMac: HTTPTransport {
+    enum Answer { case save, refuse, saveThenDrop }
+    static let refusal = "Counterpart couldn’t save the default printer."
+    private var saved = "current"
+    private var next = Answer.save
+    private(set) var requested: [String] = []
+    func answer(_ value: Answer) { next = value }
+    func change(to id: String) { saved = id }
+    private var blocked = false
+    func block() { blocked = true }
+    func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+        let path = request.url?.path ?? ""
+        requested.append("\(request.httpMethod ?? "GET") \(path)")
+        func json(_ value: Any, _ status: Int = 200) throws -> HTTPReply { HTTPReply(status: status, body: try JSONSerialization.data(withJSONObject: value)) }
+        if path.hasSuffix("/filaments") {
+            let slot: [String: Any] = ["slot": 0, "label": "Dock 1", "feed": "ams", "destinationId": "current"]
+            return try json(blocked ? ["filaments": [], "unavailable": [slot.merging(["reason": "Its hotend hasn’t been verified."]) { $1 }]]
+                : ["filaments": [slot.merging(["name": "Black", "material": "PLA", "colour": "#000000", "filamentId": "GFA00"]) { $1 }]])
+        }
+        if path.hasSuffix("/default") {
+            if next == .refuse { return try json(["error": ["code": "conflict", "message": Self.refusal]], 409) }
+            saved = path.split(separator: "/").map(String.init)[3]
+            if next == .saveThenDrop { throw TransportError("network") }
+        } else if path != "/v1/objects/printers" { return try json(["error": ["code": "not-found", "message": "Not found"]], 404) }
+        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "state": "ready"],
+            ["id": "watched", "name": "Farm printer", "backend": "test", "state": "monitoring"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
     }
 }
 

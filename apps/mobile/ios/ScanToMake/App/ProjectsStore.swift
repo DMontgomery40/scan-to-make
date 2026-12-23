@@ -15,6 +15,10 @@ import CounterpartKit
     var error: CompanionError?
     var catalog: PrinterCatalog?
     var printerProblem: String?
+    /// Settings → Printers → Default printer: the choice being saved, or why the last one wasn't (#913). Kept here because
+    /// Settings and the Printers sheet both show it.
+    private(set) var defaultPrinterChange = DefaultPrinterChange()
+    @ObservationIgnored private var printerReads = PrinterReads()
     /// Whether the Mac is answering: the one value Home, the sidebar and Settings all read (`MacLink`).
     var link = MacLink.checking
     /// The Mac answered the last request (nil until one has).
@@ -114,7 +118,7 @@ import CounterpartKit
     /// Each Use Counterpart’s pressed this session, by install, with its package: how it ended stays on that MCP's row (#775).
     var attemptedMcpMoves: [String: String] = [:]
     /// What each printer last reported loaded, from a print sheet (the Mac reports spools per project).
-    var spools: [String: [PrinterFilament]] = [:]
+    var spools: [String: LoadedSpools] = [:]
     /// The Mac serves `/v1/events`; false after it answered "not supported".
     var events: Bool?
     var onPair: () -> Void = {}
@@ -167,8 +171,11 @@ import CounterpartKit
     /// after its first print sheet.
     func loadSpools() async {
         for destination in catalog?.destinations ?? [] where destination.capabilities?.filaments != "none" {
-            guard let project = projects.first(where: { ($0.printerDestinationId ?? catalog?.defaultDestinationId) == destination.id }) else { continue }
-            if let reported = try? await mac.filaments(project.id), !reported.isEmpty { spools[destination.id] = reported }
+            guard let project = projects.first(where: { catalog?.printerId(for: $0.printerDestinationId) == destination.id }),
+                  let reported = try? await mac.filaments(project.id) else { continue }
+            // The default may have changed while this read ran: another printer's spools are never this one's. What this
+            // printer reports now replaces what it reported before, also when nothing can be chosen (#912).
+            if let loaded = try? reported.checked(for: destination.id) { spools[destination.id] = loaded }
         }
     }
 
@@ -356,7 +363,11 @@ import CounterpartKit
         } else if event.type.hasPrefix("mcp.update.") {
             if let id = event.data?.mcpId { recordMCPUpdate(id, MCPUpdateProgress(event)) }
             await loadPrinters()
-        } else if event.type == "settings.changed" { settingsChanges += 1 }
+        } else if event.type == "settings.changed" {
+            settingsChanges += 1
+            // The default printer comes with the printers, not with the settings (#913).
+            if event.changesDefaultPrinter { await readPrinters() }
+        }
     }
 
     /// The Mac keeps Project Settings (PRD §5.4): status, Did it fit?, Done.
@@ -380,15 +391,57 @@ import CounterpartKit
     /// Bumped when the Mac's name is learned, so views reading `macName` refresh.
     var macNameChanges = 0
 
-    func loadPrinters() async {
+    /// Reads the printers. A read that began before a newer answer (a default just saved), or before this phone was
+    /// paired with another Mac, is dropped. Returns whether the Mac answered.
+    @discardableResult private func readPrinters() async -> Bool {
+        let read = printerReads.start()
         do {
             let latest = try await mac.printers()
-            guard !Task.isCancelled else { return }
-            catalog = latest; printerProblem = nil
+            guard !Task.isCancelled, printerReads.accept(read) else { return true }
+            show(latest)
+            return true
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, printerReads.isCurrent(read) else { return false }
             if catalog == nil { printerProblem = "Couldn't read the printers configured on your Mac." }
+            return false
         }
+    }
+
+    private func show(_ latest: PrinterCatalog) {
+        catalog = latest; printerProblem = nil
+        defaultPrinterChange.listed(savedDefaultPrinter)
+    }
+
+    /// The default the Mac has saved, as the printer it is listed as now.
+    var savedDefaultPrinter: String? { catalog.map { $0.printerId(for: nil) } }
+
+    /// Saves the printer for projects without their own (#913). Projects with their own keep it: nothing about any project
+    /// is sent. What shows as the default afterwards is always what the Mac says it is.
+    func setDefaultPrinter(_ id: String) async {
+        guard macCapabilities.contains("defaultPrinter"), defaultPrinterChange.begin(id, saved: savedDefaultPrinter) else { return }
+        let connection = startRequest()
+        do {
+            let latest = try await mac.setDefaultPrinter(id)
+            guard reads.isCurrent(connection) else { return }
+            answered()
+            // Its answer is the newest word on the printers: a read already under way can't put the old default back.
+            printerReads.supersede()
+            show(latest)
+            if savedDefaultPrinter == id { defaultPrinterChange.finish() }
+            else { defaultPrinterChange.fail(DefaultPrinterChange.kept(latest.destination(savedDefaultPrinter)?.name), saved: savedDefaultPrinter) }
+        } catch {
+            guard reads.isCurrent(connection) else { return }
+            let failure = error as? CompanionError ?? .unreachable
+            // Refused, or no answer came: read what the Mac has now before saying anything.
+            let answers = await readPrinters()
+            guard reads.isCurrent(connection) else { return }
+            if answers { answered() } else if failure.code != "cancelled" { requestFailed(failure) }
+            defaultPrinterChange.fail(failure.message, saved: savedDefaultPrinter)
+        }
+    }
+
+    func loadPrinters() async {
+        await readPrinters()
         // One copy refresh, even if the printer list failed. An MCP change can move the canonical printer ID.
         await loadMCPCopies()
     }
@@ -476,6 +529,7 @@ import CounterpartKit
     /// Clears everything read from the previous Mac.
     func reset() {
         reads.reset()
+        printerReads.supersede(); defaultPrinterChange = .init()
         models.reset()
         known = nil; heard = [:]
         projects = []; loaded = false; listedFromMac = false; error = nil; catalog = nil; printerProblem = nil; link = .checking; events = nil; spools = [:]; macCapabilities = []; capabilitiesLoaded = false; mcpUpdates = [:]; mcpWaits.forget(); attemptedMcpMoves = [:]; mcpCopies = nil; mcpCopiesProblem = nil

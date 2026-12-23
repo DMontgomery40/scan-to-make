@@ -30,7 +30,7 @@ public extension ControlClient {
     }
 }
 
-public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
+public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, LoadedSpool {
     public let slot: Int
     public let colour: String, material: String, name: String, filamentId: String, destinationId: String
     /// The printer service’s proposed spool and its explanation.
@@ -67,8 +67,11 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
     private enum SuggestedKey: String, CodingKey { case suggested }
 }
 
+/// What a printer has loaded (`objects.filaments`): the spools to choose from, and the ones it can't use now.
+public typealias LoadedSpools = SpoolReport<PrinterFilament>
+
 /// One filament of a multi-part model, with the spool the companion suggests for it (`objects.colourMapping`).
-public struct ModelColourFilament: Codable, Sendable, Identifiable, Equatable {
+public struct ModelColourFilament: Codable, Sendable, Identifiable, Equatable, SpoolPart {
     /// 1-based project filament, as the 3MF numbers them.
     public let index: Int
     public let name: String?
@@ -94,28 +97,30 @@ public struct ModelColourFilament: Codable, Sendable, Identifiable, Equatable {
     }
 }
 
-/// A multi-part model's filaments and the printer's loaded spools: which spool each colour prints from.
-public struct ColourMapping: Codable, Sendable, Equatable {
+/// A multi-part model's filaments and the printer's loaded spools: which spool each colour prints from. What is suggested,
+/// kept, sent and ready is `SpoolMapping`'s, in the shared kit.
+public struct ColourMapping: Decodable, Sendable, Equatable, SpoolMapping {
     public let filaments: [ModelColourFilament]
+    /// The choices: never a spool that `unavailable` lists.
     public let trays: [PrinterFilament]
+    /// The loaded spools that can't be used now, and the companion's words when none suits (#912).
+    public let unavailable: [UnavailableSpool]
+    public let problem: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
-    public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil) {
-        self.filaments = filaments; self.trays = trays; self.modelVersion = modelVersion
+    public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
+                unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
+        self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem
     }
-    /// The companion's nearest-colour suggestion per filament index: what the sheet starts with.
-    public var suggestedSlots: [Int: Int] {
-        Dictionary(uniqueKeysWithValues: filaments.compactMap { filament in filament.slot.map { (filament.index, $0) } })
-    }
-    /// The chosen spools in filament order, when every colour has one: what Print and Estimate send.
-    public func spools(slots: [Int: Int]) -> [PrinterFilament]? {
-        guard !filaments.isEmpty else { return nil }
-        let choices = filaments.compactMap { filament in trays.first { $0.slot == slots[filament.index] } }
-        return choices.count == filaments.count ? choices : nil
-    }
-    /// The chosen spools come from more than one feed (the printer MCP's `feed`): one print feeds from one.
-    public func mixesFeeds(slots: [Int: Int]) -> Bool {
-        Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
+                      modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
+                      unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
+                      problem: values.decodeIfPresent(String.self, forKey: .problem))
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {
@@ -287,11 +292,12 @@ public extension ControlClient {
     private struct PassActivityReply: Decodable { let activity: [Project.Activity] }
 
     func printers() async throws -> PrinterCatalog { try await call("objects.printers") }
-    func filaments(_ id: String) async throws -> [PrinterFilament] {
-        struct Result: Decodable { let filaments: [PrinterFilament] }
-        let result: Result = try await call("objects.filaments", ["id":.string(id)])
-        return result.filaments
+    /// The printer for projects without their own (`capabilities.defaultPrinter`). Returns the printers as `printers()`
+    /// does; no project's own printer changes.
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
+        try await call("printers.setDefault", ["destinationId": .string(destinationId)])
     }
+    func filaments(_ id: String) async throws -> LoadedSpools { try await call("objects.filaments", ["id": .string(id)]) }
     /// A multi-part model's filaments, the loaded spools, and the suggested spool for each colour.
     func colourMapping(_ id: String) async throws -> ColourMapping {
         try await call("objects.colourMapping", ["id":.string(id)])
@@ -389,7 +395,10 @@ public extension ControlClient {
         return result.object
     }
     /// Prints a multi-part model with the spool chosen for each of its filaments, in filament order.
-    func printObject(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil) async throws -> Project {
+    /// `expectedDestinationId` is the printer the preview was made for (`PrintEstimate.destinationId`): the companion refuses
+    /// to print anywhere else. Only for one with `capabilities.defaultPrinter`; an older one refuses the field.
+    func printObject(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil,
+                     expectedDestinationId: String? = nil) async throws -> Project {
         var params = settings.params
         // As the settings send does: Standard is a choice too, never the saved default in disguise.
         params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue)
@@ -397,6 +406,7 @@ public extension ControlClient {
         if checked { params["checked"] = .bool(true) }
         params["filaments"] = .array(filaments.map(Self.value))
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
+        if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if let modelVersion { params["filamentsModelVersion"] = .string(modelVersion) }
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
@@ -406,9 +416,11 @@ public extension ControlClient {
             "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
     }
     /// Prints with the sheet's settings (`capabilities.printSettings`). A deadline after sending has an unknown outcome.
-    func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil) async throws -> Project {
+    func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil,
+                     expectedDestinationId: String? = nil) async throws -> Project {
         var params = settings.params
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
+        if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if overrideDefaults { params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue) }
         params["id"] = .string(id)
         if checked { params["checked"] = .bool(true) }

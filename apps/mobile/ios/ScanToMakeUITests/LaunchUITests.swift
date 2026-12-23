@@ -2422,6 +2422,154 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PETG"].waitForExistence(timeout: 10))
     }
 
+    // MARK: - #913, David: "it won't let me change default printer"
+
+    /// Scrolls the frontmost list down until `element` is in view.
+    @discardableResult private func scroll(_ app: XCUIApplication, to element: XCUIElement) -> Bool {
+        let window = app.windows.firstMatch
+        for _ in 0..<12 {
+            if element.shown(in: window) && element.isHittable { return true }
+            app.swipeUp()
+        }
+        return element.exists && element.isHittable
+    }
+
+    /// Opens the Default printer menu and picks one. The menu's own row is its name alone; a printer's row says more.
+    private func chooseDefault(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let control = app.descendants(matching: .any)["default-printer"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "Default printer is here", file: file, line: line)
+        XCTAssertTrue(scroll(app, to: control), "and can be reached", file: file, line: line)
+        control.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
+        row.tap()
+    }
+
+    private func defaultWords(_ app: XCUIApplication, say printer: String) -> Bool {
+        app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "default-printer-words", "print on \(printer).")).firstMatch
+            .waitForExistence(timeout: 10)
+    }
+
+    func testTheDefaultPrinterChangesInSettingsWithProjectsPresent() {
+        let app = launch(screen: "settings")
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
+        chooseDefault("Garage MK4", in: app)
+        XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
+        XCTAssertFalse(app.descendants(matching: .any)["default-printer-problem"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["default-printer-tag"].firstMatch.exists, "and on its row")
+    }
+
+    func testTheDefaultPrinterChangesInPrintersWithProjectsPresent() {
+        let app = launch(screen: "printers")
+        chooseDefault("Garage MK4", in: app)
+        XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
+    }
+
+    func testARefusedDefaultPrinterSaysWhyAndKeepsTheOldOneWithProjectsPresent() {
+        let app = launch(set: "default-refused", screen: "printers")
+        chooseDefault("Garage MK4", in: app)
+        let problem = app.descendants(matching: .any)["default-printer-problem"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertTrue(problem.label.contains("Counterpart couldn’t save the default printer. Try again."), problem.label)
+        XCTAssertTrue(defaultWords(app, say: "P1S"), "the saved default stays")
+    }
+
+    func testAnOlderMacShowsItsDefaultPrinterWithoutOfferingToChangeItWithProjectsPresent() {
+        let app = launch(set: "default-older", screen: "printers")
+        let words = app.staticTexts["default-printer-words"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        XCTAssertTrue(words.label.contains("print on P1S."), words.label)
+        XCTAssertTrue(words.label.contains("Update Counterpart"), words.label)
+        XCTAssertFalse(app.buttons["default-printer"].exists, "nothing to press")
+    }
+
+    /// The default moved on the Mac after the preview: that print is refused, and the sheet follows with the new printer's
+    /// own preview. Nothing is sent to it until Print is pressed again.
+    func testAPrintFollowsADefaultPrinterChangedAfterItsPreviewWithProjectsPresent() {
+        let app = launch(set: "default-moves", screen: "print-one")
+        let send = app.buttons["print-now"]
+        XCTAssertTrue(send.waitForExistence(timeout: 20))
+        let ready = { XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send) }
+        XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed)
+        XCTAssertTrue(send.label.contains("P1S"), send.label)
+        send.tap()
+        let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The printer changed after the preview.")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15))
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Garage MK4"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 15), .completed, send.label)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed, "its own preview")
+        XCTAssertTrue(send.exists, "still this sheet: nothing was sent")
+    }
+
+    // MARK: - #912, David: "it only listed 4 slots of ams for the h3c even though it USED to list them all"
+
+    private func blockedDocks(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "unavailable-spool-"))
+    }
+    /// The one-colour sheet's choices.
+    private func docks(_ app: XCUIApplication) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Dock "))
+    }
+    private func printable(_ app: XCUIApplication, _ enabled: Bool, within seconds: Double = 20) -> Bool {
+        let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == %@", NSNumber(value: enabled)), object: app.buttons["print-now"])
+        return XCTWaiter().wait(for: [state], timeout: seconds) == .completed
+    }
+
+    func testAllNineLoadedSpoolsCanBeChosenWithProjectsPresent() {
+        let app = launch(set: "spools-nine", screen: "print-one")
+        XCTAssertTrue(docks(app).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(docks(app).count, 9)
+        XCTAssertTrue(app.staticTexts["AMS · 9 slots"].exists)
+        XCTAssertEqual(blockedDocks(app).count, 0)
+        XCTAssertTrue(printable(app, true))
+    }
+
+    func testBlockedSpoolsAreListedWithTheirReasonsWithProjectsPresent() {
+        let app = launch(set: "spools-blocked", screen: "print-one")
+        XCTAssertTrue(docks(app).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(docks(app).count, 4, "only usable spools are buttons")
+        XCTAssertTrue(app.staticTexts["AMS · 4 of 9 available"].exists)
+        XCTAssertEqual(blockedDocks(app).count, 5)
+        let red = blockedDocks(app).matching(NSPredicate(format: "label BEGINSWITH %@", "Dock 5 · Red PLA Basic, not available.")).firstMatch
+        XCTAssertTrue(red.exists && red.label.contains("The printer hasn’t verified this dock’s hotend."), app.debugDescription)
+        let sensed = app.descendants(matching: .any)["unavailable-spool-8"].firstMatch
+        XCTAssertEqual(sensed.label, "Dock 9, not available. The printer senses a spool here but can’t say what it is.")
+        XCTAssertTrue(scroll(app, to: sensed), "the last one can be reached")
+        XCTAssertTrue(printable(app, true), "the chosen spool still prints")
+    }
+
+    func testNothingPrintsWhileEverySpoolIsBlockedAndReadAgainBringsThemBackWithProjectsPresent() {
+        for set in ["spools-back", "spools-back-colors"] {
+            let app = launch(set: set, screen: "print-one")
+            XCTAssertTrue(blockedDocks(app).firstMatch.waitForExistence(timeout: 20), set)
+            XCTAssertEqual(blockedDocks(app).count, 9, set)
+            XCTAssertTrue(app.descendants(matching: .any)["spools-problem"].firstMatch.exists, set)
+            XCTAssertFalse(app.buttons["print-now"].isEnabled, set)
+            let again = app.buttons["Read Again"].firstMatch
+            XCTAssertTrue(scroll(app, to: again), set)
+            again.tap()
+            XCTAssertTrue(printable(app, true), "\(set): all nine are back, with the suggestion chosen")
+            XCTAssertEqual(blockedDocks(app).count, 0, set)
+            app.terminate()
+        }
+    }
+
+    func testAPartWhoseSpoolIsBlockedWaitsForAnotherWithProjectsPresent() {
+        let app = launch(set: "spools-blocked-colors", screen: "print-one")
+        let letters = app.buttons["Spool for letters"]
+        XCTAssertTrue(letters.waitForExistence(timeout: 20))
+        XCTAssertEqual(letters.value as? String, "None chosen", "its suggested dock is blocked")
+        XCTAssertEqual(blockedDocks(app).count, 5)
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        XCTAssertTrue(scroll(app, to: letters))
+        letters.tap()
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Dock 7")).firstMatch.exists, "a blocked dock isn't in the menu")
+        let yellow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Dock 2")).firstMatch
+        XCTAssertTrue(yellow.waitForExistence(timeout: 5))
+        yellow.tap()
+        XCTAssertTrue(printable(app, true))
+    }
+
     func testPrintTogetherCreatesPlateWithProjectsPresent() {
         let app = launch(set: "plate-together", screen: "print-one")
         let together = app.buttons["print-together"]

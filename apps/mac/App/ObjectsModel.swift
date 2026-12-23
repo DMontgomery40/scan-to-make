@@ -37,12 +37,15 @@ protocol ObjectsCompanion: Sendable {
     func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project
     func addStarter(_ starterId: String) async throws -> Project
     func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project
-    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project
+    /// `expectedDestinationId`: the printer the preview was made for, so a print never goes to another (#913).
+    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project
     func printers() async throws -> PrinterCatalog
-    func filaments(_ id: String) async throws -> [PrinterFilament]
+    /// The printer for projects without their own (`capabilities.defaultPrinter`).
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog
+    func filaments(_ id: String) async throws -> LoadedSpools
     func colourMapping(_ id: String) async throws -> ColourMapping
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project
-    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?) async throws -> Project
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project
     func passActivity(_ id: String, index: Int) async throws -> [Project.Activity]
     func selectPrinter(_ id: String, destinationId: String) async throws -> Project
     func objects() async throws -> [Project]
@@ -93,8 +96,8 @@ extension ObjectsCompanion {
 extension ObjectsCompanion {
     func addStarter(_ starterId: String) async throws -> Project { throw ControlClientError.unavailable }
     func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project { throw ControlClientError.unavailable }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project {
-        guard expectedPlate == nil else { throw ControlClientError.unavailable }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project {
+        guard expectedPlate == nil, expectedDestinationId == nil else { throw ControlClientError.unavailable }
         return try await print(id, checked: checked, settings: settings)
     }
 
@@ -104,13 +107,14 @@ extension ObjectsCompanion {
         if let photoNames { return try await correct(id, note: note, photos: photos, photoNames: photoNames) }
         return try await correct(id, note: note, photos: photos)
     }
-    func filaments(_ id: String) async throws -> [PrinterFilament] { throw ControlClientError.unavailable }
+    func filaments(_ id: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
     func colourMapping(_ id: String) async throws -> ColourMapping { throw ControlClientError.unavailable }
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project { throw ControlClientError.unavailable }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?) async throws -> Project { throw ControlClientError.unavailable }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
     func answerPrintConfirmation(_ id: String, confirmationId: String, answer: PrintConfirmationAnswer) async throws -> Project { throw ControlClientError.unavailable }
     func passActivity(_ id: String, index: Int) async throws -> [Project.Activity] { throw ControlClientError.unavailable }
     func printers() async throws -> PrinterCatalog { throw ControlClientError.unavailable }
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog { throw ControlClientError.unavailable }
     func selectPrinter(_ id: String, destinationId: String) async throws -> Project { throw ControlClientError.unavailable }
     func status() async throws -> ControlStatus { throw ControlClientError.unavailable }
     func devices() async throws -> [ControlDevice] { throw ControlClientError.unavailable }
@@ -150,15 +154,19 @@ struct SocketObjects: ObjectsCompanion {
     func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project {
         try await ControlClient(socketPath: path).selectPlate(id, fileIndex: fileIndex, plateIndex: plateIndex)
     }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project {
-        try await ControlClient(socketPath: path, timeout: 30).printObject(id, checked: checked, settings: settings, overrideDefaults: true, expectedPlate: expectedPlate)
+    func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: 30).printObject(id, checked: checked, settings: settings, overrideDefaults: true, expectedPlate: expectedPlate,
+                                                                           expectedDestinationId: expectedDestinationId)
     }
     func passActivity(_ id: String, index: Int) async throws -> [Project.Activity] { try await ControlClient(socketPath:path).passActivity(id, index:index) }
     func printers() async throws -> PrinterCatalog { try await ControlClient(socketPath:path).printers() }
-    func filaments(_ id: String) async throws -> [PrinterFilament] { try await ControlClient(socketPath:path, timeout:30).filaments(id) }
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "printers.setDefault")).setDefaultPrinter(destinationId)
+    }
+    func filaments(_ id: String) async throws -> LoadedSpools { try await ControlClient(socketPath:path, timeout:30).filaments(id) }
     func colourMapping(_ id: String) async throws -> ColourMapping { try await ControlClient(socketPath:path, timeout:30).colourMapping(id) }
     func print(_ id: String, checked: Bool, filament: PrinterFilament) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, filament:filament) }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate) }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate, expectedDestinationId:expectedDestinationId) }
     func selectPrinter(_ id: String, destinationId: String) async throws -> Project { try await ControlClient(socketPath:path).selectPrinter(id, destinationId:destinationId) }
     func objects() async throws -> [Project] { try await ControlClient(socketPath:path).objects() }
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) {
@@ -270,6 +278,9 @@ struct SocketObjects: ObjectsCompanion {
 
     @Published private(set) var objects: [Project] = []
     @Published private(set) var printerCatalog: PrinterCatalog?
+    /// Settings → Printers → Default printer: the choice being saved, or why the last one wasn't (#913).
+    @Published private(set) var defaultPrinterChange = DefaultPrinterChange()
+    private var printerReads = PrinterReads()
     /// What this Mac's companion can do; nil until it answers. Features it lacks show why instead of failing.
     @Published private(set) var capabilities: ControlStatus.Capabilities?
     @Published private(set) var devices: [ControlDevice] = []
@@ -370,18 +381,25 @@ struct SocketObjects: ObjectsCompanion {
         try await companion.passActivity(id, index:index)
     }
 
-    func filaments(_ id: String) async throws -> [PrinterFilament] { try await companion.filaments(id) }
+    func filaments(_ id: String) async throws -> LoadedSpools { try await companion.filaments(id) }
 
     func colourMapping(_ id: String) async throws -> ColourMapping { try await companion.colourMapping(id) }
 
-    /// Prints a multi-part model with the spool chosen for each of its colours.
-    @discardableResult func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil) async -> Bool {
+    /// The previewed printer, for a companion that checks it before printing (`capabilities.defaultPrinter`); an older one
+    /// refuses the field.
+    private func expected(_ destinationId: String?) -> String? { capabilities?.defaultPrinter == true ? destinationId : nil }
+
+    /// Prints a multi-part model with the spool chosen for each of its colours. `expectedDestinationId`: the printer the
+    /// sheet's preview was made for.
+    @discardableResult func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil,
+                                  expectedDestinationId: String? = nil) async -> Bool {
         guard !working.contains(id) else { return false }
         operations.insert(id)
         defer { operations.remove(id) }
         problem = nil
         do {
-            let updated = try await companion.print(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate)
+            let updated = try await companion.print(id, checked:checked, settings:settings, filaments:filaments, modelVersion:modelVersion, expectedPlate:expectedPlate,
+                                                    expectedDestinationId:expected(expectedDestinationId))
             applyReply(updated)
             wake()
             return true
@@ -411,14 +429,17 @@ struct SocketObjects: ObjectsCompanion {
 
     /// The project's chosen printer; the default one when it chose none or its choice is no longer configured.
     /// Prints with the sheet's settings when the companion takes them, else with the chosen filament as before.
-    @discardableResult func print(_ id: String, checked: Bool, settings: PrintSettings, filament: PrinterFilament?, expectedPlate: String? = nil) async -> Bool {
+    @discardableResult func print(_ id: String, checked: Bool, settings: PrintSettings, filament: PrinterFilament?, expectedPlate: String? = nil,
+                                  expectedDestinationId: String? = nil) async -> Bool {
         guard !working.contains(id) else { return false }
         operations.insert(id)
         defer { operations.remove(id) }
         problem = nil
         do {
             let updated: Project
-            if capabilities?.printSettings == true { updated = try await companion.print(id, checked:checked, settings:settings, expectedPlate: expectedPlate) }
+            if capabilities?.printSettings == true {
+                updated = try await companion.print(id, checked:checked, settings:settings, expectedPlate: expectedPlate, expectedDestinationId: expected(expectedDestinationId))
+            }
             else if let filament { updated = try await companion.print(id, checked:checked, filament:filament) }
             else { updated = try await companion.print(id, checked:checked) }
             applyReply(updated)
@@ -522,10 +543,7 @@ struct SocketObjects: ObjectsCompanion {
             }
             for project in objects where corrections.messages[project.id] != nil { sendQueuedNote(project) }
             let list = objects
-            let catalog = try? await companion.printers()
-            let discovery: DiscoveryState = catalog == nil ? .failed : .ready
-            if printerDiscovery != discovery { printerDiscovery = discovery }
-            if printerCatalog != catalog { printerCatalog = catalog }
+            await refreshPrinters()
             if availability != .ready { availability = .ready }
             // The first read shows the top project; later, only a project that went away moves the selection.
             // Nothing selected on purpose (New Project is open) stays that way.
@@ -547,6 +565,47 @@ struct SocketObjects: ObjectsCompanion {
             failures += 1
             if failures >= 3 && availability != .notRunning { availability = .notRunning }
             return Self.busyDelay
+        }
+    }
+
+    /// Reads the printers. A read that began before a newer answer (a default just saved) is dropped.
+    func refreshPrinters() async {
+        let read = printerReads.start()
+        let catalog = try? await companion.printers()
+        guard printerReads.accept(read) else { return }
+        show(catalog)
+    }
+
+    private func show(_ catalog: PrinterCatalog?) {
+        let discovery: DiscoveryState = catalog == nil ? .failed : .ready
+        if printerDiscovery != discovery { printerDiscovery = discovery }
+        if printerCatalog != catalog { printerCatalog = catalog }
+        var change = defaultPrinterChange
+        change.listed(savedDefaultPrinter)
+        if defaultPrinterChange != change { defaultPrinterChange = change }
+    }
+
+    /// The default the companion has saved, as the printer it is listed as now.
+    var savedDefaultPrinter: String? {
+        printerCatalog.map { $0.resolved($0.defaultDestinationId)?.id ?? $0.defaultDestinationId }
+    }
+
+    /// Saves the printer for projects without their own (#913). Projects with their own keep it: nothing about any project
+    /// is sent. What shows as the default afterwards is always what the companion says it is.
+    func setDefaultPrinter(_ id: String) async {
+        guard capabilities?.defaultPrinter == true, defaultPrinterChange.begin(id, saved: savedDefaultPrinter) else { return }
+        do {
+            let catalog = try await companion.setDefaultPrinter(id)
+            // Its answer is the newest word on the printers: a read already under way can't put the old default back.
+            printerReads.supersede()
+            show(catalog)
+            if savedDefaultPrinter == id { defaultPrinterChange.finish() }
+            else { defaultPrinterChange.fail(DefaultPrinterChange.kept(catalog.resolved(catalog.defaultDestinationId)?.name), saved: savedDefaultPrinter) }
+        } catch {
+            // Refused, or no answer came: read what the companion has now before saying anything.
+            let read = printerReads.start()
+            if let catalog = try? await companion.printers(), printerReads.accept(read) { show(catalog) }
+            defaultPrinterChange.fail(Self.sentence(for: error), saved: savedDefaultPrinter)
         }
     }
 
@@ -791,7 +850,10 @@ struct SocketObjects: ObjectsCompanion {
         var colours: [ProjectSettingsForm.Colour] = []
         var filamentProblem: String?
         do {
-            colours = try await companion.filaments(id).map { spool in
+            let loaded = try await companion.filaments(id)
+            // A blocked spool can't be a default; with nothing else loaded, say why there is no choice (#912).
+            filamentProblem = loaded.nothingToChoose
+            colours = loaded.filaments.map { spool in
                 .init(id: String(spool.slot), name: spool.title,
                       value: .object(spool.external ? ["external": .bool(true)] : ["amsSlot": .number(Double(spool.slot))]))
             }
