@@ -38,7 +38,7 @@ Every MCP name that app code (`services/companion/src`, `services/printer-handof
 | Names | Where |
 |---|---|
 | `configured_only` | Request installed capabilities without a live printer check when this argument is advertised (#815). The directory still refreshes capabilities from the printer. |
-| `slice_plate` `plate_index` `three_mf_path` `file_path` `gcode_path` `stl_path` `template_name` `ensure_on_bed` `extension_inches` | slicing and dispatch paths |
+| `sliced_project` `slice_plate` `plate_index` `three_mf_path` `file_path` `gcode_path` `stl_path` `template_name` `ensure_on_bed` `extension_inches` | slicing and dispatch paths |
 | `orient` `arrange` `repetitions` `print` `filename` `material` `timelapse` | slicing and dispatch options |
 | `host` `port` `type` | the printer target (`type` is the printer type; model-API messages use the same key) |
 | `quality` `strength` | the print sheet's choice, passed as chosen; the MCP picks its slicer's numbers |
