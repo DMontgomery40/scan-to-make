@@ -379,6 +379,9 @@ async function plated(t, designs) {
     f.queue.splice(0, f.queue.length, status('PREPARE', 0), status('RUNNING', 51), status('FINISH', 100));
     const run = await f.send(options);
     await until(async () => (await f.service.get(f.object.id)).state === 'printed' || void await f.tick());
+    // The monitor saves the printed state before it appends the final event to the print history.
+    const {printId} = (await f.service.get(f.object.id)).print;
+    await until(() => f.events.some(event => event.type === 'print.done' && event.printId === printId));
     return run;
   };
   await f.correct();
