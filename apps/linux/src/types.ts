@@ -350,14 +350,21 @@ export interface Filament {
   suggested?: boolean;
   suggestion?: string;
 }
-/** A loaded spool this print can't use, and why in the server's words (#912): shown, never a choice or a suggestion. */
-export interface UnavailableFilament extends Filament {
+/**
+ * A loaded spool this print can't use, and why in the server's words (#912): shown, never a choice or a suggestion.
+ * A printer's sensor can see a spool it knows nothing else about, so what the spool is may be absent.
+ */
+export interface UnavailableFilament
+  extends Pick<Filament, "slot" | "destinationId">,
+    Partial<Pick<Filament, "name" | "material" | "colour" | "filamentId">> {
+  label: string;
+  feed: string;
   reason: string;
 }
 /** Beside the usable spools in `objects.filaments` and `objects.colourMapping`; both absent on older companions. */
 export interface SpoolLimits {
   unavailable?: UnavailableFilament[];
-  /** Why nothing loaded suits this print. */
+  /** Why this print can't go ahead with what is loaded. No choice in the sheet lifts it. */
   problem?: string;
 }
 /** `objects.colourMapping`: a multi-colour model's parts, and the spool the printer MCP proposes for each. */
