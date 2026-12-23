@@ -687,6 +687,85 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(socket.request?["method"] as? String, "filaments.list")
     }
 
+    func testMacLibraryReloadsOnSettingsChangedWhenIdle() async throws {
+        final class MultiReplySocket: @unchecked Sendable {
+            let path = "/tmp/stm-fl-\(UUID().uuidString.prefix(8)).sock"
+            private let fd: Int32
+            private let lock = NSLock()
+            private var count = 0
+            var requests: Int { lock.withLock { count } }
+            init(replies: [[String: Any]]) throws {
+                fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+                var addr = sockaddr_un()
+                addr.sun_family = sa_family_t(AF_UNIX)
+                addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+                let bytes = path.utf8CString
+                withUnsafeMutablePointer(to: &addr.sun_path) { target in
+                    target.withMemoryRebound(to: CChar.self, capacity: 104) { ptr in
+                        bytes.withUnsafeBufferPointer { ptr.update(from: $0.baseAddress!, count: $0.count) }
+                    }
+                }
+                let bound = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
+                guard fd >= 0, bound == 0, Darwin.listen(fd, 4) == 0 else { throw NSError(domain: "MultiReplySocket", code: 1) }
+                let descriptor = fd
+                DispatchQueue.global().async { [self] in
+                    for reply in replies {
+                        let client = Darwin.accept(descriptor, nil, nil)
+                        guard client >= 0 else { return }
+                        var one: Int32 = 1
+                        Darwin.setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+                        var data = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+                        while !data.contains(10) {
+                            let n = Darwin.read(client, &buffer, buffer.count)
+                            if n <= 0 { Darwin.close(client); return }
+                            data.append(contentsOf: buffer.prefix(n))
+                        }
+                        let req = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+                        lock.withLock { count += 1 }
+                        if var answer = try? JSONSerialization.data(withJSONObject: ["v": 1, "id": req["id"] ?? NSNull(), "result": reply]) {
+                            answer.append(10)
+                            _ = answer.withUnsafeBytes { Darwin.write(client, $0.baseAddress!, $0.count) }
+                        }
+                        Darwin.shutdown(client, SHUT_WR)
+                        while Darwin.read(client, &buffer, buffer.count) > 0 {}
+                        Darwin.close(client)
+                    }
+                }
+            }
+            deinit { Darwin.shutdown(fd, SHUT_RDWR); Darwin.close(fd); Darwin.unlink(path) }
+        }
+
+        let first = ["id": UUID().uuidString, "material": "PLA", "name": "Initial", "colour": "#112233"]
+        let second = ["id": UUID().uuidString, "material": "PETG", "name": "From Phone", "colour": "#445566"]
+        let server = try MultiReplySocket(replies: [["spools": [first]], ["spools": [first, second]]])
+        let host = NSHostingView(rootView: SpareFilamentLibrary(socketPath: server.path))
+        let window = NSPanel(contentRect: NSRect(x: -20000, y: -20000, width: 530, height: 508),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.hidesOnDeactivate = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+
+        for _ in 0..<80 {
+            host.layoutSubtreeIfNeeded()
+            if server.requests >= 1 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(server.requests, 1)
+        // Wait for initial read to settle so busy == false before triggering settings.changed.
+        try await Task.sleep(for: .milliseconds(100))
+        NotificationCenter.default.post(name: SpareFilamentLibrary.settingsChangedNotification, object: nil)
+        for _ in 0..<80 {
+            host.layoutSubtreeIfNeeded()
+            if server.requests >= 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(server.requests, 2, "SpareFilamentLibrary should reload when settings.changed arrives while idle")
+    }
+
     /// Q9, PRD §6.1: Settings → Printers has "Keep printer software up to date" in Printer MCPs, beside the MCPs and
     /// their Update buttons, with projects present; it shows the companion's value and changes `general.autoUpdateMcps`.
     func testKeepPrinterSoftwareUpToDateIsInPrintersSettingsWithProjectsPresent() async throws {

@@ -53,7 +53,7 @@ Reviewed Dec 23 against `train/2026-12-23` (H3C mixed nozzles & flow, Print Toge
 | AI provider routing (§7.5) | Automatic tries signed-in Codex, Antigravity, then Claude Code (#896). A saved choice, API provider or Off stays selected. Real Codex and Antigravity sessions read 47.13 mm through a synthetic MCP. A sealed Neon file check also passed. | Verify the signed application with existing preferences and a new account. |
 | Design for printing (§8.9) | Both installed servers declare their design guidance and on-demand topics (#653). The companion reads that declaration from the selected server. | Verify a real design and its print. |
 | One app named Counterpart, one icon (§10) | Built; `/Applications/Counterpart.app` is the only registration for `com.scantomake.mac` | — |
-| Code design engine (§8.9) | Both published servers support `cad/1` and are installed through Update. Automatic recovery when macOS renumbers disks (`st_dev`), `/var`→`/private/var` sandbox path support, ~40% faster 8-view renders, and mesh-only fast paths landed across both MCPs. Automatic Blender and Fusion launches during ordinary design passes are removed. | David’s fit and cleanup acceptance (#734) precedes retiring optional manual Blender and Fusion bridges (§8.0, item 13). |
+| Code design engine (§8.9) | Both published servers support `cad/1` and are installed through Update. Automatic recovery when macOS renumbers disks (`st_dev`), `/var`→`/private/var` sandbox path support, faster 8-view renders, and mesh-only fast paths landed across both MCPs. Automatic Blender and Fusion launches during ordinary design passes are removed. | David’s fit and cleanup acceptance (#734) precedes retiring optional manual Blender and Fusion bridges (§8.0, item 13). |
 | Fusion design engine (§8.9) | Optional manual add-in setup (`fusion_mcp_setup`, §8.0 item 11, #349); automatic launch removed. | Manual-only workflow. |
 | Help, docs site, credits (§5.9, §15) | Built; Help opens counterpart.dtmont.com/help.html on both; Changelog at counterpart.dtmont.com/changelog.html | — |
 | No plate checks anywhere (§5.6) | Built in the app and both MCPs | — |
@@ -360,7 +360,7 @@ David, 2026-11-02: "'you're request' like the dialogue words, and the model/llm 
 
 ### 5.5 Print
 
-**Print Together on Mac.** When the selected printer advertises independent plate layout, a finished local STL project can start a new plate with other STL projects. Choose one spool per project or group projects by colour number. Counterpart arranges separate models without rescaling and saves the combined 3MF as a new project. Choose loaded spools, check the slice preview and use the usual Print button. When the printer service reports a nozzle for each spool, the picker shows its size and flow. Each colour group uses its own tool and profile. A tool change after slicing invalidates the preview. A model that changes during layout invalidates the request, including a replacement with the same filename and library timestamp. Changes to the plate edit its own saved 3MF. Before accepting an edit Counterpart checks that each part still belongs to the same project and spool group. Original projects and print histories stay unchanged.
+**Print Together.** When the selected printer advertises independent plate layout, a finished local STL project can start a new plate with other STL projects on Mac, iPhone, iPad, Android, and Linux. Choose one spool per project or group projects by colour number. Counterpart arranges separate models without rescaling and saves the combined 3MF as a new project. Choose loaded spools, check the slice preview and use the usual Print button. When the printer service reports a nozzle for each spool, the picker shows its size and flow. Each colour group uses its own tool and profile. A tool change after slicing invalidates the preview. A model that changes during layout invalidates the request, including a replacement with the same filename and library timestamp. Changes to the plate edit its own saved 3MF. Before accepting an edit Counterpart checks that each part still belongs to the same project and spool group. Original projects and print histories stay unchanged.
 
 **Status:** Built on iPhone, Mac, Android and Linux. Per-part AMS colours **accepted on device Nov 4** (iPhone, P1S). Copies, pause before a layer, plates and the legacy-colour choice are built, not accepted on the published MCPs.
 
@@ -371,7 +371,7 @@ Screenshots of the variants: `screens/phone-print-one.jpg` (one colour), `screen
 
 **Layout:**
 - **Printer.** A horizontal row of cards, one per printer, read from both MCPs. Each card shows the name, model, a ready dot and its spool colours.
-  - Offline printers are dimmed and show why. On Mac and iOS, a saved offline printer keeps its selection and the sheet waits for reconnection or a different choice before reading spools.
+  - Offline printers are dimmed and show why. Across every platform, a saved offline printer keeps its selection and the sheet waits for reconnection or a different choice before reading spools.
   - The last printer used is preselected. If the default is offline when a new project is created, fresh reports can preselect the only ready printer that accepts prints. Later status changes never move that project to another printer.
 - **Plate preview.** The model on a plate, with time, grams and layer count as glass capsules. These come from slicing with the printer MCP (`slice_stl` and its estimate) as soon as a printer is chosen.
 - **Colours.**
@@ -1175,7 +1175,7 @@ Engineering proof: installed Claude Code **2.1.321**, one tiny `-p --output-form
 
 **Both Blender and Autodesk Fusion are optional dependencies of Counterpart.** Printing existing models that need no changes and reprinting projects must work without either. Their installation and readiness only gate the cleanup, design or editing operation that actually uses them, never pairing, printer setup or printing an existing model.
 
-The Mac shows a setup or readiness problem if the Python engine cannot run. Choosing Fusion explicitly for a fit project, or choosing Blender, uses the selected editor through the printer MCP. A legacy MCP that cannot produce a 3MF can keep its existing 3MF editor.
+The Mac shows a setup or readiness problem if the Python engine cannot run. Choosing Fusion explicitly for a fit project, or choosing Blender, uses the selected editor through the printer MCP. An older MCP that cannot produce a 3MF refuses automatic 3MF edits and asks for an update in Settings → Printers.
 
 **The worker's rules are composed per pass (Nov 9).** Every pass gets a short shared core: the engine's tools, reading the photos and request, measured versus estimated sizes, planning the print with the printer MCP's guidance, export orientation and supports, units, checkpoints, inspecting from six sides, the final export, and when to ask or fail. On top of it, only the sections the pass needs (`ruleSections` in `touchup/invocation.ts`):
 

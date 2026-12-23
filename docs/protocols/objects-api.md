@@ -92,7 +92,7 @@ The print sheets show and send one copy when a destination lacks multiple-copy s
 physical printer clears the saved colour so a tray number cannot silently select a different printer's spool.
 `printerDestinationId: null` selects the companion's default printer.
 
-The next worker receives `designEngine`. Automatic design and cleanup use the Python engine. A readiness failure keeps the project and reports the problem. Fusion requires an explicit choice on a fit project. The legacy 3MF editor remains available for servers without 3MF output.
+The next worker receives `designEngine`. Automatic design and cleanup use the Python engine. A readiness failure keeps the project and reports the problem. Fusion requires an explicit choice on a fit project. Servers without 3MF output refuse automatic 3MF edits and ask for an update in Settings → Printers.
 `notifications: "problems"` retains routine print events but gives them `notify: "none"`; printer questions,
 pauses, failures, unreachable and sent-without-monitoring notices remain available. Device preferences
 still apply. The Live Activity relay ends existing activities silently and does not push-start an activity

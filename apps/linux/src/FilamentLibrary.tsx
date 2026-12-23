@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   listFilaments,
   removeFilament,
@@ -10,17 +10,17 @@ import { spareProblem } from "./domain";
 import type { SpareFilament, SpareFilamentDraft } from "./types";
 import { Modal } from "./ui";
 
-export function FilamentLibrary() {
+export function FilamentLibrary({ settingsVersion = 0 }: { settingsVersion?: number }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button onClick={() => setOpen(true)}>Filament Library…</button>
-      {open && <Library onClose={() => setOpen(false)} />}
+      {open && <Library settingsVersion={settingsVersion} onClose={() => setOpen(false)} />}
     </>
   );
 }
 
-function Library({ onClose }: { onClose: () => void }) {
+function Library({ settingsVersion, onClose }: { settingsVersion: number; onClose: () => void }) {
   const [spools, setSpools] = useState<SpareFilament[]>();
   const [draft, edit] = useState<SpareFilamentDraft>();
   const [removing, remove] = useState<SpareFilament>();
@@ -28,6 +28,12 @@ function Library({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const lastSettingsVersion = useRef(settingsVersion);
+  useEffect(() => {
+    if (settingsVersion === lastSettingsVersion.current) return;
+    lastSettingsVersion.current = settingsVersion;
+    if (!busy && !draft && !removing) setReload((n) => n + 1);
+  }, [settingsVersion, busy, draft, removing]);
   useEffect(() => {
     let live = true;
     setError("");

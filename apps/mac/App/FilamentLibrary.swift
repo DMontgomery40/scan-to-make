@@ -6,6 +6,7 @@ import ControlKit
 
 /// Spares are a design reference for the whole library, independent of each printer’s live inventory.
 struct SpareFilamentLibrary: View {
+    static let settingsChangedNotification = Notification.Name("com.scantomake.mac.settingsChanged")
     @Environment(\.dismiss) private var dismiss
     private let socketPath: String
     @State private var spools: [SpareFilament]?
@@ -59,6 +60,10 @@ struct SpareFilamentLibrary: View {
         .padding(24).frame(width: 530).tint(.filament)
         .disabled(busy).interactiveDismissDisabled(busy || editing)
         .task { await perform(.read) }
+        .onReceive(NotificationCenter.default.publisher(for: Self.settingsChangedNotification)) { _ in
+            guard !busy, !editing, removing == nil else { return }
+            Task { await perform(.read) }
+        }
         .confirmationDialog("Remove this spare?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { spool in
             Button("Remove", role: .destructive) { Task { await perform(.remove(spool.id)) } }

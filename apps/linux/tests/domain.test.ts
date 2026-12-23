@@ -2090,6 +2090,36 @@ test("an uncertain spare save requires a reload and the 256-spool cap only block
   });
 });
 
+test("Filament Library reloads live on settings.changed while idle and preserves an open editor", async () => {
+  const { FilamentLibrary } = await import("../src/FilamentLibrary");
+  let reads = 0;
+  await withDesktop(method => {
+    if (method === "filaments.list") {
+      reads++;
+      return { spools: reads === 1
+        ? [{ id: "1", material: "PLA", colour: "#112233", name: "Initial" }]
+        : [{ id: "1", material: "PLA", colour: "#112233", name: "Initial" }, { id: "2", material: "PETG", colour: "#445566", name: "From iPhone" }] };
+    }
+    throw { refused: true, message: "unexpected write" };
+  }, async (page, show) => {
+    await show(createElement("div", null, project.title, createElement(FilamentLibrary, { settingsVersion: 0 })));
+    await press(page, "Filament Library…");
+    assert.match(page.textContent!, /Initial/);
+    assert.doesNotMatch(page.textContent!, /From iPhone/);
+    assert.equal(reads, 1);
+
+    await show(createElement("div", null, project.title, createElement(FilamentLibrary, { settingsVersion: 1 })));
+    assert.match(page.textContent!, /From iPhone/);
+    assert.equal(reads, 2);
+
+    await press(page, "Add Spool…");
+    await fillInput(page, '[aria-label="Material"]', "ASA");
+    await show(createElement("div", null, project.title, createElement(FilamentLibrary, { settingsVersion: 2 })));
+    assert.equal(reads, 2, "does not clobber an open editor on external settings.changed");
+    assert.equal((page.querySelector('[aria-label="Material"]') as HTMLInputElement).value, "ASA");
+  });
+});
+
 const livePrinter = {id:"h3c",name:"H3C",backend:"test",state:"ready",capabilities:{plateLayout:true,plateFilamentLimit:2}};
 const offlinePrinter = {id:"p1s",name:"P1S",backend:"test",state:"offline",aliases:["old"]};
 const stl = {...project, printerDestinationId:"h3c", current:{model:"current/part.STL",renders:[]}};

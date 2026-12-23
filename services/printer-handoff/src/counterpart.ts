@@ -264,16 +264,28 @@ export async function readDesignFacts(client:Pick<PrinterMcpClient, 'hasTool' | 
     ...(config.selection?.nozzleType ? {configuredNozzleType:config.selection.nozzleType} : {})};
   const name = 'counterpart_design_context';
   if (!client.hasTool(name) || statusOnlyPrinter(info)) return fallback;
-  try {
-    const reply = await client.callTool(name, argsFor(client.getTool(name), routeArgs(config)), {timeoutMs:3500, ...(signal ? {signal} : {})});
-    const parsed = designFacts.safeParse(toolResultJson(reply));
-    if (!parsed.success) return fallback;
+  const tool = client.getTool(name);
+  const parse = (reply: unknown): DesignFacts | undefined => {
+    const parsed = designFacts.safeParse(toolResultJson(reply as Parameters<typeof toolResultJson>[0]));
+    if (!parsed.success) return undefined;
     const {contract:_, observedAt, inventory, model, volumeMm, maxC, slicing, ...reported} = parsed.data;
-    if (model && info.printer.model && model.toLowerCase() !== info.printer.model.toLowerCase()) return fallback;
+    if (model && info.printer.model && model.toLowerCase() !== info.printer.model.toLowerCase()) return undefined;
     const configured = {...fallback, ...(model ? {model} : {}), volumeMm, maxC, slicing};
     return currentDesignFacts({...configured, inventory, observedAt, ...reported});
+  };
+  try {
+    const reply = await client.callTool(name, argsFor(tool, routeArgs(config)), {timeoutMs:3500, ...(signal ? {signal} : {})});
+    return parse(reply) ?? fallback;
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only')) {
+      try {
+        const offline = await client.callTool(name, argsFor(tool, {...routeArgs(config), configured_only: true}), {timeoutMs:2000, ...(signal ? {signal} : {})});
+        return parse(offline) ?? fallback;
+      } catch (offlineError) {
+        if (signal?.aborted) throw offlineError;
+      }
+    }
     return fallback;
   }
 }

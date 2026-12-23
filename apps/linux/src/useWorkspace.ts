@@ -13,6 +13,7 @@ export function useWorkspace(enabled: boolean) {
   const hasCapabilities = useRef(false);
   const [mcpReplies, setMcpReplies] = useState<Record<string, string>>({});
   const [mcpEvents, setMcpEvents] = useState<Record<string, string>>({});
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const mcpNotices = {...mcpReplies, ...mcpEvents};
   const eventNotice = Object.values(mcpEvents).join(" ");
   // A wait or an update under way that hears nothing more says so (PRD §8.10), in place of "waiting" forever.
@@ -181,6 +182,9 @@ export function useWorkspace(enabled: boolean) {
             await refresh();
             await confirmations();
             setMcpEvents(old => mcpUpdateNotices(old, page.events));
+            if (page.events.some(event => event.type === "settings.changed")) {
+              setSettingsVersion(v => v + 1);
+            }
             for (const event of page.events) {
               if (event.type.startsWith("mcp.update.") && event.data?.mcpId) waits.current.note(event.data.mcpId, mcpPhase(event));
             }
@@ -223,6 +227,7 @@ export function useWorkspace(enabled: boolean) {
     capabilities,
     eventNotice,
     mcpNotices,
+    settingsVersion,
     recordMcpNotice,
     jobs,
     refresh,

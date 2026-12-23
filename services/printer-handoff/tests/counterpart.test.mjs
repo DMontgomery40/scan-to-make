@@ -257,6 +257,21 @@ test('design facts discard unrequested private data, stale inventory, wrong dest
   }
   const absent=await readDesignFacts({hasTool:()=>false},config,info);
   assert.deepEqual(absent,{inventory:'unknown',model:'H3C',configuredNozzleMm:0.4});
+  const calls=[];
+  const slowLive={
+    hasTool:name=>name==='counterpart_design_context',
+    getTool:name=>tool(name,{configured_only:{}}),
+    callTool:async(_name,args)=>{
+      calls.push(args);
+      if (!args.configured_only) throw new Error('timed out');
+      return {structuredContent:{contract:'counterpart/1',model:'H3C',volumeMm:[330,320,325],maxC:{nozzle:350,bed:120,chamber:65},slicing:{mixedNozzleDiameters:true},inventory:'unknown'},content:[]};
+    },
+  };
+  const recovered=await readDesignFacts(slowLive,config,info);
+  assert.deepEqual(calls,[{},{configured_only:true}]);
+  assert.deepEqual(recovered.volumeMm,[330,320,325]);
+  assert.deepEqual(recovered.maxC,{nozzle:350,bed:120,chamber:65});
+  assert.equal(recovered.inventory,'unknown');
   const abort=new AbortController();abort.abort();
   await assert.rejects(readDesignFacts({...client,callTool:async()=>{throw abort.signal.reason;}},config,info,abort.signal),{name:'AbortError'});
 });

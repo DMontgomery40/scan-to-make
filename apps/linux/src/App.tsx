@@ -463,6 +463,7 @@ export function App() {
         <Settings
           printers={workspace.printers}
           mcpNotices={workspace.mcpNotices}
+          settingsVersion={workspace.settingsVersion}
           recordMcpNotice={workspace.recordMcpNotice}
           onClose={() => {
             setSettings(false);

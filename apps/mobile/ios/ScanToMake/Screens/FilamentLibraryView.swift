@@ -85,7 +85,7 @@ struct FilamentLibraryView: View {
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             if let draft = editing {
-                SpareFilamentEditorSheet(initial: draft, busy: busy) { saved in
+                SpareFilamentEditorSheet(initial: draft, busy: busy, problem: problem) { saved in
                     Task { await perform(.save(saved)) }
                 }
             }
@@ -99,7 +99,10 @@ struct FilamentLibraryView: View {
         }
         .disabled(busy)
         .task { await perform(.read) }
-        .onChange(of: store.settingsChanges) { Task { await perform(.read) } }
+        .onChange(of: store.settingsChanges) {
+            guard !busy, editing == nil, removing == nil else { return }
+            Task { await perform(.read) }
+        }
         .refreshable { await perform(.read) }
     }
 
@@ -141,12 +144,14 @@ struct FilamentLibraryView: View {
 private struct SpareFilamentEditorSheet: View {
     @State var form: SpareFilamentForm
     let busy: Bool
+    let problem: String?
     let onSave: (SpareFilamentForm) -> Void
     @Environment(\.dismiss) private var dismiss
 
-    init(initial: SpareFilamentForm, busy: Bool, onSave: @escaping (SpareFilamentForm) -> Void) {
+    init(initial: SpareFilamentForm, busy: Bool, problem: String? = nil, onSave: @escaping (SpareFilamentForm) -> Void) {
         _form = State(initialValue: initial)
         self.busy = busy
+        self.problem = problem
         self.onSave = onSave
     }
 
@@ -183,6 +188,14 @@ private struct SpareFilamentEditorSheet: View {
                         Text(issue)
                     } else {
                         Text("Spares guide designs without changing what is loaded in your printer.")
+                    }
+                }
+                if let problem {
+                    Section {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange).font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("spare-editor-problem")
                     }
                 }
             }

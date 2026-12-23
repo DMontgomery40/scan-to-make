@@ -13,6 +13,8 @@ import ControlKit
     static let shared = CompanionSettingsModel()
 
     @Published private(set) var settings: CompanionSettings?
+    /// Incremented on every `settings.changed` event so open settings sheets (such as Filament Library) reload live.
+    @Published private(set) var settingsChanges = 0
     /// One write at a time, so a slower earlier write never lands after a newer one.
     @Published private(set) var saving = false
     @Published var problem: String?
@@ -111,8 +113,9 @@ import ControlKit
 
     /// `settings.changed` (docs/protocols/settings.md): read the new values, and run what only this Mac can.
     func changed(_ event: CounterpartEvent) async {
+        settingsChanges &+= 1
+        NotificationCenter.default.post(name: SpareFilamentLibrary.settingsChangedNotification, object: nil)
         await refresh(force: true)
-
     }
 
     /// Makes this Mac match the settings.
