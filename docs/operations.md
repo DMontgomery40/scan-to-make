@@ -2,13 +2,10 @@
 
 Build, test, deploy, and diagnostic reference for Counterpart. Architecture and paths are in [`infrastructure.md`](infrastructure.md); current release status is in [`status/handoff.md`](status/handoff.md).
 
-## Safety & machine guardrails
+## Machine & reference notes
 
-- **Physical printers:** Never start prints autonomously or stop/pause/resume a real printer outside Counterpart. Bambu printers run their own bed checks.
-- **No AI attribution:** No `Co-Authored-By` model lines or "Generated with" footers in commits, PRs, or releases (here or in both MCP repos).
-- **Mac desktop:** Keep background commands and automation from stealing the active window or cursor.
-- **Mac disk & FULU:** Never touch `/Volumes/Spillover/bambu-printer-mcp-testing/` or FULU's Colima profile `bambu-fulu`. Keep builds, DerivedData, and venvs on the internal disk (running binaries from external USB `/Volumes/Spillover` stalls code-signing).
 - **Camera work:** Disconnect Continuity display when testing physical camera/LiDAR capture (it blacks out frames; see [`status/camera-incident-2026-11-02.md`](status/camera-incident-2026-11-02.md)).
+- **External disk:** Keep builds, DerivedData, and venvs on the internal Mac disk (running binaries from external USB `/Volumes/Spillover` stalls code-signing).
 - **Bambu Studio reference:** Local source is at `~/refs/BambuStudio` (AGPL-3.0). Reimplement observed behavior in the GPL-2.0 MCPs — never paste code.
 
 ## Local checks & gates
@@ -56,4 +53,4 @@ Build, test, deploy, and diagnostic reference for Counterpart. Architecture and 
   - Companion control socket: `auth/control.sock`
 - **FULU trace:** `~/.config/bambu-printer-mcp/bambu-network/control-trace.log`
 - **Build receipts:** `~/scan-to-make-work/` on the Mac
-- **Physical iPhone (Davica3):** UDID `00008150-001A488C3642401C` (`xcrun devicectl` requires local Wi-Fi or USB; WireGuard reaches the companion LAN but not `devicectl` discovery).
+- **Physical iPhone:** Match target device by UDID via `xcrun devicectl list devices` (`xcrun devicectl` requires local Wi-Fi or USB; WireGuard reaches the companion LAN but not `devicectl` discovery).

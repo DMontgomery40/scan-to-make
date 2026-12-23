@@ -10,7 +10,7 @@ Reference for repositories, fleet hosts, bundle identifiers, ports, and local st
 | **agents-171** | Linux x86_64 CI fan-out host for `ci_local.py` (`CI_LOCAL_LINUX_HOSTS=agents-171`). |
 | **agents-136** | Linux x86_64 host with Node, Python, OpenJDK 17, Android SDK (`/home/david/Android/Sdk`), and Linux `.deb`/AppImage packaging. |
 | **agents-173** | Linux x86_64 host with Android SDK (leave out of `CI_LOCAL_LINUX_HOSTS`). |
-| **Davica3 (iPhone)** | UDID `00008150-001A488C3642401C`. (iPad Air shares the display name `Davica3`; always match by UDID.) |
+| **Physical iPhone / iPad** | Both can share the same display name; always match target devices by UDID via `xcrun devicectl list devices`. |
 
 ## Product & runtime architecture
 
