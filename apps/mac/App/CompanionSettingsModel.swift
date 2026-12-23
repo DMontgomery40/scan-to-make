@@ -13,6 +13,8 @@ import ControlKit
     static let shared = CompanionSettingsModel()
 
     @Published private(set) var settings: CompanionSettings?
+    /// Incremented on every `settings.changed` event so open settings sheets (such as Filament Library) reload live.
+    @Published private(set) var settingsChanges = 0
     /// One write at a time, so a slower earlier write never lands after a newer one.
     @Published private(set) var saving = false
     @Published var problem: String?
@@ -21,9 +23,9 @@ import ControlKit
     private lazy var phoneFusion = PhoneFusionSetup(
         report: { [weak self] in
             guard let self else { return }
-            // The printer MCP finds Fusion and says whether it is set up (fusion_mcp_setup), checked in the background so
-            // this report never waits on it; nothing is reported before the first answer. Running is that app open here.
-            guard let setup = FusionSetup.latest(state: Installation(bundle: .main).state, socket: self.socket) else { return }
+            // Only report a setup the user checked. The running-app list is local to macOS
+            // and does not contact Fusion or start its bridge.
+            guard let setup = FusionSetup.latest else { return }
             let running = setup.fusionPath.map { path in
                 NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path }
             } ?? false
@@ -111,8 +113,9 @@ import ControlKit
 
     /// `settings.changed` (docs/protocols/settings.md): read the new values, and run what only this Mac can.
     func changed(_ event: CounterpartEvent) async {
+        settingsChanges &+= 1
+        NotificationCenter.default.post(name: SpareFilamentLibrary.settingsChangedNotification, object: nil)
         await refresh(force: true)
-
     }
 
     /// Makes this Mac match the settings.

@@ -19,6 +19,15 @@ in sliced originals. Printers includes the MCP-reported connection choices, sele
 and updates through the companion's existing updater. Update events show completion or failure; an uncertain
 update request is never automatically resent. Pairing, status and error wording also supports a Linux computer;
 Linux desktop integration and all Android × Mac/Linux acceptance remain open.
+Settings → Printers has the Filament Library (`/v1/filaments`, `/healthz` `filamentLibrary`): spare spools to list,
+search, add, edit and remove, refreshed on `settings.changed`; a save whose reply was lost is read back, never resent.
+The print sheet offers Print Together (`POST /v1/objects/plate`, `makePlate` and the printer's `plateLayout`) from a
+finished STL project: 2–64 projects, a spool each or one shared, the printer's `plateFilamentLimit` said before Create
+Plate, and the new plate opened in its own sheet; a lost reply is never resent. A project's offline printer stays
+chosen and says so, with no spool, colour or estimate reads until it reconnects or another printer is chosen; every
+read is applied only for the printer, plate and model it was asked for, so a late reply from a printer just left can't
+replace the chosen printer's spools. Spool labels (an H3C's dock, nozzle and flow) are shown whole and re-slice when
+they change. Unit and Robolectric coverage only; not yet run against a real H3C.
 Finished prints stop camera refreshes and hide Pause/Resume/Stop and remaining-time claims; a retained camera
 image is labeled as the last photo. Terminal project/monitor evidence wins over late active printer reports.
 This behavior has build/contract coverage; device UI acceptance remains pending.

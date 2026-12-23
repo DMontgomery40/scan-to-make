@@ -373,12 +373,21 @@ data class PrinterDestination(
         val pause: Boolean = false, val resume: Boolean = false, val cancel: Boolean = false, val quality: Boolean = false,
         val strength: Boolean = false, val copies: Boolean? = null, val materialChoice: Boolean? = null, val update: Update? = null,
         val layerPauses: Boolean? = null, val server: Server? = null, val statusOnly: Boolean = false,
+        /** The MCP can arrange several finished STL projects on one plate (Print Together). */
+        val plateLayout: Boolean? = null,
+        /** How many spools one arranged plate can use, as the MCP reports it; absent means no limit is reported. */
+        val plateFilamentLimit: Int? = null,
     ) {
         @Serializable data class Update(val message: String = "", val latestVersion: String? = null)
         @Serializable data class Server(val name: String, val version: String)
     }
 
     val isMonitoring: Boolean get() = state == "monitoring" || capabilities?.statusOnly == true
+    val isOffline: Boolean get() = state == "offline"
+    /** A saved offline printer stays selected, but nothing is read, sliced or printed there until it reconnects. */
+    val canPreparePrint: Boolean get() = !isOffline && !isMonitoring
+    /** Print Together is offered for this printer: its MCP reports it can arrange one plate. */
+    val offersPlateLayout: Boolean get() = canPreparePrint && capabilities?.plateLayout == true
     val via: String get() = mcpLabel?.takeIf { it.isNotBlank() } ?: backend
     val hasCamera: Boolean get() = capabilities?.let { it.camera != "none" } ?: false
     val canPause: Boolean get() = capabilities?.pause ?: false

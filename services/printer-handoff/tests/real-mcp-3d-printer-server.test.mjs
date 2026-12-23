@@ -34,21 +34,23 @@ async function writeSlicePreload(preloadDir, mcpRoot, gcode = SAFE_PLA_GCODE) {
   const href = file => JSON.stringify(pathToFileURL(join(mcpRoot, file)).href);
   await writeFile(preload, `import fs from 'node:fs';
 import {STLManipulator} from ${href('dist/stl/stl-manipulator.js')};
-STLManipulator.prototype.sliceSTL = async (input) => {
+const slice = async (input) => {
   const out = input.replace(/\\.stl$/i, '.gcode');
   fs.writeFileSync(out, ${JSON.stringify(gcode)});
   return out;
 };
+STLManipulator.prototype.sliceSTL = slice;
+STLManipulator.prototype.sliceSTLWithResult = async input => ({path: await slice(input)});
 `);
   return preload;
 }
 
-async function handoffEnv(t, {root, absoluteEntry, printerType, port}) {
+async function handoffEnv(t, {root, absoluteEntry, printerType, port, gcode}) {
   const work = await mkdtemp(join(tmpdir(), 'printer-handoff-real-'));
   t.after(() => rm(work, {recursive: true, force: true}));
   const preloadDir = await mkdtemp(join(tmpdir(), 'printer-handoff-preload-'));
   t.after(() => rm(preloadDir, {recursive: true, force: true}));
-  const preload = await writeSlicePreload(preloadDir, root);
+  const preload = await writeSlicePreload(preloadDir, root, gcode);
   const stlPath = join(work, 'clean.stl');
   await copyFile(join(root, 'test', 'sample_cube.stl'), stlPath);
   const serverCwd = await mkdtemp(join(tmpdir(), 'mcp-server-cwd-'));
@@ -114,7 +116,7 @@ test('real mcp-3D-printer-server discovery exposes the generic G-code handoff to
   assert.match(catalog.server.name, /3d|printer/i);
 });
 
-test('real server OctoPrint path: slice → confirm_temperatures → upload_gcode after confirmation', {skip: !enabled}, async t => {
+test('real server OctoPrint path checks temperatures and uploads once without a second prompt', {skip: !enabled}, async t => {
   const {absoluteEntry, root} = await resolvePaths();
   const fake = await startFakePrinter('octoprint');
   t.after(() => fake.close());
@@ -134,10 +136,10 @@ test('real server OctoPrint path: slice → confirm_temperatures → upload_gcod
   assert.equal(posts.length, 1, 'one upload-and-print POST expected');
   assert.ok(posts[0].body.includes('M109 S215'));
   assert.ok(posts[0].body.includes('name="print"'));
-  assert.ok(prompts.length >= 1, 'print gate should elicit before upload');
+  assert.equal(prompts.length, 0, 'the client print action is the approval');
 });
 
-test('real server Klipper path reaches Moonraker upload after confirmation', {skip: !enabled}, async t => {
+test('real server Klipper path reaches Moonraker upload', {skip: !enabled}, async t => {
   const {absoluteEntry, root} = await resolvePaths();
   const fake = await startFakePrinter('klipper');
   t.after(() => fake.close());
@@ -150,12 +152,17 @@ test('real server Klipper path reaches Moonraker upload after confirmation', {sk
   assert.ok(mutations.some(r => r.url.includes('/server/files/upload') || r.url.includes('/printer/print/start')));
 });
 
-test('declined confirmation on the real server sends nothing to the fake printer', {skip: !enabled}, async t => {
+test('the real server refuses a heater limit violation before sending anything to the fake printer', {skip: !enabled}, async t => {
   const {absoluteEntry, root} = await resolvePaths();
   const fake = await startFakePrinter('octoprint');
   t.after(() => fake.close());
-  const {stlPath, config} = await handoffEnv(t, {root, absoluteEntry, printerType: 'octoprint', port: fake.port});
-  const runner = new PrinterHandoffRunner(config, {relay: relayWithAnswer('decline')});
-  await assert.rejects(runner.run({stlPath}), {code: 'tool-failed'});
+  const gcode = SAFE_PLA_GCODE.replace('M109 S215','M109 S480');
+  const {stlPath, config} = await handoffEnv(t, {root, absoluteEntry, printerType: 'octoprint', port: fake.port, gcode});
+  const runner = new PrinterHandoffRunner(config, {relay:relayWithAnswer('decline')});
+  await assert.rejects(runner.run({stlPath}), error => {
+    assert.equal(error.code, 'tool-failed');
+    assert.match(error.detail, /480/);
+    return true;
+  });
   assert.equal(fake.requests.filter(r => r.method === 'POST').length, 0);
 });

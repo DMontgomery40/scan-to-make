@@ -121,30 +121,54 @@ object Media {
      * (`cameraMetadataRequired` for AR, `scaleQualificationRequired` for every Android capture).
      * The recorded frames stay on this phone afterwards, so any step can simply be sent again.
      */
-    suspend fun sendProject(context: Context, uploader: ProjectUploader, client: CompanionClient, id: String, photos: List<File>): Project {
+    suspend fun sendProject(
+        context: Context,
+        uploader: ProjectUploader,
+        client: CompanionClient,
+        id: String,
+        photos: List<File>,
+        onCounts: ((Int, Int) -> Unit)? = null,
+    ): Project {
         val frames = if (captureFinished(context, id)) captureFrames(context, id) else emptyList()
         if (frames.isEmpty()) {
-            sendPhotos(uploader, id, photos)
+            sendPhotos(uploader, id, photos, onCounts = onCounts)
             return client.start(id)
         }
         ReconstructionAnswers.hostRefusal({ client.health() }, { kotlinx.coroutines.delay(it) })?.let { throw it }
         val ar = captureKind(context, id) == "ar"
         val cameraJson = if (ar) verifiedCaptureCamera(context, id, frames) else null
         val project = client.get(id)
+        val total = frames.size + photos.size
         // Capture files can only be (re)written before the touch-up starts; afterwards `start` with the
         // same manifest is the companion's own idempotent answer.
         if (project.state == Project.State.New) {
-            uploader.send(frames.map { UploadFile(UploadFile.Kind.Capture, it.name, file = it, type = "image/jpeg") }, id, resendCapture = true)
+            uploader.send(
+                frames.map { UploadFile(UploadFile.Kind.Capture, it.name, file = it, type = "image/jpeg") },
+                id,
+                resendCapture = true,
+                counts = onCounts?.let { cb -> { arrived, _ -> cb(arrived, total) } },
+            )
             if (cameraJson != null) client.addCaptureCamera(id, cameraJson)
         }
-        sendPhotos(uploader, id, photos)
+        sendPhotos(
+            uploader,
+            id,
+            photos,
+            onCounts = onCounts?.let { cb -> { arrived, _ -> cb(frames.size + arrived, total) } },
+        )
         return client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar))
     }
 
-    suspend fun sendPhotos(uploader: ProjectUploader, id: String, photos: List<File>, forMessage: Boolean = false): List<String> {
+    suspend fun sendPhotos(
+        uploader: ProjectUploader,
+        id: String,
+        photos: List<File>,
+        forMessage: Boolean = false,
+        onCounts: ((Int, Int) -> Unit)? = null,
+    ): List<String> {
         if (photos.isEmpty()) return emptyList()
         val files = photos.map { UploadFile.image(it, name = "photo-${it.name}") }
-        uploader.send(files, id, forMessage)
+        uploader.send(files, id, forMessage, counts = onCounts)
         photos.forEach { it.delete() }
         return files.map { it.name }
     }

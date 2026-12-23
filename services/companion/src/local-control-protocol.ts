@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {spareEdit} from './settings.js';
 import {ModelPreferenceSchema} from './model-access-protocol.js';
 import {ObtainRequestSchema, PrinterFormSchema} from './printing/setup.js';
 import {CompanionSettingsPatchSchema, FitSchema, ProjectSettingsPatchSchema, SizesAnswerSchema, PrintColourSchema, PrintQualitySchema, PrintStrengthSchema, PrintSettingsSchema} from '@scan-to-make/contracts/counterpart';
@@ -86,6 +87,10 @@ export const parameters = {
   'objects.settings.get': z.strictObject({id: z.uuid()}),
   'objects.settings.set': ProjectSettingsPatchSchema.safeExtend({id: z.uuid()}).refine(value => Object.keys(value).some(key => key !== 'id')),
   'objects.duplicate': z.strictObject({id: z.uuid()}),
+  'objects.makePlate': z.strictObject({
+    destinationId: z.string().min(1).max(256),
+    items: z.array(z.strictObject({id:z.uuid(), updatedAtMs:z.number().int().nonnegative(), filament:z.number().int().min(1).max(64)})).min(2).max(64),
+  }),
   /** A new project made from this one's scan: the scan, photos, capture and checked sizes are copied into it. */
   'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional()}),
   'objects.locate': z.strictObject({id: z.uuid()}),
@@ -132,6 +137,9 @@ export const parameters = {
   'cad.status': empty,
   'cad.setup': empty,
   'settings.get': empty,
+  'filaments.list': empty,
+  'filaments.save': spareEdit,
+  'filaments.remove': z.strictObject({id:z.uuid()}),
   // Export Diagnostics (#799): the companion's own state, redacted, and each printer MCP's own bundle.
   'diagnostics.bundle': empty,
   'settings.set': CompanionSettingsPatchSchema,

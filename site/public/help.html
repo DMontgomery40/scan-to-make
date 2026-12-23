@@ -35,6 +35,7 @@
     <nav aria-label="Site">
       <a href="./#platforms">Platforms</a>
       <a href="./#printers">Printers</a>
+      <a class="keep" href="changelog.html">Changelog</a>
       <a class="keep" href="help.html" aria-current="page">Help</a>
       <a class="nav-cta" href="./#downloads">Download</a>
     </nav>
@@ -84,8 +85,8 @@
       <h3>3. Optional tools</h3>
       <ul>
         <li><strong>AI, for design and changes:</strong> choose Claude Code, Codex, an API key, or a local model in Settings. Printing a published model doesn't need it.</li>
-        <li><strong>Blender,</strong> for scan cleanup, design and changes.</li>
-        <li><strong>Autodesk Fusion,</strong> on the Mac, for parametric designs.</li>
+        <li><strong>Code design engine (build123d),</strong> the built-in headless engine for designing parts and cleaning up scans. Set it up once in Settings.</li>
+        <li><strong>Blender or Autodesk Fusion (optional),</strong> if you want manual mesh editing or existing Fusion workflows. Counterpart does not open them automatically during ordinary design work.</li>
       </ul>
       <h3>4. Your phone</h3>
       <p>Install Counterpart on your iPhone, iPad or Android phone, then <a href="#pair">connect it</a>.</p>
@@ -147,12 +148,11 @@
       <h2 id="print-h">Printing</h2>
       <ol>
         <li>Tap <strong>Print</strong>. Choose the printer, quality, strength and the number of copies.</li>
-        <li>Choose filament from what's loaded. For a multi-colour model, each part gets a loaded spool, and it tells you when the match is only close.</li>
+        <li>Choose filament from what's loaded. For a multi-colour model or a <strong>Print Together</strong> plate combining 2–64 finished STL projects on one bed (supported on printable Bambu Lab models through <code>bambu-printer-mcp</code> and <code>mcp-3d-printer-server</code>), each part or group gets a loaded spool (including mixed nozzle sizes and Standard or High Flow docks on H3C), and it tells you when the match is only close.</li>
         <li><strong>What will print</strong> shows the print prepared for your printer (sliced): the top as it sits on the bed, and the bed side turned toward you, with the time and grams. Print sends exactly that.</li>
         <li>To drop in magnets or nuts, add a <strong>pause before a layer</strong>. Resume when they're in.</li>
         <li>If the printer needs an answer first, Counterpart asks you.</li>
       </ol>
-      <p>Clear the build plate before you print, as you normally would.</p>
       <p>While it prints, the project shows progress, the layer, the time left and the printer's camera, with <strong>Pause</strong> and <strong>Stop</strong>.</p>
       <div class="shots">
         <figure class="mac"><a class="shot wide" href="screens/mac-print-sheet.webp"><img src="screens/mac-print-sheet.webp" width="720" height="578" loading="lazy" alt="The Print sheet on a Mac for one plate of a kit: the plate picker, a Bambu Lab P1S with its loaded spools, what will print from the top and the bed side, the colour going to spool A4 Blue Gray PLA Basic, quality, strength, copies, Add a Pause, and 3 h 31 m, 157 g"></a><figcaption>The Print sheet on a Mac. For a kit, pick the plate at the top.</figcaption></figure>
@@ -245,7 +245,7 @@
 <footer class="foot">
   <div class="wrap">
     <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
-    <p class="foot-links"><a href="./">Home</a> <a href="beta.html">Setup</a> <a href="#report">Feedback</a> <a href="#privacy">Privacy</a> <a href="#credits">Credits</a></p>
+    <p class="foot-links"><a href="./">Home</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="#report">Feedback</a> <a href="#privacy">Privacy</a> <a href="#credits">Credits</a></p>
   </div>
 </footer>
 

@@ -117,6 +117,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     val projects by state.projects.collectAsState()
     val failures by state.sendFailures.collectAsState()
     val sending by state.sending.collectAsState()
+    val sendCounts by state.sendCounts.collectAsState()
     val project = projects.firstOrNull { it.id == id }
     // The computer isn't answering: the page shows what this phone already had and says so; Print and Send wait (X100).
     val link by state.link.collectAsState()
@@ -329,6 +330,21 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             if (project.kind == "published" && project.canSelectPlate) SecondaryButton("Import More Model Files", Modifier.fillMaxWidth(), enabled = acts) {
                 pickModel.launch(arrayOf("*/*"))
             }
+            if (words.phase == ProjectPhase.Sending) {
+                val counts = sendCounts[id]
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Sending to your computer", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    counts?.let { (arrived, total) ->
+                        Text("$arrived of $total", Modifier.testTag("sending-counts"), color = Palette.secondary, fontSize = 14.sp)
+                    }
+                }
+                if (counts != null && counts.second > 0) {
+                    LinearProgressIndicator(progress = { (counts.first.toFloat() / counts.second).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth(), color = Palette.working)
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = Palette.working)
+                }
+                Text("Keep the app open until your files are sent.", color = Palette.secondary, fontSize = 13.sp)
+            }
             if (words.phase == ProjectPhase.Working) {
                 val pass = project.runningPass
                 val stages = pass?.stages ?: emptyList()
@@ -340,7 +356,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             failures[id]?.let { f ->
                 GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(f, color = Palette.failed)
-                    SecondaryButton("Send to Your Computer", Modifier.fillMaxWidth().testTag("send-again"), enabled = acts) { state.sendInBackground(id) { state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList())) } }
+                    SecondaryButton("Send to Your Computer", Modifier.fillMaxWidth().testTag("send-again"), enabled = acts) {
+                        state.sendInBackground(id) {
+                            state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList()) { arrived, total ->
+                                state.setSendCounts(id, arrived, total)
+                            })
+                        }
+                    }
                 } }
             }
             if (ProjectWords.watchable(project, words.phase)) PrimaryButton("Watch the Print", Modifier.fillMaxWidth(), icon = CIcons.Printer, onClick = printing)
@@ -432,8 +454,27 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                 else SecondaryButton(printWords, Modifier.fillMaxWidth().testTag("print"), icon = CIcons.Printer, enabled = acts, onClick = print)
                 page.printNote?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
             }
+            if (words.phase == ProjectPhase.Draft && id !in sending) {
+                val uploadedPhotos = project.capture?.size ?: 0
+                if (uploadedPhotos > 0) {
+                    Text(
+                        "$uploadedPhotos ${if (uploadedPhotos == 1) "photo" else "photos"} already on your computer. Send finishes the rest without re-scanning.",
+                        Modifier.testTag("draft-uploaded-count"), color = Palette.secondary, fontSize = 13.sp,
+                    )
+                }
+                if (away && (ProjectAction.FinishSending in words.actions || ProjectAction.MakeIt in words.actions)) {
+                    Text(
+                        "Waiting for your computer to answer before sending can continue.",
+                        Modifier.testTag("draft-away-note"), color = Palette.secondary, fontSize = 13.sp,
+                    )
+                }
+            }
             if (ProjectAction.FinishSending in words.actions && id !in sending) PrimaryButton("Send to Your Computer", Modifier.fillMaxWidth().testTag("finish-sending"), enabled = acts) {
-                state.sendInBackground(id) { state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList())) }
+                state.sendInBackground(id) {
+                    state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList()) { arrived, total ->
+                        state.setSendCounts(id, arrived, total)
+                    })
+                }
             }
             if (ProjectAction.Scan in words.actions) {
                 val label = if (Media.captureFinished(context, id)) "Scan Again" else "Scan It"

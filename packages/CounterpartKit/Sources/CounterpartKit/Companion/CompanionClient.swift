@@ -87,7 +87,7 @@ public final class CompanionClient: @unchecked Sendable {
             if path == "/v1/blender" { return "projects:read" }
             if is_("/v1/objects(?:/printers)?") || is_(one) || is_(one + "/passes/(0|[1-9][0-9]{0,15})/activity") { return "projects:read" }
             if is_("/healthz") { return "generation:health" }
-            if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") { return "projects:read" }
+            if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") || path == "/v1/filaments" { return "projects:read" }
             // #691: a multi-part design's part meshes (current/parts/…, versions/<id>/parts/…).
             if is_(one + "/(?:current|versions/[^/]+)/parts/[^/]+\\.stl") { return "projects:read" }
             if is_(one + "/(model\\.stl|current/model\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures)/)?[^/]+)") { return "projects:read" }
@@ -100,17 +100,17 @@ public final class CompanionClient: @unchecked Sendable {
         case "DELETE":
             // A project, or a walk-around's declared list (Remove on a stopped scan, #819), as the Mac checks them.
             if is_(one) || is_(one + "/capture-manifest") { return "captures:import" }
-            if is_("/v1/devices/[^/]+") { return "projects:write" }
+            if is_("/v1/devices/[^/]+") || is_("/v1/filaments/\(uuid)") { return "projects:write" }
         case "PUT":
             if is_(one + "/scan") { return "captures:import" }
             // The Mac also checks printing (`printer-handoff:use`); every phone pairing has both.
-            if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") { return "projects:write" }
+            if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") || path == "/v1/filaments" { return "projects:write" }
         case "POST":
             if is_("/v1/blender/(check|update)") { return "projects:write" }
-            if is_("/v1/objects") || is_(one + "/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
+            if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
             if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
-            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") { return "projects:write" }
+            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" { return "projects:write" }
             if is_("/v1/printers/mcp/[^/]+/update") { return "projects:write" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp") { return "projects:write" }
@@ -261,14 +261,15 @@ public final class CompanionClient: @unchecked Sendable {
         let message = error?["message"]?.string, code = error?["code"]?.string
         let newer = path.hasPrefix("/v1/events") || path.hasPrefix("/v1/settings") || path.hasSuffix("/camera.jpg") || path.contains("/print/")
             || path.hasSuffix("/estimate") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
-            || path.hasPrefix("/v1/printers/") || (path.hasPrefix("/v1/objects/printers/") && (path.hasSuffix("/route") || path.hasSuffix("/mcp")))
+            || path.hasPrefix("/v1/printers/") || path == "/v1/filaments" || path.hasPrefix("/v1/filaments/") || path == "/v1/objects/plate"
+            || (path.hasPrefix("/v1/objects/printers/") && (path.hasSuffix("/route") || path.hasSuffix("/mcp")))
         switch reply.status {
         case 401, 403: return CompanionError(code: "pairing", message: "Connect to your Mac again.")
         // #827: only a companion from before the fix refuses the project list, and it does so when no printer is set up.
         // A newer companion refuses it only when it runs without a capture folder; that companion is unsupported (the
         // Mac app's agent always has one), so it isn't told apart here (review F8).
         case 404 where path == "/v1/objects": return CompanionError(code: "not-set-up", message: Self.noPrinterYet)
-        case 404 where path.hasSuffix("/filaments"): return CompanionError(code: "not-set-up", message: "Update Counterpart on your Mac to choose a filament here.")
+        case 404 where path.hasPrefix("/v1/objects/") && path.hasSuffix("/filaments"): return CompanionError(code: "not-set-up", message: "Update Counterpart on your Mac to choose a filament here.")
         case 404 where path.hasSuffix("/colour-mapping"): return CompanionError(code: "not-set-up", message: "Update Counterpart on your Mac to choose a spool for each colour here.")
         case 404 where path.hasSuffix("/camera.jpg") && code == "not-found" && message?.contains("camera") == true:
             return CompanionError(code: "no-camera", message: "This printer has no camera Counterpart can use.")
@@ -291,6 +292,7 @@ public final class CompanionClient: @unchecked Sendable {
     private struct Many: Decodable { var objects: [Project] }
     private struct Deleted: Decodable { var deleted: Bool }
     private struct Filaments: Decodable { var filaments: [PrinterFilament] }
+    private struct SparesReply: Decodable { var spools: [SpareFilament] }
     private struct ActivityReply: Decodable { var activity: [Project.Activity] }
 
     public func list() async throws -> [Project] { try await request("GET", "/v1/objects", as: Many.self, timeout: 10).objects }
@@ -418,6 +420,31 @@ public final class CompanionClient: @unchecked Sendable {
     }
     public func duplicate(_ id: String) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/duplicate", json: [:], as: One.self).object
+    }
+    /// Print Together: arrange 2–64 finished STL projects on one editable plate (`POST /v1/objects/plate`).
+    public func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project {
+        let body: [String: Any] = [
+            "destinationId": destinationId,
+            "items": items.map { ["id": $0.id, "updatedAtMs": Int64($0.updatedAtMs.rounded()), "filament": $0.filament] as [String: Any] },
+        ]
+        return try await request("POST", "/v1/objects/plate", json: body, as: One.self, timeout: 180).object
+    }
+    /// Spare filament library (`GET`/`POST`/`DELETE /v1/filaments`): design reference only, never a live print slot.
+    public func spareFilaments() async throws -> [SpareFilament] {
+        try await request("GET", "/v1/filaments", as: SparesReply.self).spools
+    }
+    public func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] {
+        guard form.problem == nil, let hex = form.hex else {
+            throw CompanionError(code: "invalid-request", message: form.problem ?? "Choose a color.")
+        }
+        var body: [String: Any] = ["material": form.trimmedMaterial, "colour": hex]
+        if let id = form.id { body["id"] = id }
+        if !form.trimmedName.isEmpty { body["name"] = form.trimmedName }
+        return try await request("POST", "/v1/filaments", json: body, as: SparesReply.self).spools
+    }
+    public func removeSpareFilament(_ id: String) async throws -> [SpareFilament] {
+        guard Pattern(Self.uuid).matches(id.lowercased()) else { throw CompanionError.transport("invalid-request") }
+        return try await request("DELETE", "/v1/filaments/\(id.lowercased())", as: SparesReply.self).spools
     }
     /// Asks the Mac where the scanned object sits in a fit part made before passes said (docs/protocols/seats.md):
     /// a short pass that changes no geometry. `POST /v1/objects/<id>/locate`.

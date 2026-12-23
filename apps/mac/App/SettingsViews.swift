@@ -389,6 +389,7 @@ struct PrintersSettings: View {
     /// Q9, `general.autoUpdateMcps`: kept in the companion, so the phone and Linux show and change the same value.
     @ObservedObject private var companion = CompanionSettingsModel.shared
     @State private var adding = false
+    @State private var showingFilaments = false
 
     private var printers: [PrinterDestination] { objects.printerCatalog?.destinations ?? [] }
 
@@ -425,6 +426,16 @@ struct PrintersSettings: View {
             } header: { Text("Printers") } footer: {
                 Text("Counterpart finds printers in your MCP configs, and the ones you add here. The connection is the printer MCP’s own setting: changing it here changes it in that MCP.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                HStack {
+                    Label("Spare filament", systemImage: "swatchpalette")
+                    Spacer()
+                    Button("Filament Library…") { showingFilaments = true }
+                        .accessibilityIdentifier("filament-library")
+                }
+            } footer: {
+                Text("Tell Counterpart which extra colors and materials you have for new designs.")
             }
             Section {
                 // Only from a companion that sends it: an older one has no automatic updates.
@@ -471,6 +482,9 @@ struct PrintersSettings: View {
         .task { await objects.refresh(); await setup.refresh() }
         .sheet(isPresented:$adding) {
             AddPrinterSheet(setup:setup) { Task { await objects.refresh(); await setup.refresh() } }
+        }
+        .sheet(isPresented: $showingFilaments) {
+            SpareFilamentLibrary(socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
         }
         .onChange(of:updates.status) { _, status in
             // A download that finished: read the packages (and printers) again.
@@ -646,7 +660,7 @@ struct AISettings: View {
     /// The companion's projects model, which also reads and sets up the code design engine.
     let objects: ObjectsModel
     @State private var other = false
-    @State private var fusion = FusionState.checking
+    @State private var fusion = FusionState.unavailable
     @State private var fusionProblem: String?
     /// What Fusion said after Set Up (`fusion_mcp_status`), in plain words.
     @State private var fusionStatus: FusionSetup.Status?
@@ -713,23 +727,21 @@ struct AISettings: View {
                         ProgressView().controlSize(.small)
                         Text("Setting up and starting Fusion…").font(.caption).foregroundStyle(.secondary)
                     }
-                    Button(fusion == .setUp ? "Set Up Again…" : "Set Up…") { setUpFusion() }
-                        .buttonStyle(.glassProminent).disabled(fusion != .found && fusion != .setUp && fusion != .unchecked)
+                    Button("Check Fusion") { checkFusion() }
+                        .disabled(fusion == .checking || fusion == .settingUp)
+                    if fusion == .found || fusion == .setUp {
+                        Button(fusion == .setUp ? "Set Up Again…" : "Set Up…") { setUpFusion() }
+                            .buttonStyle(.glassProminent)
+                    }
                 }
-                Text(fusion == .notInstalled
-                     ? "Install Autodesk Fusion if you want to use it for new designs. You can also design with Blender."
-                     : "Set Up connects Fusion to Counterpart for new designs and later changes to them.")
+                Text("Set Up opens Fusion. To use it for a design, choose Fusion in that project’s settings.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let fusionProblem { Text(fusionProblem).font(.caption).foregroundStyle(fusion == .unavailable ? Color.secondary : Color.red) }
                 if let fusionStatus, fusion == .setUp {
                     Label(fusionStatus.words, systemImage:fusionStatus.ok ? "checkmark.circle.fill" : "exclamationmark.circle")
                         .font(.caption).foregroundStyle(fusionStatus.ok ? Color.okGreen : Color.orange)
                 }
-                LabeledContent("Make something that fits") {
-                    Text(fusion == .notInstalled ? "The code design engine when it's set up, otherwise Blender" : "The code design engine when it's set up, otherwise Fusion, or Blender if Fusion can't start")
-                        .foregroundStyle(.secondary).multilineTextAlignment(.trailing)
-                }
-                LabeledContent("Clean up a scan") { Text("The code design engine when it's set up, otherwise Blender").foregroundStyle(.secondary).multilineTextAlignment(.trailing) }
+                LabeledContent("Automatic design and scan cleanup", value: "Code design engine")
             } header: { Text("Design engine") } footer: {
                 VStack(alignment:.leading, spacing:4) {
                     Text("Blender and Fusion are optional. Printing existing models and reprinting needs neither. Fusion and its licence are yours; its bridge is fusion360-mcp-server by Faust Machines (MIT).")
@@ -742,7 +754,12 @@ struct AISettings: View {
         .formStyle(.grouped)
         .focusEffectDisabled()
         .frame(minHeight:500)
-        .task { await model.refresh(); checkFusion() }
+        .task {
+            await model.refresh()
+            #if DEBUG
+            if DesignFixtures.assets != nil { fusion = DesignFixtures.screen == "settings-ai-nofusion" ? .notInstalled : .found }
+            #endif
+        }
         .onChange(of:model.status) { _, status in
             guard status == .connected, let started = testStarted else { return }
             lastTestAt = Date().timeIntervalSince1970
@@ -775,14 +792,14 @@ struct AISettings: View {
     }
 
     private func checkFusion() {
-        #if DEBUG
-        if DesignFixtures.assets != nil { fusion = DesignFixtures.screen == "settings-ai-nofusion" ? .notInstalled : .found; return }
-        #endif
+        fusion = .checking
+        fusionStatus = nil
+        fusionProblem = nil
         let state = Installation(bundle:.main).state
         // The printer MCP finds Fusion and says whether its bridge is set up (fusion_mcp_setup).
         Task {
             do {
-                let setup = try await FusionSetup.check(state:state, socket:ModelAccessModel.socketPath(for: Installation(bundle: .main)), force:true)
+                let setup = try await FusionSetup.check(state:state, socket:ModelAccessModel.socketPath(for: Installation(bundle: .main)))
                 fusion = !setup.fusionInstalled ? .notInstalled : setup.ready ? .setUp : .found
             } catch {
                 let after = FusionState.afterCheck(failed: error)

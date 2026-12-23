@@ -95,7 +95,13 @@ private struct RequestTab: View {
                 pictures(conversation.otherPhotos)
             }
             if let current = object.current {
-                if !(current.changes ?? []).isEmpty || current.summary?.isEmpty == false { SectionHeading("What changed") }
+                if !(current.changes ?? []).isEmpty || current.summary?.isEmpty == false {
+                    SectionHeading("Design notes")
+                    if let date = object.designNotesDate {
+                        Text("Recorded on \(date.formatted(date: .abbreviated, time: .omitted))")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if !(current.changes ?? []).isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array((current.changes ?? []).enumerated()), id: \.offset) { _, change in ChangeLine(change: change) }

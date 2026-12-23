@@ -38,6 +38,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.draw.alpha
+import com.scantomake.counterpart.api.PlatePlan
+import com.scantomake.counterpart.api.PrintReadGuard
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -88,16 +92,32 @@ fun designerSettingsWords(project: Project, quality: PrintQuality, strength: Pri
     else if (quality == PrintQuality.Standard && strength == PrintStrength.Standard) "Prints with the designer’s settings saved in this file."
     else "Changes the designer’s settings saved in this file."
 
-/** The print sheet (PRD §5.5): printer, quality, strength, filament, estimate, Print. */
+/**
+ * The print sheet (PRD §5.5): printer, quality, strength, filament, estimate, Print. [printing] is told which project
+ * went to the printer: Print Together opens the plate it made in a fresh sheet of its own (its own preview, model and
+ * spool choices), as on the Mac.
+ */
 @Composable
-fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
+fun PrintSheetScreen(id: String, close: () -> Unit, printing: (String) -> Unit) {
+    var made by remember(id) { mutableStateOf<String?>(null) }
+    val shown = made ?: id
+    key(shown) {
+        PrintSheet(shown, createdPlate = made != null, close = close, printing = { printing(shown) }, madePlate = { made = it })
+    }
+}
+
+@Composable
+private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, printing: () -> Unit, madePlate: (String) -> Unit) {
     val app = Counterpart.instance
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
     val projects by state.projects.collectAsState()
     val catalog by state.catalog.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val sending by state.sending.collectAsState()
     val project = projects.firstOrNull { it.id == id } ?: return
+    // Print Together's choices while it is open (`makePlate`, the printer's `plateLayout`).
+    var together by remember { mutableStateOf<PlatePlan?>(null) }
     // The plate this sheet prints: the one it opened on, or one chosen in it. Another device changing it is caught
     // here and by the server at dispatch.
     var expectedPlate by remember(id) { mutableStateOf(project.selectedPlate?.id) }
@@ -132,8 +152,12 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     val uncertain = ProjectWords(project).actions.contains(ProjectAction.PrintChecked)
     val destination = catalog?.resolved(destinationId)
     val monitoring = destination?.isMonitoring == true
+    // A saved offline printer stays selected: nothing is read, sliced or printed there until it reconnects or the
+    // person chooses another printer (which the computer is told about first).
+    val offline = destination?.isOffline == true && !monitoring
     val published = project.preservesPublishedFilaments
-    val canPrepare = destination != null && !monitoring
+    val canPrepare = destination != null && destination.canPreparePrint
+    val offersTogether = "makePlate" in capabilities && destination?.offersPlateLayout == true && PlatePlan.canUse(project)
     // Nothing goes to a computer that isn't answering (X100): Print waits, and the sheet says why.
     val printAway = state.link.collectAsState().value == com.scantomake.counterpart.api.MacLink.NotAnswering
     val offersQuality = !project.slicedOriginal && destination?.capabilities?.quality == true
@@ -158,64 +182,94 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
     val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
     val shownSlice = estimate?.shownSlice?.takeIf { !estimating }
+    // Every spool's full label (an H3C's dock, nozzle diameter and flow) is part of what is sliced: another dock or flow
+    // with the same colour slices again.
+    val spoolLabels = (partSpools ?: listOfNotNull((singleSpool as? PrintColour.Tray)?.filament)).joinToString("|") { "${it.slot}:${it.label.orEmpty()}" }
+    // Each read is answered only for the printer, plate and model it was asked for: a late reply (or error) for a printer
+    // the person left never lands on the one now shown.
+    val spoolReads = remember { PrintReadGuard() }
+    val mappingReads = remember { PrintReadGuard() }
+    val estimateReads = remember { PrintReadGuard() }
+    val plateId = project.selectedPlate?.id
 
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     LaunchedEffect(catalog?.defaultDestinationId) {
         if (destinationId == null) destinationId = catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
     }
+    // An offline printer is read again until it reconnects; its spools are read only then.
+    LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
     // "I checked" was about the plate it was ticked for.
     LaunchedEffect(project.selectedPlate?.id) { checked = false }
     // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-    LaunchedEffect(destinationId, project.selectedPlate?.id, project.current?.model, canPrepare, feedAttempt) {
+    LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
+        val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
+        val target = destination?.id
         feedProblem = null; filaments = null; colour = null; selectingPrinter = canPrepare; printerProblem = null
-        if (!canPrepare) return@LaunchedEffect
+        if (!canPrepare) { spoolReads.cancel(); return@LaunchedEffect }
+        var selected = false
         try {
             if (destinationId != null && destinationId != project.printerDestinationId) state.show(app.companion.selectPrinter(id, destinationId!!))
+            selected = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: Exception) { printerProblem = e.message ?: "The printer couldn't be selected." }
-        finally { selectingPrinter = false }
-        if (printerProblem != null || published) return@LaunchedEffect
+        catch (e: Exception) { if (spoolReads.isCurrent(read)) printerProblem = e.message ?: "The printer couldn't be selected." }
+        finally { if (spoolReads.isCurrent(read)) selectingPrinter = false }
+        if (!selected || !spoolReads.isCurrent(read) || published) return@LaunchedEffect
         try {
-            val list = app.companion.filaments(id).filter { it.destinationId == destination?.id }
+            val list = app.companion.filaments(id).filter { it.destinationId == target }
+            if (!spoolReads.isCurrent(read)) return@LaunchedEffect
             filaments = list
             colour = list.singleOrNull { it.suggested == true }?.let { PrintColour.Tray(it) }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: CompanionException) { feedProblem = e.message }
-        catch (_: Exception) { feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }
+        catch (e: CompanionException) { if (spoolReads.isCurrent(read)) feedProblem = e.message }
+        catch (_: Exception) { if (spoolReads.isCurrent(read)) feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }
     }
     // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a failure
     // (the companion's own words, or the connection) with Try Again: a multi-colour model never prints its colours unseen.
-    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, project.selectedPlate?.id, project.current?.model) {
+    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, plateId, project.current?.model) {
+        val read = mappingReads.start(destinationId, plateId, project.mediaVersion)
         mapping = null; mappingSlots = emptyMap(); mappingLoaded = false; mappingProblem = null
-        if (!canPrepare || destinationId == null || selectingPrinter || printerProblem != null) return@LaunchedEffect
+        if (!canPrepare || destinationId == null || selectingPrinter || printerProblem != null) { mappingReads.cancel(); return@LaunchedEffect }
         try {
             val loaded = app.companion.colourMapping(id)
+            if (!mappingReads.isCurrent(read)) return@LaunchedEffect
             if (loaded.filaments.isNotEmpty()) { mapping = loaded; mappingSlots = loaded.proposedSlots }
             mappingLoaded = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (e: CompanionException) { mappingProblem = e.message }
-        catch (_: Exception) { mappingProblem = "Couldn’t read this model’s colours. Check the connection, then try again." }
+        catch (e: CompanionException) { if (mappingReads.isCurrent(read)) mappingProblem = e.message }
+        catch (_: Exception) { if (mappingReads.isCurrent(read)) mappingProblem = "Couldn’t read this model’s colours. Check the connection, then try again." }
     }
-    LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), readyToSlice, project.mediaVersion, project.selectedPlate?.id) {
+    LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), spoolLabels, readyToSlice, project.mediaVersion, plateId) {
+        val read = estimateReads.start(destinationId, plateId, project.mediaVersion)
         estimate = null; sliceRefusal = null; estimating = readyToSlice
-        if (!readyToSlice) return@LaunchedEffect
+        if (!readyToSlice) { estimateReads.cancel(); return@LaunchedEffect }
         try {
             delay(600) // typing pause layers slices once, after the last keystroke
-            estimate = app.companion.estimate(id, destinationId, estimateChoice)
+            val sliced = app.companion.estimate(id, destinationId, estimateChoice)
+            if (estimateReads.isCurrent(read)) estimate = sliced
         }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         // HTTPS exposes slicer refusals as invalid-state; retain the companion's own words.
-        catch (e: CompanionException) { sliceRefusal = e.message }
-        catch (_: Exception) { sliceRefusal = CompanionException.unreachable.message }
-        finally { estimating = false }
+        catch (e: CompanionException) { if (estimateReads.isCurrent(read)) sliceRefusal = e.message }
+        catch (_: Exception) { if (estimateReads.isCurrent(read)) sliceRefusal = CompanionException.unreachable.message }
+        finally { if (estimateReads.isCurrent(read)) estimating = false }
+    }
+
+    together?.let { plan ->
+        PrintTogetherScreen(plan) { made -> together = null; if (made != null) madePlate(made.id) }
+        return
     }
 
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(CIcons.Close, "Close") }
             Text("Print ${ProjectWords.title(project)}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1)
+            if (offersTogether && destination != null) TextButton(onClick = {
+                together = PlatePlan.start(project, destination, state.projects.value, busy = sending)
+            }, Modifier.testTag("print-together"), enabled = !working && id !in sending) { Text("Print Together…") }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) printOptions@{
+            if (createdPlate) Text("Plate created. Choose the spools under Colours and check the preview before printing.",
+                Modifier.testTag("plate-created"), color = Palette.secondary)
             SectionTitle("Printer")
             if ((project.plates?.size ?: 0) > 1) PrintSheetPlates(project, busy = working || choosingPlate) { plate ->
                 choosingPlate = true; problem = null
@@ -230,15 +284,22 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             if (plateChanged) Text("The selected plate changed. Close this sheet and open Print again.", color = Palette.needsYou)
             catalog?.destinations?.forEach { d ->
                 val selected = d.id == destination?.id
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.card)
-                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && !d.isMonitoring) { destinationId = d.id }.padding(14.dp),
+                // Offline printers are dimmed and can't be chosen; a saved one stays selected and says why.
+                Row(Modifier.fillMaxWidth().testTag("print-destination-${d.id}").alpha(if (d.isOffline) 0.5f else 1f).clip(RoundedCornerShape(16.dp)).background(Palette.card)
+                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && d.canPreparePrint) { destinationId = d.id }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(CIcons.Printer, null, tint = if (selected) Palette.filament else Palette.secondary); Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text(d.stateWords, color = Palette.secondary, fontSize = 12.sp) }
                 }
             } ?: Text("Reading your printers…", color = Palette.secondary)
+            if (destination == null && catalog?.destinations?.isNotEmpty() == true)
+                Text("Choose a printer to preview this project. Its previous printer is unavailable.", color = Palette.secondary)
             if (monitoring) {
                 Text("This connection shows printer status only. Choose another printer to preview or print this model.", color = Palette.secondary)
+                return@printOptions
+            }
+            if (offline) {
+                Text("${destination?.name} is offline. Choose another printer or wait for it to reconnect.", Modifier.testTag("print-printer-offline"), color = Palette.needsYou)
                 return@printOptions
             }
 
@@ -376,7 +437,7 @@ fun PrintSheetScreen(id: String, close: () -> Unit, printing: () -> Unit) {
             sliceRefusal?.let { Text(it, color = Palette.failed) }
         }
         PrimaryButton(if (working) "Sending to the printer…" else "Print", Modifier.fillMaxWidth().padding(16.dp),
-            enabled = readyToSlice && !working && !printAway && !choosingPlate && destination != null && !plateChanged &&
+            enabled = readyToSlice && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
                 pauseLayers != null && sliceRefusal == null && shownSlice != null && (!uncertain || checked), icon = CIcons.Printer) {
             working = true; problem = null
             scope.launch {

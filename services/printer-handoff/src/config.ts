@@ -24,12 +24,13 @@ function withoutLegacyRoute(value: unknown): unknown {
   return rest;
 }
 
+export const nozzleDiameterSchema = z.literal([0.2, 0.4, 0.6, 0.8]);
 export const printerSelectionSchema = z.preprocess(withoutLegacyRoute, z.strictObject({
   model: z.string().trim().min(1).max(128).optional(),
   printerType: printerTypeSchema.optional(),
   host: z.string().trim().min(1).max(255).optional(),
   port: z.string().trim().min(1).max(16).optional(),
-  nozzleDiameterMm: z.literal([0.2, 0.4, 0.6, 0.8]).optional(),
+  nozzleDiameterMm: nozzleDiameterSchema.optional(),
   nozzleType: z.enum(['stainless_steel', 'hardened_steel', 'tungsten_carbide', 'brass']).optional(),
   bedType: z.string().trim().min(1).max(64).optional(),
   material: z.string().trim().min(1).max(128).optional(),
@@ -44,11 +45,16 @@ export const printerSelectionSchema = z.preprocess(withoutLegacyRoute, z.strictO
 }));
 export type PrinterSelection = z.infer<typeof printerSelectionSchema>;
 
+export const filamentNozzleSchema = z.strictObject({
+  diameter: nozzleDiameterSchema, flow: z.string().min(1).max(64),
+});
+
 export const printerSlicerSchema = z.strictObject({
   type: z.string().trim().min(1).max(64).optional(),
   profile: z.string().trim().min(1).max(4096).optional(),
   filamentProfile: z.string().trim().min(1).max(4096).optional(),
   loadFilaments: z.string().trim().min(1).max(4096).optional(),
+  filamentNozzles: z.array(filamentNozzleSchema).min(1).max(64).optional(),
   /** One `#RRGGBB` per filament in order, `;`-separated — `slice_stl`'s `filament_colours` shape. */
   filamentColours: z.string().regex(/^#[0-9a-fA-F]{6}(;#[0-9a-fA-F]{6}){0,63}$/).optional(),
   templateName: z.string().trim().min(1).max(256).optional(),

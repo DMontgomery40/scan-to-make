@@ -35,7 +35,8 @@ test('phone AI projection excludes credentials/references and reuses exact revis
 test('Fusion is app-owned, claimed once and completion is bound to the current request',async t=>{
   const {service,events,advance}=await fixture(t);
   assert.equal(service.snapshot().fusion.state,'unavailable');
-  await assert.rejects(service.requestFusion(),e=>e.code==='unavailable');
+  assert.match(service.snapshot().fusion.message, /Settings → AI.*Check Fusion/);
+  await assert.rejects(service.requestFusion(),e=>e.code==='unavailable' && e.message===service.snapshot().fusion.message);
   await service.reportFusion({installed:true,configured:false,running:false});
   assert.equal(service.snapshot().fusion.state,'not-set-up');
   await service.requestFusion();await service.requestFusion();

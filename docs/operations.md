@@ -2,10 +2,18 @@
 
 How to change, gate, build, install and drive Counterpart. What is built and accepted is in the [working PRD](design/overhaul/PRD.md); who owns what and what's installed is in [`status/handoff.md`](status/handoff.md).
 
+## Local design and print checks
+
+- Open **Settings → Printers → Filament Library** (on Mac, iPhone, iPad, Android, or Linux) to add a spare by material, colour and optional name. The design agent sees it as available to load. Only a printer report can supply a loaded spool for Print.
+- Choose the project's printer before designing. Automatic design uses the Python engine. A readiness failure reports the problem without opening Fusion. An old Fusion archive alone never selects the desktop editor.
+- For a compatible printer, open **Print → Print Together** from a finished STL. Select other projects, group any that share one spool and create the plate. Check the group names and colours on the new project's preview. Creating or previewing a plate sends no print.
+- To exercise the Mac path offline, build the companion and set `PRINTER_HANDOFF_BAMBU_ENTRY` to the absolute path of the built Bambu checkout’s `dist/index.js` and `H3C_STUDIO_EXECUTABLE` to the Studio executable. Run `node --test services/companion/tests/plate-studio.test.mjs` in a build lane. The fixture uses a synthetic nine-dock printer and runs the real slicer through preview. It covers four diameters, mixed Standard and High Flow at the same size, and all nine tools in one job. It checks the sliced file against the chosen trays and rejects a swapped assignment. It refuses printer commands.
+- Set `H3C_CAD_TEST_DATA_DIR` to a separate, verified CAD test runtime to exercise a design revision too. The four-project test changes one component, checks that all four projects keep their groups, rejects the original preview and slices the revised plate.
+
 ## David's rules
 
 - **Acceptance is David pressing real buttons in the real installed app** (Mac or iPhone) driving the real printer, judged by the printer's own reports. Unit tests, scripts, direct MCP calls, the control socket, ssh and Studio/Handy are engineering checks only. Never stop, pause or resume the printer outside Counterpart's UI to make a test pass. Never restart FULU/Colima or repair state to manufacture a result. Use the published MCP packages users receive through Download/Update; hand-copied builds don't count as release acceptance.
-- **No autonomous prints or reprints.** David, Nov 4: "do not reprint anything on your own EVER." David starts every physical print. "Plate clear" is only a status.
+- **No autonomous prints or reprints.** David starts prints or explicitly asks the lead to start one through Counterpart. A report that the plate is clear does not authorize a print. Bambu printers run their own bed checks. Do not require a clearance message or camera check for them.
 - **The printer MCPs are the backend.** A button is one MCP tool call. A bug in an MCP is fixed once, in the MCP, and in both MCPs (bambu-printer-mcp and mcp-3D-printer-server) when it applies to both. No parallel backends or copies of MCP state. Download/Update follows npm latest, independently of app releases.
 - **Don't invent rules or "improvements".** Change what was asked; when he has decided, don't re-ask. (Removing the FULU control's 5-second hold made him furious; it stays.)
 - **Just works:** auto-detect, dropdowns, smart-filled `.env`; advanced users can still edit files.

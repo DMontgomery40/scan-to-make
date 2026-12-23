@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Counterpart Changelog</title>
+<meta name="description" content="Release history for Counterpart on Mac, Linux, iPhone, iPad and Android, alongside its open-source printer MCP servers.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Counterpart">
+<meta property="og:url" content="https://counterpart.dtmont.com/changelog">
+<meta property="og:title" content="Counterpart Changelog">
+<meta property="og:description" content="Release history for Counterpart on Mac, Linux, iPhone, iPad and Android, alongside its open-source printer MCP servers.">
+<meta property="og:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Counterpart Changelog">
+<meta name="twitter:description" content="Release history for Counterpart on Mac, Linux, iPhone, iPad and Android, alongside its open-source printer MCP servers.">
+<meta name="twitter:image" content="https://counterpart.dtmont.com/og-card.png">
+<meta name="twitter:image:alt" content="Counterpart: Make the part that fits. Scan it, describe it, or paste a link. Sliced and printed on your 3D printer. Beside it, Counterpart’s Print sheet showing what will print, and the printer’s camera view of the blue-grey parts printing on the bed. iPhone, iPad, Mac, Android and Linux. counterpart.dtmont.com">
+<meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c0c0e" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="styles.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to changelog</a>
+<header class="masthead">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="icon-256.png" alt="" width="30" height="30"><span>Counterpart</span></a>
+    <nav aria-label="Site">
+      <a class="keep" href="changelog.html" aria-current="page">Changelog</a>
+      <a class="keep" href="help.html">Help</a>
+      <a class="nav-cta" href="beta.html#downloads">Download</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap help-body page" id="main">
+<h1>Changelog</h1>
+<p class="lede">What changed in each Counterpart beta across Mac, Linux, iPhone, iPad and Android. Printer protocol, slicing and code-CAD changes ship alongside in <a href="https://dmontgomery40.github.io/bambu-printer-mcp/project/changelog">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/project/changelog">mcp-3D-printer-server</a>.</p>
+
+<section id="v2-0-beta-10" aria-labelledby="v2-0-beta-10-title">
+<h2 id="v2-0-beta-10-title">2.0 Beta 10 · December 23, 2026</h2>
+<p>Matches <strong>bambu-printer-mcp 1.1.125</strong> and <strong>mcp-3d-printer-server 1.2.99</strong>. Ships on Mac, TestFlight 2.0 (10) for iPhone and iPad, Android (version code 6) and Linux (.deb and AppImage).</p>
+<ul>
+<li><strong>Bambu Lab H3C mixed nozzles and flow:</strong> slice multi-colour assemblies, Print Together plates and single-spool STLs across 0.2, 0.4, 0.6 and 0.8 mm Standard and High Flow docks. Draft and Fine scale layer heights to the smallest selected nozzle, inherited filament flow compatibility is checked before offering a dock, and changing a tool or flow between preview and Print blocks dispatch until re-sliced.</li>
+<li><strong>H3C internal storage and dock safety:</strong> send checked H3C LAN jobs to internal storage via Bambu Studio’s networking plug-in when no USB drive is present while keeping FTPS for a ready USB drive, allow empty-inlet auto-feed on verified Standard tools, exclude unverified nozzles from spool choices with dock-specific re-read guidance, and preserve explicit “not sent” refusals separately from uncertain start warnings.</li>
+<li><strong>Print Together on every platform:</strong> arrange 2–64 finished STL projects on one editable 3MF plate on Mac, iPhone, iPad, Android and Linux for supported printable Bambu Lab models (P1P, P1S, P2S, X1C, X1E, A1, A1 mini, H2S, H2D, H2D Pro, H2C, H3C and X2D on <code>bambu-printer-mcp</code>; P1P, P1S, X1C, X1E, A1, A1 mini and H2D on <code>mcp-3d-printer-server</code>), assign individual or shared spool groups within the printer’s spool limit, and revise saved plates while preserving projects and spool groups.</li>
+<li><strong>Printer-aware designs and Spare Filament Library:</strong> design passes now receive the selected printer’s limits, tools, nozzle sizes, flow ratings and loaded spools from the MCP while keeping stale or conflicting live reports unknown. Manage spare rolls in Settings → Printers (and Filament Library on iPhone, iPad, Android and Linux); spare rolls inform designs without ever appearing as loaded spools at print time.</li>
+<li><strong>Offline default printer handling:</strong> new projects automatically choose the sole ready printer when the default printer is offline; existing projects keep their saved printer with a clear offline notice instead of misleading filament errors, and switching printers drops stale spool responses.</li>
+<li><strong>Reliable headless code-CAD engine:</strong> automatic recovery when macOS renumbers disks, sandbox support for both <code>/var</code> and <code>/private/var</code> temporary paths, faster eight-view renders and a mesh-only fast path, with no automatic Blender or Autodesk Fusion launches during ordinary design passes.</li>
+<li><strong>Mobile reliability and upload recovery:</strong> per-file upload retry with live progress counts, pending-send drafts first on Home (followed by Ready projects and recency), accurate offline-computer Settings copy on iPhone, iPad and Android, and a main-thread fix for notification presentation crashes on iOS.</li>
+</ul>
+<p><em>Verification note:</em> hardware testing on H3C firmware 01.01.03.00 completed a 12-layer two-colour 0.4 mm Standard PLA print (docks 1 and 3, zero errors) and started a dock-5 translucent teal PETG print through Counterpart on Mac. Mixed nozzle diameters (0.2/0.4/0.6/0.8 mm), High Flow slicing, nine-dock mixed plates and H3C internal-storage LAN fallback are verified with real Bambu Studio 2.9.2.65 output and simulated printer racks; physical mixed-nozzle and internal-storage printing remain outside hardware testing.</p>
+</section>
+
+<section id="v2-0-beta-9" aria-labelledby="v2-0-beta-9-title">
+<h2 id="v2-0-beta-9-title">2.0 Beta 9 · December 14, 2026</h2>
+<ul>
+<li>Mac and TestFlight 2.0 (9) maintenance release carrying iPhone Duo layout refinements, automatic AI login ordering (Codex, Antigravity, Claude Code), faster Mac library refreshes, mobile camera CPU reductions, single-spool identity verification, and status-only H3C/P3C monitoring.</li>
+</ul>
+</section>
+
+<section id="v2-0-beta-8" aria-labelledby="v2-0-beta-8-title">
+<h2 id="v2-0-beta-8-title">2.0 Beta 8 · November 17, 2026</h2>
+<ul>
+<li>Preserves two-colour 3MF design results and draws every part in its assigned colour across all layouts.</li>
+<li>Refuses or flags no-AMS two-colour slices in both printer MCPs and improves pass-duration estimates.</li>
+<li>Bundles Python in Linux packages so scans no longer require manual <code>usd-core</code> installation.</li>
+<li>Accessibility large-text, empty-stage sizing and Mac first-run polish across Mac, TestFlight 2.0 (8), Android (version code 5) and Linux.</li>
+</ul>
+</section>
+
+<section id="v2-0-beta-7" aria-labelledby="v2-0-beta-7-title">
+<h2 id="v2-0-beta-7-title">2.0 Beta 7 · November 15, 2026</h2>
+<ul>
+<li>Enables Sparkle self-updates on Mac, redacted local diagnostics ZIP exports on every platform, green-backdrop keying for scans, and honest code-CAD draft reasons when verification checks cannot complete.</li>
+</ul>
+</section>
+
+<section id="v2-0-beta-6" aria-labelledby="v2-0-beta-6-title">
+<h2 id="v2-0-beta-6-title">2.0 Beta 6 · November 6, 2026</h2>
+<ul>
+<li>First public multi-platform beta on Mac, TestFlight for iPhone and iPad, Android and Linux with What will print sliced previews, per-part AMS spool matching, and automatic iCloud Mac discovery.</li>
+</ul>
+</section>
+
+<p><a href="beta.html">Download and setup</a> · <a href="help.html">Read the full guide</a></p>
+</main>
+<footer class="foot">
+  <div class="wrap">
+    <p>Scan it. Describe it. Paste a link. Print the part that fits.</p>
+    <p class="foot-links"><a href="./">Home</a> <a href="beta.html">Setup</a> <a href="changelog.html">Changelog</a> <a href="help.html">Help</a> <a href="help.html#report">Feedback</a> <a href="help.html#privacy">Privacy</a></p>
+  </div>
+</footer>
+</body>
+</html>

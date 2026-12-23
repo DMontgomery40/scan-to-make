@@ -32,6 +32,7 @@
 		1B6EF322DF4482D9A9CEE9F6 /* DuoWorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B0B32F3E66A3DF3FCA3F6F4 /* DuoWorkspaceTests.swift */; };
 		1DF0290DD312A98B2576BA48 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFEE621E7C7B88738E9C985B /* HomeView.swift */; };
 		213D304F481D7D1350CD7CA1 /* LibraryFiller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2453B70CE40FE4D5C3B071E7 /* LibraryFiller.swift */; };
+		24521B8B34C269E6B5A0F28A /* FilamentLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01FEB8949CCB485412FDFEA5 /* FilamentLibraryView.swift */; };
 		269E3E488DA512B46B982D3C /* PrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB3E61A3AFC43FEDA78B362 /* PrimaryView.swift */; };
 		28BB7B45004C189F6684F0A4 /* ScanPasses-iPad-FixedHeight-2.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 90BDC8608CF3C935FD0A810C /* ScanPasses-iPad-FixedHeight-2.mp4 */; };
 		294DC83CF0B3ED9E064A1B0F /* FeedbackMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8ABB3B1C441AA2F83873BF /* FeedbackMessages.swift */; };
@@ -185,6 +186,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		01FEB8949CCB485412FDFEA5 /* FilamentLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilamentLibraryView.swift; sourceTree = "<group>"; };
 		09C0C6AF585976E2695DC983 /* CounterpartApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CounterpartApp.swift; sourceTree = "<group>"; };
 		0BA4C6D6E797818CF5E5147F /* CaptureWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureWatchdog.swift; sourceTree = "<group>"; };
 		10833FF6A86261EBDBAA5C8C /* MobileCloud.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCloud.swift; sourceTree = "<group>"; };
@@ -455,6 +457,7 @@
 			children = (
 				4E46B72D9936A00D3BCEB76B /* AddPrinterView.swift */,
 				70A7D0DBA9EE3A73FD25D09F /* ConversationBubble.swift */,
+				01FEB8949CCB485412FDFEA5 /* FilamentLibraryView.swift */,
 				CFEE621E7C7B88738E9C985B /* HomeView.swift */,
 				BF67534B4F8E592BEB399549 /* LibrarySettings.swift */,
 				1AD28B8C6794C839BCDA98B9 /* MacSettings.swift */,
@@ -873,6 +876,7 @@
 				38A279B8CC7BAFF042F50011 /* CounterpartApp.swift in Sources */,
 				3ED148F8FD2D8C058FF37C49 /* Design.swift in Sources */,
 				7F3E87E330A2ABA46F7AFA72 /* DuoWorkspace.swift in Sources */,
+				24521B8B34C269E6B5A0F28A /* FilamentLibraryView.swift in Sources */,
 				54B41807E6403360CEFF31EF /* FindYourMacView.swift in Sources */,
 				5353ABD77357EE49947D8D97 /* Fixtures.swift in Sources */,
 				D9F42C48F12F167BBB36C746 /* FoldLight.swift in Sources */,

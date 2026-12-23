@@ -206,24 +206,46 @@ import ControlKit
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: event.id, content: content, trigger: nil))
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
         let content = response.notification.request.content
         let projectId = content.userInfo["projectId"] as? String
-        if NotificationActions.Action(rawValue: response.actionIdentifier)?.background == true {
-            // Answered from the notification; no window opens.
-            guard let command = NotificationActions.command(action: response.actionIdentifier, type: content.userInfo["type"] as? String ?? "",
-                                                            projectId: projectId ?? "", text: (response as? UNTextInputNotificationResponse)?.userText) else { return }
-            await run(command, title: content.title)
-            return
-        }
-        await MainActor.run {
-            if let projectId { AppModels.objects.selection = projectId }
-            AppRouter.shared.open(.main)
+        let action = response.actionIdentifier
+        let title = content.title
+        let isBackground = NotificationActions.Action(rawValue: action)?.background == true
+        let command = isBackground
+            ? NotificationActions.command(
+                action: action,
+                type: content.userInfo["type"] as? String ?? "",
+                projectId: projectId ?? "",
+                text: (response as? UNTextInputNotificationResponse)?.userText
+            )
+            : nil
+        // Call the completion handler on MainActor rather than using `nonisolated ... async`, which hops
+        // back to the cooperative pool before invoking the ObjC completion handler (#905).
+        Task { @MainActor in
+            if let command {
+                // Answered from the notification; no window opens.
+                await self.run(command, title: title)
+            } else if !isBackground {
+                if let projectId { AppModels.objects.selection = projectId }
+                AppRouter.shared.open(.main)
+            }
+            completionHandler()
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        Task { @MainActor in
+            completionHandler([.banner, .sound, .list])
+        }
     }
 
     /// Each step as the phone's `CounterpartCommand` (Needs Changes: the status, then the words); a refusal is said.

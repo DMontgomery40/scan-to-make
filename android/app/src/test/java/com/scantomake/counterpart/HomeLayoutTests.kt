@@ -30,6 +30,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.assertAll
@@ -1860,5 +1861,425 @@ class HomeLayoutTests {
         state.showing(CLIP, false)
         assertEquals(false, CLIP in state.onScreen.value)
     }
-}
 
+    /** #908: never show "Update Counterpart" copy when the computer is unreachable; only when /healthz answered without mcpCopies. */
+    @Test fun printerSoftwareUpdateCopyAppearsOnlyAfterComputerAnswersWithoutMcpCopies() {
+        app.pairingStore.save(v2Record(), false)
+        var reachable = false
+        val transport = FakeTransport { request, _ ->
+            if (!reachable) throw TransportException("unreachable")
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to emptyMap<String, Boolean>()))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(id = "p1s", name = "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.waitForIdle()
+        val updateCopy = "Update Counterpart on your computer to see its printer software here."
+        compose.onNodeWithText(updateCopy).assertDoesNotExist()
+        org.junit.Assert.assertFalse(state.capabilitiesLoaded.value)
+
+        reachable = true
+        kotlinx.coroutines.runBlocking { state.loadCapabilities() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(updateCopy)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(updateCopy).assertExists()
+    }
+
+    /** #907: an interrupted scan draft sorts ahead of Ready projects on Home and shows uploaded count, offline explanation, and live X-of-Y sending progress on ProjectScreen. */
+    @Test fun interruptedUploadSortsAheadOfReadyAndShowsProgressAndOfflineDraftCopy() {
+        app.pairingStore.save(v2Record(), false)
+        val draftId = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a99"
+        val partialJson = WireJson.parseToJsonElement(
+            """{"id":"$draftId","title":"Cable clip","instructions":"Copy cable clip","state":"new","createdAtMs":1,"updatedAtMs":10,"capture":["0001.jpg","0002.jpg","0003.jpg"]}"""
+        ).jsonObject
+        val partial = requireNotNull(Project.decode(partialJson))
+        var reachable = false
+        val transport = FakeTransport { request, _ ->
+            if (!reachable) throw TransportException("unreachable")
+            if (request.url.endsWith("/v1/objects/$draftId")) {
+                HttpReply(200, WireJson.encodeToString(JsonElement.serializer(), JsonObject(mapOf("object" to partialJson))).toByteArray())
+            } else {
+                json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("ready-1", "Ready hook", "ready"), partial)
+        state.loaded.value = true
+        state.localScans.value = setOf(draftId)
+        state.link.value = com.scantomake.counterpart.api.MacLink.NotAnswering
+        compose.setContent { WithApp {
+            var opened by remember { mutableStateOf<String?>(null) }
+            if (opened == null) HomeScreen(open = { id, _ -> opened = id }, newProject = {}, printers = {}, settings = {})
+            else com.scantomake.counterpart.ui.ProjectScreen(opened!!, back = { opened = null }, print = {}, printing = {}, scan = {})
+        } }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Cable clip"))
+        val draftBounds = compose.onNodeWithText("Cable clip").fetchSemanticsNode().boundsInRoot
+        val readyBounds = compose.onNodeWithText("Ready hook").fetchSemanticsNode().boundsInRoot
+        assertTrue("pending-send draft should appear before Ready project in Home grid", draftBounds.top < readyBounds.top || (draftBounds.top == readyBounds.top && draftBounds.left < readyBounds.left))
+
+        compose.onNodeWithText("Cable clip").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("3 photos already on your computer", substring = true)
+        compose.onNodeWithTag("draft-away-note").performScrollTo().assertTextContains("Waiting for your computer to answer", substring = true)
+        compose.onNodeWithTag("finish-sending").performScrollTo().assertIsNotEnabled()
+
+        reachable = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.sending.value = setOf(draftId)
+        state.setSendCounts(draftId, 53, 105)
+        compose.waitForIdle()
+        compose.onNodeWithTag("sending-counts").performScrollTo().assertTextEquals("53 of 105")
+    }
+
+    // MARK: H3C-era parity: Filament Library, Print Together, offline printers and late spool replies
+
+    /** A companion whose answers may wait: a spool read that is still out while the person picks another printer. */
+    private class SuspendingTransport(val answer: suspend (com.scantomake.counterpart.net.HttpRequest) -> HttpReply) : com.scantomake.counterpart.net.HttpTransport {
+        val calls = mutableListOf<com.scantomake.counterpart.net.HttpRequest>()
+        override suspend fun send(request: com.scantomake.counterpart.net.HttpRequest, trust: com.scantomake.counterpart.net.TrustPolicy, limit: Int, resourceTimeoutMs: Long): HttpReply {
+            synchronized(calls) { calls.add(request) }
+            return answer(request)
+        }
+        val paths: List<String> get() = synchronized(calls) { calls.map { "${it.method} ${it.url.substringAfter(":9077")}" } }
+    }
+
+    private fun useCompanion(transport: com.scantomake.counterpart.net.HttpTransport) {
+        app.pairingStore.save(v2Record(ADDRESSES[0]), false)
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+    }
+
+    private fun stl(id: String, title: String, extra: String = "", state: String = "ready", model: String = "current/part.stl", updated: Long = 2) =
+        requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"$id","title":"$title","instructions":"A part","state":"$state","createdAtMs":1,"updatedAtMs":$updated,"current":{"model":"$model"}$extra}""").jsonObject))
+
+    private fun objectReply(o: Project) = HttpReply(200, WireJson.encodeToString(JsonElement.serializer(), JsonObject(mapOf("object" to o.raw))).toByteArray())
+
+    /** Settings → Printers → Filament Library: the list, search, add, edit and remove, as on the Mac (projects present). */
+    @Test fun theFilamentLibraryListsSearchesAddsEditsAndRemovesSparesWithProjectsPresent() {
+        val library = mutableListOf(
+            mapOf("id" to "0d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "PLA Wood", "colour" to "#7C4F35", "name" to "Walnut"),
+            mapOf("id" to "1d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "PETG", "colour" to "#000000"))
+        val sent = mutableListOf<String>()
+        var made = 0
+        val transport = FakeTransport { request, _ ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/healthz" -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("filamentLibrary" to true)))
+                path == "/v1/filaments" && request.method == "GET" -> json(200, mapOf("spools" to library.toList()))
+                path == "/v1/filaments" && request.method == "POST" -> {
+                    val body = WireJson.parseToJsonElement(String(request.body!!)).jsonObject
+                    sent += "POST ${String(request.body!!)}"
+                    val spool = body.mapValues { it.value.jsonPrimitive.content }.toMutableMap()
+                    val existing = library.indexOfFirst { it["id"] == spool["id"] }
+                    if (existing >= 0) library[existing] = spool
+                    else { spool["id"] = "2d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7${made++}"; library += spool }
+                    json(200, mapOf("spools" to library.toList()))
+                }
+                path.startsWith("/v1/filaments/") && request.method == "DELETE" -> {
+                    sent += "DELETE $path"
+                    library.removeAll { it["id"] == path.substringAfterLast('/') }
+                    json(200, mapOf("spools" to library.toList()))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        state.capabilities.value = setOf("filamentLibrary")
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("h3c", "H3C", backend = "bambu-printer-mcp", state = "ready")), "h3c")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("filament-library").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("filament-library").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Walnut")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(com.scantomake.counterpart.ui.FILAMENT_LIBRARY_LINE).assertExists()
+        compose.onNodeWithText("PLA Wood · #7C4F35").assertExists()
+        compose.onNodeWithText("#000000").assertExists()
+
+        // Search: by material, colour or name.
+        compose.onNodeWithTag("filament-library-search").performTextInput("petg")
+        compose.waitForIdle()
+        compose.onAllNodes(hasText("Walnut")).assertCountEquals(0)
+        compose.onNodeWithText("PETG").assertExists()
+        compose.onNodeWithTag("filament-library-search").performTextClearance()
+        compose.onNodeWithTag("filament-library-search").performTextInput("7c4f")
+        compose.waitForIdle()
+        compose.onNodeWithText("Walnut").assertExists()
+        compose.onAllNodes(hasText("PETG")).assertCountEquals(0)
+        compose.onNodeWithTag("filament-library-search").performTextClearance()
+
+        // Add a spool: checked before Save, sent trimmed with an upper-case hex.
+        compose.onNodeWithTag("add-spare-filament").performClick()
+        compose.onNodeWithText("Add Spare Spool").assertExists()
+        compose.onNodeWithTag("save-spare-filament").assertIsNotEnabled()
+        compose.onNodeWithTag("spare-material").performTextInput("PLA Silk ")
+        compose.onNodeWithTag("spare-colour").performTextClearance()
+        compose.onNodeWithTag("spare-colour").performTextInput("#c0c0c0")
+        compose.onNodeWithTag("spare-name").performTextInput("Silver")
+        compose.onNodeWithTag("save-spare-filament").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Silver")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("""POST {"material":"PLA Silk","colour":"#C0C0C0","name":"Silver"}""", sent.last())
+
+        // Edit it: its id goes with the change.
+        compose.onNode(hasContentDescription("Edit Silver")).performScrollTo().performClick()
+        compose.onNodeWithText("Edit Spare Spool").assertExists()
+        compose.onNodeWithTag("spare-name").performTextClearance()
+        compose.onNodeWithTag("spare-name").performTextInput("Bright Silver")
+        compose.onNodeWithTag("save-spare-filament").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Bright Silver")).fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(sent.last(), sent.last().contains("\"id\":\"2d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e70\"") && sent.last().contains("\"name\":\"Bright Silver\""))
+
+        // Remove it, after confirming.
+        compose.onNode(hasContentDescription("Remove Bright Silver")).performScrollTo().performClick()
+        compose.onNodeWithText("Remove this spare?").assertExists()
+        compose.onNodeWithText("Bright Silver (#C0C0C0) will be removed from the library. Your printer settings stay the same.").assertExists()
+        compose.onNodeWithTag("confirm-remove-spare-filament").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Bright Silver")).fetchSemanticsNodes().isEmpty() }
+        assertEquals("DELETE /v1/filaments/2d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e70", sent.last())
+
+        // Another device changed the library (`settings.changed`): it is read again.
+        library += mapOf("id" to "3d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "ASA", "colour" to "#FFFFFF", "name" to "Garage white")
+        state.settingsChanges.value = state.settingsChanges.value + 1
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Garage white")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    /** A save whose reply was lost is never sent again by itself: the library is read before another change. */
+    @Test fun aFilamentSaveWithALostReplyAsksToReloadInsteadOfSendingAgainWithProjectsPresent() {
+        var posts = 0
+        val transport = FakeTransport { request, _ ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/filaments" && request.method == "GET" -> json(200, mapOf("spools" to emptyList<Any>()))
+                path == "/v1/filaments" && request.method == "POST" -> { posts++; throw TransportException("timeout") }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        state.capabilities.value = setOf("filamentLibrary")
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(emptyList(), "")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("filament-library").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("filament-library").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No spare spools yet")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("add-spare-filament").performClick()
+        compose.onNodeWithTag("spare-material").performTextInput("PLA")
+        compose.onNodeWithTag("save-spare-filament").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(com.scantomake.counterpart.ui.FILAMENT_LIBRARY_UNCONFIRMED)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("reload-filament-library").assertExists()
+        compose.onAllNodesWithTag("add-spare-filament").assertCountEquals(0)
+        assertEquals(1, posts)
+        compose.onNodeWithTag("reload-filament-library").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("No spare spools yet")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, posts)
+    }
+
+    /** An older computer without the library says to update it; the library isn't offered. */
+    @Test fun anOlderComputerWithoutTheFilamentLibrarySaysToUpdateWithProjectsPresent() {
+        useCompanion(FakeTransport { request, _ ->
+            if (request.url.endsWith("/healthz")) json(200, mapOf("status" to "ok", "capabilities" to emptyMap<String, Any>())) else json(404, mapOf("error" to "not-found")) })
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(emptyList(), "")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithText("Update Counterpart on your computer to keep a filament library here.").performScrollTo().assertExists()
+        compose.onAllNodesWithTag("filament-library").assertCountEquals(0)
+    }
+
+    private val T_CLIP = "a0000000-0000-4000-8000-000000000001"
+    private val T_HOOK = "b0000000-0000-4000-8000-000000000002"
+    private val T_CARD = "c0000000-0000-4000-8000-000000000003"
+    private val T_PLATE = "d0000000-0000-4000-8000-000000000004"
+
+    private fun printTogether(plate: suspend (com.scantomake.counterpart.net.HttpRequest) -> HttpReply): SuspendingTransport {
+        val transport = SuspendingTransport { request ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/objects/plate" -> plate(request)
+                path.endsWith("/filaments") -> json(200, mapOf("filaments" to listOf(mapOf("slot" to 0, "colour" to "#141414", "material" to "PLA", "name" to "Black PLA Basic",
+                    "filamentId" to "GFA00", "destinationId" to "h3c", "label" to "Dock 1 · 0.4 mm Standard", "suggested" to true))))
+                path.endsWith("/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                path.endsWith("/estimate") -> json(200, mapOf("destinationId" to "h3c", "seconds" to 600))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(
+            stl(T_CLIP, "Cable clip", ",\"printerDestinationId\":\"h3c\""), stl(T_HOOK, "Wall hook", state = "printed"),
+            stl(T_CARD, "Caliper card", state = "confirmed"), stl("e0000000-0000-4000-8000-000000000005", "Designer plate", model = "current/plate.3mf"))
+        state.loaded.value = true
+        state.capabilities.value = setOf("makePlate")
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("h3c", "H3C", backend = "bambu-printer-mcp", state = "ready",
+            capabilities = PrinterDestination.Capabilities(filaments = "ams", plateLayout = true, plateFilamentLimit = 2))), "h3c")
+        compose.setContent { WithApp { PrintSheetScreen(T_CLIP, close = {}, printing = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("print-together").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("print-together").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("print-together-screen").fetchSemanticsNodes().isNotEmpty() }
+        return transport
+    }
+
+    /** Print Together from a finished STL project: pick projects, find one, share a spool under the printer's limit, create the plate. */
+    @Test fun printTogetherPicksProjectsSharesASpoolAndOpensTheNewPlateWithProjectsPresent() {
+        var body: String? = null
+        val transport = printTogether { request ->
+            body = String(request.body!!)
+            HttpReply(201, """{"object":{"id":"$T_PLATE","title":"Cable clip + Wall hook + Caliper card","state":"ready","createdAtMs":5,"updatedAtMs":6,
+                "printerDestinationId":"h3c","current":{"model":"current/plate.3mf","renders":[],"arrangedPlate":true}}}""".toByteArray())
+        }
+        compose.onNodeWithText("Give each model its own spot on one plate for H3C. The original projects stay unchanged.").assertExists()
+        // Only finished STL projects are offered: not the designer's 3MF.
+        compose.onAllNodesWithTag("plate-project-e0000000-0000-4000-8000-000000000005").assertCountEquals(0)
+        compose.onNodeWithTag("plate-summary").assertTextEquals("1 selected · 1 colour")
+        compose.onNodeWithTag("create-plate").assertIsNotEnabled()
+        // Find a project by its title.
+        compose.onNodeWithTag("plate-search").performTextInput("hook")
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("plate-project-$T_CARD").assertCountEquals(0)
+        compose.onNodeWithTag("plate-project-$T_HOOK").performClick()
+        compose.onNodeWithTag("plate-search").performTextClearance()
+        compose.onNodeWithTag("plate-project-$T_CARD").performScrollTo().performClick()
+        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 3 colours")
+        // Three spools on a two-spool plate: said in orange before Create Plate is offered.
+        compose.onNodeWithTag("plate-spool-limit").assertTextEquals("⚠ This printer supports up to 2 colours on one plate. Share a spool or choose fewer projects.")
+        compose.onNodeWithTag("create-plate").assertIsNotEnabled()
+        // The caliper card shares the hook's spool.
+        compose.onNodeWithTag("plate-colour-$T_CARD").performScrollTo().performClick()
+        compose.onNodeWithText("Share with Wall hook").performClick()
+        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 2 colours")
+        compose.onAllNodesWithTag("plate-spool-limit").assertCountEquals(0)
+        compose.onNodeWithTag("create-plate").assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("plate-created").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("""{"destinationId":"h3c","items":[{"id":"$T_CLIP","updatedAtMs":2,"filament":1},{"id":"$T_HOOK","updatedAtMs":2,"filament":2},{"id":"$T_CARD","updatedAtMs":2,"filament":2}]}""", body)
+        // The new plate's own sheet: its own spools and preview, the originals unchanged.
+        compose.onNodeWithText("Print Cable clip + Wall hook + Caliper card").assertExists()
+        // A 3MF carries its colour groups: the plate reads its colours (one row per group), not a single spool.
+        compose.waitUntil(10_000) { transport.paths.any { it.contains("/v1/objects/$T_PLATE/colour-mapping") } }
+        assertTrue(state.projects.value.any { it.id == T_PLATE })
+        assertEquals(1, transport.paths.count { it == "POST /v1/objects/plate" })
+    }
+
+    /** A plate whose reply was lost is never asked for again: the person checks the project list first. */
+    @Test fun aPlateWithALostReplyIsNotSentAgainWithProjectsPresent() {
+        val transport = printTogether { throw TransportException("timeout") }
+        compose.onNodeWithTag("plate-project-$T_HOOK").performClick()
+        compose.onNodeWithTag("plate-colour-$T_HOOK").performClick()
+        compose.onNodeWithText("Share with Cable clip").performClick()
+        compose.onNodeWithTag("create-plate").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("⚠ " + com.scantomake.counterpart.ui.PLATE_UNCONFIRMED)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("create-plate").assertIsNotEnabled()
+        compose.onNodeWithText("Close").assertExists()
+        assertEquals(1, transport.paths.count { it == "POST /v1/objects/plate" })
+    }
+
+    /** Print Together waits for a computer that has it and a printer whose MCP can arrange a plate. */
+    @Test fun printTogetherIsOfferedOnlyWhenTheComputerAndPrinterCanWithProjectsPresent() {
+        useCompanion(FakeTransport { _, _ -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request"))) })
+        state.projects.value = listOf(stl(T_CLIP, "Cable clip", ",\"printerDestinationId\":\"p1s\""), stl(T_HOOK, "Wall hook"))
+        state.loaded.value = true
+        state.capabilities.value = setOf("makePlate")
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "P1S", state = "ready")), "p1s")
+        compose.setContent { WithApp { PrintSheetScreen(T_CLIP, close = {}, printing = {}) } }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("print-together").assertCountEquals(0)
+    }
+
+    /** A pinned offline printer stays chosen and says so; nothing is read there. Another printer is told to the computer first. */
+    @Test fun aPinnedOfflinePrinterSaysSoAndReadsNothingUntilAnotherIsChosenWithProjectsPresent() {
+        val transport = SuspendingTransport { request ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/objects/$PROJECT/printer" -> objectReply(stl(PROJECT, "Caliper card", ",\"printerDestinationId\":\"h3c\""))
+                path.endsWith("/filaments") -> json(200, mapOf("filaments" to listOf(
+                    mapOf("slot" to 1, "colour" to "#F4B400", "material" to "PLA", "name" to "Sunflower Yellow PLA Basic", "filamentId" to "GFA01",
+                        "destinationId" to "h3c", "label" to "Dock 2 · 0.2 mm High Flow"),
+                    mapOf("slot" to 5, "colour" to "#141414", "material" to "PLA", "name" to "Black PLA Basic", "filamentId" to "GFA00",
+                        "destinationId" to "h3c", "label" to "Dock 6 · 0.6 mm Standard"))))
+                path.endsWith("/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                path.endsWith("/estimate") -> json(200, mapOf("destinationId" to "h3c", "seconds" to 600))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(stl(PROJECT, "Caliper card", ",\"printerDestinationId\":\"p1s\""), stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "P1S", state = "offline"), PrinterDestination("h3c", "H3C", state = "ready")), "p1s")
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.onNodeWithTag("print-printer-offline").assertTextEquals("P1S is offline. Choose another printer or wait for it to reconnect.")
+        compose.waitForIdle()
+        assertTrue(transport.paths.toString(), transport.paths.none { it.contains("/v1/objects/$PROJECT/") })
+        compose.onNodeWithText("Print").assertIsNotEnabled()
+        // An offline card can't be chosen; the live H3C can.
+        compose.onNodeWithTag("print-destination-p1s").assertIsNotEnabled()
+        compose.onNodeWithTag("print-destination-h3c").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Dock 2 · 0.2 mm High Flow")).fetchSemanticsNodes().isNotEmpty() }
+        val operations = transport.paths.filter { it.contains("/v1/objects/$PROJECT/") }
+        assertEquals("POST /v1/objects/$PROJECT/printer", operations.first())
+        compose.onAllNodesWithTag("print-printer-offline").assertCountEquals(0)
+        // Each dock's full label (nozzle diameter and flow) is how a person tells the spools apart.
+        compose.onNodeWithText("Dock 6 · 0.6 mm Standard").assertExists()
+    }
+
+    /** An unpinned project whose default printer is offline shows that printer offline: never another printer the computer wouldn't use. */
+    @Test fun anUnpinnedProjectOnAnOfflineDefaultWaitsForItOrAChoiceWithProjectsPresent() {
+        val transport = SuspendingTransport { json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request"))) }
+        useCompanion(transport)
+        state.projects.value = listOf(stl(PROJECT, "Caliper card"), stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "P1S", state = "offline"), PrinterDestination("h3c", "H3C", state = "ready")), "p1s")
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.onNodeWithTag("print-printer-offline").assertTextEquals("P1S is offline. Choose another printer or wait for it to reconnect.")
+        compose.waitForIdle()
+        assertTrue(transport.paths.toString(), transport.paths.none { it.contains("/v1/objects/$PROJECT/") })
+        // It reconnects: its spools are read then.
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "P1S", state = "ready"), PrinterDestination("h3c", "H3C", state = "ready")), "p1s")
+        compose.waitUntil(10_000) { transport.paths.any { it.contains("/v1/objects/$PROJECT/") } }
+        compose.onAllNodesWithTag("print-printer-offline").assertCountEquals(0)
+    }
+
+    /** A P1S spool read still out when the person picks the live H3C: its late error never lands on the H3C's spools. */
+    @Test fun aLateSpoolErrorFromThePreviousPrinterNeverReplacesTheChosenPrintersSpoolsWithProjectsPresent() {
+        val p1sRead = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val transport = SuspendingTransport { request ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/objects/$PROJECT/printer" -> objectReply(stl(PROJECT, "Caliper card", ",\"printerDestinationId\":\"h3c\""))
+                path.endsWith("/filaments") -> if (reads.incrementAndGet() == 1) {
+                    // The P1S's reply arrives only after the person has moved on, whatever happened to its request.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { p1sRead.await() }
+                    json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "P1S did not answer")))
+                } else json(200, mapOf("filaments" to listOf(mapOf("slot" to 1, "colour" to "#F4B400", "material" to "PLA", "name" to "Sunflower Yellow PLA Basic",
+                    "filamentId" to "GFA01", "destinationId" to "h3c", "label" to "Dock 2 · 0.2 mm High Flow", "suggested" to true))))
+                path.endsWith("/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                path.endsWith("/estimate") -> json(200, mapOf("destinationId" to "h3c", "seconds" to 600))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        useCompanion(transport)
+        state.projects.value = listOf(stl(PROJECT, "Caliper card", ",\"printerDestinationId\":\"p1s\""), stl(T_CLIP, "Cable clip"))
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("p1s", "P1S", state = "ready"), PrinterDestination("h3c", "H3C", state = "ready")), "p1s")
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.waitUntil(10_000) { reads.get() == 1 }
+        compose.onNodeWithTag("print-destination-h3c").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Dock 2 · 0.2 mm High Flow")).fetchSemanticsNodes().isNotEmpty() }
+        p1sRead.complete(Unit)
+        compose.waitForIdle()
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
+        compose.onNodeWithText("Dock 2 · 0.2 mm High Flow").assertExists()
+        compose.onAllNodes(hasText("The printer isn't answering right now.", substring = true)).assertCountEquals(0)
+        compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
+    }
+}

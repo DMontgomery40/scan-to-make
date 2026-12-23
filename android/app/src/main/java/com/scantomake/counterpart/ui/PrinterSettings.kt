@@ -48,6 +48,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
     val events by state.mcpUpdateEvents.collectAsState()
     val unheard by state.mcpUnheard.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     var route by remember(printer.id, printer.backend) { mutableStateOf<PrinterPrintRoute?>(null) }
     var routeLoading by remember(printer.id, printer.backend) { mutableStateOf(true) }
     var routeProblem by remember(printer.id, printer.backend) { mutableStateOf<String?>(null) }
@@ -118,7 +119,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
                 }
             }
         }
-        if (printer.mcpId != null && !capabilities.contains("mcpCopies")) {
+        if (printer.mcpId != null && capabilitiesLoaded && !capabilities.contains("mcpCopies")) {
             SecondaryButton(if (printer.capabilities?.update != null) "Update Printer Software" else "Check for Updates",
                 Modifier.fillMaxWidth(), enabled = !busy) { updateMcp(false) }
             if (update?.state == "unresolved" && updateEvent == null)
@@ -184,6 +185,7 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
     val packages by state.mcpCopies.collectAsState()
     val readProblem by state.mcpCopiesProblem.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     val events by state.mcpUpdateEvents.collectAsState()
     var busy by remember { mutableStateOf<String?>(null) }
     val attempts by state.mcpUpdateAttempts.collectAsState()
@@ -272,6 +274,6 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
             if (event == null) attempt.problem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }
         }
         readProblem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }
-        if (!capabilities.contains("mcpCopies")) Text("Update Counterpart on your computer to see its printer software here.", color = Palette.secondary, fontSize = 12.sp)
+        if (capabilitiesLoaded && !capabilities.contains("mcpCopies")) Text("Update Counterpart on your computer to see its printer software here.", color = Palette.secondary, fontSize = 12.sp)
     }
 }

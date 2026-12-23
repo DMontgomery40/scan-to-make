@@ -295,6 +295,7 @@ export function App() {
               changes={changes}
               project={current}
               printers={workspace.printers}
+              defaultDestinationId={workspace.defaultDestinationId}
               apply={workspace.apply}
               mutate={workspace.mutate}
               capabilities={workspace.capabilities}
@@ -383,6 +384,7 @@ export function App() {
                     <Picture
                       id={p.id}
                       path={projectThumbnail(p)}
+                      revision={p.updatedAtMs}
                       alt={p.title}
                     />
                     <div>
@@ -461,6 +463,7 @@ export function App() {
         <Settings
           printers={workspace.printers}
           mcpNotices={workspace.mcpNotices}
+          settingsVersion={workspace.settingsVersion}
           recordMcpNotice={workspace.recordMcpNotice}
           onClose={() => {
             setSettings(false);

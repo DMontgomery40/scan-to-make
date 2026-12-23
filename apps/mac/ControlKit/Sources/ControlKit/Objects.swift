@@ -1,6 +1,35 @@
 import Foundation
 import CounterpartKit
 
+public typealias SpareFilament = CounterpartKit.SpareFilament
+public typealias SpareFilamentForm = CounterpartKit.SpareFilamentForm
+public typealias PlateLayoutItem = CounterpartKit.PlateLayoutItem
+
+public extension ControlClient {
+    private struct SpareReply: Decodable { let spools: [SpareFilament] }
+
+    func spareFilaments() async throws -> [SpareFilament] {
+        let result: SpareReply = try await call("filaments.list")
+        return result.spools
+    }
+
+    func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] {
+        guard form.problem == nil, let hex = form.hex else {
+            throw ControlRemoteError(code: "invalid-request", message: form.problem ?? "Choose a color.")
+        }
+        var params: [String: JSONValue] = ["material": .string(form.trimmedMaterial), "colour": .string(hex)]
+        if let id = form.id { params["id"] = .string(id) }
+        if !form.trimmedName.isEmpty { params["name"] = .string(form.trimmedName) }
+        let result: SpareReply = try await call("filaments.save", params)
+        return result.spools
+    }
+
+    func removeSpareFilament(_ id: String) async throws -> [SpareFilament] {
+        let result: SpareReply = try await call("filaments.remove", ["id": .string(id)])
+        return result.spools
+    }
+}
+
 public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable {
     public let slot: Int
     public let colour: String, material: String, name: String, filamentId: String, destinationId: String
@@ -184,13 +213,12 @@ public struct PrintPreview: Decodable, Sendable, Equatable {
     public let views: [Picture]
 }
 
-/// What the print sheet shows under its settings for one estimate (PRD §5.5): the numbers, Studio's warning, or
-/// Studio's refusal. A refusal (`slicer-error`) holds Print for that file; every other failure leaves Print on.
+/// An estimate can be unavailable, or the slicer can refuse this particular file.
 public enum EstimateOutcome: Sendable, Equatable {
     case estimate(PrintEstimate)
     /// Bambu Studio refused to slice this model: its words, verbatim.
     case refused(String)
-    /// Any other failure: the companion's words, or a plain fallback. Printing slices it again anyway.
+    /// Any other failure, with the companion's words when available.
     case unavailable(String)
 
     public init(error: Error) {
@@ -198,15 +226,26 @@ public enum EstimateOutcome: Sendable, Equatable {
         let trimmed = remote?.message.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let words = trimmed.isEmpty ? nil : trimmed
         if remote?.code == "slicer-error", let words { self = .refused(words) }
-        else { self = .unavailable(words ?? "No estimate right now. Your printer MCP slices it when you print.") }
+        else { self = .unavailable(words ?? "Counterpart couldn’t get a preview from the printer service. Try again.") }
     }
-    /// Print stays possible unless Studio refused this exact slice.
+    /// A refusal specifically blocks this slice. The sheet also waits for a successful preview before sending.
     public var holdsPrint: Bool { if case .refused = self { return true } else { return false } }
 }
 
-/// One project, as CounterpartKit's shared model (`Project`, the same type the phone reads), with `directory`, its
-/// folder on this Mac, which only the control socket sends. These are the files the Mac shows from that folder.
+/// Files held in this Mac's project folder, as reported over the local control socket.
 public extension Project {
+    /// The pass that wrote these notes, never the date of a later print, rename or printer change.
+    var designNotesDate: Date? {
+        guard let current else { return nil }
+        let version = versions?.last { $0.result.summary == current.summary && $0.result.changes == current.changes }
+        let pass = passes.last {
+            $0.status == "done" && $0.trigger != "locate" && $0.endedAtMs != nil
+                && current.summary?.isEmpty == false && $0.summary == current.summary
+        }
+        guard let stamp = version?.sealedAtMs ?? pass?.endedAtMs, stamp.isFinite, stamp > 0 else { return nil }
+        return Date(timeIntervalSince1970: stamp / 1_000)
+    }
+
     /// A file named by the companion, kept inside the project's folder.
     func file(_ relative: String) -> URL? {
         let parts = relative.split(separator: "/", omittingEmptySubsequences: false)
@@ -397,6 +436,15 @@ public extension ControlClient {
         let result: ObjectReply = try await call("objects.duplicate", ["id": .string(id)])
         return result.object
     }
+    /// Creates a separate project for the selected models. The usual print sheet previews and prints it.
+    func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project {
+        let result: ObjectReply = try await call("objects.makePlate", [
+            "destinationId": .string(destinationId),
+            "items": .array(items.map { .object(["id": .string($0.id), "updatedAtMs": .number($0.updatedAtMs),
+                                                "filament": .number(Double($0.filament))]) }),
+        ])
+        return result.object
+    }
     /// Make something else from this project's scan (design §3.3): a new project of `kind` with these words, seeded on
     /// this Mac with a copy of the scan, its photos and checked sizes. `objects.makeFromScan`.
     /// A fit carries `fit` (how its exact size is settled), as the iPhone's request does (`CompanionClient.makeFromScanBody`).
@@ -518,6 +566,7 @@ public extension ControlClient {
     static func timeout(for method: String) -> TimeInterval {
         switch method {
         case "objects.estimate": return 640 // it slices: 630 s on the companion
+        case "objects.makePlate": return 190 // load, place and verify the selected models: 180 s on the companion
         case "objects.addFile": return 130 // 120 s on the companion: a model file up to 64 MB is read, hashed and kept
         case "objects.pausePrint", "objects.resumePrint", "objects.cancelPrint": return 740 // 730 s on the companion: the printer's question may stay open 10 min
         case "printers.route": return 35 // 25 s on the companion: it may start the MCP's session first
@@ -548,6 +597,8 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public let origin: String?
     public let capabilities: PrinterCapabilities?
     public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    public var isOffline: Bool { state == "offline" }
+    public var canPreparePrint: Bool { !isOffline && !isMonitoring }
     /// An idle monitor cannot accept a print. Live busy and offline states still matter.
     public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`, PRD §8.10).
@@ -650,6 +701,9 @@ public struct PrinterCapabilities: Decodable, Sendable, Equatable {
     public let pause: Bool, resume: Bool, cancel: Bool
     public let quality: Bool, strength: Bool
     public let multiColour: Bool?
+    /// The printer service can lay out different projects on one plate.
+    public var plateLayout: Bool? = nil
+    public var plateFilamentLimit: Int? = nil
     /// This printer's MCP can put several on the plate (`slice_stl` `repetitions`, KAN-214 PR 8b).
     public let copies: Bool?
     /// slice_stl takes pause_at_layers: the print sheet offers Pause before a layer.

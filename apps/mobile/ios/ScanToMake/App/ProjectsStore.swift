@@ -80,9 +80,16 @@ import CounterpartKit
         return "Scan saved · send to your Mac"
     }
     /// Projects this phone is still sending files to: they show "Sending to your Mac".
-    var sending: Set<String> = [] { didSet { sendProgress = sendProgress.filter { sending.contains($0.key) } } }
+    var sending: Set<String> = [] {
+        didSet {
+            sendProgress = sendProgress.filter { sending.contains($0.key) }
+            sendCounts = sendCounts.filter { sending.contains($0.key) }
+        }
+    }
     /// How much of a send has reached the Mac (0…1): a walk-around's every photo can take a while.
     var sendProgress: [String: Double] = [:]
+    /// How many files of an active send have reached the Mac (`arrived` of `total`).
+    var sendCounts: [String: (arrived: Int, total: Int)] = [:]
     /// A project whose page should open Ask for changes with "After printing: " started: Needs Changes was
     /// pressed on its finished Printing screen. The page takes it once.
     var askAfterPrinting: String?
@@ -94,6 +101,8 @@ import CounterpartKit
     }
     /// The companion's capability flags (`genericConfirmations` means the Mac can answer any printer question).
     var macCapabilities: Set<String> = []
+    /// Whether `macCapabilities` came from a live `/health` reply this session (false when the Mac hasn't answered yet).
+    var capabilitiesLoaded = false
     /// Bumped by `settings.changed`: Settings reads again.
     var settingsChanges = 0
     var mcpCopies: [MCPPackageCopies]?
@@ -122,6 +131,10 @@ import CounterpartKit
         mac.onSendProgress = { [weak self] id, share in
             guard let self, self.sending.contains(id) else { return }
             self.sendProgress[id] = share
+        }
+        mac.onSendCounts = { [weak self] id, arrived, total in
+            guard let self, self.sending.contains(id) else { return }
+            self.sendCounts[id] = (arrived, total)
         }
         #if DEBUG
         // UI tests: a wait that never hears from the canned Mac expires within the test.
@@ -360,6 +373,7 @@ import CounterpartKit
     func loadCapabilities() async {
         guard let health = try? await mac.client.health() else { return }
         macCapabilities = health.capabilities
+        capabilitiesLoaded = true
         // The Mac's real name ("Mac mini"), when it says so: a pairing link doesn't always carry it.
         if let name = health.name, name != macName { UserDefaults.standard.set(name, forKey: Self.macNameKey); macNameChanges += 1 }
     }
@@ -464,7 +478,7 @@ import CounterpartKit
         reads.reset()
         models.reset()
         known = nil; heard = [:]
-        projects = []; loaded = false; listedFromMac = false; error = nil; catalog = nil; printerProblem = nil; link = .checking; events = nil; spools = [:]; macCapabilities = []; mcpUpdates = [:]; mcpWaits.forget(); attemptedMcpMoves = [:]; mcpCopies = nil; mcpCopiesProblem = nil
+        projects = []; loaded = false; listedFromMac = false; error = nil; catalog = nil; printerProblem = nil; link = .checking; events = nil; spools = [:]; macCapabilities = []; capabilitiesLoaded = false; mcpUpdates = [:]; mcpWaits.forget(); attemptedMcpMoves = [:]; mcpCopies = nil; mcpCopiesProblem = nil
         stoppedScans = [:]; readyScans = []; sendFailures = [:]; recoveringScans = [:]
         restoredUnconfirmed = false
         // A pairing reset shows nothing from before it. The next load restores this Mac's own copy, if it has one, and

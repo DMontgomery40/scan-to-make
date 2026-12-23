@@ -377,7 +377,8 @@ export function createControlDispatcher(services: ControlServices) {
           }
         }
         case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
-        case 'objects.addStarter': case 'objects.create': case 'objects.addFile':
+        case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
+        case 'filaments.list': case 'filaments.save': case 'filaments.remove':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate) {
@@ -394,6 +395,7 @@ export function createControlDispatcher(services: ControlServices) {
             const local = (o: Awaited<ReturnType<typeof objects.get>>) => projectRow(objects.named(o));
             if (method === 'objects.addStarter') return {object: local(await objects.addStarter(parameters[method].parse(raw).starterId))};
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
+            if (method === 'objects.makePlate') return {object: local(await objects.makePlate(parameters[method].parse(raw)))};
             if (method === 'objects.makeFromScan') { const {id, ...made} = parameters[method].parse(raw); return {object: local(await objects.makeFromScan(id, made))}; }
             if (method === 'objects.locate') return {object: local(await objects.locate(parameters[method].parse(raw).id))};
             if (method === 'objects.list') {
@@ -458,6 +460,9 @@ export function createControlDispatcher(services: ControlServices) {
               return {route: await objects.printRoute(destinationId, route) ?? null};
             }
             if (method === 'settings.get') return {settings: await objects.settings()};
+            if (method === 'filaments.list') return {spools:await objects.spareFilaments()};
+            if (method === 'filaments.save') return {spools:await objects.spareFilaments({save:parameters[method].parse(raw)})};
+            if (method === 'filaments.remove') return {spools:await objects.spareFilaments({remove:parameters[method].parse(raw).id})};
             if (method === 'settings.set') return {settings: await objects.updateSettings(parameters[method].parse(raw))};
             if (method === 'objects.addFile') {
               const {id, kind, path, forMessage} = parameters[method].parse(raw);

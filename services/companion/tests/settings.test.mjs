@@ -87,3 +87,30 @@ test('actual HTTP and control settings responses preserve fields consumed by bot
   assert.ok(scopes.includes('projects:write'));
   assert.equal((await fetch(url,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({general:{showInDock:'yes'}})})).status,400);
 });
+
+test('local spare spools survive concurrent edits and settings writes, never appear in public companion settings', async t => {
+  const {path,store} = await fixture(t, {future:{retained:true}});
+  const [first,,all] = await Promise.all([
+    store.changeSpare({save:{material:' PLA Wood ', colour:'#3f231c', name:'Walnut'}}),
+    store.update({milestones:'25-50-75'}),
+    store.changeSpare({save:{material:'TPU 95A',colour:'#00CCDD'}}),
+  ]);
+  assert.equal(first.length,1);
+  assert.equal(all.length,2);
+  const [wood,flex] = all;
+  assert.deepEqual(wood,{id:wood.id,name:'Walnut',material:'PLA Wood',colour:'#3F231C'});
+  all[0].material = 'changed elsewhere';
+  const reopened = new CompanionSettingsStore(path);
+  assert.deepEqual(await reopened.spares(),[first[0],flex]);
+  assert.equal((await reopened.load()).milestones,'25-50-75');
+  assert.ok(!JSON.stringify(reopened.current()).includes('Walnut'));
+  assert.equal(JSON.parse(await readFile(path,'utf8')).future.retained,true);
+  const edited = await reopened.changeSpare({save:{id:flex.id,material:'TPU 85A',colour:'#FF0000'}});
+  assert.deepEqual(edited[1],{id:flex.id,material:'TPU 85A',colour:'#FF0000'});
+  await assert.rejects(reopened.changeSpare({save:{material:'PLA',colour:'#FF0000',slot:0}}));
+  await assert.rejects(reopened.changeSpare({save:{material:'PLA\nmore',colour:'#FF0000'}}));
+  await assert.rejects(reopened.changeSpare({save:{material:'PETG',colour:'blue'}}));
+  assert.deepEqual(await reopened.changeSpare({remove:wood.id}),[edited[1]]);
+  await assert.rejects(reopened.changeSpare({save:first[0]}),/no longer/);
+  assert.deepEqual(await new CompanionSettingsStore(path).spares(),[edited[1]]);
+});

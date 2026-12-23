@@ -4,6 +4,8 @@ import type {
   Estimate,
   Field,
   Plate,
+  PlateLayoutItem,
+  SpareFilamentDraft,
   Filament,
   PrintOptions,
   Project,
@@ -103,11 +105,10 @@ export function printerStatus(printer: Printer) {
   return printer.state ?? "Checking";
 }
 
-// These requests operate on the selected printer. A printer missing from
-// the list and a status-only connection must both leave the sheet idle.
+// Inventory, mapping and preview all require a listed, online print destination.
 export function printDestination(printers: Printer[], id: string | undefined) {
   const printer = resolvedPrinter(printers, id);
-  return isMonitoring(printer) ? undefined : printer;
+  return isMonitoring(printer) || printer?.state === "offline" ? undefined : printer;
 }
 
 export function printerSummary(printers: Printer[], projects: Project[]) {
@@ -1286,4 +1287,28 @@ export function makeFromScanParams(id: string, kind: "fit" | "copy", instruction
   const fit = kind === "fit" && words && !(choice.source === "measured" && !measured.length)
     ? { sizeSource: choice.source, ...(choice.source === "measured" ? { measured } : {}) } : undefined;
   return { id, kind, ...(words ? { instructions: words } : {}), ...(fit ? { fit } : {}) };
+}
+
+export function spareProblem({material, colour, name}: SpareFilamentDraft) {
+  const invalid = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+  if (!material.trim() || material.trim().length > 48 || invalid.test(material.trim()))
+    return "Enter a material with 1–48 printable characters.";
+  if (!/^#[0-9a-f]{6}$/i.test(colour)) return "Enter a color as #RRGGBB.";
+  if (name && (name.trim().length > 80 || invalid.test(name.trim())))
+    return "Use up to 80 printable characters for the name.";
+}
+
+export function plateEligible(project: Project) {
+  return ["ready", "printed", "confirmed", "sent", "failed"].includes(project.state)
+    && !project.current?.draft && !printNeedsCheck(project)
+    && project.current?.model?.toLowerCase().endsWith(".stl") === true;
+}
+
+// Map insertion order is pick order. A group's identity survives removing its first member.
+export function plateItems(selection: Map<Project, symbol>, shared: boolean): PlateLayoutItem[] {
+  const numbers = new Map<symbol, number>();
+  return Array.from(selection, ([{ id, updatedAtMs }, group]) => {
+    if (!numbers.has(group)) numbers.set(group, numbers.size + 1);
+    return { id, updatedAtMs, filament: shared ? 1 : numbers.get(group)! };
+  });
 }

@@ -556,7 +556,7 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(settings.ai?.scope, "model-jobs")
         XCTAssertEqual(settings.ai?.revision, "11111111-1111-4111-8111-111111111111")
         XCTAssertEqual(settings.fusion?.state, "unavailable")
-        XCTAssertEqual(settings.fusion?.message, "Open Counterpart on your Mac to check Fusion setup.")
+        XCTAssertEqual(settings.fusion?.message, "On your Mac, open Counterpart → Settings → AI and choose Check Fusion.")
     }
 
     func testScopes() {
@@ -1076,6 +1076,67 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(ProjectUploader.spread(Array(0..<3), count: 24), [0, 1, 2])
     }
 
+    func testUploadRetriesTransientNetworkDropAndReportsCounts() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        final class Tracker: @unchecked Sendable {
+            let lock = NSLock()
+            var postAttempts: [String: Int] = [:]
+            var reported: [(Int, Int)] = []
+            func bump(_ name: String) -> Int { lock.withLock { postAttempts[name, default: 0] += 1; return postAttempts[name]! } }
+            func record(_ a: Int, _ t: Int) { lock.withLock { reported.append((a, t)) } }
+        }
+        let tracker = Tracker()
+        let fake = FakeTransport { request, _ in
+            if request.httpMethod == "GET" {
+                return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": [], "capture": ["0001.heic"]]])
+            }
+            let name = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+            if name == "0002.heic" && tracker.bump(name) == 1 {
+                throw URLError(.networkConnectionLost)
+            }
+            return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
+        }
+        let uploader = ProjectUploader(client: try client(fake))
+        let count = try await uploader.send([
+            UploadFile(kind: .capture, name: "0001.heic", source: .bytes(Data("a".utf8)), type: "image/heic"),
+            UploadFile(kind: .capture, name: "0002.heic", source: .bytes(Data("b".utf8)), type: "image/heic"),
+            UploadFile(kind: .capture, name: "0003.heic", source: .bytes(Data("c".utf8)), type: "image/heic"),
+        ], to: id, maxAttempts: 3, retryDelay: 0, counts: { arrived, total in
+            tracker.record(arrived, total)
+        })
+        XCTAssertEqual(count, 2, "0001 was already on the Mac; 0002 retried once and succeeded alongside 0003")
+        XCTAssertEqual(tracker.reported.first?.0, 1)
+        XCTAssertEqual(tracker.reported.last?.0, 3)
+        XCTAssertEqual(tracker.reported.last?.1, 3)
+    }
+
+    func testUploadDoesNotRetryNonTransientRefusal() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var posts = 0
+            func inc() { lock.withLock { posts += 1 } }
+        }
+        let counter = Counter()
+        let fake = FakeTransport { request, _ in
+            if request.httpMethod == "GET" {
+                return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
+            }
+            counter.inc()
+            return json(409, ["error": "conflict"])
+        }
+        let uploader = ProjectUploader(client: try client(fake))
+        do {
+            _ = try await uploader.send([
+                UploadFile(kind: .capture, name: "0001.heic", source: .bytes(Data("a".utf8)), type: "image/heic"),
+            ], to: id, maxAttempts: 3, retryDelay: 0)
+            XCTFail("expected conflict")
+        } catch let error as CompanionError {
+            XCTAssertEqual(error.code, "conflict")
+        }
+        XCTAssertEqual(counter.posts, 1, "409 conflict must not be retried")
+    }
+
     /// A walk-around's manifest is declared with exactly its four fields, before any frame.
     func testAWalkAroundIsDeclaredWithItsExactManifest() async throws {
         let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
@@ -1150,7 +1211,9 @@ final class CompanionClientTests: XCTestCase {
                 return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": [], "capture": have]])
             }
             let shouldFail: Bool = log.lock.withLock {
-                if let fail = log.fail, log.sent.count == fail { log.fail = nil; return true }
+                // Keep the simulated connection down until the next send. Other
+                // workers can finish while the first error is still unwinding.
+                if let fail = log.fail, log.sent.count >= fail { return true }
                 log.sent.append(request.url!.path + "?" + (request.url!.query ?? ""))
                 return false
             }
@@ -1162,9 +1225,8 @@ final class CompanionClientTests: XCTestCase {
             + [UploadFile(kind: .scan, name: "scan.usdz", source: .bytes(Data("preview".utf8)), type: "model/vnd.usdz+zip", preview: true)]
         log.fail = 25
         do { try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }; XCTFail("the fake drops the 26th file") } catch {}
-        let firstCount = log.lock.withLock { log.sent.count }
-        XCTAssertGreaterThanOrEqual(firstCount, 25)
-        XCTAssertLessThanOrEqual(firstCount, 28)
+        let firstCount = log.lock.withLock { log.fail = nil; return log.sent.count }
+        XCTAssertEqual(firstCount, 25)
         XCTAssertFalse(log.lock.withLock { log.sent }.contains { $0.contains("/scan") }, "the preview never goes before every image succeeds")
         log.lock.withLock { log.shares = [] }
         let count = try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }
@@ -1176,6 +1238,97 @@ final class CompanionClientTests: XCTestCase {
         let resumedShares = log.lock.withLock { log.shares }
         XCTAssertEqual(resumedShares.first ?? -1, Double(firstCount) / 61.0, accuracy: 0.0001, "a resumed send starts from what arrived")
         XCTAssertEqual(resumedShares.last, 1)
+    }
+
+    func testSpareFilamentLibraryRoutesValidationAndOlderCompanionRefusal() async throws {
+        var form = SpareFilamentForm()
+        XCTAssertNotNil(form.problem)
+        form.material = "PLA Wood"
+        form.colour = "#3f231c"
+        form.name = "Walnut"
+        XCTAssertNil(form.problem)
+        XCTAssertEqual(form.hex, "#3F231C")
+
+        let spoolId = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a99"
+        final class Seen: @unchecked Sendable { var calls: [(String, String, [String: Any])] = [] }
+        let seen = Seen()
+        let fake = FakeTransport { request, _ in
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            seen.calls.append((request.httpMethod ?? "", request.url!.path, body))
+            switch (request.httpMethod ?? "", request.url!.path) {
+            case ("GET", "/v1/filaments"):
+                return json(200, ["spools": [["id": spoolId, "material": "PLA Wood", "colour": "#3F231C", "name": "Walnut"]]])
+            case ("POST", "/v1/filaments"):
+                return json(200, ["spools": [["id": spoolId, "material": body["material"] ?? "", "colour": body["colour"] ?? "", "name": body["name"] ?? ""]]])
+            case ("DELETE", "/v1/filaments/\(spoolId)"):
+                return json(200, ["spools": []])
+            default:
+                return json(404, ["error": ["code": "not-found"]])
+            }
+        }
+        let api = try client(fake)
+        let listed = try await api.spareFilaments()
+        XCTAssertEqual(listed, [SpareFilament(id: spoolId, material: "PLA Wood", colour: "#3F231C", name: "Walnut")])
+        let saved = try await api.saveSpareFilament(form)
+        XCTAssertEqual(saved.first?.colour, "#3F231C")
+        let afterDelete = try await api.removeSpareFilament(spoolId)
+        XCTAssertTrue(afterDelete.isEmpty)
+        XCTAssertEqual(seen.calls.map { "\($0.0) \($0.1)" }, ["GET /v1/filaments", "POST /v1/filaments", "DELETE /v1/filaments/\(spoolId)"])
+
+        let older = FakeTransport { _, _ in json(404, ["error": ["code": "not-found"]]) }
+        do {
+            _ = try await client(older).spareFilaments()
+            XCTFail("expected unsupported")
+        } catch let error as CompanionError {
+            XCTAssertTrue(error.isUnsupported)
+        }
+    }
+
+    func testMakePlateSendsItemsDecodesCapabilitiesAndRefusesOlderCompanion() async throws {
+        let a = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
+        let b = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        let createdId = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a03"
+        final class Seen: @unchecked Sendable { var path = ""; var body: [String: Any] = [:] }
+        let seen = Seen()
+        let fake = FakeTransport { request, _ in
+            seen.path = request.url!.path
+            seen.body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            if seen.path == "/v1/objects/printers" {
+                return json(200, [
+                    "defaultDestinationId": "h3c",
+                    "destinations": [[
+                        "id": "h3c", "name": "H3C", "backend": "bambu-printer-mcp", "source": "mcp-profile", "state": "ready",
+                        "capabilities": ["progress": true, "layers": true, "camera": "bambu-tcp", "filaments": "ams", "pause": true, "resume": true, "cancel": true, "quality": true, "strength": true, "plateLayout": true, "plateFilamentLimit": 9],
+                    ]],
+                ])
+            }
+            return json(201, ["object": ["id": createdId, "title": "A + B", "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "photos": [], "passes": []]])
+        }
+        let api = try client(fake)
+        let catalog = try await api.printers()
+        XCTAssertEqual(catalog.destinations.first?.offersPlateLayout, true)
+        XCTAssertEqual(catalog.destinations.first?.capabilities?.plateFilamentLimit, 9)
+        let plate = try await api.makePlate(destinationId: "h3c", items: [
+            PlateLayoutItem(id: a, updatedAtMs: 100, filament: 1),
+            PlateLayoutItem(id: b, updatedAtMs: 200, filament: 2),
+        ])
+        XCTAssertEqual(plate.id, createdId)
+        XCTAssertEqual(seen.path, "/v1/objects/plate")
+        XCTAssertEqual(seen.body["destinationId"] as? String, "h3c")
+        let items = try XCTUnwrap(seen.body["items"] as? [[String: Any]])
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items[1]["filament"] as? Int, 2)
+
+        let older = FakeTransport { _, _ in json(404, ["error": ["code": "not-found"]]) }
+        do {
+            _ = try await client(older).makePlate(destinationId: "h3c", items: [
+                PlateLayoutItem(id: a, updatedAtMs: 100, filament: 1),
+                PlateLayoutItem(id: b, updatedAtMs: 200, filament: 2),
+            ])
+            XCTFail("expected unsupported")
+        } catch let error as CompanionError {
+            XCTAssertTrue(error.isUnsupported)
+        }
     }
 }
 

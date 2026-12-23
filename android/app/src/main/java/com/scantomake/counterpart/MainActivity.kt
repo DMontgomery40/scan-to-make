@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
             }
             composable("print/{id}") { entry ->
                 val id = entry.arguments?.getString("id") ?: return@composable
-                PrintSheetScreen(id, close = { nav.popBackStack() }, printing = { nav.popBackStack(); nav.navigate("printing/$id") })
+                PrintSheetScreen(id, close = { nav.popBackStack() }, printing = { printed -> nav.popBackStack(); nav.navigate("printing/$printed") })
             }
             composable("printing/{id}") { entry ->
                 val id = entry.arguments?.getString("id") ?: return@composable

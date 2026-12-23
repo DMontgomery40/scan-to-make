@@ -21,10 +21,25 @@ export interface McpModelPlate {
   thumbnail?: Buffer;
   /** The filaments this plate prints, and only those; absent from an MCP older than per-plate filaments. */
   filaments?: McpPlateFilament[];
+  /** The complete per-part spool list, when supplied by the printer service. */
+  parts?: {name:string; filament:number; object:number}[];
 }
 export interface McpModelPlates {plates: McpModelPlate[]; title?: string; designer?: string; licence?: string;
   /** Every filament the project declares, used or not (slice_stl takes one profile each); absent from an older MCP. */
   projectFilaments?: McpPlateFilament[]}
+
+/** The same plate contract applies after creation and after an edit. An
+ * uncoloured build can have an empty project-level preset table. */
+export function arrangedParts({plates,projectFilaments}:McpModelPlates, groups:number) {
+  const plate = plates[0];
+  if (plates.length !== 1 || !plate || plate.index !== 0 || plate.sliced || !groups ||
+      (projectFilaments?.length && projectFilaments.length !== groups) ||
+      plate.filaments?.length !== groups || plate.filaments.some((item,i) => item.index !== i + 1) ||
+      !plate.parts?.length || plate.parts.some(part => part.filament > groups) ||
+      new Set(plate.parts.map(part => part.filament)).size !== groups ||
+      new Set(plate.parts.map(part => part.object)).size !== plate.parts.length) return undefined;
+  return plate.parts;
+}
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -55,7 +70,16 @@ export function modelPlatesFrom(structuredContent: unknown): McpModelPlates | un
     const png = typeof plate['thumbnail_png_base64'] === 'string' ? Buffer.from(plate['thumbnail_png_base64'], 'base64') : undefined;
     const filaments = Object.hasOwn(plate, 'filaments') ? filamentsFrom(plate.filaments) : undefined;
     if (Object.hasOwn(plate, 'filaments') && !filaments) return undefined;
+    const rawParts = Array.isArray(plate.parts) ? plate.parts : [];
+    const parts = rawParts.length > 0 && rawParts.length <= 1000 && !plate['parts_truncated']
+      ? rawParts.flatMap(part => {
+          if (!record(part)) return [];
+          const name = text(part.name, 128), filament = part.filament, object = part['build_object_id'];
+          return name && typeof filament === 'number' && Number.isSafeInteger(filament) && filament > 0 && filament <= 64 &&
+            typeof object === 'number' && Number.isSafeInteger(object) && object > 0 ? [{name, filament, object}] : [];
+        }) : undefined;
     plates.push({index: plate.index as number, name: text(plate.name, 120) || `Plate ${(plate.index as number) + 1}`, ...(filaments ? {filaments} : {}),
+      ...(parts && parts.length === rawParts.length ? {parts} : {}),
       objects: Array.isArray(plate.objects) ? plate.objects.flatMap(item => text(item, 120) ? [text(item, 120)!] : []).slice(0, 200) : [],
       sliced: plate.sliced, ...(png && png.length <= 2 * 1024 * 1024 && png.subarray(0, 8).equals(PNG) ? {thumbnail: png} : {})});
   }

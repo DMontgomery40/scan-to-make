@@ -1212,3 +1212,33 @@ fieldset.waits:disabled { opacity: 0.6; }
 .draft-design ul { margin: 0.4rem 0 0.2rem; padding-left: 1.2rem; }
 .draft-design li { margin: 0.2rem 0; }
 .draft-design button { margin-top: 0.2rem; }
+
+.library-list {
+  max-height: min(35vh, 300px);
+  overflow-y: auto;
+}
+.library-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid #dde4d7;
+}
+.library-row > div, .library-row > label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.library-row .swatch {
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.library-row input[type="color"] {
+  height: 40px;
+  width: 56px;
+  padding: 3px;
+}
+.library-row select { max-width: 48%; }
+.print-layout > * { min-width: 0; }
+.print-layout select { max-width: 100%; }

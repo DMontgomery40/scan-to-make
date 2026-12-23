@@ -5,7 +5,6 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runTouchup, chooseEngine, printerDesignGuidance, slicingGuidanceUnavailable, slicingGuidanceUnreachable} from '../dist/touchup/touchup.js';
 import {prepareTouchupPass} from '../dist/touchup/inputs.js';
-import {BlenderNotInstalledError, BlenderBridgeUnavailableError} from '../dist/touchup/blender.js';
 import {CaptureConversionError, publicConversionReason} from '../dist/capture-converter.js';
 import {systemRules, RULE_SECTIONS, TOUCHUP_RESULT_SCHEMA, buildTouchupInvocation} from '../dist/touchup/invocation.js';
 import {runTouchupWorker} from '../dist/touchup/runner.js';
@@ -34,6 +33,7 @@ test('a pass reads both of the printer MCP\'s prompts, fdm_design and fdm_slicin
   const config = env => ({backend: 'bambu-printer-mcp', process: {command: process.execPath, args: [fixture, 'bambu', join(root, 'calls.jsonl')], cwd: root, env},
     timeouts: {connectMs: 5000, toolMs: 5000, elicitationMs: 5000}});
   assert.deepEqual(await printerDesignGuidance(config({HANDOFF_FIXTURE_PROMPTS: '1'})), {
+    printer: {inventory:'unknown'},
     design: 'Design the finished object the user wants, with the manufacturing plan as part of the design.',
     slicing: 'How this printer MCP slices. Its slicer is the fixture slicer.'});
   assert.deepEqual(await printerDesignGuidance(config({})), {});
@@ -57,13 +57,13 @@ test('a pass reads both of the printer MCP\'s prompts, fdm_design and fdm_slicin
 
 test('a pass doesn\'t start when the printer MCP serves no fdm_slicing: Update it in Settings → Printers', async () => {
   const log = [];
-  const fusion = bridge({fusion_mcp_status: text({configured: true, connected: true})});
+  const code = bridge({cad_status: cadStatus(true)}, CAD_TOOLS);
   const root = await tempDir('touchup-engine-');
   const base = {root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hook for a 25 mm rail', kind: 'fit'};
   const deps = guidance => ({
     lockPath: join(tempDirSync('touchup-engine-lock-'), 'blender.lock'),
     fusionLockPath: join(tempDirSync('touchup-engine-fusion-'), 'fusion.lock'),
-    ensureBlender: async () => {}, resetScene: async () => {}, client: fusion.client,
+    ensureBlender: async () => {}, resetScene: async () => {}, client: code.client, codeLockPath: join(root, 'code.lock'),
     prepare: args => prepareTouchupPass(args),
     guidance: async () => { log.push('guidance'); return typeof guidance === 'function' ? guidance() : guidance; },
     run: async (inv, pass) => { log.push('run'); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; },
@@ -86,30 +86,23 @@ test('a pass doesn\'t start when the printer MCP serves no fdm_slicing: Update i
   // A blip: the second try answers, so the pass runs with the guidance.
   log.length = 0;
   let calls = 0;
-  const blip = await runTouchup(base, deps(() => (++calls === 1 ? undefined : {design: 'Plan the print.', slicing: 'Its slicer orients it.'})));
+  const blip = await runTouchup(base, deps(() => (++calls === 1 ? undefined : {design: 'Plan the print.', slicing: 'Its slicer orients it.', cad: 'Design guidance.'})));
   assert.equal(blip.status, 'done');
   assert.deepEqual(log, ['guidance', 'guidance', 'run']);
 });
 
-test('copies always use Blender; a design uses Fusion only when it is connected and a new design opens', async () => {
-  const copy = bridge({});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'copy'}, copy), {engine: 'blender'});
-  assert.equal(copy.calls.length, 0, 'a copy never asks about Fusion');
-  const ok = bridge({fusion_mcp_status: text({configured: true, connected: true, addinReachable: true, fusionRunning: true, tools: ['extrude']})});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, ok), {engine: 'fusion', documentId: 'owned-token'});
+test('only an explicit Fusion project may start the bridge, and failures do not start another app', async () => {
+  const input = {handoff, kind: 'fit', preferredEngine: 'fusion'};
+  const ok = bridge({fusion_mcp_status: text({configured: true, connected: true})});
+  assert.deepEqual(await chooseEngine(input, ok), {engine: 'fusion', documentId: 'owned-token'});
   assert.deepEqual(ok.calls.map(c => c.name), ['fusion_mcp_status', 'fusion_mcp_new_design']);
   assert.deepEqual(ok.calls[0].args, {launch: true, timeout_ms: 90000});
-  // faust-machines/fusion360-mcp-server#12: no new design → Blender, with the reason recorded.
   const blocked = bridge({fusion_mcp_status: text({configured: true, connected: true}), fusion_mcp_new_design: error('No active design')});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, blocked), {engine: 'blender', note: "Fusion couldn't open a new design: No active design"});
-  const off = bridge({fusion_mcp_status: text({configured: true, connected: false, error: 'Fusion is not running'})});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, off), {engine: 'blender', note: "Fusion isn't connected: Fusion is not running."});
-  const notSetUp = bridge({fusion_mcp_status: text({configured: false, connected: false})});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, notSetUp), {engine: 'blender'});
-  const older = bridge({}, ['blender_mcp_status', 'blender_mcp_call']);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, older), {engine: 'blender'});
-  const failing = bridge({fusion_mcp_status: error('bridge timed out')});
-  assert.equal((await chooseEngine({handoff, kind: 'fit'}, failing)).note, "Fusion isn't reachable: bridge timed out");
+  await assert.rejects(chooseEngine(input, blocked), /No active design/);
+  await assert.rejects(chooseEngine(input, bridge({fusion_mcp_status: text({configured: true, connected: false, error: 'Fusion is not running'})})), /Fusion is not running/);
+  await assert.rejects(chooseEngine(input, bridge({fusion_mcp_status: text({configured: false, connected: false})})), /Set up Fusion/);
+  await assert.rejects(chooseEngine(input, bridge({}, ['blender_mcp_status', 'blender_mcp_call'])), /cannot connect to Fusion/);
+  await assert.rejects(chooseEngine(input, bridge({fusion_mcp_status: error('bridge timed out')})), /bridge timed out/);
 });
 
 test('a project choosing Blender does not open Fusion even for a new design', async () => {
@@ -123,7 +116,7 @@ test('a Fusion pass never touches Blender: no lock, no launch, no scene reset', 
   const fusion = bridge({fusion_mcp_status: text({configured: true, connected: true})});
   const root = await tempDir('touchup-engine-');
   const stages = [];
-  const result = await runTouchup({root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hook for a 25 mm rail', kind: 'fit',
+  const result = await runTouchup({root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hook for a 25 mm rail', kind: 'fit', preferredEngine: 'fusion',
     onStage: (stage, engine) => stages.push([stage, engine])}, {
     lockPath: join(tempDirSync('touchup-engine-lock-'), 'blender.lock'),
     fusionLockPath: join(tempDirSync('touchup-engine-fusion-'), 'fusion.lock'),
@@ -140,7 +133,7 @@ test('a Fusion pass never touches Blender: no lock, no launch, no scene reset', 
   });
   assert.deepEqual(log, ['prepare', 'guidance', 'run']);
   assert.equal(result.engine, 'fusion');
-  assert.deepEqual(stages, [['preparing', 'blender'], ['working', 'fusion']]);
+  assert.deepEqual(stages, [['preparing', 'fusion'], ['working', 'fusion']]);
 });
 
 test('the worker is told its engine, and a later change starts from the Fusion design\'s parameters', async () => {
@@ -229,7 +222,7 @@ test('design passes hold Fusion across processes from opening the document to th
   const fusion = bridge({fusion_mcp_status: text({configured: true, connected: true})});
   const root = await tempDir('touchup-engine-');
   let ran = false;
-  const pass = runTouchup({root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hook', kind: 'fit'}, {
+  const pass = runTouchup({root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hook', kind: 'fit', preferredEngine: 'fusion'}, {
     fusionLockPath, lockPath: join(tempDirSync('touchup-engine-lock2-'), 'blender.lock'),
     client: fusion.client, prepare: args => prepareTouchupPass(args), guidance: async () => ({design: 'Plan the print.', slicing: 'Its slicer orients it.'}), 
     run: async (inv, p) => { ran = true; return {status: 'done', model: join(p.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; },
@@ -243,13 +236,11 @@ test('design passes hold Fusion across processes from opening the document to th
 
 test('Fusion selection requires a bound identity and imports the prior archive before the worker', async () => {
   const bound = bridge({fusion_mcp_status: text({configured: true, connected: true}), fusion_mcp_new_design: text({document_binding: 1, document_id: 'owned-token'})});
-  const selected = await chooseEngine({handoff, kind: 'fit', design: {f3d: '/project/model.f3d'}}, bound);
+  const selected = await chooseEngine({handoff, kind: 'fit', preferredEngine: 'fusion', design: {f3d: '/project/model.f3d'}}, bound);
   assert.deepEqual(selected, {engine: 'fusion', documentId: 'owned-token'});
   assert.deepEqual(bound.calls.at(-1).args, {bind_document: true, source_f3d: '/project/model.f3d'});
   const legacy = bridge({fusion_mcp_status: text({configured: true, connected: true}), fusion_mcp_new_design: text({document: 'Untitled'})});
-  const refused = await chooseEngine({handoff, kind: 'fit'}, legacy);
-  assert.equal(refused.engine, 'blender');
-  assert.match(refused.note, /document binding/);
+  await assert.rejects(chooseEngine({handoff, kind: 'fit', preferredEngine: 'fusion'}, legacy), /document binding/);
 });
 
 test('Fusion worker config carries the binding independently of configured SSH arguments', async () => {
@@ -285,7 +276,7 @@ for (const outcome of [
       : text({document_binding: 1, document_id: 'owned-token'}),
     fusion_mcp_call: args => args.document_id === outcome.closeFailure ? error('close refused') : text({}),
   });
-  const result = await runTouchup({root, objectId: 'o', scan: [], photos: [], instructions: 'A small box', handoff, claudePath: '/claude', kind: 'fit'}, {
+  const result = await runTouchup({root, objectId: 'o', scan: [], photos: [], instructions: 'A small box', handoff, claudePath: '/claude', kind: 'fit', preferredEngine: 'fusion'}, {
     client: fusion.client, fusionLockPath: join(root, 'fusion.lock'), guidance: async () => ({design: 'Plan the print.', slicing: 'Its slicer orients it.'}), 
     run: async (_inv, pass) => {
       const f3d = join(pass.outDir, 'touched.f3d');
@@ -323,56 +314,129 @@ test('bound Fusion workers redact configured credentials without receiving them 
 });
 
 // One engine (PRD §8.9, David Nov 9): the printer MCP's code design engine (cad/1) is chosen whenever it is there
-// and set up. Blender and Fusion run exactly as before when it isn't.
+// and set up. A failed check cannot open a desktop application.
 const CAD_TOOLS = ['cad_status', 'cad_setup', 'cad_run', 'cad_check_fit'];
 const LEGACY_TOOLS = ['blender_mcp_status', 'blender_mcp_call', 'fusion_mcp_status', 'fusion_mcp_new_design', 'fusion_mcp_call', 'fusion_mcp_export'];
 const cadStatus = (ready, configured = ready) => ({structuredContent: {configured, ready, python: configured ? '/cad/python' : null, build123d: '0.13.0', platform: 'darwin'}, content: []});
 
-test('the code design engine: ready → it designs and cleans up; installed but not set up → today\'s engine with a note; absent → today\'s engine; a project\'s own choice wins', async () => {
-  const {codeEngineNotSetUp} = await import('../dist/touchup/code-engine.js');
-  // Ready: fits and copies both use it, and Fusion is never opened.
-  for (const kind of ['fit', 'copy']) {
-    const ready = bridge({cad_status: cadStatus(true), fusion_mcp_status: text({configured: true, connected: true})}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-    assert.deepEqual(await chooseEngine({handoff, kind}, ready), {engine: 'code'}, kind);
-    assert.deepEqual(ready.calls.map(call => call.name), ['cad_status'], `${kind}: only cad_status is asked`);
-    assert.deepEqual(ready.calls[0].args, {});
+test('automatic design stays on code, including a saved Fusion archive and an explicit code preference', async () => {
+  for (const kind of ['copy', 'fit']) {
+    for (const extra of [{}, {preferredEngine: 'code'}, {design: {f3d: '/saved/legacy.f3d'}}, {design: {script: '/p/model.py', parameters: '/p/parameters.json'}}]) {
+      const ready = bridge({cad_status: cadStatus(true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
+      assert.deepEqual(await chooseEngine({handoff, kind, ...extra}, ready), {engine: 'code'});
+      assert.deepEqual(ready.calls.map(call => call.name), ['cad_status']);
+    }
   }
-  // A later change to a code design starts from its script, on the code engine.
-  const revision = bridge({cad_status: cadStatus(true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit', design: {script: '/p/current/design/touched.py', parameters: '/p/current/design/touched.parameters.json'}}, revision), {engine: 'code'});
-  // The tools are there but the engine isn't set up: today's engine runs, and the pass says the faster one can be set up.
-  const copyNotSetUp = bridge({cad_status: cadStatus(false)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'copy'}, copyNotSetUp), {engine: 'blender', note: codeEngineNotSetUp('blender')});
-  const installedNotVerified = bridge({cad_status: cadStatus(false, true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.equal((await chooseEngine({handoff, kind: 'copy'}, installedNotVerified)).engine, 'blender');
-  const fitNotSetUp = bridge({cad_status: cadStatus(false), fusion_mcp_status: text({configured: true, connected: true})}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, fitNotSetUp), {engine: 'fusion', documentId: 'owned-token', note: codeEngineNotSetUp('fusion')});
-  const fitNeither = bridge({cad_status: cadStatus(false), fusion_mcp_status: text({configured: true, connected: false, error: 'Fusion is not running'})}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, fitNeither), {engine: 'blender', note: `Fusion isn't connected: Fusion is not running. ${codeEngineNotSetUp('blender')}`});
-  assert.match(codeEngineNotSetUp('blender'), /Settings/);
-  assert.doesNotMatch(codeEngineNotSetUp('blender'), /cad_|build123d|install/);
-  // cad_status answering with an error is not "ready".
-  const statusError = bridge({cad_status: error('cad_status failed')}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'copy'}, statusError), {engine: 'blender', note: codeEngineNotSetUp('blender')});
-  // An MCP without the tools: exactly today's choice, with no note.
-  const absentCopy = bridge({}, LEGACY_TOOLS);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'copy'}, absentCopy), {engine: 'blender'});
-  assert.deepEqual(absentCopy.calls, []);
-  const absentFit = bridge({fusion_mcp_status: text({configured: true, connected: true})}, LEGACY_TOOLS);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, absentFit), {engine: 'fusion', documentId: 'owned-token'});
-  // The project's own choice wins over the code engine, exactly as it did over Fusion.
-  const preferBlender = bridge({cad_status: cadStatus(true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit', preferredEngine: 'blender'}, preferBlender), {engine: 'blender'});
-  assert.deepEqual(preferBlender.calls, []);
-  const preferFusion = bridge({cad_status: cadStatus(true), fusion_mcp_status: text({configured: true, connected: false})}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit', preferredEngine: 'fusion'}, preferFusion), {engine: 'blender', note: "Fusion isn't connected."});
-  assert.equal(preferFusion.calls.some(call => call.name === 'cad_status'), false, 'a Fusion project never asks for the code engine');
-  // A Fusion design's next change goes to Fusion; a designer's 3MF is edited in place, which cad/1 can't write.
-  const fusionDesign = bridge({cad_status: cadStatus(true), fusion_mcp_status: text({configured: true, connected: true})}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.equal((await chooseEngine({handoff, kind: 'fit', design: {f3d: '/p/current/design.f3d'}}, fusionDesign)).engine, 'fusion');
   const designer = bridge({cad_status: cadStatus(true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
-  assert.deepEqual(await chooseEngine({handoff, kind: 'copy', designerCopy: true}, designer), {engine: 'blender'});
-  assert.deepEqual(designer.calls, []);
+  await assert.rejects(chooseEngine({handoff, kind: 'copy', designerCopy: true}, designer), /Update .*3MF/);
+  assert.deepEqual(designer.calls, [], 'missing archive support must not launch an editor');
+  assert.deepEqual(await chooseEngine({handoff, kind: 'copy', designerCopy: true, preferredEngine: 'blender'}, designer), {engine: 'blender'});
+});
+
+test('a native 3MF edit keeps the working archive, checks the original settings and refuses a rebuilt project', async () => {
+  const root = await tempDir('touchup-designer-code-');
+  const working = join(root, 'working.3mf'), original = join(root, 'designer.3mf');
+  await writeFile(working, 'existing edits'); await writeFile(original, 'original project');
+  const {readFile} = await import('node:fs/promises');
+  const request = {root, objectId: 'o', handoff, kind: 'copy', designerCopy: true, scan: [working, original],
+    photos: [], claudePath: '/c', instructions: 'Change the logo'};
+  const calls = [];
+  let changedSettings = false, ready = true;
+  const client = () => ({
+    connect: async () => {}, close: async () => {},
+    hasTool: name => [...CAD_TOOLS, ...LEGACY_TOOLS, 'get_slice_settings'].includes(name),
+    getTool: name => ({name, outputSchema: {type:'object', properties:{three_mf:{type:'string'}, three_mf_project:{type:'object'}}}}),
+    callTool: async (name, args) => {
+      calls.push(name);
+      if (name === 'cad_status') return cadStatus(ready);
+      assert.equal(name, 'get_slice_settings');
+      const bad = changedSettings && args.source_path.endsWith('touched.3mf');
+      return text({summary: {layer_height: bad ? 0.2 : 0.12}, raw_key_count: 420});
+    },
+  });
+  const deps = {client, codeLockPath: join(root, 'code.lock'), ensureBlender: async () => assert.fail('no Blender'),
+    guidance: async () => ({design: 'D', slicing: 'S', cad: 'Edit with project_3mf("kit").'}),
+    run: async (inv, pass) => {
+      assert.equal(inv.engine, 'code');
+      const rules = inv.args[inv.args.indexOf('--append-system-prompt') + 1];
+      assert.match(rules, /working 3MF project as a declared input/);
+      assert.match(rules, /other parts, plate placement, painted colours, print settings/);
+      assert.doesNotMatch(rules, /write the whole project.*out\/touched|Export the merged mesh/);
+      assert.deepEqual(await Promise.all(pass.scanPaths.map(path => readFile(path, 'utf8'))), ['existing edits', 'original project']);
+      for (const path of pass.scanPaths) assert.ok(inv.args.at(-1).includes(path));
+      const parts = join(pass.outDir, 'touched.3mf');
+      await writeFile(parts, 'edited project');
+      return {status: 'done', model: join(pass.outDir, 'touched.stl'), parts, design: {script: '/work/script.py', parameters: '/work/p.json'},
+        renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}};
+    }};
+  const edited = await runTouchup(request, deps);
+  assert.equal(edited.status, 'done');
+  assert.equal(edited.engine, 'code');
+  assert.ok(edited.parts.endsWith('touched.3mf'));
+  assert.deepEqual(calls, ['cad_status', ...Array(4).fill('get_slice_settings')]);
+  changedSettings = true;
+  const rebuilt = await runTouchup(request, deps);
+  assert.equal(rebuilt.status, 'failed');
+  assert.equal(rebuilt.model, undefined);
+  assert.equal(rebuilt.parts, undefined);
+  assert.equal(rebuilt.design, undefined);
+  ready = false;
+  await assert.rejects(runTouchup(request, deps), /engine isn't ready/);
+  assert.equal(await readFile(working, 'utf8'), 'existing edits');
+  assert.equal(await readFile(original, 'utf8'), 'original project');
+});
+
+test('an unavailable, unverified or slow code engine never opens Fusion or Blender, even for a fit', async () => {
+  const root = await tempDir('touchup-code-refused-');
+  for (const kind of ['fit', 'copy']) {
+    for (const answer of [undefined, cadStatus(false), cadStatus(false, true), error('no response'), () => { throw new Error('timed out'); }]) {
+      const check = bridge({cad_status: answer, fusion_mcp_status: text({configured: true, connected: true})},
+        answer ? [...CAD_TOOLS, ...LEGACY_TOOLS] : LEGACY_TOOLS);
+      const stages = [];
+      await assert.rejects(runTouchup({root, objectId: 'o', handoff, kind, photos: [], scan: [], claudePath: '/c',
+        instructions: 'A hook', onStage: (...args) => stages.push(args)}, {...check,
+        ensureBlender: async () => assert.fail('Blender launch'), run: async () => assert.fail('worker started')}),
+        answer ? /engine isn't ready.*Settings/ : /Update .* in Settings/);
+      assert.deepEqual(stages, [['preparing', 'code']]);
+      assert.deepEqual(check.calls.map(call => call.name), answer ? ['cad_status'] : []);
+    }
+  }
+});
+
+test('a code pass reads readiness and all design prompts on the same connection', async () => {
+  const root = await tempDir('touchup-one-connection-');
+  const calls = [];
+  const info = {contract: 'counterpart/1', server: {name: 'fixture', version: '1'},
+    printer: {kind: 'bambu', host: '127.0.0.1'},
+    capabilities: {progress: true, layers: true, camera: 'none', filaments: 'ams', pause: true, resume: true,
+      cancel: true, print3mf: true, gcode: false, partMeshes: true},
+    designPrompts: {design: 'model_now', slicing: 'slice_now', cad: 'cad_now', onDemandTool: 'design_guidance',
+      onDemand: [{name: 'check_loads', when: 'the bracket holds weight'}]}};
+  const client = () => ({
+    connect: async () => { calls.push('connect'); }, close: async () => { calls.push('close'); },
+    hasTool: name => [...CAD_TOOLS, 'counterpart_printer_info', 'design_guidance'].includes(name),
+    getTool: name => ({name, inputSchema: {type: 'object', properties: {configured_only: {type: 'boolean'}}}}),
+    callTool: async (name, args) => {
+      calls.push(name);
+      if (name === 'cad_status') return cadStatus(true);
+      assert.equal(name, 'counterpart_printer_info');
+      assert.equal(args.configured_only, true);
+      return text(info);
+    },
+    prompt: async name => { calls.push(name); return 'INSTRUCTION_' + name; },
+  });
+  const result = await runTouchup({root, objectId: 'o', handoff, kind: 'fit', photos: [], scan: [], claudePath: '/c',
+    instructions: 'A bracket', design: {f3d: '/saved/legacy.f3d'}}, {client, codeLockPath: join(root, 'code.lock'),
+    ensureBlender: async () => assert.fail('no desktop app'),
+    run: async (inv, pass) => {
+      assert.equal(inv.engine, 'code');
+      const rules = inv.args[inv.args.indexOf('--append-system-prompt') + 1];
+      for (const name of ['model_now', 'slice_now', 'cad_now', 'check_loads']) assert.ok(rules.includes(name), name);
+      assert.doesNotMatch(inv.args.join(' '), /legacy\.f3d/);
+      return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}};
+    }});
+  assert.equal(result.status, 'done');
+  assert.deepEqual(calls, ['connect', 'cad_status', 'counterpart_printer_info', 'model_now', 'slice_now', 'cad_now', 'close']);
 });
 
 test('a project whose passes ran on Blender moves to the code engine while the MCP re-checks itself after an update (#609)', async () => {
@@ -426,7 +490,7 @@ test('a pass on one engine never resumes a session from another: a Blender attem
   assert.equal(moved.resume, undefined);
   // The same engine still continues its own session, and a pass saved before passes recorded their engine does too.
   for (const resume of [{sessionId: 'blender-session', passDir: previous, engine: 'blender'}, {sessionId: 'blender-session', passDir: previous}]) {
-    const same = await runTouchup(request(resume), deps(false));
+    const same = await runTouchup({...request(resume), preferredEngine: 'blender'}, deps(false));
     assert.equal(same.engine, 'blender');
     assert.deepEqual(invocations.at(-1).args.slice(invocations.at(-1).args.indexOf('--resume'), invocations.at(-1).args.indexOf('--resume') + 2), ['--resume', 'blender-session']);
     assert.match(invocations.at(-1).args.at(-1), /Continue from where you stopped/);
@@ -457,7 +521,7 @@ test('a pass offers only its own engine\'s tools and says which engine it is on:
   assert.equal(code.args.some(arg => arg.includes('mcp__printer__cad_')), false);
   // A resumed attempt whose session is gone starts cold with the same tools.
   const runs = [];
-  const result = await runTouchup({root, objectId: 'pass', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hanger', note: 'Taller', kind: 'fit',
+  const result = await runTouchup({root, objectId: 'pass', scan: [], photos: [], handoff, claudePath: '/c', instructions: 'A hanger', note: 'Taller', kind: 'fit', preferredEngine: 'blender',
     resume: {sessionId: 'gone', passDir: pass.dir, engine: 'blender'}}, {
     lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), ensureBlender: async () => {}, resetScene: async () => {},
     client: bridge({}, LEGACY_TOOLS).client, guidance: async () => ({design: 'D', slicing: 'S'}),
@@ -579,14 +643,12 @@ test('a code pass never touches Blender or Fusion: it converts the capture, read
   assert.match(noPrompt.reason, /^Update bambu-printer-mcp in Settings → Printers/);
   assert.equal(log.includes('run'), false);
 
-  // A scan the converter can't read: today's engine cleans it up, and the pass says why.
+  // Conversion failures stop before the worker, even if both desktop bridges are available.
   log.length = 0;
-  const unreadable = await runTouchup({root, objectId: 'obj', scan: [usdz], photos: [], handoff, claudePath: '/c', instructions: 'Clean it up', kind: 'copy'},
-    {...deps, convertCapture: async () => { throw new Error('Capture conversion failed or was unqualified'); },
-      run: async (inv, pass) => { log.push('run'); assert.equal(inv.engine, 'blender'); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; }});
-  assert.equal(unreadable.engine, 'blender');
-  assert.match(unreadable.note, /couldn't read this scan/);
-  assert.deepEqual(log, ['ensureBlender', 'resetScene', 'guidance', 'run']);
+  await assert.rejects(runTouchup({root, objectId: 'obj', scan: [usdz], photos: [], handoff, claudePath: '/c', instructions: 'Make it fit', kind: 'fit'},
+    {...deps, convertCapture: async () => { throw new Error('Capture conversion failed or was unqualified'); }}), /couldn't read this scan/);
+  assert.deepEqual(log, []);
+  assert.ok(ready.calls.every(call => call.name === 'cad_status'));
 
   // A change to a code design: its script, parameters and input snapshots are copied into the pass, and the
   // copy's inputs list points at the copies (the saved design itself is never written to).
@@ -625,7 +687,7 @@ test('a scan the code engine can\'t read says why first, and never sends anyone 
     onProgress: progress => { for (const entry of progress.activity ?? []) log.push(`activity ${entry.text}`); }}, {
     lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), codeLockPath: join(root, 'code.lock'), client: ready.client,
     convertCapture: async () => { throw new CaptureConversionError('Capture conversion failed or was unqualified', '/Root/Mesh: invalid topology', 'failed'); },
-    ensureBlender: async () => { log.push('ensureBlender'); throw new BlenderNotInstalledError(); },
+    ensureBlender: async () => { log.push('ensureBlender'); assert.fail('Blender was launched'); },
     run: async () => { log.push('run'); throw new Error('no worker runs'); }});
   // It fails the way a pass that couldn't start does (the service records it never resumable: canRetryCleanup false).
   const failure = await result.then(() => undefined, error => error);
@@ -635,63 +697,33 @@ test('a scan the code engine can\'t read says why first, and never sends anyone 
   assert.doesNotMatch(failure.message, /blender\.org|Install/, 'never "install Blender" for a scan the code engine should read');
   assert.match(log[0], /^activity The code design engine couldn't read this scan.*invalid topology/, 'the real cause is said before any other engine starts');
   assert.equal(log.includes('run'), false);
+  assert.equal(log.includes('ensureBlender'), false);
 });
 
-test('a Fusion that is running but doesn\'t answer is not responding: Blender if there is one, else one plain sentence (#852)', async () => {
-  // From the MCP's own status fields (since bambu-printer-mcp 1.1.76 its connected includes a read of the design), never its words.
-  const hung = {configured: true, connected: false, addinReachable: true, fusionRunning: true, error: 'anything the MCP says'};
-  const stuck = bridge({fusion_mcp_status: text(hung)});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, stuck), {engine: 'blender', note: "Fusion isn't responding on your Mac. Restart Fusion, then Try Again.", fusionUnresponsive: true});
-  assert.deepEqual(stuck.calls.map(call => call.name), ['fusion_mcp_status'], 'no design is opened in it');
-  // Not running at all is not "not responding": Blender, as before, with the MCP's reason.
-  const off = bridge({fusion_mcp_status: text({configured: true, connected: false, fusionRunning: false, error: 'Fusion is not running'})});
-  assert.deepEqual(await chooseEngine({handoff, kind: 'fit'}, off), {engine: 'blender', note: "Fusion isn't connected: Fusion is not running."});
-  const live = hung;
-
-  // No Blender either: the pass fails at once with that sentence, never a 4-minute run or "install Blender".
+test('an explicitly requested but unresponsive Fusion stops without starting a second app or design', async () => {
   const root = await tempDir('touchup-fusion-hung-');
-  const stl = join(root, 'scan.stl');
-  await writeFile(stl, 'solid x\nendsolid x\n');
-  const started = Date.now(), log = [];
-  const asked = bridge({fusion_mcp_status: text(live)});
-  const result = runTouchup({root, objectId: 'obj', scan: [stl], photos: [], handoff, claudePath: '/c', instructions: 'A holder', kind: 'fit'}, {
-    lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), codeLockPath: join(root, 'code.lock'), fusionRecheckMs: 0,
-    client: asked.client,
-    ensureBlender: async () => { log.push('ensureBlender'); throw new BlenderNotInstalledError(); },
-    run: async () => { log.push('run'); throw new Error('no worker runs'); }});
-  await assert.rejects(result, {message: "Fusion isn't responding on your Mac. Restart Fusion, then Try Again."});
-  assert.equal(asked.calls.filter(call => call.name === 'fusion_mcp_status').length, 2, 'looked at once more before saying it (review of #853, P2-1)');
-
-  // Still starting the first time (a sign-in dialog), connected the second: the pass runs on Fusion, not "Restart Fusion".
-  let looks = 0;
-  const waking = bridge({fusion_mcp_status: () => text(++looks === 1 ? live : {configured: true, connected: true, fusionRunning: true})});
-  const woke = await runTouchup({root, objectId: 'obj2', scan: [stl], photos: [], handoff, claudePath: '/c', instructions: 'A holder', kind: 'fit'}, {
-    lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), codeLockPath: join(root, 'code.lock'), fusionRecheckMs: 0,
-    client: waking.client, guidance: async () => ({design: 'D', slicing: 'S'}),
-    ensureBlender: async () => { throw new BlenderNotInstalledError(); },
-    run: async (inv, pass) => { assert.equal(inv.engine, 'fusion'); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; }});
-  assert.equal(woke.engine, 'fusion');
-  assert.equal(woke.documentId, 'owned-token');
-  assert.equal(log.includes('run'), false);
-  assert.ok(Date.now() - started < 5000, 'fast');
+  const stuck = bridge({fusion_mcp_status: text({configured: true, connected: false, addinReachable: true, fusionRunning: true})});
+  await assert.rejects(runTouchup({root, objectId: 'obj', scan: [], photos: [], handoff, claudePath: '/c',
+    instructions: 'A holder', kind: 'fit', preferredEngine: 'fusion'}, {
+    fusionLockPath: join(root, 'fusion.lock'), client: stuck.client,
+    ensureBlender: async () => assert.fail('Blender launch'), run: async () => assert.fail('worker started')}),
+    {message: "Fusion isn't responding on your Mac. Restart Fusion, then Try Again."});
+  assert.deepEqual(stuck.calls.map(call => call.name), ['fusion_mcp_status']);
 });
 
-test('the cause stays first whatever stops Blender, and never names a file on this computer (review of #853, P2-2, P2-4)', async () => {
+test('failed fit and copy conversions never name a file on this computer (review of #853, P2-2, P2-4)', async () => {
   const root = await tempDir('touchup-unreadable-bridge-');
   const usdz = join(root, 'scan.usdz');
   await writeFile(usdz, 'usdz');
   const ready = bridge({cad_status: cadStatus(true)}, [...CAD_TOOLS, ...LEGACY_TOOLS]);
   const where = '/Users/david/Library/Application Support/Scan to Make/capture/objects/b8/scan/scan.usdz';
   const activity = [];
-  for (const blender of [
-    {resetScene: async () => { throw new BlenderBridgeUnavailableError(); }},
-    {ensureBlender: async () => { throw new Error('Blender quit while starting'); }},
-  ]) {
-    const failure = await runTouchup({root, objectId: 'obj', scan: [usdz], photos: [], handoff, claudePath: '/c', instructions: 'A replica', kind: 'copy',
+  for (const kind of ['fit', 'copy']) {
+    const failure = await runTouchup({root, objectId: 'obj', scan: [usdz], photos: [], handoff, claudePath: '/c', instructions: 'A replica', kind,
       onProgress: progress => activity.push(...(progress.activity ?? []).map(entry => entry.text))}, {
       lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), codeLockPath: join(root, 'code.lock'), client: ready.client,
       convertCapture: async () => { throw new CaptureConversionError('Capture conversion failed or was unqualified', `could not open USD stage: ${where}`, 'failed'); },
-      ensureBlender: async () => {}, resetScene: async () => {}, ...blender,
+      ensureBlender: async () => assert.fail('no Blender'),
       run: async () => { throw new Error('no worker runs'); }}).then(() => undefined, error => error);
     assert.match(failure.message, /^The code design engine couldn't read this scan \(it couldn't be converted: could not open USD stage: <file>\)/);
     assert.doesNotMatch(failure.message, /Users|david|Application Support|blender|Blender/i);
@@ -701,4 +733,55 @@ test('the cause stays first whatever stops Blender, and never names a file on th
   assert.equal(publicConversionReason('/Root/Mesh: invalid topology'), '/Root/Mesh: invalid topology');
   assert.equal(publicConversionReason("unresolved dependencies: ['/private/var/folders/x/y.png', '~/scan.usdz']"), "unresolved dependencies: ['<file>', '<file>']");
   assert.equal(publicConversionReason('dependency outside source: /home/tester/scans/a.usdz'), 'dependency outside source: <file>');
+});
+
+test('resume and cold fallback use the current printer, with private labels only in the data block and identical spares grouped',async()=>{
+  const root=await tempDir('touchup-printer-context-');
+  const {client}=bridge({cad_status:cadStatus(true)},CAD_TOOLS);
+  const printer={model:'H3C',inventory:'reported',observedAt:new Date().toISOString(),tools:[{id:19,diameterMm:0.6,slot:31}],
+    loaded:[{slot:31,material:'PLA',name:'Wood',feed:'ams',colour:'#3F231C'}]};
+  const spare={material:'TPU',name:'Soft blue',colour:'#5599CC'};
+  const attempts=[];
+  const result=await runTouchup({root,objectId:'shoe',scan:[],photos:[],handoff,claudePath:'/c',instructions:'An insert',kind:'fit',note:'Add tread',
+    resume:{sessionId:'gone',passDir:root,engine:'code'},readSpares:async()=>[spare,{...spare,colour:'#1199CC'},spare]}, {
+    client,codeLockPath:join(root,'code.lock'),guidance:async()=>({design:'D',slicing:'S',cad:'C',printer}),
+    run:async(inv,pass)=>{
+      attempts.push(inv.args.slice());
+      return attempts.length===1 ? {status:'failed',resumeUnavailable:true,stats:{seconds:0,toolCalls:0},renders:[],checkpoints:[]}
+        : {status:'done',model:join(pass.outDir,'touched.stl'),renders:[],checkpoints:[],stats:{seconds:1,toolCalls:1}};
+    },
+  });
+  assert.equal(result.resume?.outcome,'cold-start');
+  assert.deepEqual(attempts.map(args=>args.includes('--resume')),[true,false]);
+  for (const args of attempts) {
+    const rules=args[args.indexOf('--append-system-prompt')+1], prompt=args.at(-1);
+    assert.match(rules,/Spares require loading/);
+    assert.doesNotMatch(rules,/Soft blue|#3F231C|#5599CC/);
+    assert.match(prompt,/Add tread/);
+    assert.equal(prompt.match(/Current printer and filament inventory/g).length,1);
+    assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)),{printer,sparesOnHand:[{material:'TPU',name:'Soft blue',colours:['#5599CC','#1199CC']}]});
+  }
+});
+
+test('a queued design refreshes expired tools and the cold retry cannot reuse an expired spool or deleted spare',async()=>{
+  const root=await tempDir('touchup-wait-');
+  const {client}=bridge({cad_status:cadStatus(true)},CAD_TOOLS);
+  const base={model:'H3C',configuredNozzleMm:0.4,volumeMm:[330,320,325]};
+  const stale={...base,inventory:'reported',observedAt:new Date(Date.now()-60_000).toISOString(),
+    loaded:[{slot:28,material:'ABS',colour:'#123456',feed:'ams'}],tools:[{id:16,diameterMm:0.6}]};
+  const fresh={...base,inventory:'reported',observedAt:new Date().toISOString(),loaded:[{slot:32,material:'PLA',feed:'ams'}]};
+  let reads=0;
+  const received=[];
+  await runTouchup({root,objectId:'insert',scan:[],photos:[],handoff,claudePath:'/c',instructions:'An insert',kind:'fit',
+    resume:{sessionId:'gone',passDir:root,engine:'code'},readSpares:async()=>received.length?[]:[{material:'TPU',colour:'#436277'}]},{
+    client,codeLockPath:join(root,'code.lock'),guidance:async()=>({design:'D',slicing:'S',cad:'C',printer:++reads===2?fresh:stale}),
+    run:async(inv,pass)=>{
+      received.push(JSON.parse(inv.args.at(-1).split('\n').at(-1)));
+      return received.length===1 ? {status:'failed',resumeUnavailable:true,stats:{seconds:0,toolCalls:0},renders:[],checkpoints:[]}
+        : {status:'done',model:join(pass.outDir,'touched.stl'),renders:[],checkpoints:[],stats:{seconds:1,toolCalls:1}};
+    }
+  });
+  assert.deepEqual(received[0].printer,fresh);
+  assert.equal(received[0].sparesOnHand[0].material,'TPU');
+  assert.deepEqual(received[1],{printer:{...base,inventory:'unknown'},sparesOnHand:[]});
 });

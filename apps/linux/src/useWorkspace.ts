@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
 import { ReadOrder, newerProject, noteDesignChanges, withDesignRevision, mcpUpdateNotices, mcpWaitClock, mcpPhase, MCP_UNHEARD, type McpPhase } from "./domain";
-import type { Project, Printer, RawQuestion } from "./types";
+import type { Project, PrinterCatalog, RawQuestion } from "./types";
 export function useWorkspace(enabled: boolean) {
   const [projects, setProjects] = useState<Project[]>([]);
-  const [printers, setPrinters] = useState<Printer[]>([]);
+  const [catalog, setCatalog] = useState<PrinterCatalog>({ destinations: [] });
   const [questions, setQuestions] = useState<RawQuestion[]>([]);
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
@@ -13,6 +13,7 @@ export function useWorkspace(enabled: boolean) {
   const hasCapabilities = useRef(false);
   const [mcpReplies, setMcpReplies] = useState<Record<string, string>>({});
   const [mcpEvents, setMcpEvents] = useState<Record<string, string>>({});
+  const [settingsVersion, setSettingsVersion] = useState(0);
   const mcpNotices = {...mcpReplies, ...mcpEvents};
   const eventNotice = Object.values(mcpEvents).join(" ");
   // A wait or an update under way that hears nothing more says so (PRD §8.10), in place of "waiting" forever.
@@ -45,7 +46,7 @@ export function useWorkspace(enabled: boolean) {
     try {
       const [a, b] = await Promise.all([
         call<{ objects: Project[] }>("objects.list"),
-        call<{ destinations: Printer[] }>("objects.printers"),
+        call<PrinterCatalog>("objects.printers"),
       ]);
       if (order.current.accept(ticket)) {
         setProjects((old) =>
@@ -59,7 +60,7 @@ export function useWorkspace(enabled: boolean) {
             ),
           ),
         );
-        setPrinters(b.destinations);
+        setCatalog(b);
         setConnected(true);
         if (!hasCapabilities.current) {
           void call<{ capabilities?: Record<string, unknown> }>("status.get").then(
@@ -181,6 +182,9 @@ export function useWorkspace(enabled: boolean) {
             await refresh();
             await confirmations();
             setMcpEvents(old => mcpUpdateNotices(old, page.events));
+            if (page.reset || page.truncated || page.events.some(event => event.type === "settings.changed")) {
+              setSettingsVersion(v => v + 1);
+            }
             for (const event of page.events) {
               if (event.type.startsWith("mcp.update.") && event.data?.mcpId) waits.current.note(event.data.mcpId, mcpPhase(event));
             }
@@ -215,13 +219,15 @@ export function useWorkspace(enabled: boolean) {
   }, [enabled, refresh]);
   return {
     projects,
-    printers,
+    printers: catalog.destinations,
+    defaultDestinationId: catalog.defaultDestinationId,
     questions,
     error,
     connected,
     capabilities,
     eventNotice,
     mcpNotices,
+    settingsVersion,
     recordMcpNotice,
     jobs,
     refresh,

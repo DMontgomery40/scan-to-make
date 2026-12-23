@@ -51,20 +51,14 @@ export async function codeEngineState(client: Client, signal?: AbortSignal): Pro
   }
 }
 
-/** The pass's note when the code engine is in the printer MCP but not set up. */
-export function codeEngineNotSetUp(engine: 'blender' | 'fusion'): string {
-  return `This pass used ${engine === 'fusion' ? 'Fusion' : 'Blender'} because the code design engine isn't set up. Set it up in Settings for faster designs and cleanups.`;
+export function codeEngineNotSetUp(): string {
+  return "The code design engine isn't ready. Check its setup in Settings, then try again. Nothing was changed.";
 }
 
-/**
- * The pass's note when the capture couldn't be converted into a mesh the code engine reads, with the converter's own
- * reason after it (#852: a byte limit that sent every big scan to Fusion was never said). With no `engine`, nothing else
- * could take the pass: the sentence the pass fails with, never a request to install another app.
- */
-export function codeEngineUnreadableScan(engine: 'blender' | 'fusion' | undefined, reason?: string): string {
+/** Keep the converter's own reason without exposing paths from this computer. */
+export function codeEngineUnreadableScan(reason?: string): string {
   const why = reason?.trim() ? ` (${reason.trim().replace(/[.\s]+$/, '')})` : '';
-  return engine ? `The code design engine couldn't read this scan${why}, so this pass used ${engine === 'fusion' ? 'Fusion' : 'Blender'}.`
-    : `The code design engine couldn't read this scan${why}. Your scan is kept: Try Again, and if it happens again, share Diagnostics from Settings.`;
+  return `The code design engine couldn't read this scan${why}. Your scan is kept. Try Again, and if it happens again, share Diagnostics from Settings.`;
 }
 
 /** #852: a Fusion that answers its add-in's ping but not a read of its design (hung on a dialog). */

@@ -51,9 +51,30 @@ export const counterpartPrinterInfoSchema = z.object({
      * `needs-more-filaments`. Optional: an older MCP leaves it out.
      */
     partMeshes: z.boolean().optional().catch(undefined),
+    plateLayout: z.boolean().optional().catch(undefined),
+    plateFilamentLimit: z.number().int().min(1).max(64).optional().catch(undefined),
   }),
 });
 export type CounterpartPrinterInfo = z.infer<typeof counterpartPrinterInfoSchema>;
+
+// The design worker gets an allow-list of facts only. Routing, serials,
+// profile paths and printer messages stay on the companion.
+const inventoryText = z.string().trim().min(1).max(96).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u);
+const numberId = z.number().int().min(0).max(4095);
+const dimension = z.number().positive().max(10_000);
+const designFacts = z.object({
+  contract:z.literal('counterpart/1'), model:inventoryText.optional(),
+  inventory:z.enum(['unknown','partial','reported']), observedAt:z.iso.datetime({offset:true}).optional(),
+  volumeMm:z.tuple([dimension,dimension,dimension]).optional(),
+  maxC:z.object({nozzle:numberId, bed:numberId, chamber:numberId}).optional(),
+  slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional()}).optional(),
+  amsSlots:numberId.optional(), externalHolders:numberId.optional(),
+  tools:z.array(z.object({id:numberId, diameterMm:dimension.max(10), type:inventoryText.optional(), flow:inventoryText.optional(),
+    dock:numberId.optional(), slot:numberId.optional()})).max(64).optional(),
+  loaded:z.array(z.object({slot:numberId, feed:inventoryText, label:inventoryText.optional(), name:inventoryText.optional(),
+    material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}$/).optional()})).max(64).optional(),
+});
+export type DesignFacts = Omit<z.infer<typeof designFacts>, 'contract'> & {configuredNozzleMm?:number; configuredNozzleType?:string};
 
 export const printStateSchema = z.enum(['idle', 'preparing', 'printing', 'paused', 'finished', 'failed', 'cancelled', 'offline', 'busy']);
 export type PrintState = z.infer<typeof printStateSchema>;
@@ -224,6 +245,51 @@ export async function readPrinterInfo(session: PrinterSession, {configuredOnly, 
   return parsed.success ? parsed.data : undefined;
 }
 
+/** A worker can queue behind scan conversion or another design. Only the
+ * non-observed part of an old snapshot survives the wait. */
+export function currentDesignFacts(facts:DesignFacts, now = Date.now()):DesignFacts {
+  const {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, inventory, observedAt} = facts;
+  const age = observedAt ? now - Date.parse(observedAt) : Infinity;
+  if (inventory !== 'unknown' && age >= 0 && age <= 30_000) return facts;
+  return {model, volumeMm, maxC, slicing, configuredNozzleMm, configuredNozzleType, inventory:'unknown'};
+}
+
+/** One bounded read on the selected worker's connection, independent of print preflight.
+ * Off-line, keep the configured model and limits. Never bring a previous pass's spools forward. */
+export async function readDesignFacts(client:Pick<PrinterMcpClient, 'hasTool' | 'getTool' | 'callTool'>,
+    config:PrinterHandoffConfig, info:CounterpartPrinterInfo, signal?:AbortSignal):Promise<DesignFacts> {
+  const target = inventoryText.safeParse(info.printer.model ?? info.printer.displayName ?? config.selection?.model);
+  const fallback:DesignFacts = {inventory:'unknown', ...(target.success ? {model:target.data} : {}),
+    ...(config.selection?.nozzleDiameterMm ? {configuredNozzleMm:config.selection.nozzleDiameterMm} : {}),
+    ...(config.selection?.nozzleType ? {configuredNozzleType:config.selection.nozzleType} : {})};
+  const name = 'counterpart_design_context';
+  if (!client.hasTool(name) || statusOnlyPrinter(info)) return fallback;
+  const tool = client.getTool(name);
+  const parse = (reply: unknown): DesignFacts | undefined => {
+    const parsed = designFacts.safeParse(toolResultJson(reply as Parameters<typeof toolResultJson>[0]));
+    if (!parsed.success) return undefined;
+    const {contract:_, observedAt, inventory, model, volumeMm, maxC, slicing, ...reported} = parsed.data;
+    if (model && info.printer.model && model.toLowerCase() !== info.printer.model.toLowerCase()) return undefined;
+    const configured = {...fallback, ...(model ? {model} : {}), volumeMm, maxC, slicing};
+    return currentDesignFacts({...configured, inventory, observedAt, ...reported});
+  };
+  try {
+    const reply = await client.callTool(name, argsFor(tool, routeArgs(config)), {timeoutMs:3500, ...(signal ? {signal} : {})});
+    return parse(reply) ?? fallback;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (Object.hasOwn(tool.inputSchema.properties ?? {}, 'configured_only')) {
+      try {
+        const offline = await client.callTool(name, argsFor(tool, {...routeArgs(config), configured_only: true}), {timeoutMs:2000, ...(signal ? {signal} : {})});
+        return parse(offline) ?? fallback;
+      } catch (offlineError) {
+        if (signal?.aborted) throw offlineError;
+      }
+    }
+    return fallback;
+  }
+}
+
 /** One offline lookup on the worker’s existing MCP connection supplies the prompt names and part colours.
  * An absent declaration means update the MCP. A connection failure can be retried by the caller.
  */
@@ -321,6 +387,9 @@ export interface PrinterCapabilities {
   filaments: 'ams' | 'single' | 'none';
   pause: boolean; resume: boolean; cancel: boolean;
   quality: boolean; strength: boolean; multiColour: boolean;
+  /** Can lay out independent designs as separate build items on a single plate. */
+  plateLayout?: true;
+  plateFilamentLimit?: number;
   copies: boolean;
   /** slice_stl takes pause_at_layers. */
   layerPauses: boolean;
@@ -405,6 +474,11 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
     progress, layers: progress && info?.capabilities.layers === true,
     camera, filaments, pause, resume, cancel,
     quality: !statusOnly && quality, strength: !statusOnly && strength, multiColour: !statusOnly && multiColour,
+    ...(!statusOnly && info?.capabilities.plateLayout === true && has('list_3mf_plates')
+      && hasArgs(catalog, 'counterpart_make_3mf', ['layout', 'parts', 'out_path']) ? {
+      plateLayout:true as const,
+      ...(info.capabilities.plateFilamentLimit ? {plateFilamentLimit:info.capabilities.plateFilamentLimit} : {}),
+    } : {}),
     copies: !statusOnly && copies, layerPauses: !statusOnly && layerPauses,
     // Choosing a material makes sense only when this connection accepts a print.
     materialChoice: !statusOnly,

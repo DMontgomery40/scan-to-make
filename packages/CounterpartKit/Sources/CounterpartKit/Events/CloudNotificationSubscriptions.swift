@@ -18,6 +18,19 @@ public enum CloudNotificationSubscriptions {
         availability(settings: settings, localChoices: localChoices) == .allowed
     }
 
+    public static func alertsMessage(for availability: Availability, macAnswered: Bool) -> String {
+        switch availability {
+        case .allowed:
+            return "iCloud sends project and print alerts. Print starts appear as a Live Activity when available."
+        case .unknown:
+            return macAnswered
+                ? "Connect to an updated Mac to check your saved notification choices. Existing iCloud alerts keep their last configuration."
+                : "Connect to your Mac to check your saved notification choices. Existing iCloud alerts keep their last configuration."
+        case .savedOptOut:
+            return "A saved iPhone alert choice is off. Separate device and event choices aren't supported yet, so Counterpart won't enable shared iCloud alerts. Existing shared alerts keep their last configuration."
+        }
+    }
+
     public static func changes(settings: CompanionSettings?, localChoices: [Bool]) -> (saving: [CKSubscription], deleting: [String]) {
         let subscriptions = make()
         let enabled = alertsAllowed(settings: settings, localChoices: localChoices)

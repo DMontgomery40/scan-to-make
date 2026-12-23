@@ -64,6 +64,9 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
         /// `slice_stl` takes `pause_at_layers`: Print takes `pauseBeforeLayers` (the slicer's "Add pause", e.g. for magnets).
         public var layerPauses: Bool?
         public var materialChoice: Bool?
+        /// `counterpart_make_plate` arranges independent STL projects on one editable plate.
+        public var plateLayout: Bool?
+        public var plateFilamentLimit: Int?
         public var missing: [String]?
         public var update: Update?
         public var detectedAt: String?
@@ -92,6 +95,9 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" && !isMonitoring } }
     public var isOffline: Bool { state == "offline" }
     public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// A saved offline printer stays selected. Resume spool reads once it reconnects.
+    /// An unknown state can still be probed, and a busy printer can preview the next job.
+    public var canPreparePrint: Bool { !isOffline && !isMonitoring }
     /// An idle monitor cannot accept a print. Live busy and offline states still matter.
     public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// A connection must actually report a camera before the view asks for frames.
@@ -102,6 +108,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var offersQuality: Bool { capabilities?.quality ?? false }
     public var offersCopies: Bool { capabilities?.copies ?? false }
     public var offersStrength: Bool { capabilities?.strength ?? false }
+    public var offersPlateLayout: Bool { capabilities?.plateLayout == true }
 }
 
 /// How a printer's MCP reaches the printer (`GET …/printers/<id>/route`): the MCP's own setting
@@ -161,6 +168,74 @@ public struct PrinterCatalog: Codable, Equatable, Sendable {
     /// Nil id: the default printer.
     public func resolved(_ id: String?) -> PrinterDestination? {
         destination(id.flatMap { listed($0) } ?? id)
+    }
+}
+
+/// A spare spool can guide a design. It has no printer, slot or live filament identity.
+public struct SpareFilament: Codable, Sendable, Identifiable, Equatable, Hashable {
+    public let id: String
+    public let material: String
+    public let colour: String
+    public let name: String?
+
+    public init(id: String, material: String, colour: String, name: String? = nil) {
+        self.id = id
+        self.material = material
+        self.colour = colour
+        self.name = name
+    }
+
+    public var rgb: (red: Double, green: Double, blue: Double) {
+        let hex = colour.hasPrefix("#") ? String(colour.dropFirst()) : colour
+        let value = Int(hex.prefix(6), radix: 16) ?? 0
+        return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
+    }
+}
+
+public struct SpareFilamentForm: Sendable, Equatable {
+    public let id: String?
+    public var material: String
+    public var colour: String
+    public var name: String
+
+    public init(_ spool: SpareFilament? = nil) {
+        id = spool?.id
+        material = spool?.material ?? ""
+        colour = spool?.colour ?? "#808080"
+        name = spool?.name ?? ""
+    }
+
+    public var hex: String? {
+        var value = colour.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("#") { value.removeFirst() }
+        guard value.utf8.count == 6, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return "#" + value.uppercased()
+    }
+    public var trimmedMaterial: String { material.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var problem: String? {
+        if trimmedMaterial.isEmpty { return "Enter the material printed on the spool." }
+        if trimmedMaterial.utf16.count > 48 { return "Use up to 48 characters for the material." }
+        if hex == nil { return "Choose a color or enter six hex digits, such as #7C4F35." }
+        if trimmedName.utf16.count > 80 { return "Use up to 80 characters for the name." }
+        let hidden = CharacterSet.controlCharacters.union(.newlines)
+        if [trimmedMaterial, trimmedName].contains(where: { $0.rangeOfCharacter(from: hidden) != nil }) {
+            return "Enter each label on one line using visible characters."
+        }
+        return nil
+    }
+}
+
+/// One library model selected for Print Together. The filament number identifies a colour group on this plate.
+public struct PlateLayoutItem: Codable, Equatable, Sendable {
+    public let id: String
+    public let updatedAtMs: Double
+    public let filament: Int
+
+    public init(id: String, updatedAtMs: Double, filament: Int) {
+        self.id = id
+        self.updatedAtMs = updatedAtMs
+        self.filament = filament
     }
 }
 

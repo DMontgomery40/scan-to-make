@@ -221,6 +221,8 @@ export interface StmObject {
     /** A design in several colours: the colour (and material, when named) each of the 3MF's filaments
      * belongs in, in filament order, as the pass declared them. The 3MF itself carries none. */
     filaments?: {name?: string; colour?: string; material?: string}[];
+    /** A plate made from separate local projects. Each named group owns exactly one 3MF filament index. */
+    arrangedPlate?: true;
     /**
      * #691: a multi-part 3MF's parts as the printer MCP meshed them (`counterpart_part_meshes`), each its own STL in the
      * 3MF's build frame, so they line up drawn together (`current/parts/part-<n>.stl`, or a sealed design's
@@ -339,9 +341,10 @@ export class ObjectStore {
     return join(this.#root, id);
   }
 
-  async create(instructions?: string, kind?: 'fit' | 'copy' | 'published', fit?: Fit): Promise<StmObject> {
+  async create(instructions?: string, kind?: 'fit' | 'copy' | 'published', fit?: Fit, printerDestinationId?: string): Promise<StmObject> {
     const now = Date.now();
     const object: StmObject = {id: randomUUID(), createdAtMs: now, updatedAtMs: now, state: 'new', versionsV1: true, versions: [], prints: [], photos: [], requestPhotos: [], pendingPhotos: [], messages: [], passes: [],
+      ...(printerDestinationId ? {printerDestinationId} : {}),
       ...(instructions?.trim() ? {instructions: instructions.trim()} : {}), ...(kind ? {kind} : {}), ...(fit ? {fit} : {})};
     await mkdir(this.dir(object.id), {recursive: true});
     await this.#write(object);

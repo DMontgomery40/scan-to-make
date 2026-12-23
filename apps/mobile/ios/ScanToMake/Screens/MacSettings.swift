@@ -25,6 +25,8 @@ import CounterpartKit
         catch let failure as CompanionError { readFailure = failure.isUnsupported ? nil : failure.message }
         catch { readFailure = CompanionError.unreachable.message }
         if settings?.isFull == true { devices = try? await store.mac.client.devices() }
+        await store.loadCapabilities()
+        await store.loadMCPCopies()
     }
 
     /// One change, then the companion's values (it's the source of truth). A sentence it refuses with is shown as is.
@@ -161,9 +163,11 @@ struct MacSettingsSections: View {
 
     var body: some View {
         printers
-        Section("Printer software") {
-            autoUpdateSwitch
-            MCPCopiesView(store: model.store)
+        if model.store.capabilitiesLoaded || !(model.store.mcpCopies ?? []).isEmpty || model.store.mcpCopiesProblem != nil || model.settings?.general?.autoUpdateMcps != nil {
+            Section("Printer software") {
+                autoUpdateSwitch
+                MCPCopiesView(store: model.store)
+            }
         }
         // PRD §8.9: the printer MCP's code design engine; hidden when the computer's companion predates it.
         CodeEngineSettingsSection { action in try await model.store.mac.client.codeEngine(action) }
@@ -235,6 +239,12 @@ struct MacSettingsSections: View {
                     }
                 }
                 .padding(.vertical, 2)
+            }
+            if model.store.macCapabilities.contains("filamentLibrary") {
+                NavigationLink(value: "filament-library") {
+                    Label("Filament Library", systemImage: "swatchpalette")
+                }
+                .accessibilityIdentifier("filament-library-row")
             }
         } header: { Text("Printers") } footer: {
             Text("Printer software and updates run on \(model.macName).")
@@ -422,7 +432,7 @@ struct MCPCopiesView: View {
                 .accessibilityIdentifier("mcp-package-" + package.package)
             }
             if let problem = problem ?? store.mcpCopiesProblem { Text(problem).font(.footnote).foregroundStyle(.orange) }
-            if !store.macCapabilities.contains("mcpCopies") { Text("Update Counterpart on your computer to see its printer software here.").font(.footnote) }
+            if store.capabilitiesLoaded && !store.macCapabilities.contains("mcpCopies") { Text("Update Counterpart on your computer to see its printer software here.").font(.footnote) }
         }
         .padding(.vertical, 4)
         .buttonStyle(.borderless)

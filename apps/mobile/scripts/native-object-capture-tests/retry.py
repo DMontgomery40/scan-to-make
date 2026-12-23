@@ -38,7 +38,7 @@ fixture = (HERE / 'RetryTests.swift').read_text().replace(
 fixture = fixture.replace('// PROJECT_METHODS', methods(
     'Screens/ProjectView.swift', 'struct ProjectView: View {', ['resumeSavedCapture', 'finishSending', 'scan']))
 fixture = fixture.replace('// SEND_PROJECT', methods(
-    'Platform/MacConnection.swift', '@MainActor final class MacConnection {', ['sendProject', 'uploadProject', 'sendStoppedCapture', 'justStopped', 'isEnough', 'resumesSend', 'ensureStillSending']))
+    'Platform/MacConnection.swift', '@MainActor final class MacConnection {', ['sendProject', 'uploadProject', 'sendStoppedCapture', 'sendStoppedCaptureWithCount', 'justStopped', 'isEnough', 'resumesSend', 'ensureStillSending']))
 fixture = fixture.replace('// DRAFT_SEND_METHODS', methods(
     'App/ProjectsStore.swift', '@MainActor @Observable final class ProjectsStore {', ['requestIsCurrent', 'prepareDraftSend', 'beginUpload', 'sendAfterUpload', 'sendFromProject']))
 for name, file in [('KeptScan', 'Platform/MacConnection.swift'), ('ScanUse', 'Screens/NewProjectView.swift')]:

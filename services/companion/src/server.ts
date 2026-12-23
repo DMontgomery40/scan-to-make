@@ -258,7 +258,7 @@ export async function startCompanionServer(
     const path = (request.url ?? '').split('?')[0] ?? '';
     const route = path.endsWith('/model.stl') ? 'objects.model'
       : /^\/v1\/objects\/[^/]+\/(renders|pictures|scan|original)\//.test(path) ? 'objects.media'
-      : path.startsWith('/v1/objects') ? 'objects' : path.startsWith('/v1/events') ? 'events'
+      : path.startsWith('/v1/objects') ? 'objects' : path === '/v1/filaments' || path.startsWith('/v1/filaments/') ? 'settings' : path.startsWith('/v1/events') ? 'events'
       : path.startsWith('/v1/pair') ? 'pairing' : path === '/healthz' ? 'health' : 'other';
     const header = request.headers['x-scan-device'];
     const device = typeof header === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(header) ? header.slice(-6) : 'unknown';
@@ -327,7 +327,7 @@ export async function startCompanionServer(
         // Additive: older phones read only status and protocolVersion. Health never waits on a readiness probe
         // (#751): a capability still being checked is false and named in `checking`.
         const reconstruction = options.objects ? reconstructionReadinessNow() : { ok: false };
-        response.end(JSON.stringify({ status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, blenderAddon: !!options.blenderAddon, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) }));
+        response.end(JSON.stringify({ status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, makePlate: !!options.objects, filamentLibrary: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, blenderAddon: !!options.blenderAddon, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) }));
         return;
       }
       if(captureRoutes&&request.url?.startsWith('/v1/saved-projects/')){
@@ -347,7 +347,7 @@ export async function startCompanionServer(
         const blender=action==='update'?options.blenderAddon.update():action==='check'?options.blenderAddon.requestCheck():options.blenderAddon.current();
         response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({blender}));return;
       }
-      if(objectRoutes&&(request.url==='/v1/objects'||request.url?.startsWith('/v1/objects/')||request.url?.startsWith('/v1/objects?')||request.url==='/v1/settings'||request.url?.startsWith('/v1/settings/'))){
+      if(objectRoutes&&(request.url==='/v1/objects'||request.url?.startsWith('/v1/objects/')||request.url?.startsWith('/v1/objects?')||request.url==='/v1/settings'||request.url?.startsWith('/v1/settings/')||request.url==='/v1/filaments'||request.url?.startsWith('/v1/filaments/'))){
         await objectRoutes.handle(request,response,authorize,name=>singleHeader(request,name));return;
       }
       if(eventRoutes&&(request.url==='/v1/events'||request.url?.startsWith('/v1/events?'))){

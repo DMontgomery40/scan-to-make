@@ -216,3 +216,62 @@ test('filament inventory and proposal use the same configured printer route as d
   await assert.rejects(runner.proposeFilaments({filaments:[],single:{}}), e => e.code === 'filament-proposal-unavailable');
   assert.equal(calls.length, 2, "never silently ask the server's default printer");
 });
+
+test('plate layout needs both the printer capability and an independent-layout tool contract', () => {
+  const make = tool('counterpart_make_3mf',{layout:{},parts:{},out_path:{}});
+  const read = tool('list_3mf_plates');
+  const info={capabilities:{plateLayout:true,plateFilamentLimit:9,print3mf:true,gcode:false}};
+  assert.equal(detectCapabilities(bambu,catalog(make,read),info).plateFilamentLimit,9);
+  assert.equal(detectCapabilities(bambu,catalog(make,read),info).plateLayout,true);
+  assert.equal(detectCapabilities(bambu,catalog(make,read),undefined).plateLayout,undefined);
+  assert.equal(detectCapabilities(bambu,catalog(tool(make.name),read),info).plateLayout,undefined);
+  assert.equal(detectCapabilities(bambu,catalog(make),info).plateLayout,undefined);
+  assert.equal(detectCapabilities(bambu,catalog(make,read),{capabilities:{...info.capabilities,print3mf:false}}).plateLayout,undefined);
+});
+
+test('design facts discard unrequested private data, stale inventory, wrong destinations and unavailable tools',async()=>{
+  const {readDesignFacts}=await import('../dist/index.js');
+  const info={printer:{model:'H3C',serial:'never sent',host:'secret.local'},capabilities:{print3mf:true,gcode:false}};
+  const config={...bambu, selection:{model:'h3c',nozzleDiameterMm:0.4}};
+  const report={contract:'counterpart/1',model:'H3C',volumeMm:[330,320,325],observedAt:new Date().toISOString(),
+    inventory:'reported',tools:[{id:16,diameterMm:0.2,dock:1,slot:28,sn:'never sent'}],
+    loaded:[{slot:28,feed:'ams',material:'PLA',colour:'#3F231C',profile:'/secret/file'}],serial:'never sent',host:'secret.local'};
+  let reply=report;
+  const client={hasTool:name=>name==='counterpart_design_context',getTool:name=>tool(name),
+    callTool:async(name,args,options)=>{
+      assert.deepEqual(args,{});assert.equal(name,'counterpart_design_context');assert.ok(options.timeoutMs<5000);
+      return {structuredContent:reply,content:[]};
+    }};
+  const live=await readDesignFacts(client,config,info);
+  assert.equal(live.tools[0].diameterMm,0.2);
+  assert.equal(live.configuredNozzleMm,0.4);
+  assert.equal(live.loaded[0].colour,'#3F231C');
+  assert.doesNotMatch(JSON.stringify(live),/secret|never sent|profile|serial|host/);
+  for (const patch of [{model:'P1S'},{observedAt:'2020-11-05T03:00:00Z'},{observedAt:undefined},{inventory:'unknown'},{loaded:[{slot:2,feed:'ams',material:'bad\nvalue'}]}]) {
+    reply={...report,...patch};
+    const offline=await readDesignFacts(client,config,info);
+    assert.equal(offline.model,'H3C');
+    assert.equal(offline.inventory,'unknown');
+    assert.equal(offline.loaded,undefined);
+    assert.equal(offline.tools,undefined);
+  }
+  const absent=await readDesignFacts({hasTool:()=>false},config,info);
+  assert.deepEqual(absent,{inventory:'unknown',model:'H3C',configuredNozzleMm:0.4});
+  const calls=[];
+  const slowLive={
+    hasTool:name=>name==='counterpart_design_context',
+    getTool:name=>tool(name,{configured_only:{}}),
+    callTool:async(_name,args)=>{
+      calls.push(args);
+      if (!args.configured_only) throw new Error('timed out');
+      return {structuredContent:{contract:'counterpart/1',model:'H3C',volumeMm:[330,320,325],maxC:{nozzle:350,bed:120,chamber:65},slicing:{mixedNozzleDiameters:true},inventory:'unknown'},content:[]};
+    },
+  };
+  const recovered=await readDesignFacts(slowLive,config,info);
+  assert.deepEqual(calls,[{},{configured_only:true}]);
+  assert.deepEqual(recovered.volumeMm,[330,320,325]);
+  assert.deepEqual(recovered.maxC,{nozzle:350,bed:120,chamber:65});
+  assert.equal(recovered.inventory,'unknown');
+  const abort=new AbortController();abort.abort();
+  await assert.rejects(readDesignFacts({...client,callTool:async()=>{throw abort.signal.reason;}},config,info,abort.signal),{name:'AbortError'});
+});

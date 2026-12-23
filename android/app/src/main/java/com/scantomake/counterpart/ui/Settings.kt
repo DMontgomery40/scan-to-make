@@ -66,12 +66,15 @@ fun PrintersScreen(back: () -> Unit) {
     val state = AppState.of(LocalContext.current)
     val catalog by state.catalog.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     var adding by remember { mutableStateOf(false) }
+    var library by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { state.loadCapabilities() }
     LaunchedEffect(Unit) { while (true) { state.loadPrinters(); kotlinx.coroutines.delay(10_000) } }
     // The computer's Add printer…, here (`printerAdd`): what the MCPs found, filled in.
     if (adding) { AddPrinterScreen(back = { adding = false }, added = { scope.launch { state.loadPrinters() } }); return }
+    if (library && "filamentLibrary" in capabilities) { FilamentLibraryScreen(back = { library = false }); return }
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(CIcons.Back, "Back") }
@@ -100,6 +103,14 @@ fun PrintersScreen(back: () -> Unit) {
                     PrinterSettingsControls(d, state)
                 } }
             }
+            // The spare spools Counterpart can suggest in designs (Mac, iPhone, iPad, Android and Linux alike).
+            GlassCard(Modifier.fillMaxWidth().testTag("filament-library-card")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Filament Library", fontWeight = FontWeight.SemiBold)
+                Text(FILAMENT_LIBRARY_LINE, color = Palette.secondary, fontSize = 13.sp)
+                if ("filamentLibrary" in capabilities) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth().testTag("filament-library")) { library = true }
+                else if (capabilitiesLoaded) Text("Update Counterpart on your computer to keep a filament library here.", color = Palette.needsYou, fontSize = 13.sp)
+                else Text("Checking your computer…", color = Palette.secondary, fontSize = 13.sp)
+            } }
             // Q9: one switch for all the printer software, after the printers whose MCP copies it updates.
             AutoUpdateMcpsSwitch()
         }

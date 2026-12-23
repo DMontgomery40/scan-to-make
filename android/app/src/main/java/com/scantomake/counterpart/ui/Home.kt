@@ -92,7 +92,12 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
     val running = visible.filter { phase(it) in setOf(ProjectPhase.Printing, ProjectPhase.Preparing) } +
         visible.filter { phase(it) in setOf(ProjectPhase.Working, ProjectPhase.Sending) }
     val needsYou = visible.filter { phase(it) in setOf(ProjectPhase.NeedsYou, ProjectPhase.Failed) }
-    val grid = visible.filter { phase(it) != ProjectPhase.Confirmed }.sortedWith(compareByDescending<Project> { phase(it) == ProjectPhase.Ready }.thenByDescending { it.updatedAtMs })
+    fun isPendingSendDraft(p: Project) = phase(p) == ProjectPhase.Draft && (p.id in localScans || p.hasScan)
+    val grid = visible.filter { phase(it) != ProjectPhase.Confirmed }.sortedWith(
+        compareByDescending<Project> { isPendingSendDraft(it) }
+            .thenByDescending { phase(it) == ProjectPhase.Ready }
+            .thenByDescending { it.updatedAtMs }
+    )
 
     val mac = macName ?: "Your computer"
     // Once, for the whole list: not answering, and when what is shown is from (X100).

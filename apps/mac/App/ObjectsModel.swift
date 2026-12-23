@@ -34,6 +34,7 @@ struct SetupNeeds {
 
 /// What the objects window needs from the companion: local-control's `objects.*` methods.
 protocol ObjectsCompanion: Sendable {
+    func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project
     func addStarter(_ starterId: String) async throws -> Project
     func selectPlate(_ id: String, fileIndex: Int, plateIndex: Int) async throws -> Project
     func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?) async throws -> Project
@@ -132,12 +133,17 @@ extension ObjectsCompanion {
     func createPublished(url: String, instructions: String?) async throws -> Project { throw ControlClientError.unavailable }
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project { throw ControlClientError.unavailable }
     func duplicate(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
+    func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project { throw ControlClientError.unavailable }
     func fusionAvailable() async -> Bool { false }
 }
 
 /// The control socket. A fresh client per call, so a missing socket fails that call, not the model.
 struct SocketObjects: ObjectsCompanion {
     let path: String
+    func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "objects.makePlate"))
+            .makePlate(destinationId: destinationId, items: items)
+    }
     /// `cad.status` starts the printer MCP to ask it, within the companion's 40 s.
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus? { try await ControlClient(socketPath: path, timeout: 45).codeEngine(action) }
     func addStarter(_ starterId: String) async throws -> Project { try await ControlClient(socketPath: path).addStarter(starterId) }
@@ -461,14 +467,12 @@ struct SocketObjects: ObjectsCompanion {
 
     func printer(for object: Project) -> PrinterDestination? {
         guard let catalog = printerCatalog else { return nil }
-        // Resolved as the print sheet does: an id under the printer's other MCP is the same printer (review F2).
-        return catalog.resolved(object.printerDestinationId)
-            ?? catalog.destinations.first { $0.id == catalog.defaultDestinationId }
-            ?? catalog.destinations.first
+        // A missing saved printer needs a new choice. A different route to the same printer is still that printer.
+        return catalog.resolved(object.printerDestinationId ?? catalog.defaultDestinationId)
     }
     /// The same resolution for spool reads, previews and sending a print.
     func printDestination(for object: Project) -> PrinterDestination? {
-        guard let destination = printer(for: object), !destination.isMonitoring else { return nil }
+        guard let destination = printer(for: object), destination.canPreparePrint else { return nil }
         return destination
     }
 
@@ -738,6 +742,35 @@ struct SocketObjects: ObjectsCompanion {
         } catch {
             return (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
+    }
+
+    func makePlate(_ plan: PlatePlan) async throws -> Project {
+        let items = plan.items
+        let ids = Set(items.map(\.id))
+        guard ids.count >= 2, ids.count == items.count, ids.count <= PlatePlan.limit,
+              working.isDisjoint(with: ids) else {
+            throw ControlRemoteError(code: "conflict", message: "Choose at least two available projects for the plate.")
+        }
+        guard let source = objects.first(where: { $0.id == plan.id }), let destination = printDestination(for: source),
+              destination.id == plan.printer.id, destination.capabilities?.plateLayout == true else {
+            throw ControlRemoteError(code: "conflict", message: "The printer changed. Reopen Print Together to choose a printer.")
+        }
+        for item in items {
+            guard let project = objects.first(where: { $0.id == item.id }),
+                  project.updatedAtMs == item.updatedAtMs, PlatePlan.canUse(project) else {
+                throw ControlRemoteError(code: "conflict", message: "A selected project changed or is unavailable. Reopen Print Together to use the latest models.")
+            }
+        }
+        operations.formUnion(ids)
+        defer { operations.subtract(ids) }
+        let plate = try await companion.makePlate(destinationId: destination.id, items: items)
+        guard !ids.contains(plate.id) else { throw ControlClientError.invalidResponse }
+        readApplied = startRead()
+        objects.removeAll { $0.id == plate.id }
+        objects.insert(plate, at: 0)
+        selection = plate.id
+        wake()
+        return plate
     }
 
     func duplicate(_ id: String) async throws {

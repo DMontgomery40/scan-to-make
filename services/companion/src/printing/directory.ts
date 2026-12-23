@@ -132,6 +132,32 @@ export class PrinterDirectory {
     return id ? this.#readiness(id) : undefined;
   }
 
+  /** A one-time choice for a new project. Never wake a printer or change the catalog's default. */
+  newProjectDestination(): string | undefined {
+    const now = this.#now();
+    const fresh = (id: string) => {
+      const last = this.#reports.get(id);
+      if (!last || last.checkedAt > now || now - last.checkedAt >= READINESS_REFRESH_MS) return undefined;
+      // A successful read can return an old cached observation. A failed read
+      // has no report and is itself recent evidence that the printer is offline.
+      if (last.report) {
+        const observed = Date.parse(last.report.observedAt);
+        if (!Number.isFinite(observed) || observed > now || now - observed >= READINESS_REFRESH_MS) return undefined;
+      }
+      return this.#readiness(id);
+    };
+    if (fresh(this.catalog.defaultDestinationId) !== 'offline') return undefined;
+    let ready: string | undefined;
+    for (const {id} of this.catalog.destinations) {
+      const state = fresh(id);
+      if (!state || state === 'unknown') return undefined;
+      if (state !== 'ready') continue;
+      if (ready || !this.#capabilities.get(id)?.contract || this.#configurationOnly.has(id)) return undefined;
+      ready = id;
+    }
+    return ready;
+  }
+
   /** Call from the session's onConnect: reads `counterpart_printer_info` when present, then records capabilities. */
   connected(destinationId: string, catalog: PrinterToolCatalog): void {
     const session = this.#session(destinationId);

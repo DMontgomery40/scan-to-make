@@ -12,6 +12,7 @@ import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
 import {plateNeedsPrinterCheck} from '../dist/objects/plates.js';
 import {createServer} from 'node:http';
 import {PrintEstimateSchema} from '@scan-to-make/contracts/counterpart';
+import {proposeSingleSpool} from './fixtures/mcp-propose-filaments.mjs';
 import {showing, showingRunner} from './support/shown-print.mjs';
 import {tempDir} from './support/temp.mjs';
 
@@ -986,6 +987,30 @@ test('an absent single-colour capability or an old multi-only response asks for 
     await assert.rejects(service.estimate(object.id, {colour:{auto:true}}), /Update/);
   }
   assert.equal(runs.length,0);
+});
+
+const wood = {slot:33, label:'AMS-3H 6', name:'Brown PLA Wood', colour:'#7F5240', material:'PLA', filamentId:'GFA15', feed:'ams', sliceable:false};
+for (const [reason, trays, message] of [
+  ['missing profile', [wood], 'No slicing profile is available for the requested spool. Choose another spool or install its profile.'],
+  ['empty feed', [], 'No loaded spool is available on this feed.'],
+]) test(`Mac filament choices preserve the MCP’s reason when there are no selectable spools (${reason})`, async t => {
+  const {service, object, runner} = await setup();
+  t.after(() => service.close());
+  runner.proposeFilaments = async input => proposeSingleSpool({...input, trays}, 'counterpart/1');
+  const dispatch = createControlDispatcher({auth:{}, companionVersion:'test', objects:service});
+  await assert.rejects(dispatch('objects.filaments', {id:object.id}), {code:'conflict', message});
+});
+
+test('Mac filament choices still offer alternatives when the saved spool has no profile', async t => {
+  const {service, store, object, runner} = await setup();
+  t.after(() => service.close());
+  await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:wood.slot}}}}));
+  const trays = [wood, {...wood, slot:36, label:'AMS-3H 9', name:'Black PLA', colour:'#000000', filamentId:'GFA00', sliceable:true, profile:'/profiles/black.json'}];
+  runner.proposeFilaments = async input => proposeSingleSpool({...input, trays}, 'counterpart/1');
+  const dispatch = createControlDispatcher({auth:{}, companionVersion:'test', objects:service});
+  const {filaments} = await dispatch('objects.filaments', {id:object.id});
+  assert.deepEqual(filaments.map(t => t.slot), [36]);
+  assert.equal(filaments[0].suggested, undefined);
 });
 
 test('no selectable feed is an empty list, including while a new printer answers its first capability read', async () => {

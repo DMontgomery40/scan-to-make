@@ -1,3 +1,4 @@
+import { FilamentLibrary } from "./FilamentLibrary";
 import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, printerStatus, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
@@ -85,6 +86,7 @@ export function Settings({
   onRefresh,
   onPair,
   mcpNotices,
+  settingsVersion = 0,
   recordMcpNotice,
 }: {
   printers: Printer[];
@@ -92,6 +94,7 @@ export function Settings({
   onRefresh: () => Promise<void>;
   onPair: () => Promise<void>;
   mcpNotices: Record<string, string>;
+  settingsVersion?: number;
   recordMcpNotice: (id: string, words: string, begins?: boolean, phase?: McpPhase) => void;
 }) {
   const [tab, setTab] = useState("Printers");
@@ -114,7 +117,7 @@ export function Settings({
         <section>
           {tab === "General" && <General />}
           {tab === "Printers" && (
-            <Printers printers={printers} onRefresh={onRefresh} notices={mcpNotices} setNotice={recordMcpNotice} />
+            <Printers printers={printers} onRefresh={onRefresh} notices={mcpNotices} settingsVersion={settingsVersion} setNotice={recordMcpNotice} />
           )}{" "}
           {tab === "Model access" && <Models />}
           {tab === "Devices" && <Devices onPair={onPair} />}{" "}
@@ -724,11 +727,13 @@ function Printers({
   printers,
   onRefresh,
   notices,
+  settingsVersion = 0,
   setNotice,
 }: {
   printers: Printer[];
   onRefresh: () => Promise<void>;
   notices: Record<string, string>;
+  settingsVersion?: number;
   setNotice: (id: string, words: string, begins?: boolean, phase?: McpPhase) => void;
 }) {
   const [packages, setPackages] = useState<McpPackage[]>([]);
@@ -771,6 +776,7 @@ function Printers({
           one.
         </p>
       )}
+      <FilamentLibrary settingsVersion={settingsVersion} />
       <h3>Printer software</h3>
       {autoUpdate.shown && (
         <>

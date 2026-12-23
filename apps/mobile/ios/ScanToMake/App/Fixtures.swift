@@ -1017,6 +1017,31 @@ actor FixtureMcpCopyState {
     func accept() { moved = true }
 }
 
+actor FixtureSpareState {
+    private var spools: [[String: Any]] = [
+        ["id": "11111111-1111-4111-8111-111111111111", "material": "PLA Wood", "colour": "#3F231C", "name": "Walnut"],
+    ]
+    func list() -> [[String: Any]] { spools }
+    func save(_ body: [String: Any]) -> [[String: Any]] {
+        let id = (body["id"] as? String) ?? UUID().uuidString.lowercased()
+        var entry: [String: Any] = [
+            "id": id,
+            "material": body["material"] as? String ?? "PLA",
+            "colour": (body["colour"] as? String ?? "#808080").uppercased(),
+        ]
+        if let name = body["name"] as? String, !name.isEmpty { entry["name"] = name }
+        if let idx = spools.firstIndex(where: { ($0["id"] as? String) == id }) { spools[idx] = entry }
+        else { spools.append(entry) }
+        return spools
+    }
+    func remove(_ id: String) -> [[String: Any]] {
+        spools.removeAll { ($0["id"] as? String)?.lowercased() == id.lowercased() }
+        return spools
+    }
+}
+
+private let fixtureSpares = FixtureSpareState()
+
 /// The canned Mac.
 struct FixtureTransport: HTTPTransport {
     let folder: URL
@@ -1052,7 +1077,31 @@ struct FixtureTransport: HTTPTransport {
         let objects = Fixtures.objects()
         func object(_ id: String) -> [String: Any]? { objects.first { $0["id"] as? String == id } }
         let parts = path.split(separator: "/").map(String.init)
-        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
+        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
+        if path == "/v1/filaments" {
+            if method == "GET" { return json(["spools": await fixtureSpares.list()]) }
+            if method == "POST" || method == "PUT", let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
+                return json(["spools": await fixtureSpares.save(body)])
+            }
+            return json(["error": ["code": "invalid-request"]], 400)
+        }
+        if path.hasPrefix("/v1/filaments/"), method == "DELETE" {
+            let id = String(path.dropFirst("/v1/filaments/".count))
+            return json(["spools": await fixtureSpares.remove(id)])
+        }
+        if path == "/v1/objects/plate", method == "POST" {
+            let plateId = "99999999-9999-4999-8999-999999999999"
+            let now = Date().timeIntervalSince1970 * 1000
+            let plate: [String: Any] = [
+                "id": plateId, "title": "Combined plate", "kind": "fit", "state": "ready",
+                "createdAtMs": now, "updatedAtMs": now, "photos": [], "passes": [],
+                "printerDestinationId": "current",
+                "current": ["model": "current/plate.3mf", "renders": [], "summary": "Combined plate",
+                            "arrangedPlate": true,
+                            "filaments": [["name": "Part 1"], ["name": "Part 2"]]],
+            ]
+            return json(["object": plate], 201)
+        }
         let completingMove = FileManager.default.fileExists(atPath: folder.appending(path: "mcp-profile-copies-moved.json").path)
         if path == "/v1/printers/mcps" {
             if request.url?.query == "retry=1", method == "GET",
@@ -1121,6 +1170,24 @@ struct FixtureTransport: HTTPTransport {
                     "multiColour": false, "copies": false, "layerPauses": false, "materialChoice": false, "missing": [],
                     "server": ["name": Fixtures.p1sBackend, "version": "1.1.117"]
                 ] as [String: Any]
+                catalog["destinations"] = rows
+                return json(catalog)
+            }
+            if Fixtures.set == "offline-printer" {
+                var catalog = Fixtures.catalog
+                var rows = catalog["destinations"] as! [[String: Any]]
+                rows[0]["state"] = "offline"
+                catalog["destinations"] = rows
+                return json(catalog)
+            }
+            if Fixtures.set == "plate-together" {
+                var catalog = Fixtures.catalog
+                var rows = catalog["destinations"] as! [[String: Any]]
+                var caps = rows[0]["capabilities"] as! [String: Any]
+                caps["plateLayout"] = true
+                caps["plateFilamentLimit"] = 9
+                rows[0]["name"] = "H3C"
+                rows[0]["capabilities"] = caps
                 catalog["destinations"] = rows
                 return json(catalog)
             }

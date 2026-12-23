@@ -2,6 +2,7 @@ import XCTest
 import QuickLook
 import UniformTypeIdentifiers
 import RealityKit
+import UserNotifications
 import CounterpartKit
 @testable import ScanToMake
 
@@ -847,6 +848,27 @@ import CounterpartKit
         await model.testAI()
         XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "only an explicit Test sends a request")
     }
+
+    func testUnreachableMacDoesNotMarkCapabilitiesLoadedUntilHealthAnswers() async {
+        let mac = SettingsMac()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let store = ProjectsStore(mac: MacConnection(client: CompanionClient(pairing: pairing, transport: mac)), pairing: pairing)
+        let model = MacSettingsModel(store: store)
+
+        mac.answers = false
+        await model.load()
+        XCTAssertFalse(store.capabilitiesLoaded, "unreachable Mac must not pretend capabilities are missing")
+        XCTAssertTrue(store.macCapabilities.isEmpty)
+
+        mac.answers = true
+        mac.capabilities = [:]
+        await model.load()
+        XCTAssertTrue(store.capabilitiesLoaded, "an answering older Mac marks capabilities loaded")
+        XCTAssertFalse(store.macCapabilities.contains("mcpCopies"))
+
+        store.reset()
+        XCTAssertFalse(store.capabilitiesLoaded, "reset clears loaded capability state")
+    }
 }
 
 /// An unreachable event feed whose resulting project refresh has not answered yet.
@@ -900,19 +922,21 @@ private final class TaggedMac: HTTPTransport, @unchecked Sendable {
 private final class SettingsMac: HTTPTransport, @unchecked Sendable {
     static let refusal = "The AI choice changed on another device. Choose again."
     private let lock = NSLock()
-    private var _answers = true, _refuseAI = false, _requests: [String] = []
+    private var _answers = true, _refuseAI = false, _requests: [String] = [], _capabilities: [String: Bool] = ["mcpCopies": true]
     var answers: Bool { get { lock.withLock { _answers } } set { lock.withLock { _answers = newValue } } }
     var refuseAI: Bool { get { lock.withLock { _refuseAI } } set { lock.withLock { _refuseAI = newValue } } }
+    var capabilities: [String: Bool] { get { lock.withLock { _capabilities } } set { lock.withLock { _capabilities = newValue } } }
     var requests: [String] { lock.withLock { _requests } }
 
     func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         let line = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
-        let (answers, refuseAI) = lock.withLock { _requests.append(line); return (_answers, _refuseAI) }
+        let (answers, refuseAI, capabilities) = lock.withLock { _requests.append(line); return (_answers, _refuseAI, _capabilities) }
         guard answers else { throw URLError(.cannotConnectToHost) }
         func json(_ value: Any, _ status: Int = 200) -> HTTPReply { HTTPReply(status: status, body: (try? JSONSerialization.data(withJSONObject: value)) ?? Data()) }
         let settings: [String: Any] = ["milestones": "50", "ai": ["revision": "r1", "choice": ["kind": "claude-code"], "check": ["state": "connected"]]]
         if request.httpMethod == "DELETE", request.url?.path.hasPrefix("/v1/devices/") == true { return json(["removed": true]) }
         switch line {
+        case "GET /healthz": return json(["status": "ok", "capabilities": capabilities])
         case "GET /v1/settings": return json(["settings": settings])
         case "PATCH /v1/settings":
             if refuseAI { return json(["error": ["code": "revision-changed", "message": Self.refusal]], 409) }
@@ -2037,6 +2061,130 @@ extension AppTests {
         XCTAssertEqual(MacConnection.strandedScans(listed, defaults, capabilities: onAsk, kept: { _ in .stopped(run: run, photos: 20) },
                                                    requested: { _ in false }), [], "once")
     }
+
+    /// PR #909 review finding: sending a scan plus attached photos aggregates both stages into `onSendCounts` and
+    /// `onSendProgress` so ProjectView never shows "N of N" while chosen photos are still uploading.
+    func testSendProjectAggregatesHandheldCaptureAndAttachedPhotos() async throws {
+        @MainActor final class Recorder { var counts: [(Int, Int)] = []; var shares: [Double] = [] }
+        let project = UUID().uuidString.lowercased()
+        let folder = HandheldCapture.folder(project)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let photoDir = FileManager.default.temporaryDirectory.appending(path: "chosen-\(project)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: photoDir)
+        }
+        for name in ["0000.heic", "0001.heic"] { try Data("heic \(name)".utf8).write(to: folder.appending(path: name)) }
+        try Data().write(to: folder.appending(path: "finished"))
+        var chosen: [ChosenPhoto] = []
+        for idx in 0..<2 {
+            let id = "\(UUID().uuidString.lowercased()).jpg"
+            let url = photoDir.appending(path: id)
+            try Data("jpg \(idx)".utf8).write(to: url)
+            chosen.append(ChosenPhoto(id: id, url: url))
+        }
+
+        let mac = StrandedMac(project: project, state: "new")
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let connection = MacConnection(client: CompanionClient(pairing: pairing, transport: mac))
+        let recorder = Recorder()
+        connection.onSendCounts = { id, arrived, total in
+            guard id == project else { return }
+            recorder.counts.append((arrived, total))
+        }
+        connection.onSendProgress = { id, share in
+            guard id == project else { return }
+            recorder.shares.append(share)
+        }
+
+        _ = try await connection.sendProject(project, photos: chosen)
+        let finished = await until(patience) { await MainActor.run { recorder.counts.contains(where: { $0.0 == 4 && $0.1 == 4 }) } }
+        XCTAssertTrue(finished, "counts must reach 4 of 4 across handheld frames + chosen photos: \(recorder.counts)")
+        XCTAssertTrue(recorder.counts.allSatisfy { $0.1 == 4 }, "every update must report the combined total of 4: \(recorder.counts)")
+        XCTAssertEqual(recorder.shares.max() ?? 0, 1.0, accuracy: 0.0001)
+        let one = "/v1/objects/\(project)"
+        XCTAssertEqual(mac.requests.last, "POST \(one)/start")
+        XCTAssertEqual(mac.requests.filter { $0.hasPrefix("POST \(one)/capture?") }.count, 2)
+        XCTAssertEqual(mac.requests.filter { $0.hasPrefix("POST \(one)/photos?") }.count, 2)
+    }
+
+    func testSendProjectReportsCountsForAttachedPhotosOnly() async throws {
+        @MainActor final class Recorder { var counts: [(Int, Int)] = []; var shares: [Double] = [] }
+        let project = UUID().uuidString.lowercased()
+        let photoDir = FileManager.default.temporaryDirectory.appending(path: "chosen-only-\(project)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: photoDir) }
+        var chosen: [ChosenPhoto] = []
+        for idx in 0..<2 {
+            let id = "\(UUID().uuidString.lowercased()).jpg"
+            let url = photoDir.appending(path: id)
+            try Data("jpg \(idx)".utf8).write(to: url)
+            chosen.append(ChosenPhoto(id: id, url: url))
+        }
+
+        let mac = StrandedMac(project: project, state: "new")
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let connection = MacConnection(client: CompanionClient(pairing: pairing, transport: mac))
+        let recorder = Recorder()
+        connection.onSendCounts = { id, arrived, total in
+            guard id == project else { return }
+            recorder.counts.append((arrived, total))
+        }
+        connection.onSendProgress = { id, share in
+            guard id == project else { return }
+            recorder.shares.append(share)
+        }
+
+        _ = try await connection.sendProject(project, photos: chosen)
+        let finished = await until(patience) { await MainActor.run { recorder.counts.contains(where: { $0.0 == 2 && $0.1 == 2 }) } }
+        XCTAssertTrue(finished, "photo-only send must report counts through sendChosen: \(recorder.counts)")
+        XCTAssertTrue(recorder.counts.allSatisfy { $0.1 == 2 })
+        XCTAssertEqual(recorder.shares.max() ?? 0, 1.0, accuracy: 0.0001)
+    }
+
+    func testSendCaptureWithExtraPhotosAggregatesCountsAcrossBothStages() async throws {
+        @MainActor final class Recorder { var counts: [(Int, Int)] = [] }
+        let project = UUID().uuidString.lowercased(), run = UUID().uuidString.lowercased()
+        let images = URL.documentsDirectory.appending(path: "NativeCaptures/\(run)/Images", directoryHint: .isDirectory)
+        let photoDir = FileManager.default.temporaryDirectory.appending(path: "chosen-cap-\(project)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: images.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: photoDir)
+            MacConnection.setDeclaredRun(project: project, run: nil)
+            MacConnection.setAcknowledgedRun(project: project, run: nil)
+        }
+        for name in ["IMG_0001.HEIC", "IMG_0002.HEIC"] { try Data("heic \(name)".utf8).write(to: images.appending(path: name)) }
+        var chosen: [ChosenPhoto] = []
+        for idx in 0..<2 {
+            let id = "\(UUID().uuidString.lowercased()).jpg"
+            let url = photoDir.appending(path: id)
+            try Data("jpg \(idx)".utf8).write(to: url)
+            chosen.append(ChosenPhoto(id: id, url: url))
+        }
+
+        let mac = StrandedMac(project: project, state: "new")
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let connection = MacConnection(client: CompanionClient(pairing: pairing, transport: mac))
+        let recorder = Recorder()
+        connection.onSendCounts = { id, arrived, total in
+            guard id == project else { return }
+            recorder.counts.append((arrived, total))
+        }
+
+        let (_, uploadedCount) = try await connection.sendCaptureWithCount(project, run: run, modelRequired: false, extraTotal: chosen.count)
+        XCTAssertEqual(uploadedCount, 2)
+        let midReached = await until(patience) { await MainActor.run { recorder.counts.contains(where: { $0.0 == 2 && $0.1 == 4 }) } }
+        XCTAssertTrue(midReached, "capture stage must stop at 2 of 4 while attached photos remain: \(recorder.counts)")
+        XCTAssertFalse(recorder.counts.contains(where: { $0.0 == $0.1 }), "must not imply completion before sendChosen: \(recorder.counts)")
+
+        try await connection.sendChosen(project, chosen, offset: uploadedCount, total: uploadedCount + chosen.count, reportProgress: true)
+        let allReached = await until(patience) { await MainActor.run { recorder.counts.contains(where: { $0.0 == 4 && $0.1 == 4 }) } }
+        XCTAssertTrue(allReached, "sendChosen must finish counts at 4 of 4: \(recorder.counts)")
+        XCTAssertTrue(recorder.counts.allSatisfy { $0.1 == 4 })
+    }
 }
 
 // MARK: The stage over a project with nothing to show (review of #831)
@@ -2237,5 +2385,128 @@ extension AppTests {
         XCTAssertNil(store.fetch(one, "model.stl"))
         XCTAssertEqual(store.file(two, "model.stl"), file)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// #905: tapping a push from the background crashed on iOS 27.3 because the `nonisolated ... async`
+    /// delegate overload returned to UIKit's completion handler on the cooperative thread pool instead of
+    /// the main thread. Both delegate callbacks must invoke their completion handlers on the main thread.
+    func testNotificationDelegateCallsCompletionHandlersOnMainThread() async {
+        let notifications = MobileNotifications()
+        XCTAssertTrue(
+            notifications.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:)))
+        )
+        XCTAssertTrue(
+            notifications.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
+        )
+
+        // Opening a push before attach queues the route and still finishes on the main thread.
+        let coldWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: ["projectId": "p-cold", "type": "print.done"],
+                    action: UNNotificationDefaultActionIdentifier,
+                    title: "Done",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(coldWasMain, "didReceive completion handler must run on the main thread")
+
+        let app = AppModel(store: MemoryStore())
+        notifications.attach(app)
+        XCTAssertEqual(app.route, .project("p-cold"))
+
+        // Opening a push while attached (waking from background) routes immediately and finishes on main thread.
+        let warmWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: ["projectId": "p-warm", "type": "print.paused"],
+                    action: UNNotificationDefaultActionIdentifier,
+                    title: "Paused",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(warmWasMain, "didReceive completion handler must run on the main thread when attached")
+        XCTAssertEqual(app.route, .printing("p-warm"))
+
+        // A background action with an invalid payload does not route and still completes on the main thread.
+        let emptyBgWasMain = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                notifications.handleResponse(
+                    userInfo: [:],
+                    action: NotificationActions.Action.pause.rawValue,
+                    title: "Pause",
+                    userText: nil
+                ) {
+                    continuation.resume(returning: Thread.isMainThread)
+                }
+            }
+        }
+        XCTAssertTrue(emptyBgWasMain)
+        XCTAssertEqual(app.route, .printing("p-warm"))
+
+        // willPresent invokes its completion handler on the main thread and suppresses banners for the visible project.
+        let (showWasMain, showOptions) = await withCheckedContinuation { (continuation: CheckedContinuation<(Bool, UNNotificationPresentationOptions), Never>) in
+            DispatchQueue.global().async {
+                notifications.handleWillPresent(userInfo: ["projectId": "p-visible"]) { options in
+                    continuation.resume(returning: (Thread.isMainThread, options))
+                }
+            }
+        }
+        XCTAssertTrue(showWasMain)
+        XCTAssertEqual(showOptions, [.banner, .list, .sound])
+
+        app.showing("p-visible", true)
+        let (hideWasMain, hideOptions) = await withCheckedContinuation { (continuation: CheckedContinuation<(Bool, UNNotificationPresentationOptions), Never>) in
+            DispatchQueue.global().async {
+                notifications.handleWillPresent(userInfo: ["projectId": "p-visible"]) { options in
+                    continuation.resume(returning: (Thread.isMainThread, options))
+                }
+            }
+        }
+        XCTAssertTrue(hideWasMain)
+        XCTAssertEqual(hideOptions, [])
+    }
+
+    func testMobilePlatePlanFiltersEligibleSTLsGroupsColoursAndEnforcesSpoolLimit() {
+        var caps = PrinterDestination.Capabilities()
+        caps.plateLayout = true
+        caps.plateFilamentLimit = 2
+        let h3c = PrinterDestination(id: "h3c", name: "H3C", backend: "bambu-printer-mcp", state: "ready", capabilities: caps)
+
+        func makeProject(_ id: String, state: Project.State, model: String?, draft: Bool = false) -> Project {
+            var project = Project(id: id, createdAtMs: 1, updatedAtMs: 100, state: state)
+            project.title = id
+            project.current = model.map { Project.Result(model: $0, renders: [], summary: id, draft: draft ? Project.DesignDraft(reasons: ["check"]) : nil) }
+            return project
+        }
+        let stlA = makeProject("a", state: .ready, model: "current/a.stl")
+        let stlB = makeProject("b", state: .printed, model: "current/b.stl")
+        let stlC = makeProject("c", state: .confirmed, model: "current/c.stl")
+        let draftSTL = makeProject("d", state: .ready, model: "current/d.stl", draft: true)
+        let model3mf = makeProject("e", state: .ready, model: "current/e.3mf")
+        let building = makeProject("f", state: .touchingUp, model: "current/f.stl")
+
+        var plan = MobilePlatePlan(starting: stlA, printer: h3c, library: [stlA, stlB, stlC, draftSTL, model3mf, building])
+        XCTAssertEqual(plan.projects.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(plan.items.count, 1)
+        XCTAssertNil(plan.exceededSpoolLimit)
+
+        plan.toggle(stlB)
+        plan.toggle(stlC)
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2, 3])
+        XCTAssertEqual(plan.exceededSpoolLimit, 2)
+
+        plan.useColour(for: "c", matching: "a")
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2, 1])
+        XCTAssertNil(plan.exceededSpoolLimit)
+
+        plan.shared = true
+        XCTAssertEqual(plan.items.map(\.filament), [1, 1, 1])
     }
 }

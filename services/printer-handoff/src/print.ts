@@ -2,13 +2,14 @@ import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join} from 'node:path';
 import type {ElicitResult, Tool} from '@modelcontextprotocol/sdk/types.js';
+import {z} from 'zod';
 import {
   printerHandoffConfigSchema,
   type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrinterPrintOptions,
 } from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
 import {slicedFacts, type SliceEstimate, type SliceSettings} from './slice-estimate.js';
-import {modelPlatesFrom, type McpModelPlates} from './model-plates.js';
+import {arrangedParts, modelPlatesFrom, type McpModelPlates} from './model-plates.js';
 import {PART_MESHES_TOOL, confinedParts, modelPartsFrom, type McpModelPart} from './model-parts.js';
 import {lacksSlicerReport, logSlicerRefusal, slicerReport} from './slicer-report.js';
 import {slicePreview, type SlicePreview} from './slice-preview.js';
@@ -122,6 +123,10 @@ function filtered(session: PrinterSession, name: string, args: Record<string, un
   return Object.fromEntries(Object.entries(clean).filter(([key]) => allowed.has(key)));
 }
 const DISPATCH_TOOLS = ['print_3mf', 'upload_gcode', 'process_and_print_stl'];
+const plateReceipt = z.object({
+  contract:z.literal('counterpart/1'), path:z.string(), objects:z.number().int(), filaments:z.number().int(),
+  parts:z.array(z.object({name:z.string(), stl_path:z.string(), filament:z.number().int(), triangles:z.number().int().positive()})).max(64),
+});
 interface CallOptions {signal?: AbortSignal; beforeDispatch?: () => Promise<void>; elicitationContext?: ElicitationContext; failFast?: boolean; onProgress?: (progress: McpProgress) => void; largeResult?: boolean}
 /** `list_3mf_plates` on this session's MCP: its plates, or `plates-unsupported` (Update) when it has no such tool. */
 async function listPlates(session: PrinterSession, modelPath: string, backend: PrinterHandoffConfig['backend'], options: CallOptions = {}, thumbnails = false): Promise<McpModelPlates> {
@@ -192,7 +197,7 @@ export function dispatchIdentity(printed: unknown, slicedPath: string): Dispatch
 function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlicer | undefined, threeMf: boolean): PrinterSlicer {
   const slicer: PrinterSlicer = {...configured, ...requested};
   if (threeMf) {
-    for (const key of ['loadFilaments', 'filamentProfile', 'filamentColours', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
+    for (const key of ['loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
       if (requested?.[key] === undefined) delete slicer[key];
     }
   }
@@ -308,6 +313,31 @@ export class PrinterHandoffRunner {
     });
   }
 
+  /** Ask this destination to arrange independent projects. An older tool that
+   * ignores layout would put the models on top of each other as one assembly. */
+  async makePlate(input: {parts: {path:string; name:string; filament:number}[]; outPath:string; signal?:AbortSignal}): Promise<void> {
+    return this.#use(async (session, shared) => {
+      const options = {signal:input.signal, failFast:shared};
+      await session.connect(options);
+      const tool = 'counterpart_make_3mf';
+      const properties = session.hasTool(tool) && session.getTool(tool).inputSchema.properties;
+      if (!properties || !['parts','layout','out_path'].every(key => Object.hasOwn(properties, key)) || !session.hasTool('list_3mf_plates'))
+        throw new PrinterMcpError('plates-unsupported', undefined, 'This printer cannot arrange projects on one plate.');
+      const parts = input.parts.map(({path, name, filament}) => ({stl_path:path, name, filament}));
+      const result = await call(session, tool, {parts, layout:'plate', out_path:input.outPath}, options);
+      const receipt = plateReceipt.safeParse(result.structuredContent);
+      const count = Math.max(...parts.map(p => p.filament));
+      const invalid = () => new PrinterMcpError('plate-layout-invalid', undefined, 'The arranged plate did not match all the selected projects and spool choices. Nothing was saved.');
+      if (!receipt.success || receipt.data.path !== input.outPath || receipt.data.objects !== parts.length ||
+          receipt.data.filaments !== count || receipt.data.parts.length !== parts.length ||
+          receipt.data.parts.some((part, i) => part.name !== parts[i]!.name || part.stl_path !== parts[i]!.stl_path || part.filament !== parts[i]!.filament))
+        throw invalid();
+      const listed = arrangedParts(await listPlates(session, input.outPath, this.#config.backend, options), count);
+      if (listed?.length !== parts.length ||
+          listed.some((part,i) => part.name !== parts[i]!.name || part.filament !== parts[i]!.filament)) throw invalid();
+    });
+  }
+
   /**
    * #691: a 3MF's parts, one STL each, written by the MCP into a new folder it makes inside `outputDir`
    * (`counterpart_part_meshes`), with their names, plates, filaments and colours, and the names of any it skipped.
@@ -342,7 +372,10 @@ export class PrinterHandoffRunner {
     // filtered() must never discard a destination override or a choice on an older server.
     if (Object.keys(args).some(key => !Object.hasOwn(advertised, key))) fail(unavailable);
     const selection = this.#config.selection;
-    return {...args, bambu_model: selection?.model,
+    const perTool = input && !input.sliced && (input.single !== undefined || input.filaments.length > 0) &&
+      Object.hasOwn(advertised, 'per_filament_nozzles') && session.hasTool('slice_stl') &&
+      Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'filament_nozzles');
+    return {...args, ...(perTool ? {per_filament_nozzles:true} : {}), bambu_model: selection?.model,
       nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm)};
   }
 
@@ -368,9 +401,14 @@ export class PrinterHandoffRunner {
     });
   }
 
-  private async inspect(session: PrinterSession, slicedPath: string, selection: PrinterSelection, options: CallOptions, preview = false) {
-    if (session.hasTool('inspect_print_file')) {
-      const takesPreview = preview && Object.hasOwn(session.getTool('inspect_print_file').inputSchema.properties ?? {}, 'include_preview');
+  private async inspect(session: PrinterSession, slicedPath: string, selection: PrinterSelection, options: CallOptions, preview: boolean, print3mf?: boolean) {
+    const schema = session.hasTool('inspect_print_file') ? session.getTool('inspect_print_file').inputSchema : undefined;
+    // When the MCP declares a G-code-only route (capabilities.print3mf === false) and its
+    // inspect_print_file schema requires a model key this printer does not have, use confirm_temperatures.
+    const gcode = slicedPath.toLowerCase().endsWith('.gcode') && session.hasTool('confirm_temperatures');
+    const schemaNeedsModel = Boolean(schema?.required?.some(key => key.endsWith('_model')) && !selection.model);
+    if (schema && !(gcode && print3mf === false && schemaNeedsModel)) {
+      const takesPreview = preview && Object.hasOwn(schema.properties ?? {}, 'include_preview');
       const result = await call(session, 'inspect_print_file', {
         ...(takesPreview ? {include_preview: true} : {}),
         file_path: slicedPath,
@@ -381,7 +419,7 @@ export class PrinterHandoffRunner {
       }, options);
       return {tool: 'inspect_print_file', result: toolResultJson(result), previewAsked: takesPreview};
     }
-    if (slicedPath.toLowerCase().endsWith('.gcode') && session.hasTool('confirm_temperatures')) {
+    if (gcode) {
       const result = await call(session, 'confirm_temperatures', {gcode_path: slicedPath}, options);
       return {tool: 'confirm_temperatures', result: toolResultJson(result)};
     }
@@ -490,8 +528,10 @@ export class PrinterHandoffRunner {
     const alreadySliced = plate?.sliced === true;
     if (alreadySliced && slicer.pauseAtLayers?.length)
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced, so its layer pauses are the ones it was sliced with. Share the designer’s editable 3MF to add a pause.');
-    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'filamentProfile', 'filamentColours', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
+    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced. Share the designer’s editable 3MF to change its slicing settings or copies.');
+    if (slicer.filamentNozzles && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'filament_nozzles')))
+      fail('filament-selection-unsupported');
     if (slicer.filamentColours) {
       const sliceProperties = session.getTool('slice_stl').inputSchema.properties ?? {};
       if (!Object.hasOwn(sliceProperties, 'filament_colours') || !Object.hasOwn(sliceProperties, 'load_filaments'))
@@ -533,6 +573,7 @@ export class PrinterHandoffRunner {
       filament_profile: slicer.filamentProfile,
       load_filaments: slicer.loadFilaments,
       filament_colours: slicer.filamentColours,
+      filament_nozzles: slicer.filamentNozzles,
       template_name: slicer.templateName,
       // Standard sends nothing: the preset decides, on MCPs with or without quality and strength.
       quality: slicer.quality === 'standard' ? undefined : slicer.quality,
@@ -580,7 +621,7 @@ export class PrinterHandoffRunner {
     if (report?.failed) { logSlicerRefusal(report); throw new PrinterMcpError('slicer-error', undefined, report.message); }
     const slicerWarning = reused ? reused.slicerWarning : report?.message;
     await progress('inspecting');
-    const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true);
+    const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true, info?.capabilities.print3mf);
     // The MCP's reading of the exact file (inspect_print_file `sliced`): its plates, estimate and settings.
     const facts = slicedFacts(inspection?.result);
     // Either reading of a second plate counts: the file's plates or the ones the slicer says it sliced.
@@ -628,13 +669,19 @@ export class PrinterHandoffRunner {
     if (!info) throw new PrinterMcpError('print-unavailable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to print from Counterpart.`);
     if (slicedPath.toLowerCase().endsWith('.3mf')) {
       if (!info.capabilities.print3mf) fail('expected-sliced-gcode');
+      // The file is already sliced. Send the inspection form when available.
+      // Some servers advertise both forms but reject them together.
+      const diameter = selection.nozzleDiameterMm;
+      const nozzle = diameter === undefined ? {}
+        : Object.hasOwn(session.getTool('print_3mf').inputSchema.properties ?? {}, 'nozzle_diameters')
+          ? {nozzle_diameters: [diameter]}
+          : {nozzle_diameter: String(diameter)};
       const result = await call(session, 'print_3mf', {
         three_mf_path: slicedPath,
         bambu_model: selection.model,
         bed_type: selection.bedType,
         nozzle_type: selection.nozzleType,
-        nozzle_diameter: selection.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
-        nozzle_diameters: selection.nozzleDiameterMm === undefined ? undefined : [selection.nozzleDiameterMm],
+        ...nozzle,
         plate_index: selection.plateIndex ?? 0,
         use_ams: selection.useAms,
         ams_slots: selection.amsSlots,

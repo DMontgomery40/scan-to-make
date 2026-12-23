@@ -28,18 +28,27 @@ struct PrintersView: View {
                         Button { adding = true } label: { Label("Add Printer…", systemImage: "plus.circle.fill") }
                             .accessibilityIdentifier("add-printer")
                     }
+                    if store.macCapabilities.contains("filamentLibrary") {
+                        NavigationLink(value: PrinterLink.filamentLibrary) {
+                            Label("Filament Library", systemImage: "swatchpalette")
+                        }
+                        .accessibilityIdentifier("printers-filament-library")
+                    }
                 } footer: {
                     Text(store.macCapabilities.contains("printerAdd")
                          ? "Printers live in bambu-printer-mcp and mcp-3D-printer-server on \(store.macName ?? "your Mac"). Add one here, or pick a printer to change its MCP or connection."
                          : store.macCapabilities.contains("printerChoices") ? "Add printers in Counterpart on your Mac. Pick a printer here to change its MCP or connection." : "These come from bambu-printer-mcp and mcp-3D-printer-server on your Mac. Add or change printers there; Counterpart picks them up.")
                 }
-                Section("Printer software") { MCPCopiesView(store: store) }
+                if store.capabilitiesLoaded || !(store.mcpCopies ?? []).isEmpty || store.mcpCopiesProblem != nil {
+                    Section("Printer software") { MCPCopiesView(store: store) }
+                }
             }
             .navigationTitle("Printers")
             .navigationDestination(for: PrinterLink.self) { link in
                 switch link {
                 case .printer(let id): PrinterDetailView(store: store, id: id)
                 case .printing(let id): PrintingView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
+                case .filamentLibrary: FilamentLibraryView(store: store)
                 }
             }
             .refreshable { await store.loadPrinters() }
@@ -64,7 +73,7 @@ struct PrintersView: View {
     }
 }
 
-enum PrinterLink: Hashable { case printer(String), printing(String) }
+enum PrinterLink: Hashable { case printer(String), printing(String), filamentLibrary }
 
 struct PrinterRow: View {
     let store: ProjectsStore

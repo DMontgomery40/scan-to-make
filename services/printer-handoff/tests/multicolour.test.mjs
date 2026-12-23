@@ -92,3 +92,44 @@ test('a multi-colour run slices with one profile and colour per filament and pri
   assert.equal(print.args.ams_slots, undefined, 'a saved single spool must not override the mapping');
   assert.equal(print.args.auto_match_ams, false);
 });
+
+test('Print Together is opt-in, preserves every group and rejects incomplete or stale layout receipts', async () => {
+  const outPath='/private/plate.3mf';
+  const parts=[{name:'Cup',path:'/private/a.stl',filament:1},{name:'Clip',path:'/private/b.stl',filament:2},{name:'Base',path:'/private/c.stl',filament:1}];
+  const request={outPath,parts};
+  const expected = parts.map(({path, ...rest}) => ({...rest, stl_path:path}));
+  const fields={layout:{},parts:{},out_path:{}};
+  const tools = new Map([['counterpart_make_3mf',fields],['list_3mf_plates',{three_mf_path:{}}]]);
+  const receipt={contract:'counterpart/1',path:outPath,objects:3,filaments:2,parts:expected.map(p=>({...p,triangles:12}))};
+  const plate={index:0,sliced:false,filaments:[{index:1},{index:2}],
+    parts:parts.map(({name,filament},i)=>({name,filament,build_object_id:i+4}))};
+  let actual=receipt, list={plates:[plate],project_filaments:[]};
+  const calls=[];
+  const session={hold:()=>()=>{},connect:async()=>({tools:[]}),hasTool:name=>tools.has(name),
+    getTool:name=>({name,inputSchema:{type:'object',properties:tools.get(name)}}),
+    call:async(name,args)=>{
+      calls.push(name);
+      if (name==='list_3mf_plates') {assert.equal(args.three_mf_path,outPath);return {structuredContent:list};}
+      assert.equal(name,'counterpart_make_3mf');
+      assert.deepEqual(args,{layout:'plate',parts:expected,out_path:outPath});
+      return {structuredContent:actual};
+    }};
+  const runner=new PrinterHandoffRunner({backend:'bambu-printer-mcp',process:{command:'/unused'}},{session});
+  await runner.makePlate(request);
+  assert.deepEqual(calls,['counterpart_make_3mf','list_3mf_plates']);
+  for (const patch of [{path:'/elsewhere'},{filaments:1},{objects:1},{parts:receipt.parts.slice(0,2)},{parts:[...receipt.parts].reverse()}]) {
+    actual={...receipt,...patch};
+    await assert.rejects(runner.makePlate(request),{code:'plate-layout-invalid'});
+  }
+  actual=receipt;
+  for (const plates of [[{...plate,sliced:true}],[plate,{...plate,index:1}],[{...plate,filaments:[{index:1},{index:3}]}],
+      [{...plate,parts_truncated:1}], [{...plate,parts:plate.parts.slice(0,-1)}],
+      [{...plate,parts:plate.parts.map(p=>({...p,build_object_id:4}))}],
+      [{...plate,parts:plate.parts.map(p=>({...p,filament:p.name==='Base'?2:p.filament}))}]]) {
+    list={plates}; await assert.rejects(runner.makePlate(request),{code:'plate-layout-invalid'});
+  }
+  calls.length=0;
+  tools.set('counterpart_make_3mf',{parts:{},out_path:{}});
+  await assert.rejects(runner.makePlate(request),{code:'plates-unsupported'});
+  assert.deepEqual(calls,[]);
+});

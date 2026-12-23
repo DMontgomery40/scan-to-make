@@ -257,6 +257,8 @@ export const PrinterCapabilitiesSchema = z.strictObject({
   /** `slice_stl` takes `wall_loops` and `sparse_infill_density`. */
   strength: z.boolean(),
   multiColour: z.boolean(),
+  plateLayout: z.boolean().optional(),
+  plateFilamentLimit: z.number().int().min(1).max(64).optional(),
   /** slice_stl takes `repetitions`: Print and Estimate take `copies`. */
   copies: z.boolean().optional(),
   /** slice_stl takes `pause_at_layers`: Print takes `pauseBeforeLayers`. */

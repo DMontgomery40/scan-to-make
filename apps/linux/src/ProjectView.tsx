@@ -53,10 +53,10 @@ function AskPhoto({ project, ask }: { project: Project; ask: Ask }) {
   const caption = askCaption(ask);
   // A picture that fails to load hides the whole figure; a new question starts over (review F2, F3 on #456).
   const [failedPath, setFailedPath] = useState<string>();
-  if (!path || failedPath === `${project.id}/${path}`) return null;
+  if (!path || failedPath === `${project.id}/${path}#${project.updatedAtMs}`) return null;
   const marked = (zoom = 1) => (
     <span className="ask-photo-frame" style={zoom === 1 ? undefined : { transform: `scale(${zoom})` }}>
-      <Picture id={project.id} path={path} alt={caption} onFailed={() => setFailedPath(`${project.id}/${path}`)} />
+      <Picture id={project.id} path={path} revision={project.updatedAtMs} alt={caption} onFailed={() => setFailedPath(`${project.id}/${path}#${project.updatedAtMs}`)} />
       {region && (
         <span
           className="region"
@@ -233,6 +233,7 @@ function AskCard({
             <Picture
               id={project.id}
               path={option.thumbnail}
+              revision={project.updatedAtMs}
               alt={option.label}
             />
           )}
@@ -467,6 +468,7 @@ export function ProjectPage({
   onView: setViewing,
   project: p,
   printers,
+  defaultDestinationId,
   apply,
   mutate,
   onBack,
@@ -488,6 +490,7 @@ export function ProjectPage({
   capabilities?: Record<string, unknown>;
   project: Project;
   printers: Printer[];
+  defaultDestinationId?: string;
   apply: (p: Project) => void;
   mutate: Mutate;
   onBack: () => void;
@@ -655,6 +658,7 @@ export function ProjectPage({
                     <Picture
                       id={p.id}
                       path={plate.thumbnail}
+                      revision={p.updatedAtMs}
                       alt={plate.name}
                     />
                     <strong>{plate.name}</strong>
@@ -1092,7 +1096,9 @@ export function ProjectPage({
       {print && (
         <PrintSheet
           project={p}
+          projects={projects}
           printers={printers}
+          defaultDestinationId={defaultDestinationId}
           apply={apply}
           onClose={() => setPrint(false)}
         />

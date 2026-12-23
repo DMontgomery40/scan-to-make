@@ -11,7 +11,7 @@ const INFO = {contract: 'counterpart/1', server: {name: 'bambu-printer-mcp', ver
   capabilities: {progress: true, layers: true, camera: 'bambu-tcp', filaments: 'ams', pause: true, resume: false, cancel: true, print3mf: true, gcode: true}};
 const CONTRACT = [tool('counterpart_printer_info'), tool('counterpart_print_progress')];
 const progress = state => ({contract: 'counterpart/1', observedAt: new Date().toISOString(), state, problems: []});
-function destination({tools, status, failing = () => false, info = INFO, infoFails = 0}) {
+function destination({id = 'current', tools, status, failing = () => false, info = INFO, infoFails = 0}) {
   let directory;
   const reads = [];
   const factory = () => ({
@@ -28,12 +28,77 @@ function destination({tools, status, failing = () => false, info = INFO, infoFai
     },
     async close() {},
   });
-  const session = new PrinterSession('current', {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
-    {clientFactory: factory, onConnect: catalog => directory.connected('current', catalog)});
+  const session = new PrinterSession(id, {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}, selection: {model: 'p1s'}},
+    {clientFactory: factory, onConnect: catalog => directory.connected(id, catalog)});
   return {session, reads, set: value => { directory = value; }};
 }
 const catalog = {defaultDestinationId: 'current', destinations: [{id: 'current', aliases: ['old-duplicate'], name: 'Bambu Lab P1S', backend: 'bambu-printer-mcp', source: 'current', origin: 'printer-handoff'}],
   resolve: () => undefined, canonical: id => id === 'current' || id === 'old-duplicate' ? 'current' : undefined};
+
+test('a new project can choose the sole ready printer from fresh reports without starting a refresh', async t => {
+  let now = 1000;
+  const progress = (state, at = now) => ({contract:'counterpart/1', state, observedAt:new Date(at).toISOString(), problems:[]});
+  const printers = {...catalog, destinations: [...catalog.destinations, {id:'second'}], canonical: id => id};
+  const second = destination({id:'second', tools:CONTRACT, status:() => progress('idle')});
+  t.after(() => second.session.close());
+  const directory = new PrinterDirectory(printers, () => second.session, {now:() => now});
+  second.set(directory);
+  await directory.refresh('second');
+  await until(() => directory.capabilities('second')?.contract);
+  directory.refresh = () => assert.fail('creating a project must not ask any printer for a report');
+  for (const state of [undefined, 'idle', 'printing']) {
+    directory.record('current', state && progress(state));
+    assert.equal(directory.newProjectDestination(), undefined);
+  }
+  directory.record('current', progress('offline'));
+  assert.equal(directory.newProjectDestination(), 'second');
+  assert.equal(printers.defaultDestinationId, 'current');
+  for (const observedAt of [progress('idle', now - 300_000).observedAt, progress('idle', now + 1).observedAt, undefined, 'bad']) {
+    directory.record('second', {...progress('idle'), observedAt});
+    assert.equal(directory.newProjectDestination(), undefined, 'newly read, stale ready report');
+    directory.record('second', progress('idle'));
+    directory.record('current', {...progress('offline'), observedAt});
+    assert.equal(directory.newProjectDestination(), undefined, 'newly read, stale offline report');
+    directory.record('current', progress('offline'));
+  }
+  now += READINESS_REFRESH_MS;
+  directory.record('second', progress('idle'));
+  assert.equal(directory.newProjectDestination(), undefined, 'offline report expired');
+  directory.record('current', undefined, true);
+  assert.equal(directory.newProjectDestination(), 'second');
+  now += READINESS_REFRESH_MS;
+  directory.record('current', progress('offline'));
+  assert.equal(directory.newProjectDestination(), undefined, 'ready report expired');
+});
+
+test('a new project leaves an ambiguous or unverified printer choice alone', async t => {
+  const printers = {...catalog, destinations: [...catalog.destinations, {id:'second'}, {id:'third'}], canonical: id => id};
+  const sessions = new Map();
+  const directory = new PrinterDirectory(printers, id => sessions.get(id));
+  const connect = async (id, info) => {
+    const d = destination({id, tools:CONTRACT, status:() => progress('idle'), info});
+    t.after(() => d.session.close());
+    sessions.set(id, d.session);
+    d.set(directory);
+    await d.session.connect();
+    await until(() => directory.capabilities(id)?.contract);
+  };
+  directory.record('current', progress('offline'));
+  directory.record('second', progress('idle'));
+  directory.record('third', progress('printing'));
+  assert.equal(directory.newProjectDestination(), undefined, 'no capabilities yet');
+  await connect('second', {...INFO, live:false});
+  assert.equal(directory.newProjectDestination(), undefined, 'configuration only');
+  await connect('second', {...INFO, capabilities:{...INFO.capabilities, print3mf:false, gcode:false}});
+  assert.equal(directory.newProjectDestination(), undefined, 'monitoring only');
+  await connect('second', INFO);
+  assert.equal(directory.newProjectDestination(), 'second');
+  directory.record('third', undefined);
+  assert.equal(directory.newProjectDestination(), undefined, 'another printer has unknown readiness');
+  directory.record('third', progress('idle'));
+  await connect('third', INFO);
+  assert.equal(directory.newProjectDestination(), undefined, 'two printers are ready');
+});
 
 test('a printer list answers at once, then fills in state and capabilities from the session without waiting on it', async () => {
   let now = 1_000_000;

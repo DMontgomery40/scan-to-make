@@ -34,12 +34,15 @@ public actor ProjectUploader {
 
     public func isSending(_ projectId: String) -> Bool { sending.contains(projectId) }
 
-    /// Sends whatever of `files` the Mac doesn't have yet, one after another, stopping at the first failure.
+    /// Sends whatever of `files` the Mac doesn't have yet, retrying transient network drops per file.
     /// Returns how many photos or frames were sent (the scan isn't counted). `progress` gets the share of `files`
-    /// on the Mac, 0…1: what it already had first, then after each file, so a resumed send starts where it stopped.
+    /// on the Mac, 0…1, and `counts` gets `(arrived, total)`: what it already had first, then after each file, so a
+    /// resumed send starts where it stopped.
     @discardableResult
     public func send(_ files: [UploadFile], to projectId: String, forMessage: Bool = false,
-                     progress: (@Sendable (Double) -> Void)? = nil) async throws -> Int {
+                     maxAttempts: Int = 3, retryDelay: UInt64 = 1_000_000_000,
+                     progress: (@Sendable (Double) -> Void)? = nil,
+                     counts: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Int {
         guard !sending.contains(projectId) else { throw CompanionError(code: "busy", message: "This is already being sent.") }
         sending.insert(projectId)
         defer { sending.remove(projectId) }
@@ -57,11 +60,16 @@ public actor ProjectUploader {
             }
         }
         var sent = 0, arrived = files.count - missing.count
-        func report() { if !files.isEmpty { progress?(Double(arrived) / Double(files.count)) } }
+        func report() {
+            guard !files.isEmpty else { return }
+            progress?(Double(arrived) / Double(files.count))
+            counts?(arrived, files.count)
+        }
         report()
         let others = missing.filter { $0.kind != .scan }
         let scans = missing.filter { $0.kind == .scan }
         let client = self.client
+        let attempts = max(1, maxAttempts)
         if !others.isEmpty {
             try await withThrowingTaskGroup(of: Void.self) { group in
                 let width = min(4, others.count)
@@ -70,7 +78,7 @@ public actor ProjectUploader {
                     let file = others[nextIndex]
                     nextIndex += 1
                     group.addTask {
-                        try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+                        try await Self.uploadOneWithRetry(file, to: projectId, forMessage: forMessage, client: client, attempts: attempts, retryDelay: retryDelay)
                     }
                 }
                 do {
@@ -82,7 +90,7 @@ public actor ProjectUploader {
                             let file = others[nextIndex]
                             nextIndex += 1
                             group.addTask {
-                                try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+                                try await Self.uploadOneWithRetry(file, to: projectId, forMessage: forMessage, client: client, attempts: attempts, retryDelay: retryDelay)
                             }
                         }
                     }
@@ -93,11 +101,35 @@ public actor ProjectUploader {
             }
         }
         for file in scans {
-            try await Self.uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+            try await Self.uploadOneWithRetry(file, to: projectId, forMessage: forMessage, client: client, attempts: attempts, retryDelay: retryDelay)
             arrived += 1
             report()
         }
         return sent
+    }
+
+    /// Retries a single file upload on transient transport drops (e.g. cellular hiccups) so one dropped request doesn't
+    /// abort a 100-photo scan transfer. Never retries server refusals, missing files, or cancellation.
+    private nonisolated static func uploadOneWithRetry(_ file: UploadFile, to projectId: String, forMessage: Bool,
+                                                       client: CompanionClient, attempts: Int, retryDelay: UInt64) async throws {
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                try await uploadOne(file, to: projectId, forMessage: forMessage, client: client)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard attempt < attempts, isTransientUploadError(error) else { throw error }
+                if retryDelay > 0 { try await Task.sleep(nanoseconds: retryDelay * UInt64(attempt)) }
+            }
+        }
+    }
+
+    private nonisolated static func isTransientUploadError(_ error: Error) -> Bool {
+        if let companion = error as? CompanionError { return companion.isUnreachable }
+        return error is URLError
     }
 
     private nonisolated static func uploadOne(_ file: UploadFile, to projectId: String, forMessage: Bool, client: CompanionClient) async throws {

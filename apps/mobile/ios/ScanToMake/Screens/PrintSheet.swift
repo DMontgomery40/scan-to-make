@@ -1,6 +1,241 @@
 import SwiftUI
 import CounterpartKit
 
+/// A snapshot of the library when Print Together opens. Colours follow the order projects are picked.
+struct MobilePlatePlan: Identifiable {
+    static let limit = 64
+    let id: String
+    let printer: PrinterDestination
+    let projects: [Project]
+    private(set) var selected: [String]
+    private var groups: [String: UUID]
+    var shared = false
+
+    static func canUse(_ project: Project) -> Bool {
+        guard [.ready, .printed, .confirmed, .sent, .failed].contains(project.state),
+              project.current?.draft == nil, !project.printNeedsCheck,
+              let model = project.current?.model else { return false }
+        return model.lowercased().hasSuffix(".stl")
+    }
+
+    init(starting project: Project, printer: PrinterDestination, library: [Project]) {
+        id = project.id
+        self.printer = printer
+        projects = [project] + library.filter { $0.id != project.id && Self.canUse($0) }
+        selected = [project.id]
+        groups = [project.id: UUID()]
+    }
+
+    mutating func toggle(_ project: Project) {
+        guard project.id != id else { return }
+        if groups.removeValue(forKey: project.id) != nil {
+            selected.removeAll { $0 == project.id }
+        } else if selected.count < Self.limit {
+            selected.append(project.id)
+            groups[project.id] = UUID()
+        }
+    }
+
+    mutating func useColour(for id: String, matching other: String?) {
+        groups[id] = other.flatMap { groups[$0] } ?? UUID()
+    }
+
+    var exceededSpoolLimit: Int? {
+        guard let limit = printer.capabilities?.plateFilamentLimit, !shared, Set(groups.values).count > limit else { return nil }
+        return limit
+    }
+
+    var items: [PlateLayoutItem] {
+        var numbers = [UUID: Int]()
+        return selected.compactMap { id in
+            guard let project = projects.first(where: { $0.id == id }), let group = groups[id] else { return nil }
+            let number = numbers[group] ?? (numbers.count + 1)
+            numbers[group] = number
+            return PlateLayoutItem(id: id, updatedAtMs: project.updatedAtMs, filament: shared ? 1 : number)
+        }
+    }
+}
+
+/// Give a newly created Print Together plate its own fresh print sheet, preview, model and spool choices.
+struct PrintSheet: View {
+    let store: ProjectsStore
+    let projectId: String
+    @State private var plan: MobilePlatePlan?
+    @State private var madeId: String?
+
+    static func suggestedSlot(_ reported: [PrinterFilament], for printer: String?) -> Int? {
+        ProjectPrintSheet.suggestedSlot(reported, for: printer)
+    }
+
+    var body: some View {
+        ProjectPrintSheet(store: store, projectId: madeId ?? projectId, createdPlate: madeId != nil) { project, printer in
+            plan = MobilePlatePlan(starting: project, printer: printer, library: store.projects)
+        }
+        .id(madeId ?? projectId)
+        .sheet(item: $plan) { selection in
+            ChoosePlateProjectsSheet(plan: selection, store: store) { created in
+                plan = nil
+                if let created { madeId = created.id }
+            }
+            .presentationSizing(.page)
+        }
+    }
+}
+
+private struct ChoosePlateProjectsSheet: View {
+    @State var plan: MobilePlatePlan
+    let store: ProjectsStore
+    let finish: (Project?) -> Void
+    @State private var search = ""
+    @State private var creating = false
+    @State private var error: String?
+    @State private var checkLibrary = false
+
+    var body: some View {
+        let items = plan.items
+        let groupCount = Set(items.map(\.filament)).count
+        let filtered = plan.projects.filter { $0.id == plan.id || search.isEmpty || ProjectWords.title($0).localizedCaseInsensitiveContains(search) }
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Spools", selection: $plan.shared) {
+                        Text("A spool per project").tag(false)
+                        Text("One shared spool").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(creating || checkLibrary)
+                    .accessibilityIdentifier("plate-spool-mode")
+                } footer: {
+                    Text("Give each model its own spot on one plate for \(plan.printer.name). The original projects stay unchanged.")
+                }
+
+                if plan.projects.count > 1 {
+                    Section {
+                        ForEach(filtered) { project in
+                            projectRow(project, items: items)
+                        }
+                        if filtered.count == 1 && !search.isEmpty {
+                            Text("No other matching projects.").foregroundStyle(.secondary)
+                        }
+                    } header: {
+                        Text("\(items.count) selected · \(groupCount) \(groupCount == 1 ? "color" : "colors")")
+                            .monospacedDigit()
+                    } footer: {
+                        Text(plan.shared ? "Choose one spool for the whole plate in the preview."
+                             : "Use the same color number to share a spool. Choose the spools in the preview.")
+                    }
+                } else {
+                    Section {
+                        ContentUnavailableView("Add another STL project", systemImage: "square.stack.3d.up",
+                                               description: Text("Other local STL projects appear here when their models are ready."))
+                            .listRowBackground(Color.clear)
+                    }
+                }
+
+                if let limit = plan.exceededSpoolLimit {
+                    Section {
+                        Label("This printer supports up to \(limit) colors on one plate. Share a spool or choose fewer projects.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .navigationTitle("Print Together")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "Find a project")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(checkLibrary ? "Close" : "Cancel") { finish(nil) }.disabled(creating)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if creating {
+                        ProgressView()
+                    } else {
+                        Button("Create Plate") { create() }
+                            .disabled(items.count < 2 || plan.exceededSpoolLimit != nil || creating || checkLibrary)
+                            .accessibilityIdentifier("create-plate")
+                    }
+                }
+            }
+            .interactiveDismissDisabled(creating)
+        }
+    }
+
+    private func projectRow(_ project: Project, items: [PlateLayoutItem]) -> some View {
+        let item = items.first { $0.id == project.id }
+        let title = ProjectWords.title(project)
+        return HStack(spacing: 12) {
+            Button { plan.toggle(project) } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: item != nil ? "checkmark.circle.fill" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(item != nil ? Color.filament : .secondary)
+                    Text(title).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(project.id == plan.id || (item == nil && items.count >= MobilePlatePlan.limit) || creating || checkLibrary)
+            .accessibilityValue(item != nil ? "Selected" : "Not selected")
+            .accessibilityIdentifier("plate-project-\(project.id)")
+            if !plan.shared, let item {
+                Menu("Color \(item.filament)") {
+                    Button("Use its own spool") { plan.useColour(for: item.id, matching: nil) }
+                    Divider()
+                    ForEach(items.filter { $0.filament != item.filament }, id: \.id) { other in
+                        if let match = plan.projects.first(where: { $0.id == other.id }) {
+                            Button("Share with \(ProjectWords.title(match))") { plan.useColour(for: item.id, matching: other.id) }
+                        }
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+                .disabled(creating || checkLibrary)
+                .accessibilityLabel("Color for \(title)")
+                .accessibilityValue("Color \(item.filament)")
+                .accessibilityIdentifier("plate-color-\(project.id)")
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func create() {
+        guard !creating, !checkLibrary, plan.exceededSpoolLimit == nil else { return }
+        creating = true
+        error = nil
+        let destinationId = plan.printer.id
+        let items = plan.items
+        Task {
+            do {
+                let ticket = store.startRequest()
+                let created = try await store.mac.makePlate(destinationId: destinationId, items: items)
+                store.replace(created, ticket: ticket)
+                finish(created)
+            } catch let failure as CompanionError {
+                creating = false
+                if failure.isUnreachable {
+                    checkLibrary = true
+                    error = "Counterpart couldn’t confirm the new plate. Check your projects before creating another one."
+                    await store.load()
+                } else { error = failure.message }
+            } catch {
+                creating = false
+                checkLibrary = true
+                self.error = "Counterpart couldn’t confirm the new plate. Check your projects before creating another one."
+                await store.load()
+            }
+        }
+    }
+}
+
 /// The print sheet (PRD §5.5, screens/phone-print-one.jpg, phone-print-noams.jpg, phone-print-loaded.jpg): pick
 /// the printer, see the model and its sliced estimate, choose the filament the printer reports (or the material,
 /// when it doesn't say), quality and strength when its MCP takes them, then Print. The printer's own
@@ -8,13 +243,16 @@ import CounterpartKit
 ///
 /// Guards: one load or print at a time (`busy`); a printer change cancels the estimate in flight
 /// (`estimateTask`) and a stale estimate never lands (`estimateKey`). Print is single flight.
-struct PrintSheet: View {
+private struct ProjectPrintSheet: View {
     let store: ProjectsStore
     let projectId: String
+    let createdPlate: Bool
+    let startPlate: (Project, PrinterDestination) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var destinationId = ""
     @State private var filaments: [PrinterFilament] = []
     @State private var feedState: MappingState = .loading
+    @State private var feedRetry = 0
     @State private var spool: Int?
     @State private var quality = PrintQuality.standard
     @State private var strength = PrintStrength.standard
@@ -51,6 +289,7 @@ struct PrintSheet: View {
     private enum MappingState: Equatable { case loading, done, failed(String) }
 
     private var project: Project? { store.project(projectId) }
+    private var canPrepare: Bool { printer?.canPreparePrint == true }
     private var published: Bool { project?.preservesPublishedFilaments == true }
     private var slicedOriginal: Bool { project?.publishedSelection?.sliced == true }
     private var title: String { project.map { ProjectWords.title($0) } ?? "Model" }
@@ -74,6 +313,11 @@ struct PrintSheet: View {
                             Label(store.awayLine(projectId), systemImage: "wifi.exclamationmark").font(.subheadline).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("print-away")
                         }
+                        if createdPlate {
+                            Text("Plate created. Choose the spools under Colors and check the preview before printing.")
+                                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("plate-created-note")
+                        }
                         // #788: a draft prints, but the sheet says what wasn't checked before anything is sent.
                         if project?.current?.draft != nil {
                             Label(Project.DesignDraft.printNote, systemImage: "exclamationmark.triangle")
@@ -85,10 +329,24 @@ struct PrintSheet: View {
                                 .font(.headline)
                         }
                         printers
+                        if let project, let printer, store.macCapabilities.contains("makePlate"),
+                           printer.offersPlateLayout, canPrepare, MobilePlatePlan.canUse(project) {
+                            Button { startPlate(project, printer) } label: {
+                                Label("Print Together…", systemImage: "square.stack.3d.up")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.glass)
+                            .disabled(busy != nil)
+                            .accessibilityIdentifier("print-together")
+                        }
                         if printer?.isMonitoring == true {
                             Label("This connection shows printer status only. Choose another printer to preview or print this model.", systemImage: "info.circle")
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("print-status-only")
+                        } else if let printer, printer.isOffline {
+                            Label("\(printer.name) is offline. Choose another printer or wait for it to reconnect.", systemImage: "wifi.slash")
+                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("print-printer-offline")
                         } else {
                             printOptions
                         }
@@ -113,7 +371,7 @@ struct PrintSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.disabled(busy == "print") }
-                    if printer?.isMonitoring != true {
+                    if canPrepare {
                         ToolbarItem(placement: .topBarTrailing) {
                             Button { withAnimation { scroll.scrollTo("settings", anchor: .top) } } label: { Image(systemName: "slider.horizontal.3") }
                                 .accessibilityLabel("Quality and strength")
@@ -140,6 +398,7 @@ struct PrintSheet: View {
         // The spool rows belong to this printer, plate and model version; any of them changing reloads them,
         // so a mapping made for another printer, plate or model is never reused.
         .task(id: mappingLoadKey) { await loadMapping() }
+        .task(id: feedLoadKey) { await loadFilaments() }
         // "I checked" was about the plate it was ticked for.
         .onChange(of: project?.selectedPlate?.id) { checked = false }
     }
@@ -175,7 +434,7 @@ struct PrintSheet: View {
             else if case .failed(let message) = feedState {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(message).font(.subheadline).foregroundStyle(.secondary)
-                    Button("Read Again") { Task { await loadFilaments() } }.buttonStyle(.glass)
+                    Button("Read Again") { feedRetry += 1 }.buttonStyle(.glass)
                 }
             } else { colourSection }
         }
@@ -198,7 +457,7 @@ struct PrintSheet: View {
                         PrinterChoice(printer: destination, selected: destination.id == destinationId, spools: spools[destination.id] ?? [])
                     }
                     .buttonStyle(.plain)
-                    .disabled(busy != nil || destination.isOffline || destination.isMonitoring)
+                    .disabled(busy != nil || !destination.canPreparePrint)
                     .accessibilityIdentifier("print-destination-\(destination.id)")
                     .accessibilityAddTraits(destination.id == destinationId ? .isSelected : [])
                     // Two whole cards across a phone (three on a wide screen): none is ever cut off at an edge.
@@ -268,8 +527,8 @@ struct PrintSheet: View {
         return cache
     }()
 
-    private static func decodedPreviewImage(_ view: PrintPreviewImages.Picture, sha256: String) -> UIImage? {
-        let key = "\(sha256)#\(view.id)#\(view.png.count)" as NSString
+    private static func decodedPreviewImage(_ view: PrintPreviewImages.Picture) -> UIImage? {
+        let key = view.png as NSString
         if let cached = previewImageCache.object(forKey: key) { return cached }
         guard let data = view.pngData, let image = UIImage(data: data) else { return nil }
         previewImageCache.setObject(image, forKey: key)
@@ -283,10 +542,10 @@ struct PrintSheet: View {
             if let previewWait {
                 Text(previewWait).font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 160)
-            } else if let sha = shownSlice, let views = estimate?.preview?.views {
+            } else if shownSlice != nil, let views = estimate?.preview?.views {
                 ForEach(views) { view in
                     VStack(alignment: .leading, spacing: 4) {
-                        if let image = Self.decodedPreviewImage(view, sha256: sha) {
+                        if let image = Self.decodedPreviewImage(view) {
                             Image(uiImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                                 .frame(maxWidth: .infinity, maxHeight: 220).background(.white, in: .rect(cornerRadius: 16))
                                 .accessibilityLabel(view.label)
@@ -330,9 +589,9 @@ struct PrintSheet: View {
         case "ams":
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text("Color").font(.headline); Spacer(); Text("AMS").font(.caption).foregroundStyle(.secondary) }
-                Text(busy == "load" ? "Reading \(name)'s spools…" : "Couldn't read \(name)'s spools, so there's nothing to choose yet.")
+                Text(feedState == .loading ? "Reading \(name)'s spools…" : "Couldn't read \(name)'s spools, so there's nothing to choose yet.")
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if busy != "load" { Button("Read Again") { Task { await loadFilaments() } }.buttonStyle(.glass) }
+                if feedState != .loading { Button("Read Again") { feedRetry += 1 }.buttonStyle(.glass) }
             }
         case "single":
             VStack(alignment: .leading, spacing: 12) {
@@ -683,7 +942,7 @@ struct PrintSheet: View {
     }
 
     private var doneAround: String? {
-        guard printer?.isMonitoring != true, case .ready(let seconds?, _, _) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) else { return nil }
+        guard canPrepare, case .ready(let seconds?, _, _) = slice.shown(for: estimateKey, fallback: project?.print?.estimate) else { return nil }
         return Date().addingTimeInterval(seconds).formatted(date: .omitted, time: .shortened)
     }
 
@@ -698,7 +957,7 @@ struct PrintSheet: View {
 
     private var canPrint: Bool {
         // Nothing goes to a Mac that isn't answering (X100): the sheet says so above, and Print waits.
-        guard busy == nil, settled, !choosingPlate, !store.away, printer != nil, printer?.isOffline != true, printer?.isMonitoring != true else { return false }
+        guard busy == nil, settled, !choosingPlate, !store.away, canPrepare else { return false }
         // Only the file shown above prints.
         if shownSlice == nil { return false }
         if uncertain && !checked { return false }
@@ -713,6 +972,8 @@ struct PrintSheet: View {
     // MARK: Actions
 
     private func start() async {
+        // Ensure the project is loaded before picking its printer so destinationId and mappingLoadKey settle in one pass.
+        if project == nil { await store.load() }
         // Fresh capabilities: a Mac that just started reads its printers in the background (Copies depends on them).
         await store.loadPrinters()
         await store.loadCapabilities()
@@ -729,8 +990,7 @@ struct PrintSheet: View {
         }
         // Print Another keeps the last print's pauses (the magnets go in at the same layers), as on the Mac.
         pauses = project?.print?.settings?.pauseBeforeLayers ?? []
-        await loadFilaments()
-        await store.loadPrinters()
+        if destinationId.isEmpty { problem = store.printerProblem ?? "No printer is set up on your Mac." }
         if let project, project.current != nil, !published { modelURL = try? await store.mac.download(project, "model.stl") }
     }
 
@@ -741,14 +1001,13 @@ struct PrintSheet: View {
         do {
             let ticket = store.startRequest()
             store.replace(try await store.mac.selectPrinter(projectId, destinationId: id), ticket: ticket)
+            filaments = []; spool = nil; feedState = .loading
             destinationId = id
             // Another printer's spools are not this one's: the old mapping must not outlive the change.
             mapping = nil; mappingSlots = [:]; mappingState = .loading
             slice.forget()
         } catch let failure as CompanionError { problem = failure.message; return }
         catch { problem = CompanionError.unreachable.message; return }
-        busy = nil
-        await loadFilaments()
     }
 
     // Print Another comes back through the MCP. A local slot number cannot identify a spool.
@@ -758,50 +1017,67 @@ struct PrintSheet: View {
     }
 
     private func loadFilaments() async {
-        guard !published else { return }
-        guard !destinationId.isEmpty else { problem = store.printerProblem ?? "No printer is set up on your Mac."; return }
-        guard printer?.isMonitoring == false else { filaments = []; spool = nil; return }
+        guard !Task.isCancelled else { return }
+        filaments = []; spool = nil; feedState = .loading
+        guard project != nil, !published, !destinationId.isEmpty, canPrepare else { return }
         let id = destinationId
-        busy = "load"; filaments = []; spool = nil; feedState = .loading
-        defer { busy = nil }
+        let key = feedLoadKey
         do {
             let reported = try await store.mac.filaments(projectId)
-            guard id == destinationId, !Task.isCancelled, printer?.isMonitoring == false else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
+            let matches = reported.filter { $0.destinationId == id }
+            if !reported.isEmpty && matches.isEmpty {
+                feedState = .failed("The spools belong to another printer. Read the spools again.")
+                return
+            }
+            guard Set(matches.map(\.slot)).count == matches.count else {
+                feedState = .failed("The printer’s spool list changed. Read the spools again.")
+                return
+            }
             feedState = .done
-            filaments = reported.filter { $0.destinationId == printer?.id }
-            spools[id] = filaments
-            spool = Self.suggestedSlot(reported, for: printer?.id)
+            filaments = matches
+            spools[id] = matches
+            spool = Self.suggestedSlot(matches, for: id)
         } catch let failure as CompanionError {
-            guard id == destinationId, !Task.isCancelled else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             feedState = .failed(failure.message)
         } catch {
-            guard id == destinationId, !Task.isCancelled else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             feedState = .failed(CompanionError.unreachable.message)
         }
     }
 
+    /// What a single-spool filament read is for: this printer, readiness, plate and explicit retry.
+    private var feedLoadKey: String { "\(project != nil)#\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(destinationId)#\(feedRetry)" }
+
     /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes.
-    private var mappingLoadKey: String { "\(printer?.isMonitoring == false)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
+    private var mappingLoadKey: String { "\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
     private func loadMapping() async {
-        guard printer?.isMonitoring == false else { mapping = nil; mappingSlots = [:]; return }
+        guard project != nil, canPrepare else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
+        let id = destinationId
         let key = mappingLoadKey
         mappingState = .loading; mapping = nil; mappingSlots = [:]
         do {
             let loaded = try await store.mac.colourMapping(projectId)
-            guard !Task.isCancelled, key == mappingLoadKey else { return }
+            guard !Task.isCancelled, key == mappingLoadKey, id == destinationId else { return }
+            guard loaded.trays.allSatisfy({ $0.destinationId == id }) && Set(loaded.trays.map(\.slot)).count == loaded.trays.count else {
+                mapping = nil; mappingSlots = [:]
+                mappingState = .failed("The printer’s spool list changed. Read the spools again.")
+                return
+            }
             mapping = loaded
             mappingSlots = loaded.suggestedSlots
             mappingState = .done
         } catch let failure as CompanionError {
-            guard !Task.isCancelled, key == mappingLoadKey, failure.code != "cancelled" else { return }
+            guard !Task.isCancelled, key == mappingLoadKey, id == destinationId, failure.code != "cancelled" else { return }
             mapping = nil; mappingSlots = [:]
             mappingState = .failed(failure.message)
         } catch {
-            guard !Task.isCancelled, key == mappingLoadKey else { return }
+            guard !Task.isCancelled, key == mappingLoadKey, id == destinationId else { return }
             mapping = nil; mappingSlots = [:]
             mappingState = .failed("Couldn’t match this model’s colours to the loaded spools.")
         }
@@ -809,13 +1085,13 @@ struct PrintSheet: View {
 
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
     /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(printer?.isMonitoring == false)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
     /// Only show a slicing wait or failure once an estimate could actually start.
     private var previewWait: String? {
-        guard !destinationId.isEmpty, let printer, !printer.isMonitoring else { return "Choose a printer to see the preview." }
+        guard !destinationId.isEmpty, canPrepare else { return "Choose a printer to see the preview." }
         guard project?.current != nil else { return "Waiting for the model." }
         switch published ? mappingState : feedState {
         case .failed: return "Read the spools again to see the preview."
@@ -942,7 +1218,9 @@ struct SpoolPickerRow: View {
                         } else {
                             SpoolDot(color: spool.color, size: 34, selected: selected == spool.slot)
                         }
-                        Text(spool.isExternal ? spool.slotLabel : "\(spool.slotLabel) \(spool.material)").font(.caption2).foregroundStyle(.secondary)
+                        Text(spool.isExternal ? spool.slotLabel : "\(spool.slotLabel) \(spool.material)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).lineLimit(2).frame(maxWidth: 88)
                     }
                 }
                 .buttonStyle(.plain)

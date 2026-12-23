@@ -57,7 +57,7 @@ const makeThumbnail: ScanThumbnail = async (file, signal) => {
 export class ScanThumbnails {
   readonly #workers = new WorkerLifetime();
   readonly #cache = new Map<string, Buffer>();
-  readonly #inFlight = new Map<string, {promise: Promise<Buffer | undefined>; waiters: number; controller: AbortController}>();
+  readonly #inFlight = new Map<string, {promise: Promise<Buffer | undefined>; files: Map<symbol, FileHandle>; controller: AbortController}>();
   readonly #concurrency: number;
   #bytes = 0;
   #active = 0;
@@ -97,13 +97,18 @@ export class ScanThumbnails {
     let flight = this.#inFlight.get(tag);
     if (!flight) {
       const controller = new AbortController();
+      const files = new Map<symbol, FileHandle>();
       const promise = this.#workers.run(async signal => {
         await this.#acquire(signal);
         try {
           signal.throwIfAborted();
           const hit = this.#cache.get(tag);
           if (hit) return hit;
-          const bytes = await this.draw(file, signal);
+          // While queued, the first request can close its handle. Use a
+          // still-authorized waiter's descriptor when spawning the decoder.
+          const available = files.values().next();
+          if (available.done) return;
+          const bytes = await this.draw(available.value, signal);
           signal.throwIfAborted();
           if (!bytes || bytes.length < 4 || bytes.length > MAX_BYTES ||
               bytes.readUInt16BE() !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9) return;
@@ -126,19 +131,23 @@ export class ScanThumbnails {
       }, controller.signal).finally(() => {
         if (this.#inFlight.get(tag) === entry) this.#inFlight.delete(tag);
       });
-      const entry = {promise, waiters: 0, controller};
+      const entry = {promise, files, controller};
       this.#inFlight.set(tag, entry);
       flight = entry;
     }
     const active = flight;
-    active.waiters++;
+    const waiter = Symbol();
+    active.files.set(waiter, file);
     return new Promise<Buffer | undefined>((resolve, reject) => {
       let settled = false;
       const onAbort = () => {
         if (settled) return;
         settled = true;
-        active.waiters--;
-        if (active.waiters === 0) active.controller.abort(caller.reason);
+        active.files.delete(waiter);
+        if (!active.files.size) {
+          if (this.#inFlight.get(tag) === active) this.#inFlight.delete(tag);
+          active.controller.abort(caller.reason);
+        }
         reject(caller.reason);
       };
       caller.addEventListener('abort', onAbort, {once: true});

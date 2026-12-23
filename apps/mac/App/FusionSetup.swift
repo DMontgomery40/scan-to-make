@@ -91,31 +91,24 @@ enum FusionSetup {
         var status: Status
     }
 
-    /// The printer MCP's answer to "is Fusion set up?". It is read at most every ten minutes unless forced: each read
-    /// starts the printer MCP.
-    @MainActor private static var checked: (at: Date, setup: Setup)?
-    @MainActor private static var attempted: Date?
-    @MainActor private static var observing: Task<Void, Never>?
-    @MainActor static func check(state: URL, socket: String, force: Bool = false) async throws -> Setup {
-        if !force, let checked, Date().timeIntervalSince(checked.at) < 600 { return checked.setup }
-        attempted = Date()
-        let setup = try await check(steps: .live(state: state, socket: socket))
-        checked = (Date(), setup)
-        return setup
-    }
-    /// The latest answer, without waiting for one: the phone's report runs on the event path, and a printer MCP that
-    /// starts slowly must never hold it up. A check older than ten minutes, or a failed attempt that long ago, starts
-    /// another in the background; nil until the first answer.
-    @MainActor static func latest(state: URL, socket: String) -> Setup? {
-        let due = attempted.map { Date().timeIntervalSince($0) >= 600 } ?? true
-        if due, observing == nil {
-            attempted = Date()
-            observing = Task { @MainActor in
-                _ = try? await check(state: state, socket: socket, force: true)
-                observing = nil
-            }
+    /// The phone can read a recent, explicitly requested check. Reading this cache never starts
+    /// the printer MCP or asks a desktop app to launch, even when the result has expired.
+    struct LastCheck {
+        var setup: Setup
+        var checkedAt: Date
+
+        func current(at now: Date) -> Setup? {
+            now.timeIntervalSince(checkedAt) < 600 ? setup : nil
         }
-        return checked?.setup
+    }
+    @MainActor private static var checked: LastCheck?
+    @MainActor static var latest: Setup? { checked?.current(at: Date()) }
+
+    @MainActor static func check(state: URL, socket: String) async throws -> Setup {
+        checked = nil
+        let setup = try await check(steps: .live(state: state, socket: socket))
+        checked = LastCheck(setup: setup, checkedAt: Date())
+        return setup
     }
     static func check(steps: Steps) async throws -> Setup {
         guard let reply = try await steps.setup(false) else { throw Failure.noSetupTool(server: "your printer MCP") }
@@ -127,8 +120,11 @@ enum FusionSetup {
     @MainActor static func install(state: URL, socket: String) async throws -> Report {
         guard !installing else { throw Failure.busy }
         installing = true
-        defer { installing = false; checked = nil; attempted = nil }
-        return try await install(steps: .live(state: state, socket: socket))
+        checked = nil
+        defer { installing = false }
+        let report = try await install(steps: .live(state: state, socket: socket))
+        checked = LastCheck(setup: report.setup, checkedAt: Date())
+        return report
     }
 
     static func install(steps: Steps) async throws -> Report {
@@ -171,7 +167,7 @@ enum FusionSetup {
         }
         var words: String {
             switch self {
-            case .connected: return "Fusion is connected. New designs use it while it's running."
+            case .connected: return "Fusion is connected. Choose Fusion in a project’s design settings to use it."
             case .needsDesign: return "Open a design in Fusion first (File → New Design), then press Set Up Again."
             case .reopenFusion: return "Quit Fusion and open it again, so it picks up the new settings. Then press Set Up Again."
             case .notConfigured: return "Your printer MCP doesn't see the Fusion settings yet. Press Set Up Again."

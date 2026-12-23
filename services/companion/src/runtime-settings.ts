@@ -10,6 +10,8 @@ type FusionCompletion = {requestId:string; ok:boolean; message?:string};
 const reportSchema=z.strictObject({installed:z.boolean(),configured:z.boolean(),running:z.boolean()});
 const completionSchema=z.strictObject({requestId:z.uuid(),ok:z.boolean(),message:z.string().max(500).optional()});
 
+const checkFusionOnMac = 'On your Mac, open Counterpart → Settings → AI and choose Check Fusion.';
+
 /** Runtime observations stay out of settings.json. GUI work is claimed through the private local Mac control socket. */
 export class RuntimeSettings {
   private report?:FusionReport & {at:number};
@@ -47,7 +49,7 @@ export class RuntimeSettings {
   private fusion() {
     this.expire();
     if(this.pending)return {state:'setting-up',message:'Setting up Fusion on your Mac…'};
-    if(!this.report||this.now()-this.report.at>90_000)return {state:'unavailable',message:'Open Counterpart on your Mac to check Fusion setup.'};
+    if(!this.report||this.now()-this.report.at>90_000)return {state:'unavailable',message:checkFusionOnMac};
     if(!this.report.installed)return {state:'unavailable',message:'Install Autodesk Fusion on your Mac first.'};
     if(this.result?.ok)return {state:'connected',message:'Fusion connected during the last setup check. It must stay open while designing.'};
     if(this.result)return {state:'not-set-up',message:this.result.message??'Fusion setup did not finish. Check Counterpart on your Mac, then try again.'};
@@ -67,7 +69,8 @@ export class RuntimeSettings {
   async requestFusion() {
     this.expire();
     if(this.pending)return;
-    if(!this.report?.installed||this.now()-this.report.at>90_000)throw new ControlFailure('unavailable','Open Counterpart and install Fusion on your Mac before setting it up.');
+    if(!this.report||this.now()-this.report.at>90_000)throw new ControlFailure('unavailable',checkFusionOnMac);
+    if(!this.report.installed)throw new ControlFailure('unavailable','Install Autodesk Fusion on your Mac first.');
     const request={id:randomUUID(),at:this.now(),claimedBy:undefined as string|undefined};this.pending=request;this.result=undefined;
     try{await this.deps.emit({id:randomUUID(),type:'settings.changed',data:{keys:['fusion']}});}
     catch(error){if(this.pending===request&&!request.claimedBy)this.pending=undefined;throw error;}
