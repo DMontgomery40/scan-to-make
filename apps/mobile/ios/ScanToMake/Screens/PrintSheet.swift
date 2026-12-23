@@ -77,6 +77,7 @@ struct PrintSheet: View {
                 plan = nil
                 if let created { madeId = created.id }
             }
+            .presentationSizing(.page)
         }
     }
 }
@@ -177,12 +178,15 @@ private struct ChoosePlateProjectsSheet: View {
                         .font(.title3)
                         .foregroundStyle(item != nil ? Color.filament : .secondary)
                     Text(title).foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(project.id == plan.id || (item == nil && items.count >= MobilePlatePlan.limit) || creating || checkLibrary)
+            .accessibilityValue(item != nil ? "Selected" : "Not selected")
             .accessibilityIdentifier("plate-project-\(project.id)")
-            Spacer(minLength: 8)
             if !plan.shared, let item {
                 Menu("Color \(item.filament)") {
                     Button("Use its own spool") { plan.useColour(for: item.id, matching: nil) }

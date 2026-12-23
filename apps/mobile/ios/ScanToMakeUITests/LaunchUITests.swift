@@ -2399,8 +2399,10 @@ final class LayoutParityUITests: XCTestCase {
 
     func testFilamentLibraryIsReachableInSettingsWithProjectsPresent() {
         let app = launch(screen: "settings")
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
         let row = app.buttons["filament-library-row"]
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp() }
+        XCTAssertTrue(row.exists && row.isHittable, "Filament Library row is reachable in Settings")
         row.tap()
         let walnut = app.staticTexts["Walnut"]
         XCTAssertTrue(walnut.waitForExistence(timeout: 10))
@@ -2428,7 +2430,8 @@ final class LayoutParityUITests: XCTestCase {
         let otherRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND isEnabled == true", "plate-project-"))
         XCTAssertTrue(otherRows.firstMatch.waitForExistence(timeout: 5))
         otherRows.firstMatch.tap()
-        XCTAssertTrue(create.isEnabled)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: create)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed)
         create.tap()
         XCTAssertTrue(app.staticTexts["plate-created-note"].waitForExistence(timeout: 15))
     }

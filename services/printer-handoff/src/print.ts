@@ -406,7 +406,7 @@ export class PrinterHandoffRunner {
     // The multi-printer server lists its Bambu-only inspector on other connections too.
     // Use its G-code check only when both ends agree on a non-Bambu route.
     const gcode = slicedPath.toLowerCase().endsWith('.gcode') && session.hasTool('confirm_temperatures');
-    const otherRoute = this.#config.backend === 'mcp-3d-printer-server' && selection.printerType !== undefined
+    const otherRoute = selection.printerType !== undefined
       && selection.printerType !== 'bambu' && selection.printerType === printerKind;
     if (schema && !(gcode && otherRoute && schema.required?.includes('bambu_model'))) {
       const takesPreview = preview && Object.hasOwn(schema.properties ?? {}, 'include_preview');
