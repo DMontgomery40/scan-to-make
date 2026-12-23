@@ -114,6 +114,7 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } } }
             .navigationDestination(for: String.self) { page in
                 if page == "about" { AboutView() }
+                else if page == "filament-library" { FilamentLibraryView(store: store) }
                 // A Mac that keeps every setting shows this iPhone's and its own switches; an older one, these.
                 else if macSettings.settings?.isFull == true { MacNotificationSettings(model: macSettings) }
                 else { NotificationSettingsView(store: store) }

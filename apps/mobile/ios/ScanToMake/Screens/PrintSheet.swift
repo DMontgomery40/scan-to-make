@@ -398,7 +398,7 @@ private struct ProjectPrintSheet: View {
         // The spool rows belong to this printer, plate and model version; any of them changing reloads them,
         // so a mapping made for another printer, plate or model is never reused.
         .task(id: mappingLoadKey) { await loadMapping() }
-        .task(id: "\(mappingLoadKey)#\(feedRetry)") { await loadFilaments() }
+        .task(id: feedLoadKey) { await loadFilaments() }
         // "I checked" was about the plate it was ticked for.
         .onChange(of: project?.selectedPlate?.id) { checked = false }
     }
@@ -972,6 +972,8 @@ private struct ProjectPrintSheet: View {
     // MARK: Actions
 
     private func start() async {
+        // Ensure the project is loaded before picking its printer so destinationId and mappingLoadKey settle in one pass.
+        if project == nil { await store.load() }
         // Fresh capabilities: a Mac that just started reads its printers in the background (Copies depends on them).
         await store.loadPrinters()
         await store.loadCapabilities()
@@ -989,7 +991,6 @@ private struct ProjectPrintSheet: View {
         // Print Another keeps the last print's pauses (the magnets go in at the same layers), as on the Mac.
         pauses = project?.print?.settings?.pauseBeforeLayers ?? []
         if destinationId.isEmpty { problem = store.printerProblem ?? "No printer is set up on your Mac." }
-        await store.loadPrinters()
         if let project, project.current != nil, !published { modelURL = try? await store.mac.download(project, "model.stl") }
     }
 
@@ -1018,12 +1019,12 @@ private struct ProjectPrintSheet: View {
     private func loadFilaments() async {
         guard !Task.isCancelled else { return }
         filaments = []; spool = nil; feedState = .loading
-        guard !published, !destinationId.isEmpty, canPrepare else { return }
+        guard project != nil, !published, !destinationId.isEmpty, canPrepare else { return }
         let id = destinationId
-        let key = mappingLoadKey
+        let key = feedLoadKey
         do {
             let reported = try await store.mac.filaments(projectId)
-            guard key == mappingLoadKey, id == destinationId, !Task.isCancelled else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             let matches = reported.filter { $0.destinationId == id }
             if !reported.isEmpty && matches.isEmpty {
                 feedState = .failed("The spools belong to another printer. Read the spools again.")
@@ -1038,13 +1039,16 @@ private struct ProjectPrintSheet: View {
             spools[id] = matches
             spool = Self.suggestedSlot(matches, for: id)
         } catch let failure as CompanionError {
-            guard key == mappingLoadKey, id == destinationId, !Task.isCancelled else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             feedState = .failed(failure.message)
         } catch {
-            guard key == mappingLoadKey, id == destinationId, !Task.isCancelled else { return }
+            guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             feedState = .failed(CompanionError.unreachable.message)
         }
     }
+
+    /// What a single-spool filament read is for: this printer, readiness, plate and explicit retry.
+    private var feedLoadKey: String { "\(project != nil)#\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(destinationId)#\(feedRetry)" }
 
     /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes.
     private var mappingLoadKey: String { "\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
@@ -1052,7 +1056,7 @@ private struct ProjectPrintSheet: View {
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
     private func loadMapping() async {
-        guard canPrepare else { mapping = nil; mappingSlots = [:]; return }
+        guard project != nil, canPrepare else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
         let id = destinationId
         let key = mappingLoadKey

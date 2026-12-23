@@ -29,9 +29,7 @@ struct PrintersView: View {
                             .accessibilityIdentifier("add-printer")
                     }
                     if store.macCapabilities.contains("filamentLibrary") {
-                        NavigationLink {
-                            FilamentLibraryView(store: store)
-                        } label: {
+                        NavigationLink(value: PrinterLink.filamentLibrary) {
                             Label("Filament Library", systemImage: "swatchpalette")
                         }
                         .accessibilityIdentifier("printers-filament-library")
@@ -50,6 +48,7 @@ struct PrintersView: View {
                 switch link {
                 case .printer(let id): PrinterDetailView(store: store, id: id)
                 case .printing(let id): PrintingView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
+                case .filamentLibrary: FilamentLibraryView(store: store)
                 }
             }
             .refreshable { await store.loadPrinters() }
@@ -74,7 +73,7 @@ struct PrintersView: View {
     }
 }
 
-enum PrinterLink: Hashable { case printer(String), printing(String) }
+enum PrinterLink: Hashable { case printer(String), printing(String), filamentLibrary }
 
 struct PrinterRow: View {
     let store: ProjectsStore

@@ -241,9 +241,7 @@ struct MacSettingsSections: View {
                 .padding(.vertical, 2)
             }
             if model.store.macCapabilities.contains("filamentLibrary") {
-                NavigationLink {
-                    FilamentLibraryView(store: model.store)
-                } label: {
+                NavigationLink(value: "filament-library") {
                     Label("Filament Library", systemImage: "swatchpalette")
                 }
                 .accessibilityIdentifier("filament-library-row")

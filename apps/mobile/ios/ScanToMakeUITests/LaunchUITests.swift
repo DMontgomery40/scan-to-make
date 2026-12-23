@@ -2401,7 +2401,10 @@ final class LayoutParityUITests: XCTestCase {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
         let row = app.buttons["filament-library-row"]
-        for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp() }
+        for _ in 0..<12 {
+            if row.exists && row.isHittable { break }
+            app.swipeUp()
+        }
         XCTAssertTrue(row.exists && row.isHittable, "Filament Library row is reachable in Settings")
         row.tap()
         let walnut = app.staticTexts["Walnut"]

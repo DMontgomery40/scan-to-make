@@ -182,7 +182,7 @@ export function useWorkspace(enabled: boolean) {
             await refresh();
             await confirmations();
             setMcpEvents(old => mcpUpdateNotices(old, page.events));
-            if (page.events.some(event => event.type === "settings.changed")) {
+            if (page.reset || page.truncated || page.events.some(event => event.type === "settings.changed")) {
               setSettingsVersion(v => v + 1);
             }
             for (const event of page.events) {
