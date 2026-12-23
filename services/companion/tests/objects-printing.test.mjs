@@ -15,6 +15,7 @@ import {createObjectRoutes} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {showing, showingRunner, shownSlice} from './support/shown-print.mjs';
 import {createHash} from 'node:crypto';
+import {blockedRow, blockedSpoolProposals, dockSpools} from './support/mcp-filaments.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid m\n' + ' '.repeat(40));
@@ -606,6 +607,111 @@ test('the mapping and per-colour spools cross both transports (Mac socket and ph
   await f.approve();
   await f.service.settled(f.object.id);
   assert.deepEqual(f.runs.at(-1).selection.amsMapping, [1, 0]);
+});
+
+// #912: the colour sheet's half of the blocked-spool list (the one-colour half is in objects-print.test.mjs).
+async function dockedColours(t, blocked, model = {bytes: twoPart3mf(), filaments: [{name: 'body', colour: '#000000'}, {name: 'letters', colour: '#F5A3C7'}]}) {
+  const f = await setup(t, {reports: [status('RUNNING', 10)]});
+  await multipart(f, model);
+  const docks = {now: dockSpools(blocked)}, runner = f.deps.print.services.runner;
+  runner.proposeFilaments = blockedSpoolProposals(() => docks.now);
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: f.service});
+  const routes = createObjectRoutes(f.service);
+  const server = createServer((request, response) => void routes.handle(request, response, async () => {}, () => undefined));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const phone = () => fetch(`http://127.0.0.1:${server.address().port}/v1/objects/${f.object.id}/colour-mapping`);
+  /** The mapping, the same on the Mac socket and the phone route. */
+  const mapping = async () => {
+    const mac = await dispatch('objects.colourMapping', {id: f.object.id});
+    const response = await phone();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), mac);
+    return mac;
+  };
+  /** Neither the preview nor the send gets past the spools, and the MCP's own selection is never used instead. */
+  const nothingRuns = async (reason, options = {}) => {
+    await assert.rejects(f.service.estimate(f.object.id, options), reason);
+    await assert.rejects(f.service.printUnshown(f.object.id, options), reason);
+    assert.equal(f.runs.length, 0);
+  };
+  return {...f, runner, docks, dispatch, phone, mapping, nothingRuns};
+}
+
+test('the colour sheet lists blocked docks beside the four that can print, and maps to them once verified (#912)', async t => {
+  const f = await dockedColours(t, [2, 3, 5, 7, 9]);
+  const mapping = await f.mapping();
+  assert.deepEqual(mapping.trays.map(tray => tray.slot), [28, 31, 33, 35]);
+  assert.deepEqual(mapping.unavailable, f.docks.now.filter(tray => tray.reason).map(tray => ({...blockedRow(tray), destinationId: 'current'})));
+  assert.equal(mapping.unavailable.length, 5);
+  assert.ok(!('problem' in mapping));
+  assert.ok(!JSON.stringify(mapping).includes('/profiles/'));
+  assert.ok(mapping.filaments.every(row => mapping.trays.some(tray => tray.slot === row.slot)), 'only a spool that can print is proposed');
+  await f.service.estimate(f.object.id);
+  assert.ok(!f.runs.at(-1).estimate.slicer.loadFilaments.includes('dock-5'));
+
+  f.docks.now = dockSpools();
+  const recovered = await f.mapping();
+  assert.equal(recovered.trays.length, 9);
+  assert.deepEqual(recovered.unavailable, []);
+  assert.deepEqual(recovered.filaments.map(row => row.slot), [28, 32], 'the pink letters get the pink dock back');
+});
+
+test('with every dock blocked the colour sheet keeps its rows and shows the refusal; nothing is sliced or sent (#912)', async t => {
+  const f = await dockedColours(t, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const mapping = await f.mapping(), reason = f.docks.now[0].reason;
+  assert.deepEqual(mapping.filaments.map(row => [row.name, row.verdict, row.slot]), [['body', 'none', undefined], ['letters', 'none', undefined]]);
+  assert.deepEqual(mapping.trays, []);
+  assert.equal(mapping.unavailable.length, 9);
+  assert.equal(mapping.problem, reason);
+  assert.ok(mapping.modelVersion);
+  await f.nothingRuns({message: reason});
+});
+
+test('a sliced file whose material is only on a blocked dock is refused, with the other spools still shown (#912)', async t => {
+  const f = await dockedColours(t, [5], {bytes: twoPart3mf({filament_colour: ['#000000', '#F5A3C7'], filament_type: ['PLA', 'PETG']}),
+    kind: 'published', publishedSelection: {fileIndex: 0, plateIndex: 0, sliced: true}});
+  const mapping = await f.mapping();
+  assert.equal(mapping.trays.length, 8);
+  assert.deepEqual(mapping.unavailable.map(tray => tray.slot), [32]);
+  assert.equal(mapping.problem, f.docks.now[4].reason);
+  await f.nothingRuns({message: f.docks.now[4].reason});
+});
+
+test('a colour’s spool blocked since it was chosen is refused at the preview, at Print and before dispatch (#912)', async t => {
+  const f = await dockedColours(t, []);
+  const {trays, modelVersion} = await f.mapping();
+  const options = {filaments: [28, 32].map(slot => trays.find(tray => tray.slot === slot)), filamentsModelVersion: modelVersion};
+  f.docks.now = dockSpools([5]);
+  await f.nothingRuns({message: f.docks.now[4].reason}, options);
+
+  f.docks.now = dockSpools();
+  const run = f.runner.runBundle;
+  f.runner.runBundle = (...args) => { f.docks.now = dockSpools([5]); return run(...args); };
+  await f.service.print(f.object.id, options);
+  const failed = await f.service.settled(f.object.id);
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.failure ?? '', /changed before printing started/);
+});
+
+test('malformed or contradictory blocked spools never fall back to the MCP’s own selection (#912)', async t => {
+  const f = await dockedColours(t, [5]);
+  const answers = f.runner.proposeFilaments, changed = change => async input => { const answer = structuredClone(await answers(input)); change(answer); return answer; };
+  for (const [name, reason, change] of [
+    ['no reason', /Update bambu-printer-mcp/, answer => { delete answer.unavailable[0].reason; }],
+    ['offered and blocked', /conflicting spools/, answer => { answer.unavailable[0].slot = 28; }],
+    ['a blocked spool proposed', /conflicting spools/, answer => { answer.proposal[1].slot = 32; }],
+    ['a blocked spool mapped', /conflicting spools/, answer => { answer.mapping[1].slot = 32; }],
+    ['every spool blocked, without a refusal', /conflicting spools/, answer => { answer.trays = []; answer.proposal = [1, 2].map(index => ({index, verdict: 'none'})); delete answer.mapping; }],
+  ]) {
+    f.runner.proposeFilaments = changed(change);
+    await assert.rejects(f.dispatch('objects.colourMapping', {id: f.object.id}), error => error.code === 'conflict' && reason.test(error.message), name);
+    assert.equal((await f.phone()).status, 409, name);
+    await f.nothingRuns(reason);
+  }
+  // Blocked spools and neither a mapping nor a refusal: the MCP's own selection could take one of them.
+  f.runner.proposeFilaments = changed(answer => { delete answer.mapping; });
+  await f.nothingRuns(/Choose a spool for every colour/);
 });
 
 test('"printed" means printed: Print leaves the project printing until the printer reports this job done', async t => {

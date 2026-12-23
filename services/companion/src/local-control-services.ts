@@ -427,8 +427,8 @@ export function createControlDispatcher(services: ControlServices) {
                 ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
             }
             if (method === 'objects.printers') return objects.printers();
-            if (method === 'objects.filaments') return {filaments: await objects.filaments(parameters[method].parse(raw).id)};
-            if (method === 'objects.colourMapping') return objects.colourMapping(parameters[method].parse(raw).id);
+            if (method === 'objects.filaments') return await objects.filamentMenu(parameters[method].parse(raw).id);
+            if (method === 'objects.colourMapping') return await objects.colourMapping(parameters[method].parse(raw).id);
             if (method === 'objects.passActivity') {
               const {id, index} = parameters[method].parse(raw);
               return {activity: await objects.passActivity(id, index)};

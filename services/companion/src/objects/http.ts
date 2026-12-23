@@ -442,7 +442,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (action === 'filaments') {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(PRINT);
-          return send(response, 200, {filaments: await service.filaments(id)});
+          return send(response, 200, await service.filamentMenu(id));
         }
         if (action === 'colour-mapping') {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
