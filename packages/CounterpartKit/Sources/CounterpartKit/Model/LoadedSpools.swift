@@ -82,6 +82,8 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
         guard filaments.isEmpty else { return nil }
         return problem ?? (unavailable.isEmpty ? nil : "None of the loaded spools can be used now.")
     }
+    /// Why nothing here can be previewed or printed, whatever is chosen: the companion's reason holds even beside spools.
+    public var stuck: String? { problem ?? nothingToChoose }
 
     /// "AMS · 4 slots", or "AMS · 4 of 9 available" with blocked ones; nil with nothing but an external spool.
     public var slotCount: String? {
@@ -172,7 +174,7 @@ public extension SpoolMapping {
     }
 
     /// Why this can't be previewed when no choice here would change it: the companion's reason, or nothing to choose from.
-    var stuck: String? { problem ?? report.nothingToChoose }
+    var stuck: String? { report.stuck }
 
     /// Refuses a mapping that isn't this printer's, or names one slot twice.
     func check(for printer: String?) throws(SpoolReportError) {
