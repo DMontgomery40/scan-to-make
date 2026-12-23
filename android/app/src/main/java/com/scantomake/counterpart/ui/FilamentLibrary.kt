@@ -81,10 +81,15 @@ fun FilamentLibraryScreen(back: () -> Unit) {
     var problem by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
+    var loadedChanges by remember { mutableStateOf(-1) }
+    var loadedReload by remember { mutableStateOf(-1) }
 
     // On opening, on Reload, and whenever the computer says its settings changed (another device edited the library).
-    LaunchedEffect(changes, reload) {
-        if (busy) return@LaunchedEffect
+    LaunchedEffect(changes, reload, busy, form != null, removing != null) {
+        if (busy || form != null || removing != null) return@LaunchedEffect
+        if (loadedChanges == changes && loadedReload == reload) return@LaunchedEffect
+        loadedChanges = changes
+        loadedReload = reload
         reading = true
         try { spools = client.spareFilaments(); if (form == null) problem = null }
         catch (e: CancellationException) { throw e }
