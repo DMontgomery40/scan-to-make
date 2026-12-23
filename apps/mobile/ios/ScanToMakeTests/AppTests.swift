@@ -1,5 +1,6 @@
 import XCTest
 import QuickLook
+import SwiftUI
 import UniformTypeIdentifiers
 import RealityKit
 import UserNotifications
@@ -652,6 +653,19 @@ import CounterpartKit
         XCTAssertFalse(kick.claimOnAppear("b"))
     }
 
+    /// #913: a print refused because the printer changed gives the sheet several new preview requests in one frame (the new
+    /// printer, its spools cleared, its spools read). The last one always runs, or the sheet says "Slicing" and never does.
+    func testTheLastOfSeveralChangesInOneFrameStillRuns() async throws {
+        let log = StepLog()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        defer { window.isHidden = true }
+        window.rootViewController = UIHostingController(rootView: Steps(last: 8, log: log))
+        window.isHidden = false
+        for _ in 0..<100 where log.ran.last != 8 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(log.ran, Array(0...8), "each one, once")
+    }
+
     /// P1: a gallery switch never shows the previous entry's picture: a kept picture counts only for its own key, also
     /// after the new entry's fetch failed.
     func testAGalleryEntryNeverShowsAnotherEntrysPicture() {
@@ -1099,8 +1113,9 @@ private actor DefaultPrinterMac: HTTPTransport {
             saved = path.split(separator: "/").map(String.init)[3]
             if next == .saveThenDrop { throw TransportError("network") }
         } else if path != "/v1/objects/printers" { return try json(["error": ["code": "not-found", "message": "Not found"]], 404) }
-        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "state": "ready"],
-            ["id": "watched", "name": "Farm printer", "backend": "test", "state": "monitoring"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
+        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "source": "current", "state": "ready"],
+            ["id": "watched", "name": "Farm printer", "backend": "test", "source": "mcp-profile", "state": "monitoring"],
+            ["id": "h3c", "name": "H3C", "backend": "test", "source": "mcp-profile"]]])
     }
 }
 
@@ -1130,6 +1145,17 @@ private func until(_ seconds: Double, _ condition: @Sendable () async -> Bool) a
         try? await Task.sleep(for: .milliseconds(10))
     }
     return true
+}
+
+/// Each run asks for the next id at once, the way a load that answers immediately does.
+@MainActor private final class StepLog { var ran: [Int] = [] }
+private struct Steps: View {
+    let last: Int
+    let log: StepLog
+    @State private var step = 0
+    var body: some View {
+        Text("\(step)").latestTask(id: step) { log.ran.append(step); if step < last { step += 1 } }
+    }
 }
 
 /// Waits at most `patience` for the expectations, failing the test (not hanging it) when they don't come.

@@ -431,7 +431,7 @@ private struct ProjectPrintSheet: View {
         .frame(width: 720)
         .tint(.filament)
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-        .task(id: inventory) { await loadFilaments(inventory) }
+        .latestTask(id: inventory) { await loadFilaments(inventory) }
         // "I checked the printer" was about the plate it was ticked for.
         .onChange(of: object.selectedPlate?.id) { checked = false }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
@@ -441,7 +441,7 @@ private struct ProjectPrintSheet: View {
         }
         // The model's version too: a correction rewrites the same current/model.stl, and a refusal of the old one
         // must not hold Print for the new one. The chosen spools too: they change what the estimate slices.
-        .task(id: preview) { await loadEstimate(preview) }
+        .latestTask(id: preview) { await loadEstimate(preview) }
     }
 
     private var printOptions: some View {
