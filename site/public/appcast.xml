@@ -5,14 +5,14 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Counterpart</title>
         <item>
             <title>2.0</title>
-            <pubDate>Tue, 17 Nov 2026 00:19:11 -0700</pubDate>
-            <sparkle:version>202611170622</sparkle:version>
+            <pubDate>Wed, 23 Dec 2026 12:20:50 -0700</pubDate>
+            <sparkle:version>202612231911</sparkle:version>
             <sparkle:shortVersionString>2.0</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.8/Counterpart-202611170622.zip" length="170305957" type="application/octet-stream" sparkle:edSignature="sRTAMtITIVBoA3QocTUEavdyBtJN2dk0Ozp/Tn7AbDBUV3lLubpoza8jUsJiHJGEbE0esNEFRWQAhlOVI+z4Dw=="></enclosure>
+            <enclosure url="https://github.com/DMontgomery40/scan-to-make/releases/download/v2.0-beta.10/Counterpart-202612231911.zip" length="171843890" type="application/octet-stream" sparkle:edSignature="ROJaq2seZPMNBB/gu4I0Y/5aakXywX+30dCbBUjK3x5DZ1nZgx2V4QX/jO3SPiDNvGk9cIjDvqPQEoIG4upFDA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: EdTmZkhS2ThtlGJTWZatOdn3FtFIuyvUiKH3IBeVvH5Us9xIN4swnt3nbfZb5D+6VVfBXRUeZUCfvRJVNuHCCA==
-length: 1077
+edSignature: NCjPnU3VhJARFOdWgPYAcAUuApMVGtfuWsuBkLVXlNQq9YxiH+joAtfXmiFG1BmwUD1fW8KoNOJzRiagk3IGCg==
+length: 1078
 -->
