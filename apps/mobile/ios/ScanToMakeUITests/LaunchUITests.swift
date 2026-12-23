@@ -2437,8 +2437,9 @@ final class LayoutParityUITests: XCTestCase {
     /// Opens the Default printer menu and picks one. The menu's own row is its name alone; a printer's row says more.
     private func chooseDefault(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
         let control = app.descendants(matching: .any)["default-printer"].firstMatch
-        XCTAssertTrue(control.waitForExistence(timeout: 20), "Default printer is here", file: file, line: line)
-        XCTAssertTrue(scroll(app, to: control), "and can be reached", file: file, line: line)
+        // A list makes a row only once it is near the screen: scroll to it instead of waiting for it to exist.
+        XCTAssertTrue(app.staticTexts["P1S"].firstMatch.waitForExistence(timeout: 20), "the printers are listed", file: file, line: line)
+        XCTAssertTrue(scroll(app, to: control), "Default printer can be reached", file: file, line: line)
         control.tap()
         let row = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
@@ -2450,19 +2451,28 @@ final class LayoutParityUITests: XCTestCase {
             .waitForExistence(timeout: 10)
     }
 
+    /// The printer's own row, which reads as one line with its Default mark. It can be above the screen, where a list has
+    /// no row yet, so this scrolls back up to it.
+    private func rowSaysDefault(_ app: XCUIApplication, _ name: String) -> Bool {
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND identifier != %@", name, "Default printer", "default-printer")).firstMatch
+        for _ in 0..<3 where !row.waitForExistence(timeout: 2) { app.swipeDown() }
+        return row.waitForExistence(timeout: 5)
+    }
+
     func testTheDefaultPrinterChangesInSettingsWithProjectsPresent() {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
         chooseDefault("Garage MK4", in: app)
         XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
         XCTAssertFalse(app.descendants(matching: .any)["default-printer-problem"].exists)
-        XCTAssertTrue(app.descendants(matching: .any)["default-printer-tag"].firstMatch.exists, "and on its row")
+        XCTAssertTrue(rowSaysDefault(app, "Garage MK4"), "and its row says so")
     }
 
     func testTheDefaultPrinterChangesInPrintersWithProjectsPresent() {
         let app = launch(screen: "printers")
         chooseDefault("Garage MK4", in: app)
         XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
+        XCTAssertTrue(rowSaysDefault(app, "Garage MK4"), "and its row says so")
     }
 
     func testARefusedDefaultPrinterSaysWhyAndKeepsTheOldOneWithProjectsPresent() {
@@ -2495,6 +2505,8 @@ final class LayoutParityUITests: XCTestCase {
         send.tap()
         let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The printer changed after the preview.")).firstMatch
         XCTAssertTrue(said.waitForExistence(timeout: 15))
+        let seen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: said)
+        XCTAssertEqual(XCTWaiter().wait(for: [seen], timeout: 10), .completed, "the reason is on screen, not under the preview")
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Garage MK4"), object: send)
         XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 15), .completed, send.label)
         XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed, "its own preview")
@@ -2538,15 +2550,23 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(printable(app, true), "the chosen spool still prints")
     }
 
-    func testNothingPrintsWhileEverySpoolIsBlockedAndReadAgainBringsThemBackWithProjectsPresent() {
+    func testNothingPrintsWhileEverySpoolIsBlockedAndReadAgainBringsThemBackWithProjectsPresent() throws {
         for set in ["spools-back", "spools-back-colors"] {
-            let app = launch(set: set, screen: "print-one")
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+            let blocked = folder.appendingPathComponent("blocked")
+            try Data().write(to: blocked)
+            let app = XCUIApplication()
+            app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", set, "-CounterpartScreen", "print-one"]
+            app.launch()
             XCTAssertTrue(blockedDocks(app).firstMatch.waitForExistence(timeout: 20), set)
             XCTAssertEqual(blockedDocks(app).count, 9, set)
             XCTAssertTrue(app.descendants(matching: .any)["spools-problem"].firstMatch.exists, set)
             XCTAssertFalse(app.buttons["print-now"].isEnabled, set)
             let again = app.buttons["Read Again"].firstMatch
             XCTAssertTrue(scroll(app, to: again), set)
+            try FileManager.default.removeItem(at: blocked)
             again.tap()
             XCTAssertTrue(printable(app, true), "\(set): all nine are back, with the suggestion chosen")
             XCTAssertEqual(blockedDocks(app).count, 0, set)
