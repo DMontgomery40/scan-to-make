@@ -44,7 +44,7 @@ export function dockSpools(blocked = []) {
 }
 
 /** A blocked dock as the MCP's `unavailable` row (docs/protocols/mcp-contract.md, Blocked spools). */
-export const blockedRow = ({slot, label, name, colour, material, filamentId, feed, reason}) => ({slot, label, name, colour, material, filamentId, feed, reason});
+export const blockedRow = ({profile: _profile, ...row}) => row;
 
 /**
  * An MCP that lists blocked spools (#912): `trays` keeps the usable ones, `unavailable` the rest, and a refusal gives
@@ -52,7 +52,8 @@ export const blockedRow = ({slot, label, name, colour, material, filamentId, fee
  */
 export function blockedSpoolProposals(docks) {
   return async input => {
-    const all = docks().map(({reason, ...tray}) => ({...tray, sliceable: !reason}));
+    // As the MCPs do, a spool the printer can't describe is only ever a blocked row: there is nothing to match or choose.
+    const all = docks().filter(tray => tray.colour && tray.material).map(({reason, ...tray}) => ({...tray, sliceable: !reason}));
     const unavailable = docks().filter(tray => tray.reason).map(blockedRow);
     const answer = input.single ? proposeSingleSpool({...input, trays: all}, 'counterpart/1') : proposeFilaments({...input, trays: input.sliced ? all.filter(tray => tray.sliceable) : all});
     const wanted = new Set([input.single?.slot, ...(input.chosen ?? []).map(choice => choice.slot)]);

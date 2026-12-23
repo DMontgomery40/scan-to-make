@@ -657,6 +657,16 @@ test('the colour sheet lists blocked docks beside the four that can print, and m
   assert.deepEqual(recovered.filaments.map(row => row.slot), [28, 32], 'the pink letters get the pink dock back');
 });
 
+test('the colour sheet lists a blocked spool the printer knows nothing about, with nothing filled in (#912)', async t => {
+  const f = await dockedColours(t, [5]), {name: _name, material: _material, colour: _colour, filamentId: _id, ...dock} = f.docks.now[4];
+  f.docks.now[4] = dock;
+  const mapping = await f.mapping();
+  assert.deepEqual(mapping.unavailable, [{slot: 32, label: 'AMS-3H 5', feed: 'ams', reason: dock.reason, destinationId: 'current'}]);
+  assert.equal(mapping.trays.length, 8);
+  await f.service.estimate(f.object.id);
+  assert.equal(f.runs.length, 1, 'the others still print');
+});
+
 test('with every dock blocked the colour sheet keeps its rows and shows the refusal; nothing is sliced or sent (#912)', async t => {
   const f = await dockedColours(t, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   const mapping = await f.mapping(), reason = f.docks.now[0].reason;
