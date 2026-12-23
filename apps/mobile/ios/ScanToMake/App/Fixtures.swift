@@ -20,6 +20,9 @@ enum Fixtures {
     static var set: String { UserDefaults.standard.string(forKey: "CounterpartFixtureSet") ?? "all" }
     /// The mic mount's printer: the print sheet's selection, and what `-CounterpartScreen print-noams` starts on.
     nonisolated(unsafe) static var printer = "current"
+    /// The canned Mac's default printer, and the printers chosen for projects on this run (#913).
+    nonisolated(unsafe) static var defaultPrinter = "current"
+    nonisolated(unsafe) static var chosenPrinters: [String: String] = [:]
     nonisolated(unsafe) static var missedFilamentRead = false
     /// The `away-after-list` switch has let its one list through.
     nonisolated(unsafe) static var listedOnce = false
@@ -755,7 +758,8 @@ enum Fixtures {
         }
         // `-CounterpartFixtureSet stale-printer` / `no-printers` (review F3): the mic mount, never sliced, with a printer
         // chosen that's no longer on the Mac, or with no printers set up at all.
-        if ["stale-printer", "no-printers", "printers-slow", "printers-refused"].contains(set) {
+        // `default-moves` (#913): the mic mount has no printer of its own, so it prints on the default.
+        if ["stale-printer", "no-printers", "printers-slow", "printers-refused", "default-moves"].contains(set) {
             shown = shown.map { project in
                 guard project["id"] as? String == ids.mic else { return project }
                 var changed = project
@@ -771,6 +775,7 @@ enum Fixtures {
             guard let id = original["id"] as? String else { return original }
             var object = original
             if let title = titles[id] { object["title"] = title }
+            if let printer = chosenPrinters[id] { object["printerDestinationId"] = printer }
             if let preferences = projectPreferences[id] {
                 var settings = object["settings"] as? [String: Any] ?? ["status": "not-printed"]
                 for key in ["printDefaults", "designEngine", "notifications"] { if let value = preferences[key] { settings[key] = value } }
@@ -863,7 +868,7 @@ enum Fixtures {
     }
 
     static var catalog: [String: Any] { Fixtures.set == "no-printers" ? ["defaultDestinationId": "current", "destinations": [[String: Any]]()] : [
-        "defaultDestinationId": "current",
+        "defaultDestinationId": defaultPrinter,
         "destinations": [
             ["id": "current", "name": "P1S", "backend": p1sBackend, "model": "p1s", "source": "current", "state": "ready",
              "mcps": [["backend": p1sBackend, "destinationId": "current"], ["backend": p1sBackend == "bambu-printer-mcp" ? "mcp-3d-printer-server" : "bambu-printer-mcp", "destinationId": "current"]],
@@ -882,6 +887,43 @@ enum Fixtures {
                               "server": ["name": "mcp-3d-printer-server", "version": "1.2.9"]]],
         ],
     ] }
+
+    /// The printer list as this set's Mac answers it.
+    static var printers: [String: Any] {
+        if Fixtures.set == "monitoring-printer" {
+            var catalog = Fixtures.catalog
+            var rows = catalog["destinations"] as! [[String: Any]]
+            rows[0]["name"] = "Workshop (status only)"
+            rows[0]["state"] = "busy"
+            rows[0]["capabilities"] = [
+                "statusOnly": true, "progress": true, "layers": true, "camera": "none", "filaments": "none",
+                "pause": false, "resume": false, "cancel": false, "quality": false, "strength": false,
+                "multiColour": false, "copies": false, "layerPauses": false, "materialChoice": false, "missing": [],
+                "server": ["name": Fixtures.p1sBackend, "version": "1.1.117"]
+            ] as [String: Any]
+            catalog["destinations"] = rows
+            return catalog
+        }
+        if Fixtures.set == "offline-printer" {
+            var catalog = Fixtures.catalog
+            var rows = catalog["destinations"] as! [[String: Any]]
+            rows[0]["state"] = "offline"
+            catalog["destinations"] = rows
+            return catalog
+        }
+        if Fixtures.set == "plate-together" {
+            var catalog = Fixtures.catalog
+            var rows = catalog["destinations"] as! [[String: Any]]
+            var caps = rows[0]["capabilities"] as! [String: Any]
+            caps["plateLayout"] = true
+            caps["plateFilamentLimit"] = 9
+            rows[0]["name"] = "H3C"
+            rows[0]["capabilities"] = caps
+            catalog["destinations"] = rows
+            return catalog
+        }
+        return catalog
+    }
 
     /// Every Mac setting, as KAN-214's settings.md shows them.
     static let settings: [String: Any] = [
@@ -1076,8 +1118,10 @@ struct FixtureTransport: HTTPTransport {
         func json(_ value: Any, _ status: Int = 200) -> HTTPReply { HTTPReply(status: status, body: (try? JSONSerialization.data(withJSONObject: value)) ?? Data()) }
         let objects = Fixtures.objects()
         func object(_ id: String) -> [String: Any]? { objects.first { $0["id"] as? String == id } }
+        // The printer a project prints on, as the companion resolves it: its own, else the default.
+        func printer(of id: String) -> String { object(id)?["printerDestinationId"] as? String ?? Fixtures.defaultPrinter }
         let parts = path.split(separator: "/").map(String.init)
-        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
+        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "defaultPrinter": Fixtures.set != "default-older", "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
         if path == "/v1/filaments" {
             if method == "GET" { return json(["spools": await fixtureSpares.list()]) }
             if method == "POST" || method == "PUT", let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
@@ -1159,39 +1203,19 @@ struct FixtureTransport: HTTPTransport {
             // Review F3: `printers-slow` keeps the printer list waiting; `printers-refused` is a Mac that won't give it.
             if Fixtures.set == "printers-slow" { try await Task.sleep(for: .seconds(60)) }
             if Fixtures.set == "printers-refused" { return json(["error": ["code": "unavailable", "message": "refused"]], 503) }
-            if Fixtures.set == "monitoring-printer" {
-                var catalog = Fixtures.catalog
-                var rows = catalog["destinations"] as! [[String: Any]]
-                rows[0]["name"] = "Workshop (status only)"
-                rows[0]["state"] = "busy"
-                rows[0]["capabilities"] = [
-                    "statusOnly": true, "progress": true, "layers": true, "camera": "none", "filaments": "none",
-                    "pause": false, "resume": false, "cancel": false, "quality": false, "strength": false,
-                    "multiColour": false, "copies": false, "layerPauses": false, "materialChoice": false, "missing": [],
-                    "server": ["name": Fixtures.p1sBackend, "version": "1.1.117"]
-                ] as [String: Any]
-                catalog["destinations"] = rows
-                return json(catalog)
+            return json(Fixtures.printers)
+        }
+        // The default printer (#913), as the companion answers: the printers again, or its own sentence.
+        if path.hasPrefix("/v1/objects/printers/"), path.hasSuffix("/default"), method == "POST" {
+            let id = parts[3]
+            guard (Fixtures.catalog["destinations"] as? [[String: Any]] ?? []).contains(where: { $0["id"] as? String == id }) else {
+                return json(["error": ["code": "not-found", "message": "The requested item is no longer available"]], 404)
             }
-            if Fixtures.set == "offline-printer" {
-                var catalog = Fixtures.catalog
-                var rows = catalog["destinations"] as! [[String: Any]]
-                rows[0]["state"] = "offline"
-                catalog["destinations"] = rows
-                return json(catalog)
+            if Fixtures.set == "default-refused" {
+                return json(["error": ["code": "conflict", "message": "Counterpart couldn’t save the default printer. Try again."]], 409)
             }
-            if Fixtures.set == "plate-together" {
-                var catalog = Fixtures.catalog
-                var rows = catalog["destinations"] as! [[String: Any]]
-                var caps = rows[0]["capabilities"] as! [String: Any]
-                caps["plateLayout"] = true
-                caps["plateFilamentLimit"] = 9
-                rows[0]["name"] = "H3C"
-                rows[0]["capabilities"] = caps
-                catalog["destinations"] = rows
-                return json(catalog)
-            }
-            return json(Fixtures.catalog)
+            Fixtures.defaultPrinter = id
+            return json(Fixtures.printers)
         }
         if path.hasPrefix("/v1/objects/printers/"), path.hasSuffix("/route") {
             guard path.contains("/current/") else { return json(["route": NSNull()]) }
@@ -1309,7 +1333,7 @@ struct FixtureTransport: HTTPTransport {
                     Fixtures.missedFilamentRead = true
                     return json(["error": ["code": "invalid-state", "message": "Couldn't read the loaded spools."]], 409)
                 }
-                return json(["filaments": Fixtures.filaments(for: id == Fixtures.ids.mic ? Fixtures.printer : "current")])
+                return json(["filaments": Fixtures.filaments(for: printer(of: id))])
             }
             if parts[3] == "colour-mapping" {
                 if Fixtures.set == "parts-sign" {
@@ -1329,11 +1353,21 @@ struct FixtureTransport: HTTPTransport {
             }
             if parts[3] == "printer", method == "POST",
                let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }), let destination = body["destinationId"] as? String {
-                if id == Fixtures.ids.mic { Fixtures.printer = destination }
+                Fixtures.chosenPrinters[id] = destination
                 return json(["object": Fixtures.objects().first { $0["id"] as? String == id } ?? [:]])
             }
+            // `default-moves` (#913): the default changed on the Mac just before Print. The companion refuses a print whose
+            // preview was for another printer, in its own words, and prints once the two agree.
+            if parts.count == 4, parts[3] == "print", method == "POST", Fixtures.set == "default-moves" {
+                Fixtures.defaultPrinter = "mcp-garage"
+                let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                guard asked?["expectedDestinationId"] as? String == printer(of: id) else {
+                    return json(["error": ["code": "conflict", "message": "The printer changed after the preview. Check the new preview, then print."]], 409)
+                }
+            }
             if parts[3] == "estimate", method == "POST" {
-                let destination = id == Fixtures.ids.mic ? Fixtures.printer : "current"
+                let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                let destination = asked?["destinationId"] as? String ?? printer(of: id)
                 let seconds: Double = destination == "mcp-garage" ? 3900 : destination == "mcp-ender" ? 6480 : 4320
                 // As the real companion answers since #321: the sliced file's SHA-256 and the MCP's two pictures of it,
                 // drawn from that same file. Print sends only a slice whose pictures the sheet showed.

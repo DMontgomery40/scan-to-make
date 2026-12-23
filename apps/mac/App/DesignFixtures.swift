@@ -174,7 +174,7 @@ struct FixtureMac: MacStatusSource {
 /// The mockup's projects, served as the control socket would serve them. Actions answer from memory.
 actor FixtureObjects: ObjectsCompanion {
     private var items: [[String: Any]]
-    private let catalog: PrinterCatalog
+    private var catalog: PrinterCatalog
     private let now: Double
     init(items: [[String: Any]], catalog: PrinterCatalog, now: Double) { self.items = items; self.catalog = catalog; self.now = now }
 
@@ -192,6 +192,10 @@ actor FixtureObjects: ObjectsCompanion {
         throw ControlClientError.unavailable
     }
     func printers() async throws -> PrinterCatalog { catalog }
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
+        catalog = PrinterCatalog(destinations: catalog.destinations, defaultDestinationId: destinationId)
+        return catalog
+    }
     func filaments(_ id: String) async throws -> [PrinterFilament] {
         [PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic", filamentId: "GFA00", destinationId: "p1s", suggested: true, label: "A1", feed: "ams"),
          PrinterFilament(slot: 1, colour: "#FAC71A", material: "PLA", name: "Sunflower Yellow PLA Basic", filamentId: "GFA01", destinationId: "p1s", label: "A2", feed: "ams"),
@@ -204,11 +208,11 @@ actor FixtureObjects: ObjectsCompanion {
             ModelColourFilament(index: 2, name: "letters", colour: "#FFD200", material: "PLA", slot: 1, distance: 0.03, verdict: "same-colour"),
         ], trays: try await filaments(id))
     }
-    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?) async throws -> Project { try change(id, ["state": "printing"]) }
+    func print(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String?, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project { try change(id, ["state": "printing"]) }
     func status() async throws -> ControlStatus {
         ControlStatus(companionVersion: "fixture", pairedDeviceCount: 1,
                       capabilities: .init(nearbyPairing: true, objectsCreate: true, events: true, printControl: true, printSettings: true,
-                                          mcpUpdates: true, projectSettings: true, projectRename: true, printCopies: true))
+                                          mcpUpdates: true, projectSettings: true, projectRename: true, printCopies: true, defaultPrinter: true))
     }
     func devices() async throws -> [ControlDevice] {
         [ControlDevice(deviceId: "0b6f0f43-7c35-4b8a-9a3c-0000000000d1", deviceName: "David's iPhone", pairedAt: now - 2 * 86_400_000,

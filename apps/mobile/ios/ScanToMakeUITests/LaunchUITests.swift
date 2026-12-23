@@ -2422,6 +2422,85 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PETG"].waitForExistence(timeout: 10))
     }
 
+    // MARK: - #913, David: "it won't let me change default printer"
+
+    /// Scrolls the frontmost list down until `element` is in view.
+    @discardableResult private func scroll(_ app: XCUIApplication, to element: XCUIElement) -> Bool {
+        let window = app.windows.firstMatch
+        for _ in 0..<12 {
+            if element.shown(in: window) && element.isHittable { return true }
+            app.swipeUp()
+        }
+        return element.exists && element.isHittable
+    }
+
+    /// Opens the Default printer menu and picks one. The menu's own row is its name alone; a printer's row says more.
+    private func chooseDefault(_ name: String, in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let control = app.descendants(matching: .any)["default-printer"].firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 20), "Default printer is here", file: file, line: line)
+        XCTAssertTrue(scroll(app, to: control), "and can be reached", file: file, line: line)
+        control.tap()
+        let row = app.buttons.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), file: file, line: line)
+        row.tap()
+    }
+
+    private func defaultWords(_ app: XCUIApplication, say printer: String) -> Bool {
+        app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label CONTAINS %@", "default-printer-words", "print on \(printer).")).firstMatch
+            .waitForExistence(timeout: 10)
+    }
+
+    func testTheDefaultPrinterChangesInSettingsWithProjectsPresent() {
+        let app = launch(screen: "settings")
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
+        chooseDefault("Garage MK4", in: app)
+        XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
+        XCTAssertFalse(app.descendants(matching: .any)["default-printer-problem"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["default-printer-tag"].firstMatch.exists, "and on its row")
+    }
+
+    func testTheDefaultPrinterChangesInPrintersWithProjectsPresent() {
+        let app = launch(screen: "printers")
+        chooseDefault("Garage MK4", in: app)
+        XCTAssertTrue(defaultWords(app, say: "Garage MK4"), "the saved default is on screen")
+    }
+
+    func testARefusedDefaultPrinterSaysWhyAndKeepsTheOldOneWithProjectsPresent() {
+        let app = launch(set: "default-refused", screen: "printers")
+        chooseDefault("Garage MK4", in: app)
+        let problem = app.descendants(matching: .any)["default-printer-problem"].firstMatch
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertTrue(problem.label.contains("Counterpart couldn’t save the default printer. Try again."), problem.label)
+        XCTAssertTrue(defaultWords(app, say: "P1S"), "the saved default stays")
+    }
+
+    func testAnOlderMacShowsItsDefaultPrinterWithoutOfferingToChangeItWithProjectsPresent() {
+        let app = launch(set: "default-older", screen: "printers")
+        let words = app.staticTexts["default-printer-words"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 20))
+        XCTAssertTrue(words.label.contains("print on P1S."), words.label)
+        XCTAssertTrue(words.label.contains("Update Counterpart"), words.label)
+        XCTAssertFalse(app.buttons["default-printer"].exists, "nothing to press")
+    }
+
+    /// The default moved on the Mac after the preview: that print is refused, and the sheet follows with the new printer's
+    /// own preview. Nothing is sent to it until Print is pressed again.
+    func testAPrintFollowsADefaultPrinterChangedAfterItsPreviewWithProjectsPresent() {
+        let app = launch(set: "default-moves", screen: "print-one")
+        let send = app.buttons["print-now"]
+        XCTAssertTrue(send.waitForExistence(timeout: 20))
+        let ready = { XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send) }
+        XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed)
+        XCTAssertTrue(send.label.contains("P1S"), send.label)
+        send.tap()
+        let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The printer changed after the preview.")).firstMatch
+        XCTAssertTrue(said.waitForExistence(timeout: 15))
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Garage MK4"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 15), .completed, send.label)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed, "its own preview")
+        XCTAssertTrue(send.exists, "still this sheet: nothing was sent")
+    }
+
     func testPrintTogetherCreatesPlateWithProjectsPresent() {
         let app = launch(set: "plate-together", screen: "print-one")
         let together = app.buttons["print-together"]

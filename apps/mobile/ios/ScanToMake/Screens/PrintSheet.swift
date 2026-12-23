@@ -241,17 +241,28 @@ private struct ChoosePlateProjectsSheet: View {
 /// when it doesn't say), quality and strength when its MCP takes them, then Print. The printer's own
 /// confirmation follows on the project page.
 ///
-/// Guards: one load or print at a time (`busy`); a printer change cancels the estimate in flight
-/// (`estimateTask`) and a stale estimate never lands (`estimateKey`). Print is single flight.
+/// Guards: one load or print at a time (`busy`); a printer change, here or on another device, starts the spools and the
+/// estimate again (`destinationId`) and a stale estimate never lands (`estimateKey`). Print is single flight, and names the
+/// printer its preview was made for.
 private struct ProjectPrintSheet: View {
     let store: ProjectsStore
     let projectId: String
     let createdPlate: Bool
     let startPlate: (Project, PrinterDestination) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var destinationId = ""
+    /// The project, the printers and what this Mac can do have been read once: the sheet knows which printer it is for.
+    @State private var started = false
+    /// The printer this print goes to: the project's own, else the default. Always read from what the Mac says now, so a
+    /// default or a project printer changed elsewhere while the sheet is open moves its spools, preview and Print too (#913).
+    private var destinationId: String {
+        guard started else { return "" }
+        return store.catalog?.printerId(for: project?.printerDestinationId) ?? project?.printerDestinationId ?? ""
+    }
     @State private var filaments: [PrinterFilament] = []
     @State private var feedState: MappingState = .loading
+    /// The printer the spools, or the mapping below, were read for: another printer's never count as read.
+    @State private var feedFrom = ""
+    @State private var mappingFrom = ""
     @State private var feedRetry = 0
     @State private var spool: Int?
     @State private var quality = PrintQuality.standard
@@ -517,8 +528,13 @@ private struct ProjectPrintSheet: View {
 
     /// The sliced file shown on this sheet, when its pictures are of it: the only file Print may send.
     private var shownSlice: String? {
-        guard let estimate, let sha = estimate.sliceSha256, estimate.preview?.sha256 == sha else { return nil }
+        guard let estimate, isForThisPrinter(estimate), let sha = estimate.sliceSha256, estimate.preview?.sha256 == sha else { return nil }
         return sha
+    }
+
+    /// The preview was made for the printer on this sheet.
+    private func isForThisPrinter(_ estimate: SliceEstimate) -> Bool {
+        !destinationId.isEmpty && (store.catalog?.listed(estimate.destinationId) ?? estimate.destinationId) == destinationId
     }
 
     private static let previewImageCache: NSCache<NSString, UIImage> = {
@@ -977,9 +993,7 @@ private struct ProjectPrintSheet: View {
         // Fresh capabilities: a Mac that just started reads its printers in the background (Copies depends on them).
         await store.loadPrinters()
         await store.loadCapabilities()
-        let saved = project?.printerDestinationId ?? store.catalog?.defaultDestinationId ?? ""
-        // A printer whose MCP was changed since has another id; the project's choice follows it.
-        destinationId = store.catalog?.listed(saved) ?? saved
+        started = true
         // Print another: the last print's quality and strength again (its printer is the project's).
         let previous = project?.print?.destinationId ?? project?.print?.destination?.id
         let samePrinter = previous.flatMap { store.catalog?.listed($0) } == destinationId
@@ -1000,12 +1014,8 @@ private struct ProjectPrintSheet: View {
         defer { busy = nil }
         do {
             let ticket = store.startRequest()
-            store.replace(try await store.mac.selectPrinter(projectId, destinationId: id), ticket: ticket)
-            filaments = []; spool = nil; feedState = .loading
-            destinationId = id
-            // Another printer's spools are not this one's: the old mapping must not outlive the change.
-            mapping = nil; mappingSlots = [:]; mappingState = .loading
-            slice.forget()
+            // Newer news of this project already arrived: show the project as it is now, whichever printer it has.
+            if !store.replace(try await store.mac.selectPrinter(projectId, destinationId: id), ticket: ticket) { await store.reload(projectId) }
         } catch let failure as CompanionError { problem = failure.message; return }
         catch { problem = CompanionError.unreachable.message; return }
     }
@@ -1018,7 +1028,7 @@ private struct ProjectPrintSheet: View {
 
     private func loadFilaments() async {
         guard !Task.isCancelled else { return }
-        filaments = []; spool = nil; feedState = .loading
+        filaments = []; spool = nil; feedState = .loading; feedFrom = ""
         guard project != nil, !published, !destinationId.isEmpty, canPrepare else { return }
         let id = destinationId
         let key = feedLoadKey
@@ -1035,6 +1045,7 @@ private struct ProjectPrintSheet: View {
                 return
             }
             feedState = .done
+            feedFrom = id
             filaments = matches
             spools[id] = matches
             spool = Self.suggestedSlot(matches, for: id)
@@ -1060,7 +1071,7 @@ private struct ProjectPrintSheet: View {
         guard published, !destinationId.isEmpty else { return }
         let id = destinationId
         let key = mappingLoadKey
-        mappingState = .loading; mapping = nil; mappingSlots = [:]
+        mappingState = .loading; mapping = nil; mappingSlots = [:]; mappingFrom = ""
         do {
             let loaded = try await store.mac.colourMapping(projectId)
             guard !Task.isCancelled, key == mappingLoadKey, id == destinationId else { return }
@@ -1070,6 +1081,7 @@ private struct ProjectPrintSheet: View {
                 return
             }
             mapping = loaded
+            mappingFrom = id
             mappingSlots = loaded.suggestedSlots
             mappingState = .done
         } catch let failure as CompanionError {
@@ -1120,6 +1132,10 @@ private struct ProjectPrintSheet: View {
                                                            filamentsModelVersion: published ? mapping?.modelVersion : nil,
                                                            colour: published ? nil : printColour, pauseBeforeLayers: offersPauses ? pauses : [])
             guard !Task.isCancelled else { return }
+            guard isForThisPrinter(next) else {
+                slice.fail(key, "The preview was for another printer. Check the selected printer and try again.")
+                return
+            }
             slice.finish(key, next)
         } catch let failure as CompanionError {
             guard !Task.isCancelled, failure.code != "cancelled" else { return }
@@ -1132,12 +1148,20 @@ private struct ProjectPrintSheet: View {
     }
 
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
-    private var settled: Bool { busy != "load" && (published ? mappingState == .done : feedState == .done) }
+    private var settled: Bool {
+        guard busy != "load" else { return false }
+        return published ? mappingState == .done && mappingFrom == destinationId : feedState == .done && feedFrom == destinationId
+    }
 
     private func print() async {
         guard canPrint else { return }
         busy = "print"; problem = nil
         defer { busy = nil }
+        // Whether this Mac checks the previewed printer before it prints: asked again when it hasn't said yet.
+        let previewed = estimateKey
+        if !store.capabilitiesLoaded { await store.loadCapabilities() }
+        // The printer the preview on screen was made for, taken with its slice: Print never goes to another (#913).
+        guard previewed == estimateKey, let hash = shownSlice, let printerId = estimate?.destinationId else { return }
         let colour = printColour
         // A multi-part model prints from the spool chosen for each colour, bound to the model version
         // those choices were made against; with no complete mapping the companion's own matching applies.
@@ -1149,15 +1173,28 @@ private struct ProjectPrintSheet: View {
                                  pauseBeforeLayers: offersPauses ? pauses : [],
                                  filaments: perColour ?? [],
                                  filamentsModelVersion: perColour != nil ? mapping?.modelVersion : nil,
-                                 sliceSha256: shownSlice)
+                                 sliceSha256: hash)
         do {
             let ticket = store.startRequest()
-            store.replace(try await store.mac.client.print(projectId, choice: choice, overrideDefaults: true, expectedPlate: project?.selectedPlate?.id), ticket: ticket)
+            store.replace(try await store.mac.client.print(projectId, choice: choice, overrideDefaults: true, expectedPlate: project?.selectedPlate?.id,
+                                                           expectedDestinationId: store.macCapabilities.contains("defaultPrinter") ? printerId : nil), ticket: ticket)
             dismiss()
         } catch let failure as CompanionError {
             if failure.needsPairing { dismiss(); store.onPair(); return }
             problem = failure.message
-        } catch { problem = CompanionError.unreachable.message }
+            await followTheMac()
+        } catch {
+            problem = CompanionError.unreachable.message
+            await followTheMac()
+        }
+    }
+
+    /// A print that was refused may have been about another printer or model than the Mac has now: read both again, so the
+    /// sheet shows the printer Print would use and previews it before anything can be sent.
+    private func followTheMac() async {
+        busy = "check"
+        if let failure = await store.reload(projectId), failure.isUnreachable { return }
+        await store.loadPrinters()
     }
 }
 

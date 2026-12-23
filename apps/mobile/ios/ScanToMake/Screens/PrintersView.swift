@@ -39,6 +39,7 @@ struct PrintersView: View {
                          ? "Printers live in bambu-printer-mcp and mcp-3D-printer-server on \(store.macName ?? "your Mac"). Add one here, or pick a printer to change its MCP or connection."
                          : store.macCapabilities.contains("printerChoices") ? "Add printers in Counterpart on your Mac. Pick a printer here to change its MCP or connection." : "These come from bambu-printer-mcp and mcp-3D-printer-server on your Mac. Add or change printers there; Counterpart picks them up.")
                 }
+                DefaultPrinterSection(store: store)
                 if store.capabilitiesLoaded || !(store.mcpCopies ?? []).isEmpty || store.mcpCopiesProblem != nil {
                     Section("Printer software") { MCPCopiesView(store: store) }
                 }
@@ -73,6 +74,35 @@ struct PrintersView: View {
     }
 }
 
+/// Default printer (#913), directly under the printers in Settings and in the Printers sheet: the control the Mac has
+/// (`DefaultPrinterPicker`), on the paired Mac's companion. An older companion's default is shown but can't be changed.
+struct DefaultPrinterSection: View {
+    let store: ProjectsStore
+
+    /// The printers as the control lists them; nil when there is nothing to choose, or the Mac hasn't said what it can do.
+    var picker: DefaultPrinterPicker? {
+        let printers = (store.catalog?.destinations ?? []).map {
+            DefaultPrinterPicker.Printer(id: $0.id, name: $0.name, detail: $0.address ?? $0.via)
+        }
+        guard store.capabilitiesLoaded, DefaultPrinterPicker.isUseful(printers: printers, saved: store.savedDefaultPrinter) else { return nil }
+        return DefaultPrinterPicker(printers: printers, saved: store.savedDefaultPrinter, change: store.defaultPrinterChange,
+                                    canChange: store.macCapabilities.contains("defaultPrinter")) { id in
+            Task { await store.setDefaultPrinter(id) }
+        }
+    }
+
+    var body: some View {
+        if let picker { Section { picker }.disabled(store.away) }
+    }
+}
+
+extension ProjectsStore {
+    /// This printer's row says Default: only where there is another printer it could have been.
+    func showsAsDefault(_ printer: PrinterDestination) -> Bool {
+        (catalog?.destinations.count ?? 0) > 1 && printer.id == savedDefaultPrinter
+    }
+}
+
 enum PrinterLink: Hashable { case printer(String), printing(String), filamentLibrary }
 
 struct PrinterRow: View {
@@ -84,7 +114,10 @@ struct PrinterRow: View {
             Image(systemName: "printer.fill").font(.title2).frame(width: 48, height: 48)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
             VStack(alignment: .leading, spacing: 3) {
-                Text(printer.name).font(.headline)
+                HStack(spacing: 8) {
+                    Text(printer.name).font(.headline)
+                    if store.showsAsDefault(printer) { DefaultPrinterTag() }
+                }
                 Text(PrinterWords.state(printer, store: store)).font(.subheadline).foregroundStyle(printer.isReady == true ? Color.okGreen : .secondary)
                 let spools = (store.spools[printer.id] ?? []).filter { !$0.isExternal }
                 if !spools.isEmpty { HStack(spacing: 4) { ForEach(spools) { SpoolDot(color: $0.color, size: 14) } } }

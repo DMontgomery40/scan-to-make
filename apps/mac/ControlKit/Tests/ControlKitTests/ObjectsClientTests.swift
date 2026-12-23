@@ -273,6 +273,54 @@ final class ObjectsClientTests: XCTestCase {
         withExtendedLifetime((server, print)) {}
     }
 
+    /// #913: the default printer is saved by its id alone, and the answer is the same list as `objects.printers`.
+    func testSettingTheDefaultPrinterSendsOnlyItsIdAndReturnsThePrinters() async throws {
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.setDefault")
+            XCTAssertEqual(request["params"] as? [String: String], ["destinationId": "h3c"], "no project and no pin is sent")
+            return [try reply(request, result: ["defaultDestinationId": "h3c", "destinations": [
+                ["id": "p1s", "name": "P1S", "backend": "test"], ["id": "h3c", "name": "H3C", "backend": "test", "state": "offline"]]])]
+        }
+        let printers = try await ControlClient(socketPath: server.path).setDefaultPrinter("h3c")
+        XCTAssertEqual(printers.defaultDestinationId, "h3c")
+        XCTAssertEqual(printers.destinations.map(\.id), ["p1s", "h3c"])
+        withExtendedLifetime(server) {}
+        let decode = { (text: String) in try JSONDecoder().decode(ControlStatus.Capabilities.self, from: Data(text.utf8)) }
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"defaultPrinter":true}"#).defaultPrinter)
+        XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).defaultPrinter, "an older companion")
+    }
+
+    /// Both forms of Print name the previewed printer, and only when there is one to name: an older companion refuses the field.
+    func testEveryPrintNamesThePreviewedPrinter() async throws {
+        let spool = try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
+            ["slot": 0, "colour": "#000000", "material": "PLA", "name": "Black", "filamentId": "GFA00", "destinationId": "h3c"]))
+        for expected in ["h3c", nil] {
+            for filaments in [[spool], []] {
+                let server = try UnixFixture { request in
+                    XCTAssertEqual(request["method"] as? String, "objects.print")
+                    let params = request["params"] as! [String: Any]
+                    XCTAssertEqual(params["expectedDestinationId"] as? String, expected)
+                    XCTAssertEqual(params["filaments"] != nil, !filaments.isEmpty)
+                    return [try objectReply(request)]
+                }
+                let client = try ControlClient(socketPath: server.path)
+                if filaments.isEmpty { _ = try await client.printObject(id, checked: false, settings: .init(), expectedDestinationId: expected) }
+                else { _ = try await client.printObject(id, checked: false, settings: .init(), filaments: filaments, expectedDestinationId: expected) }
+                withExtendedLifetime(server) {}
+            }
+        }
+    }
+
+    func testTheSettingsEventSaysWhenTheDefaultPrinterChanged() throws {
+        func event(_ type: String, _ data: String) throws -> CounterpartEvent {
+            try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":4,"id":"e4","at":"2026-12-23T10:00:00Z","type":"\#(type)","title":"Settings changed","body":"","notify":"none","data":\#(data)}"#.utf8))
+        }
+        XCTAssertTrue(try event("settings.changed", #"{"keys":["defaultPrinter"],"by":"phone"}"#).changesDefaultPrinter)
+        XCTAssertFalse(try event("settings.changed", #"{"keys":["general"]}"#).changesDefaultPrinter)
+        XCTAssertFalse(try event("settings.changed", "{}").changesDefaultPrinter)
+        XCTAssertFalse(try event("print.started", #"{"keys":["defaultPrinter"]}"#).changesDefaultPrinter)
+    }
+
     /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,
     /// each starting on its nearest loaded spool, and Print stays off until every part has one.
     func testMultiColourModelKeepsOneSpoolRowPerPartOnTheMacPrintSheet() throws {

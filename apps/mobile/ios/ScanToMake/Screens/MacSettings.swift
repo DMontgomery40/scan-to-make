@@ -163,6 +163,7 @@ struct MacSettingsSections: View {
 
     var body: some View {
         printers
+        DefaultPrinterSection(store: model.store)
         if model.store.capabilitiesLoaded || !(model.store.mcpCopies ?? []).isEmpty || model.store.mcpCopiesProblem != nil || model.settings?.general?.autoUpdateMcps != nil {
             Section("Printer software") {
                 autoUpdateSwitch
@@ -215,6 +216,7 @@ struct MacSettingsSections: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(printer.name).font(.headline)
+                                if model.store.showsAsDefault(printer) { DefaultPrinterTag() }
                                 Spacer()
                                 Text(PrinterWords.state(printer, store: model.store)).font(.caption).foregroundStyle(printer.isReady == true ? Color.okGreen : .secondary)
                             }

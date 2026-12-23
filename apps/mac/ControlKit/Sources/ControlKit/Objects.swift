@@ -287,6 +287,11 @@ public extension ControlClient {
     private struct PassActivityReply: Decodable { let activity: [Project.Activity] }
 
     func printers() async throws -> PrinterCatalog { try await call("objects.printers") }
+    /// The printer for projects without their own (`capabilities.defaultPrinter`). Returns the printers as `printers()`
+    /// does; no project's own printer changes.
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog {
+        try await call("printers.setDefault", ["destinationId": .string(destinationId)])
+    }
     func filaments(_ id: String) async throws -> [PrinterFilament] {
         struct Result: Decodable { let filaments: [PrinterFilament] }
         let result: Result = try await call("objects.filaments", ["id":.string(id)])
@@ -389,7 +394,10 @@ public extension ControlClient {
         return result.object
     }
     /// Prints a multi-part model with the spool chosen for each of its filaments, in filament order.
-    func printObject(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil) async throws -> Project {
+    /// `expectedDestinationId` is the printer the preview was made for (`PrintEstimate.destinationId`): the companion refuses
+    /// to print anywhere else. Only for one with `capabilities.defaultPrinter`; an older one refuses the field.
+    func printObject(_ id: String, checked: Bool, settings: PrintSettings, filaments: [PrinterFilament], modelVersion: String? = nil, expectedPlate: String? = nil,
+                     expectedDestinationId: String? = nil) async throws -> Project {
         var params = settings.params
         // As the settings send does: Standard is a choice too, never the saved default in disguise.
         params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue)
@@ -397,6 +405,7 @@ public extension ControlClient {
         if checked { params["checked"] = .bool(true) }
         params["filaments"] = .array(filaments.map(Self.value))
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
+        if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if let modelVersion { params["filamentsModelVersion"] = .string(modelVersion) }
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
@@ -406,9 +415,11 @@ public extension ControlClient {
             "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
     }
     /// Prints with the sheet's settings (`capabilities.printSettings`). A deadline after sending has an unknown outcome.
-    func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil) async throws -> Project {
+    func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil,
+                     expectedDestinationId: String? = nil) async throws -> Project {
         var params = settings.params
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
+        if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if overrideDefaults { params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue) }
         params["id"] = .string(id)
         if checked { params["checked"] = .bool(true) }

@@ -875,7 +875,7 @@ private struct ProjectPrintSheet: View {
     }
 
     private func send() {
-        guard canPrint, let request = presentedPreview, let hash = shownSlice else { return }
+        guard canPrint, let request = presentedPreview, let hash = shownSlice, let previewed = estimate?.destinationId else { return }
         let source = request.inventory.source
         let confirmed = uncertain && checked
         let filament = published ? nil : chosen
@@ -886,9 +886,11 @@ private struct ProjectPrintSheet: View {
             let sent: Bool
             if !request.filaments.isEmpty {
                 sent = await model.print(source.project, checked: confirmed, settings: settings,
-                                         filaments: request.filaments, modelVersion: request.mappingVersion, expectedPlate: source.plate)
+                                         filaments: request.filaments, modelVersion: request.mappingVersion, expectedPlate: source.plate,
+                                         expectedDestinationId: previewed)
             } else {
-                sent = await model.print(source.project, checked: confirmed, settings: settings, filament: filament, expectedPlate: source.plate)
+                sent = await model.print(source.project, checked: confirmed, settings: settings, filament: filament, expectedPlate: source.plate,
+                                         expectedDestinationId: previewed)
             }
             if sent { dismiss() }
         }

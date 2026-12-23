@@ -23,6 +23,7 @@ typealias MacError = CompanionError
     // MARK: Projects
 
     func printers() async throws -> PrinterCatalog { try await client.printers() }
+    func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog { try await client.setDefaultPrinter(destinationId) }
     func filaments(_ id: String) async throws -> [PrinterFilament] { try await client.filaments(id) }
     func colourMapping(_ id: String) async throws -> ColourMapping { try await client.colourMapping(id) }
     func passActivity(_ id: String, index: Int) async throws -> [StmObject.Activity] { try await client.passActivity(id, index: index) }

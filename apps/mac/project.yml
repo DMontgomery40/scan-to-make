@@ -68,6 +68,7 @@ targets:
       - App/NearbyModel.swift
       - App/ObjectsModel.swift
       - App/PrintSheet.swift
+      - App/DefaultPrinterSettings.swift
       - App/FilamentLibrary.swift
       - App/Style.swift
       - App/MacStatusModel.swift
