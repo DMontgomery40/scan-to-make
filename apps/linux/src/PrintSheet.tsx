@@ -11,6 +11,7 @@ import {
   partNote,
   proposedSlots,
   spoolTitle,
+  unavailableTitle,
   duration,
   estimateRequest,
   freezePlate,
@@ -58,8 +59,8 @@ function SpoolNotes({ problem, unavailable = [], readAgain }: SpoolLimits & { re
           <ul>
             {unavailable.map((f) => (
               <li key={f.slot}>
-                <span className="swatch" style={{ backgroundColor: f.colour }} />
-                <span>{spoolTitle(f)}<small>{f.reason}</small></span>
+                {f.colour && <span className="swatch" style={{ backgroundColor: f.colour }} />}
+                <span>{unavailableTitle(f)}<small>{f.reason}</small></span>
               </li>
             ))}
           </ul>
@@ -70,7 +71,7 @@ function SpoolNotes({ problem, unavailable = [], readAgain }: SpoolLimits & { re
   );
 }
 const unavailableOptions = (limits: SpoolLimits | undefined) => limits?.unavailable?.map((f) => (
-  <option key={`unavailable-${f.slot}`} value={f.slot} disabled>{spoolTitle(f)}</option>
+  <option key={`unavailable-${f.slot}`} value={f.slot} disabled>{unavailableTitle(f)}</option>
 ));
 
 function ProjectPrint({
@@ -343,9 +344,9 @@ function ProjectPrint({
     !!destination &&
     !(offers("layerPauses") && pausesProblem) &&
     mappingLoaded === source &&
-    // A 3MF with no colours to map has nothing to choose, so the server's problem holds it.
-    (mapping ? true : published ? !mappingLimits?.problem
-      : loadedFor === source && (selectedSpool != null || (nothingListed && caps?.filaments !== "ams"))) &&
+    // The server sends a `problem` only when no choice here can lift it (#912).
+    !(mapping || published ? mappingLimits : feedLimits)?.problem &&
+    (published || !!mapping || (loadedFor === source && (selectedSpool != null || (nothingListed && caps?.filaments !== "ams")))) &&
     // A multi-colour model prints only with a spool for every part, from one feed.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||

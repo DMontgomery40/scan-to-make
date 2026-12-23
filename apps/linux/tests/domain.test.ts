@@ -2759,3 +2759,59 @@ test("#912: a 3MF with no colours to map waits while the server says nothing loa
     assert.equal(reasons(page).length,2);
   });
 });
+
+const twoColour = {...stl,current:{model:"current/model.3mf",renders:[]}};
+test("#912: a blocked spool the printer knows nothing about shows its place and reason, and nothing made up", async () => {
+  // All a spool sensor may give: every other field is absent.
+  const bare = {slot:32,label:"AMS-3H 5",feed:"ams",destinationId:"h3c",reason:"Set this spool’s material on the printer."};
+  const partial = {...bare,slot:33,label:"AMS-3H 6",material:"PETG",colour:"#F5A3C7"};
+  const named = {...partial,slot:34,label:"AMS-3H 7",name:"Pink PETG",filamentId:"GFG02"};
+  const check = (page: HTMLElement, select: HTMLSelectElement) => {
+    assert.deepEqual(offered(select),{usable:range(0,4),blocked:[32,33,34]});
+    assert.deepEqual([...select.querySelectorAll("option[disabled]")].map(o => o.textContent),
+      ["AMS-3H 5","AMS-3H 6 · PETG","AMS-3H 7 · Pink PETG"]);
+    const rows = [...page.querySelectorAll(".spool-notes li")];
+    assert.equal(rows[0].textContent,"AMS-3H 5" + bare.reason);
+    assert.deepEqual(rows.map(row => !!row.querySelector(".swatch")),[false,true,true],"no colour is ever guessed");
+    assert.doesNotMatch(page.textContent!,/undefined|null|Unknown/i);
+  };
+  const unavailable = [bare,partial,named];
+  await withSpools(() => ({filaments:spools(0,4),unavailable}), async (page,sent) => {
+    check(page,spoolSelect(page)!);
+    await pickSpool(spoolSelect(page)!,1);
+    await waitForSlice();
+    assert.deepEqual(sent,[1]);
+  });
+  const { PrintSheet } = await import("../src/PrintSheet");
+  await withDesktop(method => method === "objects.colourMapping"
+    ? {modelVersion:"v",filaments:[{index:1,name:"Base"}],trays:spools(0,4),unavailable} : {object:twoColour},
+  async (page,show) => {
+    await show(createElement(PrintSheet,{project:twoColour,printers:[amsPrinter],apply(){},onClose(){}}));
+    check(page,page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Base"]')!);
+  });
+});
+
+test("#912: a problem no choice can lift holds Print even after every part has a spool", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let problem: string | undefined = "No loaded spool can print Letters.";
+  let slices = 0;
+  await withDesktop(method => {
+    if (method === "objects.colourMapping") return {modelVersion:"v",trays:spools(0,4),unavailable:cannot(spools(4,9)),problem,
+      filaments:[{index:1,name:"Base",slot:0},{index:2,name:"Letters",verdict:"none"}]};
+    if (method === "objects.estimate") { slices++; return {destinationId:"h3c"}; }
+    return {object:twoColour};
+  }, async (page,show) => {
+    const letters = () => page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters"]')!;
+    await show(createElement(PrintSheet,{project:twoColour,printers:[amsPrinter],apply(){},onClose(){}}));
+    await pickSpool(letters(),2);
+    await waitForSlice();
+    assert.equal(slices,0);
+    assert.match(page.textContent!,/No loaded spool can print Letters\./);
+    assert.ok(desktopButton(page,"Slice again").disabled);
+    problem = undefined;
+    await press(page,"Read Again");
+    await pickSpool(letters(),2);
+    await waitForSlice();
+    assert.equal(slices,1);
+  });
+});

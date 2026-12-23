@@ -760,6 +760,10 @@ export function partNote(
 export function spoolTitle(f: import("./types").Filament): string {
   return f.label ? `${f.label} · ${f.name}` : `${f.material} · ${f.name || f.colour}`;
 }
+/** A blocked spool by what the printer reported, and nothing it didn't: its place alone when that is all there is (#912). */
+export function unavailableTitle(f: import("./types").UnavailableFilament): string {
+  return [f.label, f.name || f.material].filter(Boolean).join(" · ");
+}
 
 /**
  * PRD §8.10: an update that hears nothing more from the companion says so, as on the Mac and phones. A wait for
