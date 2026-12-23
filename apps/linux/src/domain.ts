@@ -714,7 +714,8 @@ type Mapping = import("./types").ColourMapping;
 export function proposedSlots(mapping: Mapping): Record<number, number> {
   return Object.fromEntries(
     mapping.filaments.flatMap((f) =>
-      f.slot === undefined ? [] : [[f.index, f.slot]],
+      // Only a usable spool is ever chosen for the person: a proposal outside `trays` leaves the part to them (#912).
+      f.slot !== undefined && mapping.trays.some((t) => t.slot === f.slot) ? [[f.index, f.slot]] : [],
     ),
   );
 }

@@ -350,8 +350,18 @@ export interface Filament {
   suggested?: boolean;
   suggestion?: string;
 }
+/** A loaded spool this print can't use, and why in the server's words (#912): shown, never a choice or a suggestion. */
+export interface UnavailableFilament extends Filament {
+  reason: string;
+}
+/** Beside the usable spools in `objects.filaments` and `objects.colourMapping`; both absent on older companions. */
+export interface SpoolLimits {
+  unavailable?: UnavailableFilament[];
+  /** Why nothing loaded suits this print. */
+  problem?: string;
+}
 /** `objects.colourMapping`: a multi-colour model's parts, and the spool the printer MCP proposes for each. */
-export interface ColourMapping {
+export interface ColourMapping extends SpoolLimits {
   filaments: {
     index: number;
     name?: string;
