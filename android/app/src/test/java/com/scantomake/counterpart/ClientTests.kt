@@ -850,3 +850,229 @@ class PrinterAddressFieldTests {
         org.junit.Assert.assertFalse(com.scantomake.counterpart.api.addressField(options, "bambu").prompt.contains("https://"))
     }
 }
+
+/**
+ * H3C-era parity on Android: the spare filament library (`/v1/filaments`), Print Together (`POST /v1/objects/plate`),
+ * the printer's `plateLayout`/`plateFilamentLimit`, offline printers and late replies in the print sheet.
+ */
+class H3cParityClientTests {
+    private val id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
+    private val spool = "0d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f"
+
+    private fun client(fake: FakeTransport, record: com.scantomake.counterpart.pairing.PairingRecord = v2Record()): CompanionClient {
+        val store = PairingStore(MemoryStore())
+        store.save(record, false)
+        return CompanionClient(PairingClient(store, fake), fake, "Pixel 8", null, File(System.getProperty("java.io.tmpdir"), "cp-h3c-${System.nanoTime()}"))
+    }
+
+    private fun project(id: String, state: String = "ready", model: String? = "current/part.stl", updated: Long = 2, extra: String = "") =
+        requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"$id","title":"Part $id","state":"$state","createdAtMs":1,"updatedAtMs":$updated${model?.let { ",\"current\":{\"model\":\"$it\"}" } ?: ""}$extra}""").jsonObject))
+
+    @Test fun libraryAndPlateRoutesUseTheCompanionsScopes() {
+        assertEquals("projects:read", CompanionClient.scope("GET", "/v1/filaments"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/filaments"))
+        assertEquals("projects:write", CompanionClient.scope("PUT", "/v1/filaments"))
+        assertEquals("projects:write", CompanionClient.scope("DELETE", "/v1/filaments/$spool"))
+        assertNull(CompanionClient.scope("DELETE", "/v1/filaments/../settings"))
+        assertNull(CompanionClient.scope("DELETE", "/v1/filaments"))
+        assertEquals("captures:import", CompanionClient.scope("POST", "/v1/objects/plate"))
+        assertNull(CompanionClient.scope("GET", "/v1/objects/plate"))
+    }
+
+    @Test fun theFilamentLibraryReadsAddsEditsAndRemovesSpools() = runBlocking {
+        val walnut = mapOf("id" to spool, "material" to "PLA Wood", "colour" to "#7C4F35", "name" to "Walnut")
+        val black = mapOf("id" to "1d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "PETG", "colour" to "#000000")
+        val fake = FakeTransport { request, _ ->
+            when (request.method) {
+                "GET" -> json(200, mapOf("spools" to listOf(walnut)))
+                "POST" -> json(200, mapOf("spools" to listOf(walnut, black)))
+                "DELETE" -> json(200, mapOf("spools" to listOf(black)))
+                else -> json(405, mapOf("error" to mapOf("code" to "method-not-allowed")))
+            }
+        }
+        val c = client(fake)
+        val read = c.spareFilaments()
+        assertEquals(listOf(com.scantomake.counterpart.api.SpareFilament(spool, "PLA Wood", "#7C4F35", "Walnut")), read)
+        assertEquals("Walnut", read[0].title)
+        assertEquals("https://192.168.68.123:9077/v1/filaments", fake.calls[0].request.url)
+
+        // Added: trimmed, upper-case hex, a blank name left out, no id.
+        val added = c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm(material = "  PETG ", colour = "000000", name = "   "))
+        assertEquals(2, added.size)
+        assertNull(added[1].name)
+        assertEquals("""{"material":"PETG","colour":"#000000"}""", String(fake.calls[1].request.body!!))
+        assertEquals("POST", fake.calls[1].request.method)
+        // Edited: the spool's id goes with it.
+        c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm.editing(read[0]).copy(colour = "#a0522d"))
+        assertEquals("""{"id":"$spool","material":"PLA Wood","colour":"#A0522D","name":"Walnut"}""", String(fake.calls[2].request.body!!))
+
+        val removed = c.removeSpareFilament(spool)
+        assertEquals("https://192.168.68.123:9077/v1/filaments/$spool", fake.calls[3].request.url)
+        assertEquals("DELETE", fake.calls[3].request.method)
+        assertEquals(listOf("PETG"), removed.map { it.material })
+
+        // Nothing that the companion would refuse leaves the phone.
+        try { c.removeSpareFilament("../settings"); fail() } catch (e: CompanionException) { assertEquals("invalid-request", e.code) }
+        try { c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm(material = "", colour = "#FFFFFF")); fail() }
+        catch (e: CompanionException) { assertEquals("Enter the material printed on the spool.", e.message) }
+        assertEquals(4, fake.calls.size)
+    }
+
+    @Test fun aSpareSpoolIsCheckedAsTheCompanionChecksIt() {
+        val ok = com.scantomake.counterpart.api.SpareFilamentForm(material = "PLA Basic", colour = "#ff8800")
+        assertNull(ok.problem)
+        assertEquals("#FF8800", ok.hex)
+        assertEquals("Use up to 48 characters for the material.", ok.copy(material = "x".repeat(49)).problem)
+        assertNull(ok.copy(material = "x".repeat(48)).problem)
+        assertEquals("Choose a color or enter six hex digits, such as #7C4F35.", ok.copy(colour = "#FF88").problem)
+        assertEquals("Choose a color or enter six hex digits, such as #7C4F35.", ok.copy(colour = "#GG8800").problem)
+        assertEquals("Use up to 80 characters for the name.", ok.copy(name = "n".repeat(81)).problem)
+        assertNull(ok.copy(name = "n".repeat(80)).problem)
+        assertEquals("Enter each label on one line using visible characters.", ok.copy(material = "PLA\nWood").problem)
+        assertEquals("Enter each label on one line using visible characters.", ok.copy(name = "Wal\u200Bnut").problem)
+        assertEquals("Enter each label on one line using visible characters.", ok.copy(name = "Wal\u2028nut").problem)
+        // A full library takes no new spool, but an existing one can still be edited.
+        assertEquals("Your library holds up to 256 spools. Remove an old spool before adding another.", ok.problem(256))
+        assertNull(ok.problem(255))
+        assertNull(ok.copy(id = spool).problem(256))
+        // Search covers material, colour and name.
+        val walnut = com.scantomake.counterpart.api.SpareFilament(spool, "PLA Wood", "#7C4F35", "Walnut")
+        assertTrue(walnut.matches("wood")); assertTrue(walnut.matches("7c4f")); assertTrue(walnut.matches("WALNUT")); assertTrue(walnut.matches(" "))
+        assertFalse(walnut.matches("PETG"))
+    }
+
+    @Test fun anOlderCompanionWithoutTheLibraryOrPlateAsksForAnUpdate() = runBlocking {
+        val old = client(FakeTransport { _, _ -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found"))) })
+        try { old.spareFilaments(); fail() } catch (e: CompanionException) { assertTrue(e.isUnsupported) }
+        try { old.makePlate("h3c", listOf(com.scantomake.counterpart.api.PlateLayoutItem(id, 2, 1))); fail() } catch (e: CompanionException) { assertTrue(e.isUnsupported) }
+        // The companion's own words for a refused plate (its InvalidStateError) are shown as they are.
+        val refused = client(FakeTransport { _, _ -> json(409, mapOf("error" to mapOf("code" to "invalid-state", "message" to "This printer cannot arrange projects on one plate."))) })
+        try { refused.makePlate("h3c", listOf(com.scantomake.counterpart.api.PlateLayoutItem(id, 2, 1))); fail() }
+        catch (e: CompanionException) { assertEquals("This printer cannot arrange projects on one plate.", e.message) }
+    }
+
+    @Test fun printTogetherSendsEachProjectWithItsColourGroupAndWaitsForTheCompanion() = runBlocking {
+        val plate = "7a1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a99"
+        val fake = FakeTransport { _, _ -> HttpReply(201, """{"object":{"id":"$plate","title":"Clip + Hook","state":"ready","createdAtMs":5,"updatedAtMs":6,
+            "current":{"model":"current/plate.3mf","renders":[],"arrangedPlate":true}}}""".toByteArray()) }
+        val c = client(fake)
+        val other = "8b1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        val made = c.makePlate("h3c", listOf(com.scantomake.counterpart.api.PlateLayoutItem(id, 1734970000000, 1),
+            com.scantomake.counterpart.api.PlateLayoutItem(other, 1734970000001, 1)))
+        assertEquals(plate, made.id)
+        assertEquals("current/plate.3mf", made.current?.model)
+        val request = fake.calls.single().request
+        assertEquals("https://192.168.68.123:9077/v1/objects/plate", request.url)
+        assertEquals("POST", request.method)
+        assertEquals(CompanionClient.PLATE_TIMEOUT_MS, request.timeoutMs)
+        assertEquals("""{"destinationId":"h3c","items":[{"id":"$id","updatedAtMs":1734970000000,"filament":1},{"id":"$other","updatedAtMs":1734970000001,"filament":1}]}""",
+            String(request.body!!))
+        // Making a plate prints too: a pairing without printing never sends it.
+        val noPrinting = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read", "captures:import")))
+        val silent = FakeTransport { _, _ -> fail("no request"); json(200, emptyMap<String, Any>()) }
+        try { client(silent, noPrinting).makePlate("h3c", emptyList()); fail() } catch (e: CompanionException) { assertEquals("scope-denied", e.code) }
+    }
+
+    @Test fun thePrintersPlateLayoutAndSpoolLimitDecode() {
+        val catalog = WireJson.decodeFromJsonElement<com.scantomake.counterpart.api.PrinterCatalog>(WireJson.parseToJsonElement("""{"defaultDestinationId":"h3c","destinations":[
+            {"id":"h3c","name":"H3C","backend":"bambu-printer-mcp","state":"ready","capabilities":{"server":{"name":"bambu-printer-mcp","version":"1.1.130"},
+              "progress":true,"layers":true,"camera":"bambu-tcp","filaments":"ams","pause":true,"resume":true,"cancel":true,"quality":true,"strength":true,
+              "multiColour":true,"plateLayout":true,"plateFilamentLimit":9,"missing":[]}},
+            {"id":"p1s","name":"P1S","backend":"bambu-printer-mcp","state":"offline","capabilities":{"progress":true,"layers":true,"camera":"none","filaments":"ams",
+              "pause":true,"resume":true,"cancel":true,"quality":true,"strength":true,"multiColour":true,"missing":[]}}]}"""))
+        val h3c = catalog.resolved("h3c")!!
+        assertEquals(true, h3c.capabilities?.plateLayout)
+        assertEquals(9, h3c.capabilities?.plateFilamentLimit)
+        assertTrue(h3c.offersPlateLayout)
+        val p1s = catalog.resolved("p1s")!!
+        assertNull(p1s.capabilities?.plateLayout)
+        assertNull(p1s.capabilities?.plateFilamentLimit)
+        assertFalse(p1s.offersPlateLayout)
+        // A saved offline printer stays the project's printer; nothing is prepared there until it reconnects.
+        assertTrue(p1s.isOffline)
+        assertFalse(p1s.canPreparePrint)
+        assertTrue(h3c.canPreparePrint)
+        assertFalse(PrinterDestination("m", "Monitor", state = "ready", capabilities = PrinterDestination.Capabilities(statusOnly = true, plateLayout = true)).offersPlateLayout)
+    }
+
+    @Test fun aPinnedOfflinePrinterStaysChosenAndAnUnpinnedProjectUsesTheDefault() {
+        val catalog = com.scantomake.counterpart.api.PrinterCatalog(listOf(
+            PrinterDestination("p1s", "P1S", state = "offline"), PrinterDestination("h3c", "H3C", state = "ready")), "p1s")
+        // The sheet reads the project's printer, else the default (the same target the companion slices and prints on):
+        // it never silently shows another printer than the computer would use.
+        assertEquals("p1s", catalog.resolved(project(id, extra = ",\"printerDestinationId\":\"p1s\"").printerDestinationId)?.id)
+        assertEquals("p1s", catalog.resolved(project(id).printerDestinationId)?.id)
+        assertEquals("h3c", catalog.resolved(project(id, extra = ",\"printerDestinationId\":\"h3c\"").printerDestinationId)?.id)
+    }
+
+    @Test fun printTogetherPlansColoursInPickOrderAndHonoursTheSpoolLimit() {
+        val a = "a0000000-0000-4000-8000-000000000001"; val b = "b0000000-0000-4000-8000-000000000002"
+        val c = "c0000000-0000-4000-8000-000000000003"; val d = "d0000000-0000-4000-8000-000000000004"
+        val printer = PrinterDestination("h3c", "H3C", state = "ready", capabilities = PrinterDestination.Capabilities(plateLayout = true, plateFilamentLimit = 2))
+        val library = listOf(project(a), project(b, state = "printed"), project(c, state = "confirmed"), project(d, state = "failed"),
+            project("e0000000-0000-4000-8000-000000000005", model = "current/part.3mf"),
+            project("f0000000-0000-4000-8000-000000000006", state = "touching-up"),
+            project("90000000-0000-4000-8000-000000000007", extra = ",\"print\":{\"uncertain\":true}"),
+            project("91000000-0000-4000-8000-000000000008", model = null, extra = ",\"current\":{\"model\":\"current/part.stl\",\"draft\":{\"reasons\":[]}}"),
+            project("92000000-0000-4000-8000-000000000009", model = "../escape.stl"),
+            project("93000000-0000-4000-8000-00000000000a", model = null))
+        var plan = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer, library, busy = setOf(d))
+        // Only finished, checked STL projects with no unknown print, not busy.
+        assertEquals(listOf(a, b, c), plan.projects.map { it.id })
+        assertEquals(listOf(a), plan.selected)
+        assertFalse(plan.canCreate)
+        assertEquals(plan, plan.toggle(a))
+        plan = plan.toggle(b).toggle(c)
+        assertEquals(listOf(1, 2, 3), plan.items.map { it.filament })
+        assertEquals(listOf(2L, 2L, 2L), plan.items.map { it.updatedAtMs })
+        // Three spools on a two-spool plate: said, and Create waits.
+        assertEquals(2, plan.exceededSpoolLimit)
+        assertFalse(plan.canCreate)
+        // c shares b's spool: the colours stay in pick order.
+        plan = plan.useColour(c, b)
+        assertEquals(listOf(1, 2, 2), plan.items.map { it.filament })
+        assertNull(plan.exceededSpoolLimit)
+        assertTrue(plan.canCreate)
+        assertEquals(2, plan.colourCount)
+        // b leaves: c keeps its spool and is numbered next.
+        plan = plan.toggle(b)
+        assertEquals(listOf(1, 2), plan.items.map { it.filament })
+        // Its own spool again, then one shared spool for all: one colour and no limit.
+        plan = plan.toggle(b).useColour(c, null)
+        assertEquals(2, plan.exceededSpoolLimit)
+        plan = plan.sharing(true)
+        assertEquals(listOf(1, 1, 1), plan.items.map { it.filament })
+        assertNull(plan.exceededSpoolLimit)
+        assertEquals("""{"destinationId":"h3c","items":[{"id":"$a","updatedAtMs":2,"filament":1},{"id":"$c","updatedAtMs":2,"filament":1},{"id":"$b","updatedAtMs":2,"filament":1}]}""",
+            plan.body().toString())
+        // Without a reported limit, any number of colours.
+        val open = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer.copy(capabilities = PrinterDestination.Capabilities(plateLayout = true)), library)
+            .toggle(b).toggle(c)
+        assertNull(open.exceededSpoolLimit)
+    }
+
+    @Test fun printTogetherPicksAtMostSixtyFour() {
+        val printer = PrinterDestination("h3c", "H3C", state = "ready", capabilities = PrinterDestination.Capabilities(plateLayout = true))
+        val library = (0 until 70).map { project(String.format("%08x-0000-4000-8000-000000000000", it)) }
+        var plan = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer, library)
+        library.drop(1).forEach { plan = plan.toggle(it.id) }
+        assertEquals(com.scantomake.counterpart.api.PlatePlan.LIMIT, plan.items.size)
+    }
+
+    @Test fun aLateReplyForAnotherPrinterNeverCounts() {
+        val guard = com.scantomake.counterpart.api.PrintReadGuard()
+        val p1s = guard.start("p1s", null, 10)
+        assertTrue(guard.isCurrent(p1s))
+        val h3c = guard.start("h3c", null, 10)
+        assertFalse("the P1S read was replaced by the H3C's", guard.isCurrent(p1s))
+        assertTrue(guard.isCurrent(h3c))
+        // The same printer asked again is a new read too: only the latest answer counts.
+        val again = guard.start("h3c", null, 10)
+        assertFalse(guard.isCurrent(h3c))
+        assertTrue(guard.isCurrent(again))
+        guard.cancel()
+        assertFalse(guard.isCurrent(again))
+        assertEquals(com.scantomake.counterpart.api.PrintReadKey("h3c", "plate-1", 11, 5), guard.start("h3c", "plate-1", 11))
+    }
+}
