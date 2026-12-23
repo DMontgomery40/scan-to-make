@@ -138,13 +138,24 @@ object Media {
         val ar = captureKind(context, id) == "ar"
         val cameraJson = if (ar) verifiedCaptureCamera(context, id, frames) else null
         val project = client.get(id)
+        val total = frames.size + photos.size
         // Capture files can only be (re)written before the touch-up starts; afterwards `start` with the
         // same manifest is the companion's own idempotent answer.
         if (project.state == Project.State.New) {
-            uploader.send(frames.map { UploadFile(UploadFile.Kind.Capture, it.name, file = it, type = "image/jpeg") }, id, resendCapture = true, counts = onCounts)
+            uploader.send(
+                frames.map { UploadFile(UploadFile.Kind.Capture, it.name, file = it, type = "image/jpeg") },
+                id,
+                resendCapture = true,
+                counts = onCounts?.let { cb -> { arrived, _ -> cb(arrived, total) } },
+            )
             if (cameraJson != null) client.addCaptureCamera(id, cameraJson)
         }
-        sendPhotos(uploader, id, photos)
+        sendPhotos(
+            uploader,
+            id,
+            photos,
+            onCounts = onCounts?.let { cb -> { arrived, _ -> cb(frames.size + arrived, total) } },
+        )
         return client.start(id, ReconstructionAnswers.captureManifest(frames.map { it.name }, cameraMetadataRequired = ar))
     }
 
