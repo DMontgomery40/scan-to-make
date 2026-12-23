@@ -22,10 +22,6 @@ site/
 └── wrangler.jsonc
 ```
 
-## Site copy
-
-Opus must not draft or edit public copy, including text pulled in from other files, changelog entries, page titles, descriptions, image captions, alt text and social previews. Opus can work on site code and tests and supply technical facts for the writer.
-
 ## Preview, check, deploy
 
 ```sh
