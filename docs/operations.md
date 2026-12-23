@@ -4,7 +4,7 @@ How to change, gate, build, install and drive Counterpart. What is built and acc
 
 ## Local design and print checks
 
-- On the Mac, open **Settings → Printers → Filament Library** to add a spare by material, colour and optional name. The design agent sees it as available to load. Only a printer report can supply a loaded spool for Print.
+- Open **Settings → Printers → Filament Library** (on Mac, iPhone, iPad, Android, or Linux) to add a spare by material, colour and optional name. The design agent sees it as available to load. Only a printer report can supply a loaded spool for Print.
 - Choose the project's printer before designing. Automatic design uses the Python engine. A readiness failure reports the problem without opening Fusion. An old Fusion archive alone never selects the desktop editor.
 - For a compatible printer, open **Print → Print Together** from a finished STL. Select other projects, group any that share one spool and create the plate. Check the group names and colours on the new project's preview. Creating or previewing a plate sends no print.
 - To exercise the Mac path offline, build the companion and set `PRINTER_HANDOFF_BAMBU_ENTRY` to the absolute path of the built Bambu checkout’s `dist/index.js` and `H3C_STUDIO_EXECUTABLE` to the Studio executable. Run `node --test services/companion/tests/plate-studio.test.mjs` in a build lane. The fixture uses a synthetic nine-dock printer and runs the real slicer through preview. It covers four diameters, mixed Standard and High Flow at the same size, and all nine tools in one job. It checks the sliced file against the chosen trays and rejects a swapped assignment. It refuses printer commands.
