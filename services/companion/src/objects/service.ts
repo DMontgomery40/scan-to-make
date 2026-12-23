@@ -710,7 +710,10 @@ export class ObjectService {
   async spareFilaments(change?:SpareChange) {
     const settings = this.#deps.settings;
     if (!settings) throw new InvalidStateError('The filament library is unavailable on this Mac.');
-    return change ? settings.changeSpare(change) : settings.spares();
+    if (!change) return settings.spares();
+    const spools = await settings.changeSpare(change);
+    await this.#emit({id: randomUUID(), type: 'settings.changed', data: {keys: ['spareFilaments']}});
+    return spools;
   }
 
   async updateSettings(patch: CompanionSettingsPatch) {

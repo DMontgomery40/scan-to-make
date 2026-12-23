@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
+import {CompanionSettingsStore} from '../dist/settings.js';
 import {createObjectRoutes} from '../dist/objects/http.js';
 import {splitFitBrief, workerRequest} from '../dist/objects/fit.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
@@ -14,7 +15,7 @@ import {tempDir} from './support/temp.mjs';
 
 const STL = 'solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid m\n';
 
-async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, printers, printerCatalog, print, scanThumbnail, mac = false} = {}) {
+async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, printers, printerCatalog, print, scanThumbnail, settings, mac = false} = {}) {
   const root = await tempDir('objects-http-');
   const store = new ObjectStore(join(root, 'objects'));
   const inputs = [];
@@ -25,7 +26,7 @@ async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, 
     return {status: 'done', summary: 'Fixed.', model: join(out, 'touched.stl'), renders: [join(out, 'front.png')], checkpoints: [], stats: {seconds: 1, toolCalls: 1}, passDir: join(root, 'pass')};
   };
   const events = [];
-  const service = new ObjectService({store, runTouchup, reportsCompletion, camera, printers, printerCatalog, ...(print ? {print} : {}), stlInfo: async () => [60.6, 45.2, 21.7], claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(reconstruct ? {reconstruct} : {}),
+  const service = new ObjectService({store, runTouchup, reportsCompletion, camera, printers, printerCatalog, ...(settings ? {settings} : {}), ...(print ? {print} : {}), stlInfo: async () => [60.6, 45.2, 21.7], claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(reconstruct ? {reconstruct} : {}),
     ...(mac ? {objectCaptureRebuild: true, scanToStl: async (_scan, stl) => { await writeFile(stl, STL); }} : {}),
     events: {emit: async draft => { events.push(draft); }}});
   const routes = createObjectRoutes(service, {scanThumbnail});
@@ -1232,4 +1233,101 @@ test('thumbnail cache hits return immediately without waiting on active decoders
   await Promise.all(inFlight);
   assert.equal(maxActive, 4);
   await previews.close();
+});
+
+test('HTTP filament library lists, saves, edits, removes spares, checks scopes, and emits settings.changed', async t => {
+  const root = await tempDir('filaments-http-');
+  const settings = new CompanionSettingsStore(join(root, 'settings.json'));
+  const {call, scopes, events} = await fixture(t, {settings});
+
+  const empty = await call('GET', '/v1/filaments');
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.json, {spools: []});
+  assert.equal(scopes.at(-1), 'projects:read');
+
+  const added = await call('POST', '/v1/filaments', {material: 'PLA Wood', colour: '#3f231c', name: 'Walnut'});
+  assert.equal(added.status, 200);
+  assert.equal(added.json.spools.length, 1);
+  assert.equal(added.json.spools[0].colour, '#3F231C');
+  assert.equal(added.json.spools[0].name, 'Walnut');
+  assert.equal(scopes.at(-1), 'projects:write');
+  assert.ok(events.some(e => e.type === 'settings.changed' && e.data?.keys?.includes('spareFilaments')));
+
+  const id = added.json.spools[0].id;
+  const edited = await call('PUT', '/v1/filaments', {id, material: 'PETG', colour: '#008080', name: 'Teal'});
+  assert.equal(edited.status, 200);
+  assert.equal(edited.json.spools.length, 1);
+  assert.equal(edited.json.spools[0].id, id);
+  assert.equal(edited.json.spools[0].material, 'PETG');
+  assert.equal(edited.json.spools[0].colour, '#008080');
+
+  assert.equal((await call('POST', '/v1/filaments', {material: 'PLA', colour: 'red'})).status, 400);
+  assert.equal((await call('DELETE', '/v1/filaments/not-a-uuid')).status, 400);
+  assert.equal((await call('DELETE', '/v1/filaments/00000000-0000-4000-8000-000000000000')).status, 409);
+
+  const removed = await call('DELETE', `/v1/filaments/${id}`);
+  assert.equal(removed.status, 200);
+  assert.deepEqual(removed.json, {spools: []});
+
+  const denied = await fixture(t, {settings, denied: ['projects:write']});
+  assert.equal((await denied.call('GET', '/v1/filaments')).status, 200);
+  assert.equal((await denied.call('POST', '/v1/filaments', {material: 'PLA', colour: '#112233'})).status, 403);
+  assert.equal((await denied.call('DELETE', `/v1/filaments/${id}`)).status, 403);
+});
+
+test('HTTP POST /v1/objects/plate arranges finished STL projects and enforces scopes and validation', async t => {
+  const {zipSync, strToU8} = (await import('node:module')).createRequire(new URL('../../printer-handoff/package.json', import.meta.url))('fflate');
+  const plate3mf = () => Buffer.from(zipSync({
+    '[Content_Types].xml': strToU8('<Types/>'),
+    '3D/3dmodel.model': strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
+    'Metadata/model_settings.config': strToU8('<config><object id="3"><part id="1"><metadata key="extruder" value="1"/></part><part id="2"><metadata key="extruder" value="2"/></part></object></config>'),
+  }));
+  let arranged = [];
+  const h3cDest = {id: 'h3c', name: 'H3C', backend: 'bambu-printer-mcp', model: 'H3C', source: 'mcp-profile'};
+  const printerCatalog = {destinations: [h3cDest], defaultDestinationId: 'h3c', canonical: id => id === 'h3c' ? 'h3c' : undefined, resolve: id => id === 'h3c' ? h3cDest : undefined};
+  const printers = {
+    catalog: printerCatalog,
+    capabilities: () => ({plateLayout: true, plateFilamentLimit: 9, statusOnly: false, progress: true, layers: true, camera: 'bambu-tcp', filaments: 'ams', pause: true, resume: true, cancel: true, quality: true, strength: true}),
+    capabilitiesForPrint: async () => ({plateLayout: true, plateFilamentLimit: 9, statusOnly: false, progress: true, layers: true, camera: 'bambu-tcp', filaments: 'ams', pause: true, resume: true, cancel: true, quality: true, strength: true}),
+    list: () => ({destinations: [{...h3cDest, state: 'ready', capabilities: {plateLayout: true, plateFilamentLimit: 9}}], defaultDestinationId: 'h3c'}),
+    displayName: () => 'H3C',
+  };
+  const runner = {
+    makePlate: async ({parts, outPath}) => { arranged = parts; await writeFile(outPath, plate3mf()); },
+    modelPlates: async () => ({plates: [{index: 0, name: 'Plate 1', sliced: false, filaments: [1, 2]}]}),
+  };
+  const print = {destinations: new Map([['h3c', {runner}]])};
+  const {call, scopes, service, store} = await fixture(t, {printers, printerCatalog, print});
+
+  const a = await service.create('Bracket A', 'fit');
+  const b = await service.create('Clip B', 'fit');
+  for (const obj of [a, b]) {
+    await mkdir(join(service.dir(obj.id), 'current'), {recursive: true});
+    await writeFile(join(service.dir(obj.id), 'current/touched.stl'), STL);
+    await store.update(obj.id, o => ({...o, state: 'ready', current: {model: 'current/touched.stl', renders: [], summary: o.instructions}}));
+  }
+  const latestA = await service.get(a.id), latestB = await service.get(b.id);
+
+  assert.equal((await call('POST', '/v1/objects/plate', {destinationId: 'h3c', items: [{id: latestA.id, updatedAtMs: latestA.updatedAtMs, filament: 1}]})).status, 400);
+  const created = await call('POST', '/v1/objects/plate', {
+    destinationId: 'h3c',
+    items: [
+      {id: latestA.id, updatedAtMs: latestA.updatedAtMs, filament: 1},
+      {id: latestB.id, updatedAtMs: latestB.updatedAtMs, filament: 2},
+    ],
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.object.current.arrangedPlate, true);
+  assert.equal(created.json.object.current.filaments.length, 2);
+  assert.equal(arranged.length, 2);
+  assert.ok(scopes.includes('captures:import') && scopes.includes('printer-handoff:use'));
+
+  const deniedPrint = await fixture(t, {printers, printerCatalog, print, denied: ['printer-handoff:use']});
+  assert.equal((await deniedPrint.call('POST', '/v1/objects/plate', {
+    destinationId: 'h3c',
+    items: [
+      {id: latestA.id, updatedAtMs: latestA.updatedAtMs, filament: 1},
+      {id: latestB.id, updatedAtMs: latestB.updatedAtMs, filament: 2},
+    ],
+  })).status, 403);
 });

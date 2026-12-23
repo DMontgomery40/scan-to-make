@@ -30,6 +30,7 @@ const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selec
 const PRINTER_CAMERA = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/camera\.jpg$/;
 /** Settings -> Printers: the printer MCP's connection (`route`) and which MCP a printer uses (`mcp`). */
 const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp)$/;
+const FILAMENT_ITEM = /^\/v1\/filaments\/([^/]+)$/;
 const SETTINGS: RemoteScope = 'projects:write';
 
 class HttpFailure extends Error {
@@ -263,6 +264,33 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
           return send(response, 200, service.printers());
+        }
+        if (url.pathname === '/v1/objects/plate') {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(WRITE); await authorize(PRINT);
+          const input = await json<unknown>(request);
+          const parsed = parameters['objects.makePlate'].safeParse(input);
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 201, {object: shown(await service.makePlate(parsed.data))});
+        }
+        if (url.pathname === '/v1/filaments') {
+          if (request.method === 'GET') {
+            await authorize(READ);
+            return send(response, 200, {spools: await service.spareFilaments()});
+          }
+          if (request.method !== 'POST' && request.method !== 'PUT') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(SETTINGS);
+          const parsed = parameters['filaments.save'].safeParse(await json<unknown>(request));
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, {spools: await service.spareFilaments({save: parsed.data})});
+        }
+        const filamentItem = FILAMENT_ITEM.exec(url.pathname);
+        if (filamentItem) {
+          if (request.method !== 'DELETE') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(SETTINGS);
+          const parsed = parameters['filaments.remove'].safeParse({id: filamentItem[1]});
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, {spools: await service.spareFilaments({remove: parsed.data.id})});
         }
         const printerCamera = PRINTER_CAMERA.exec(url.pathname);
         if (printerCamera) {
