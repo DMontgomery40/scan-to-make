@@ -33,7 +33,9 @@ struct PrintersView: View {
                          ? "Printers live in bambu-printer-mcp and mcp-3D-printer-server on \(store.macName ?? "your Mac"). Add one here, or pick a printer to change its MCP or connection."
                          : store.macCapabilities.contains("printerChoices") ? "Add printers in Counterpart on your Mac. Pick a printer here to change its MCP or connection." : "These come from bambu-printer-mcp and mcp-3D-printer-server on your Mac. Add or change printers there; Counterpart picks them up.")
                 }
-                Section("Printer software") { MCPCopiesView(store: store) }
+                if store.capabilitiesLoaded || !(store.mcpCopies ?? []).isEmpty || store.mcpCopiesProblem != nil {
+                    Section("Printer software") { MCPCopiesView(store: store) }
+                }
             }
             .navigationTitle("Printers")
             .navigationDestination(for: PrinterLink.self) { link in

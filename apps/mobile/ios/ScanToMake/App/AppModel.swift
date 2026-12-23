@@ -135,22 +135,21 @@ import CounterpartKit
         // A missed push is recovered on foreground refresh, before any unavailable LAN request.
         await activities.reconcile(cloud.printUpdates, mayStart: true)
         var settings: CompanionSettings?
-        var macReachable = false
+        var macAnswered = false
         do {
-            settings = try await companion.settings()
-            macReachable = true
-        } catch let failure as CompanionError {
-            macReachable = !failure.isUnreachable && !failure.needsPairing
-        } catch {
-            macReachable = false
-        }
-        if let read = settings, let deviceId = status?.deviceId,
-           let patch = PhoneNotificationMigration.patch(settings: read, deviceId: deviceId) {
-            // Reconcile real local opt-outs before enabling any shared subscription. A failed
-            // write keeps the local gate below and retries when the phone next refreshes.
-            if let saved = try? await companion.changeSettings(patch) { settings = saved }
-        }
-        await cloud.configureAlerts(settings: settings, localChoices: NotificationChoices.all.map { NotificationChoices.isOn($0.id) }, macReachable: macReachable)
+            let read = try await companion.settings()
+            settings = read
+            macAnswered = true
+            if let deviceId = status?.deviceId,
+               let patch = PhoneNotificationMigration.patch(settings: read, deviceId: deviceId) {
+                // Reconcile real local opt-outs before enabling any shared subscription. A failed
+                // write keeps the local gate below and retries when the phone next refreshes.
+                if let saved = try? await companion.changeSettings(patch) { settings = saved }
+            }
+        } catch let failure as CompanionError where failure.isUnsupported {
+            macAnswered = true
+        } catch {}
+        await cloud.configureAlerts(settings: settings, localChoices: NotificationChoices.all.map { NotificationChoices.isOn($0.id) }, macAnswered: macAnswered)
     }
 
     /// After pairing finishes on the pairing screen.

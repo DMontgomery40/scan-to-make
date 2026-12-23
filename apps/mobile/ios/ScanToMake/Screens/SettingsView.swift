@@ -147,6 +147,7 @@ struct SettingsView: View {
         Task {
             defer { checking = false }
             await store.load()
+            await macSettings.load()
         }
     }
 }

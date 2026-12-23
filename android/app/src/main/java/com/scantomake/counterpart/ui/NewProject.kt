@@ -128,6 +128,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     suspend fun requireFitFields(fit: ProjectFit?) {
         if (fit == null) return
         state.loadCapabilities()
+        if (!state.capabilitiesLoaded.value) throw CompanionException.unreachable
         if ("fitFields" !in state.capabilities.value) throw CompanionException("needs-update", "Update Counterpart on your computer so it knows how this part's size is settled.")
     }
 
@@ -151,6 +152,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
         }
         val created = if (link != null) {
             state.loadCapabilities()
+            if (!state.capabilitiesLoaded.value) throw CompanionException.unreachable
             if ("publishedModels" !in state.capabilities.value) throw CompanionException("published-models-unavailable", "Update Counterpart on your computer to get the designer’s file.")
             app.companion.create(text, "published", link)
         } else { val fit = fitChoice(); requireFitFields(fit); app.companion.create(text.trim(), kind(), fit = fit) }
@@ -282,7 +284,11 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
                 val d = draft()
                 val chosen = photos.toList()
                 prefs.edit().remove("CounterpartNewDraft").remove("CounterpartNewDraftId").apply()
-                state.sendInBackground(d.id) { state.show(Media.sendProject(context, app.uploader, app.companion, d.id, chosen)) }
+                state.sendInBackground(d.id) {
+                    state.show(Media.sendProject(context, app.uploader, app.companion, d.id, chosen) { arrived, total ->
+                        state.setSendCounts(d.id, arrived, total)
+                    })
+                }
                 started(d.id)
             }
         }

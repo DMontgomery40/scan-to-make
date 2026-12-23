@@ -25,6 +25,8 @@ import CounterpartKit
         catch let failure as CompanionError { readFailure = failure.isUnsupported ? nil : failure.message }
         catch { readFailure = CompanionError.unreachable.message }
         if settings?.isFull == true { devices = try? await store.mac.client.devices() }
+        await store.loadCapabilities()
+        await store.loadMCPCopies()
     }
 
     /// One change, then the companion's values (it's the source of truth). A sentence it refuses with is shown as is.
@@ -161,9 +163,11 @@ struct MacSettingsSections: View {
 
     var body: some View {
         printers
-        Section("Printer software") {
-            autoUpdateSwitch
-            MCPCopiesView(store: model.store)
+        if model.store.capabilitiesLoaded || !(model.store.mcpCopies ?? []).isEmpty || model.store.mcpCopiesProblem != nil || model.settings?.general?.autoUpdateMcps != nil {
+            Section("Printer software") {
+                autoUpdateSwitch
+                MCPCopiesView(store: model.store)
+            }
         }
         // PRD §8.9: the printer MCP's code design engine; hidden when the computer's companion predates it.
         CodeEngineSettingsSection { action in try await model.store.mac.client.codeEngine(action) }

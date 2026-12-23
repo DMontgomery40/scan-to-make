@@ -48,6 +48,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
     val events by state.mcpUpdateEvents.collectAsState()
     val unheard by state.mcpUnheard.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     var route by remember(printer.id, printer.backend) { mutableStateOf<PrinterPrintRoute?>(null) }
     var routeLoading by remember(printer.id, printer.backend) { mutableStateOf(true) }
     var routeProblem by remember(printer.id, printer.backend) { mutableStateOf<String?>(null) }
@@ -118,7 +119,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
                 }
             }
         }
-        if (printer.mcpId != null && !capabilities.contains("mcpCopies")) {
+        if (printer.mcpId != null && capabilitiesLoaded && !capabilities.contains("mcpCopies")) {
             SecondaryButton(if (printer.capabilities?.update != null) "Update Printer Software" else "Check for Updates",
                 Modifier.fillMaxWidth(), enabled = !busy) { updateMcp(false) }
             if (update?.state == "unresolved" && updateEvent == null)

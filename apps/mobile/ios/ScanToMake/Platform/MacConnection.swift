@@ -913,7 +913,11 @@ typealias MacError = CompanionError
             if hasDepth { files.append(UploadFile(kind: .depth, name: depthName, source: .file(depth), type: "application/octet-stream")) }
             files.append(UploadFile(kind: .capture, name: name, source: .file(folder.appending(path: name)), type: "image/heic"))
         }
-        try await uploader.send(files, to: id)
+        let report = onSendProgress
+        let reportCounts = onSendCounts
+        let progress: @Sendable (Double) -> Void = { share in Task { @MainActor in report(id, share) } }
+        let counts: @Sendable (Int, Int) -> Void = { arrived, total in Task { @MainActor in reportCounts(id, arrived, total) } }
+        try await uploader.send(files, to: id, progress: progress, counts: counts)
         return ["version": 1, "images": names, "depthRequired": depthRequired]
     }
 

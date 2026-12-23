@@ -847,6 +847,27 @@ import CounterpartKit
         await model.testAI()
         XCTAssertTrue(mac.requests.contains("POST /v1/settings/ai/test"), "only an explicit Test sends a request")
     }
+
+    func testUnreachableMacDoesNotMarkCapabilitiesLoadedUntilHealthAnswers() async {
+        let mac = SettingsMac()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
+        let store = ProjectsStore(mac: MacConnection(client: CompanionClient(pairing: pairing, transport: mac)), pairing: pairing)
+        let model = MacSettingsModel(store: store)
+
+        mac.answers = false
+        await model.load()
+        XCTAssertFalse(store.capabilitiesLoaded, "unreachable Mac must not pretend capabilities are missing")
+        XCTAssertTrue(store.macCapabilities.isEmpty)
+
+        mac.answers = true
+        mac.capabilities = [:]
+        await model.load()
+        XCTAssertTrue(store.capabilitiesLoaded, "an answering older Mac marks capabilities loaded")
+        XCTAssertFalse(store.macCapabilities.contains("mcpCopies"))
+
+        store.reset()
+        XCTAssertFalse(store.capabilitiesLoaded, "reset clears loaded capability state")
+    }
 }
 
 /// An unreachable event feed whose resulting project refresh has not answered yet.
@@ -900,19 +921,21 @@ private final class TaggedMac: HTTPTransport, @unchecked Sendable {
 private final class SettingsMac: HTTPTransport, @unchecked Sendable {
     static let refusal = "The AI choice changed on another device. Choose again."
     private let lock = NSLock()
-    private var _answers = true, _refuseAI = false, _requests: [String] = []
+    private var _answers = true, _refuseAI = false, _requests: [String] = [], _capabilities: [String: Bool] = ["mcpCopies": true]
     var answers: Bool { get { lock.withLock { _answers } } set { lock.withLock { _answers = newValue } } }
     var refuseAI: Bool { get { lock.withLock { _refuseAI } } set { lock.withLock { _refuseAI = newValue } } }
+    var capabilities: [String: Bool] { get { lock.withLock { _capabilities } } set { lock.withLock { _capabilities = newValue } } }
     var requests: [String] { lock.withLock { _requests } }
 
     func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
         let line = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
-        let (answers, refuseAI) = lock.withLock { _requests.append(line); return (_answers, _refuseAI) }
+        let (answers, refuseAI, capabilities) = lock.withLock { _requests.append(line); return (_answers, _refuseAI, _capabilities) }
         guard answers else { throw URLError(.cannotConnectToHost) }
         func json(_ value: Any, _ status: Int = 200) -> HTTPReply { HTTPReply(status: status, body: (try? JSONSerialization.data(withJSONObject: value)) ?? Data()) }
         let settings: [String: Any] = ["milestones": "50", "ai": ["revision": "r1", "choice": ["kind": "claude-code"], "check": ["state": "connected"]]]
         if request.httpMethod == "DELETE", request.url?.path.hasPrefix("/v1/devices/") == true { return json(["removed": true]) }
         switch line {
+        case "GET /healthz": return json(["status": "ok", "capabilities": capabilities])
         case "GET /v1/settings": return json(["settings": settings])
         case "PATCH /v1/settings":
             if refuseAI { return json(["error": ["code": "revision-changed", "message": Self.refusal]], 409) }
