@@ -56,7 +56,7 @@ import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mer
 export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string[]; sizes?: {id: string; mm: number}[]; measured?: string[]};
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
 import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
-import {readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision} from './filament-proposal.js';
+import {conflictingSpools, readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision, type UnavailableTray} from './filament-proposal.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
@@ -338,7 +338,7 @@ export interface ColourMappingFilament extends ModelFilament {
   /** The MCP's verdict on its proposal (`same-colour`, `closest`, `no-colour`, `none`) and what the person should know, in its words. */
   verdict?: 'same-colour' | 'closest' | 'no-colour' | 'none'; note?: string;
 }
-export interface ColourMapping {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string}
+export interface ColourMapping extends BlockedSpools {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string}
 /**
  * Print's question for a design made in several colours before Counterpart kept each colour as its own part
  * (`#legacyColourDesign`): its model is the merged STL, so it would print in one colour.
@@ -358,6 +358,16 @@ export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, Confi
 export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
   /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
   feed?: string; suggested?: boolean; suggestion?: string}
+/** A loaded spool the printer MCP won't print from now, and its `reason`. Shown beside the choices, never one of them. */
+export type UnavailableFilament = UnavailableTray & {destinationId: string};
+interface BlockedSpools {
+  /** Absent when the installed MCP doesn't report blocked spools. */
+  unavailable?: UnavailableFilament[];
+  /** The MCP's refusal, only when no choice here can lift it: nothing can be sliced or printed until the printer changes. */
+  problem?: string;
+}
+/** The print sheet's spools for a one-colour model. */
+export interface FilamentMenu extends BlockedSpools {filaments: FilamentChoice[]}
 /** A loaded tray; `profile` is absent when the MCP resolves no slicer profile for it (usable for a sliced file, not for slicing). */
 type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['nozzle']};
 interface JobColour {
@@ -419,6 +429,8 @@ const spools = (list: (PrintSpool | undefined)[]): PrintSpool[] | undefined => l
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** The installed MCP lacks a capability this needs: the person is asked to update it, never given a fallback. */
 class McpUpdateNeeded extends InvalidStateError {}
+/** The MCP's answer contradicts itself about which spools it can use: never a fallback to its defaults either. */
+class ConflictingSpoolsError extends InvalidStateError {}
 /** One of the model's filaments as `counterpart_propose_filaments` takes it. */
 const proposalFilament = (filament: ModelFilament) => ({index: filament.index, ...(filament.name ? {name: filament.name.slice(0, 256)} : {}),
   ...(filament.colour && /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(filament.colour) ? {colour: filament.colour} : {}), ...(filament.material ? {material: filament.material.slice(0, 64)} : {})});
@@ -1332,12 +1344,19 @@ export class ObjectService {
     return defaults;
   }
 
-  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
+  /** The selectable spools alone. With none, the MCP's refusal is thrown. */
   async filaments(id: string): Promise<FilamentChoice[]> {
+    const {filaments, problem} = await this.filamentMenu(id);
+    if (problem) throw new InvalidStateError(problem);
+    return filaments;
+  }
+
+  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
+  async filamentMenu(id: string): Promise<FilamentMenu> {
     const object = await this.get(id);
     const target = this.#destinationId(object);
     const feed = await this.#filamentFeed(target);
-    if (feed === 'single' || feed === 'none') return [];
+    if (feed === 'single' || feed === 'none') return {filaments: []};
     if (feed !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
     const saved = object.preferences?.printDefaults;
@@ -1351,13 +1370,14 @@ export class ObjectService {
     const pick = proposal.single!;
     const problem = proposal.problems[0]?.message ?? (pick.needsChoice ? pick.note : undefined);
     // A rejected saved spool can still leave alternatives for the person to choose.
-    if (problem && !proposal.trays.length) throw new InvalidStateError(problem);
+    const blocking = proposal.trays.length ? undefined : problem;
+    if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const suggested = !problem && (!previous || pick.selectedSlot === previous.slot)
       ? pick.selectedSlot : undefined;
-    return proposal.trays.map(tray => {
+    return {filaments: proposal.trays.map(tray => {
       const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId);
       return {...choice, ...(tray.slot === suggested ? {suggested:true, suggestion:pick.note} : {})};
-    });
+    }), ...ObjectService.#blocked(proposal, destinationId, blocking)};
   }
 
   /**
@@ -1462,7 +1482,14 @@ export class ObjectService {
     }
     const proposal = readFilamentProposal(value);
     if (!proposal || (input.single && !proposal.single)) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (conflictingSpools(proposal))
+      throw new ConflictingSpoolsError(proposal.problems[0]?.message ?? 'The printer service reported conflicting spools. Refresh the loaded spools and try again.');
     return {proposal, destinationId: destinationId ?? 'default'};
+  }
+
+  /** What the sheet shows of the spools this printer can't use, and the refusal when that leaves nothing to choose. */
+  static #blocked({unavailable}: FilamentProposal, destinationId: string, problem?: string): BlockedSpools {
+    return {...(unavailable ? {unavailable: unavailable.map(tray => ({...tray, destinationId}))} : {}), ...(problem ? {problem} : {})};
   }
 
   /** A spool from the MCP's proposal, as the print sheet and the dispatch recheck read it. */
@@ -1484,10 +1511,10 @@ export class ObjectService {
     const sliced = !!object.publishedSelection?.sliced;
     const {proposal, destinationId} = await this.#proposal(object, {filaments: model.map(proposalFilament), sliced});
     // No choices can repair an empty menu or a missing required material
-    // in an already-sliced project. Keep the printer's explanation for Retry.
-    const problem = proposal.problems[0];
-    if (problem && (!proposal.trays.length || proposal.proposal.some(row => row.verdict === 'none')))
-      throw new InvalidStateError(problem.message);
+    // in an already-sliced project. Keep the printer's explanation for Retry,
+    // beside the blocked spools when the MCP lists them.
+    const blocking = !proposal.trays.length || proposal.proposal.some(row => row.verdict === 'none') ? proposal.problems[0]?.message : undefined;
+    if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const rows = new Map(proposal.proposal.map(row => [row.index, row]));
     return {
       filaments: model.map(filament => {
@@ -1503,6 +1530,7 @@ export class ObjectService {
       // The MCP lists only spools it can use for this model: for an unsliced one, those it can slice with.
       trays: proposal.trays.map(tray => { const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId); return choice; }),
       modelVersion: version,
+      ...ObjectService.#blocked(proposal, destinationId, blocking),
     };
   }
 
@@ -1537,7 +1565,7 @@ export class ObjectService {
     } catch (error) {
       // An MCP without the proposal asks for its update, chosen spools or not: never a silent fallback to its defaults.
       // A printer whose filament can't be read right now prints with the MCP's own selection, as before.
-      if (object.current?.arrangedPlate || options.filaments || error instanceof McpUpdateNeeded) throw error;
+      if (object.current?.arrangedPlate || options.filaments || error instanceof McpUpdateNeeded || error instanceof ConflictingSpoolsError) throw error;
       return undefined;
     }
     const {proposal, destinationId} = result;
@@ -1548,6 +1576,8 @@ export class ObjectService {
     if (problem) throw new InvalidStateError(problem.message);
     if (!proposal.mapping) {
       if (object.current?.arrangedPlate) throw new InvalidStateError('Choose a spool for every colour on this plate.');
+      // The MCP's own selection could take a spool it just listed as blocked.
+      if (proposal.unavailable?.length) throw new InvalidStateError('Choose a spool for every colour in this model, then try again.');
       return undefined;
     }
     const trays = new Map(proposal.trays.map(tray => [tray.slot, ObjectService.#choice(tray, destinationId)]));
