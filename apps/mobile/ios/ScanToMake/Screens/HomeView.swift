@@ -32,9 +32,21 @@ struct HomeView: View {
         return printing + working
     }
     private var needsYou: [Project] { filtered.filter { store.words($0).phase == .needsYou } }
-    /// Ready first, then the rest by recency.
+    /// Drafts that already have a scan or uploaded capture waiting to finish sending (#907) stay visible above Ready.
+    private func isPendingSendDraft(_ project: Project) -> Bool {
+        store.words(project).phase == .draft && (
+            store.readyScans.contains(project.id)
+            || store.stoppedScans[project.id] != nil
+            || project.hasScan
+            || !(project.capture ?? []).isEmpty
+            || MacConnection.sendRequested(project.id)
+        )
+    }
+    /// Pending-send drafts first, then Ready, then the rest by recency.
     private var grid: [Project] {
         filtered.filter { store.words($0).phase != .confirmed }.sorted { a, b in
+            let pa = isPendingSendDraft(a), pb = isPendingSendDraft(b)
+            if pa != pb { return pa }
             let ra = store.words(a).phase == .ready, rb = store.words(b).phase == .ready
             return ra != rb ? ra : a.updatedAtMs > b.updatedAtMs
         }

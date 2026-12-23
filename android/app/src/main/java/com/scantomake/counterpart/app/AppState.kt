@@ -54,7 +54,11 @@ class AppState(private val app: Counterpart) {
         if (failure.isUnreachable || failure.needsPairing) { link.value = link.value.failed(failure); error.value = failure } else answered()
     }
     val capabilities = MutableStateFlow<Set<String>>(emptySet())
+    /** True once `/healthz` has answered for the current connection; distinguishes an unreachable computer from an older one. */
+    val capabilitiesLoaded = MutableStateFlow(false)
     val sending = MutableStateFlow<Set<String>>(emptySet())
+    /** How many files of an active send have reached the computer (`arrived` to `total`). */
+    val sendCounts = MutableStateFlow<Map<String, Pair<Int, Int>>>(emptyMap())
     /** Project IDs with a finished scan on this phone; refreshed off the UI recomposition path. */
     val localScans = MutableStateFlow<Set<String>>(emptySet())
     val sendFailures = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -232,6 +236,7 @@ class AppState(private val app: Counterpart) {
     suspend fun loadCapabilities() {
         val health = try { app.companion.health() } catch (_: Exception) { return }
         capabilities.value = health.capabilities
+        capabilitiesLoaded.value = true
         loadMcpCopies()
         health.name?.let { if (it != macName.value) { app.prefs.edit().putString(MAC_NAME_KEY, it).apply(); macName.value = it } }
     }
@@ -239,7 +244,7 @@ class AppState(private val app: Counterpart) {
     fun reset() {
         following?.cancel(); following = null
         projects.value = emptyList(); loaded.value = false; error.value = null; catalog.value = null; link.value = MacLink.Checking
-        capabilities.value = emptySet(); eventsSupported.value = null; sendFailures.value = emptyMap()
+        capabilities.value = emptySet(); capabilitiesLoaded.value = false; eventsSupported.value = null; sendFailures.value = emptyMap(); sendCounts.value = emptyMap()
         mcpUpdateAttempts.value = emptyMap()
         mcpWaits.values.forEach { it.cancel() }; mcpWaits.clear(); mcpUnheard.value = emptySet()
         mcpUpdateEvents.value = emptyMap(); mcpCopies.value = null; mcpCopiesProblem.value = null
@@ -301,11 +306,17 @@ class AppState(private val app: Counterpart) {
 
     fun stopFollowing() { foreground = false; following?.cancel(); following = null }
 
+    /** Records live upload counts while this project is actively sending. */
+    fun setSendCounts(id: String, arrived: Int, total: Int) {
+        if (id in sending.value) sendCounts.update { it + (id to (arrived to total)) }
+    }
+
     /** Sends a new project's files after its sheet has closed. The project shows Sending until they land. */
     fun sendInBackground(id: String, body: suspend () -> Unit) {
         if (id in sending.value) return
         sending.update { it + id }
         sendFailures.update { it - id }
+        sendCounts.update { it - id }
         scope.launch {
             try { body() } catch (e: CancellationException) { throw e } catch (e: CompanionException) {
                 if (e.code != "cancelled") sendFailures.update { it + (id to e.message) }
@@ -313,6 +324,7 @@ class AppState(private val app: Counterpart) {
                 sendFailures.update { it + (id to CompanionException.unreachable.message) }
             } finally {
                 sending.update { it - id }
+                sendCounts.update { it - id }
                 reload(id)
             }
         }

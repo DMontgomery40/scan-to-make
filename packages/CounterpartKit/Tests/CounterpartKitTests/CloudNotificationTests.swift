@@ -66,6 +66,17 @@ final class CloudNotificationTests: XCTestCase {
         XCTAssertEqual(CloudNotificationSubscriptions.availability(settings: settings, localChoices: [false]), .savedOptOut)
     }
 
+    func testUnknownAlertsMessageDistinguishesUnreachableMacFromOlderMac() {
+        XCTAssertEqual(
+            CloudNotificationSubscriptions.alertsMessage(for: .unknown, macAnswered: false),
+            "Connect to your Mac to check your saved notification choices. Existing iCloud alerts keep their last configuration."
+        )
+        XCTAssertEqual(
+            CloudNotificationSubscriptions.alertsMessage(for: .unknown, macAnswered: true),
+            "Connect to an updated Mac to check your saved notification choices. Existing iCloud alerts keep their last configuration."
+        )
+    }
+
     func testSubscriptionsCoverEveryNotificationTypeAndCarryTheRoutingFields() throws {
         let subscriptions = CloudNotificationSubscriptions.make()
         let events = subscriptions.compactMap { $0 as? CKQuerySubscription }.filter { $0.recordType == CloudKitRecords.event }

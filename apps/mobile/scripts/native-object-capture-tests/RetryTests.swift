@@ -71,23 +71,34 @@ struct ChosenPhoto: Equatable { var id: String }
     }
     func finishedScan(_ id: String) async -> String? { savedRun }
     var manifests: [[String: Any]?] = []
+    var captureExtraTotals: [Int] = []
+    var sendChosenCalls: [(offset: Int, total: Int?, reportProgress: Bool)] = []
     func sendCapture(_ id: String, run: String, modelRequired: Bool = true) async throws -> [String: Any]? {
+        try await sendCaptureWithCount(id, run: run, modelRequired: modelRequired).manifest
+    }
+    func sendCaptureWithCount(_ id: String, run: String, modelRequired: Bool = true, extraTotal: Int = 0) async throws -> (manifest: [String: Any]?, count: Int) {
+        captureExtraTotals.append(extraTotal)
         if let check = beforeUpload { beforeUpload = nil; await check() }
         events.append("send-walkaround:\(run)")
         let frames = (0..<3).map { "\(run)-frame-\($0)" }
         try upload(frames)
-        return ["version": 1, "images": frames, "depthRequired": false, "source": "object-capture"]
+        return (["version": 1, "images": frames, "depthRequired": false, "source": "object-capture"], frames.count)
     }
     func sendHandheld(_ id: String) async throws -> StmObject {
         _ = try await uploadHandheld(id)
         return try await start(id)
     }
     func uploadHandheld(_ id: String) async throws -> [String: Any] {
+        try await uploadHandheldWithCount(id).manifest
+    }
+    func uploadHandheldWithCount(_ id: String, extraTotal: Int = 0) async throws -> (manifest: [String: Any], count: Int) {
+        captureExtraTotals.append(extraTotal)
         events.append("send-handheld")
         try upload(HandheldCapture.frames)
-        return ["images": HandheldCapture.frames]
+        return (["images": HandheldCapture.frames], HandheldCapture.frames.count)
     }
-    func sendChosen(_ id: String, _ chosen: [ChosenPhoto]) async throws {
+    func sendChosen(_ id: String, _ chosen: [ChosenPhoto], offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
+        if !chosen.isEmpty { sendChosenCalls.append((offset, total, reportProgress)) }
         for photo in chosen where !photos.contains(photo.id) {
             events.append("send-photo")
             if failUpload { failUpload = false; throw CompanionError(code: "unreachable", message: "Interrupted upload") }
@@ -337,6 +348,20 @@ struct ChosenPhoto: Equatable { var id: String }
               "the project page didn't finish sending the photos chosen in New")
         check(MacConnection.pendingPhotos("object-1").isEmpty, "sent photos stayed pending")
         check(!MacConnection.sendRequested("object-1"), "a finished send stayed marked as requested")
+
+        // Combined scan + attached photos forward extraTotal to capture upload and offset/total to sendChosen.
+        HandheldCapture.reset()
+        let combined = ProjectView()
+        combined.store.mac.savedRun = "run-combined"
+        combined.store.mac.expectedPhotos = ["c.jpg", "d.jpg"]
+        MacConnection.savePending("object-1", [ChosenPhoto(id: "c.jpg"), ChosenPhoto(id: "d.jpg")])
+        _ = try await combined.finishSending(Project())
+        check(combined.store.mac.captureExtraTotals == [2], "walkaround send did not pass attached photo extraTotal")
+        check(combined.store.mac.sendChosenCalls.count == 1
+              && combined.store.mac.sendChosenCalls[0].offset == 3
+              && combined.store.mac.sendChosenCalls[0].total == 5
+              && combined.store.mac.sendChosenCalls[0].reportProgress,
+              "walkaround send did not forward combined offset/total to sendChosen")
 
         // The project page: Scan again after a failed send reuses the saved capture.
         HandheldCapture.reset()

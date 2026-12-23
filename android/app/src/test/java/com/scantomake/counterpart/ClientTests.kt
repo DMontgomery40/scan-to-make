@@ -521,6 +521,58 @@ class CompanionClientTests {
         assertEquals("image/jpeg", fake.calls[2].request.contentType)
     }
 
+    @Test fun uploadsRetryTransientDropsAndReportCounts() = runBlocking {
+        val project = mapOf("id" to id, "createdAtMs" to 1, "updatedAtMs" to 2, "state" to "new", "photos" to emptyList<String>(), "capture" to listOf("0001.jpg"), "passes" to emptyList<Any>())
+        var frame2Attempts = 0
+        val fake = FakeTransport { request, _ ->
+            if (request.method == "GET") return@FakeTransport json(200, mapOf("object" to project))
+            if (request.url.contains("name=0002.jpg")) {
+                frame2Attempts += 1
+                if (frame2Attempts == 1) throw com.scantomake.counterpart.net.TransportException("network")
+            }
+            json(200, mapOf("object" to project))
+        }
+        val reported = mutableListOf<Pair<Int, Int>>()
+        val sent = ProjectUploader(client(fake)).send(
+            listOf(
+                UploadFile(UploadFile.Kind.Capture, "0001.jpg", bytes = byteArrayOf(1), type = "image/jpeg"),
+                UploadFile(UploadFile.Kind.Capture, "0002.jpg", bytes = byteArrayOf(2), type = "image/jpeg"),
+                UploadFile(UploadFile.Kind.Capture, "0003.jpg", bytes = byteArrayOf(3), type = "image/jpeg"),
+            ),
+            id,
+            maxAttempts = 3,
+            retryDelayMs = 0L,
+            counts = { arrived, total -> reported += arrived to total },
+        )
+        assertEquals(2, sent)
+        assertEquals(2, frame2Attempts)
+        assertEquals(listOf(1 to 3, 2 to 3, 3 to 3), reported)
+    }
+
+    @Test fun uploadsDoNotRetryNonTransientRefusal() = runBlocking {
+        val project = mapOf("id" to id, "createdAtMs" to 1, "updatedAtMs" to 2, "state" to "new", "photos" to emptyList<String>(), "capture" to emptyList<String>(), "passes" to emptyList<Any>())
+        var posts = 0
+        val fake = FakeTransport { request, _ ->
+            if (request.method == "GET") json(200, mapOf("object" to project))
+            else {
+                posts += 1
+                json(409, mapOf("error" to "conflict"))
+            }
+        }
+        try {
+            ProjectUploader(client(fake)).send(
+                listOf(UploadFile(UploadFile.Kind.Capture, "0001.jpg", bytes = byteArrayOf(1), type = "image/jpeg")),
+                id,
+                maxAttempts = 3,
+                retryDelayMs = 0L,
+            )
+            fail("expected conflict")
+        } catch (e: CompanionException) {
+            assertEquals("conflict", e.code)
+        }
+        assertEquals(1, posts)
+    }
+
     @Test fun startWithoutManifestAndCreateWithKind() = runBlocking {
         val project = mapOf("id" to id, "createdAtMs" to 1, "updatedAtMs" to 2, "state" to "touching-up")
         val fake = FakeTransport { _, _ -> json(200, mapOf("object" to project)) }

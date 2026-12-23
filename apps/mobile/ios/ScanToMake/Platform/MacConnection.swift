@@ -96,20 +96,21 @@ typealias MacError = CompanionError
         let chosen = photos.isEmpty ? Self.pendingPhotos(id) : photos
         let sent: StmObject
         if HandheldCapture.finished(id) {
-            try await sendChosen(id, chosen)
-            sent = try await sendHandheld(id)
+            let (manifest, uploadedCount) = try await uploadHandheldWithCount(id, extraTotal: chosen.count)
+            try await sendChosen(id, chosen, offset: uploadedCount, total: uploadedCount + chosen.count, reportProgress: true)
+            sent = try await start(id, captureManifest: manifest)
         } else if let kept = keptScan(id) {
             // A stopped scan goes like a finished one, as its photos (#791): Send never leaves it on the phone.
-            let manifest: [String: Any]?, run: String
+            let manifest: [String: Any]?, run: String, uploadedCount: Int
             switch kept {
-            case .finished(let finished): run = finished; manifest = try await sendCapture(id, run: finished)
-            case .stopped(let stopped, _): run = stopped; manifest = try await sendStoppedCapture(id, run: stopped)
+            case .finished(let finished): run = finished; (manifest, uploadedCount) = try await sendCaptureWithCount(id, run: finished, extraTotal: chosen.count)
+            case .stopped(let stopped, _): run = stopped; (manifest, uploadedCount) = try await sendStoppedCaptureWithCount(id, run: stopped, extraTotal: chosen.count)
             }
-            try await sendChosen(id, chosen)
+            try await sendChosen(id, chosen, offset: uploadedCount, total: uploadedCount + chosen.count, reportProgress: true)
             try Self.ensureStillSending(id, run: run)
             sent = try await start(id, captureManifest: manifest)
         } else {
-            try await sendChosen(id, chosen)
+            try await sendChosen(id, chosen, reportProgress: true)
             sent = try await start(id)
         }
         Self.clearPending(id)
@@ -130,10 +131,15 @@ typealias MacError = CompanionError
 
     /// A stopped scan's photos alone, declared before any is sent: only a Mac that rebuilds from photos takes them.
     private func sendStoppedCapture(_ id: String, run: String) async throws -> [String: Any] {
-        guard let manifest = try await sendCapture(id, run: run, modelRequired: false) else {
+        try await sendStoppedCaptureWithCount(id, run: run).manifest
+    }
+
+    private func sendStoppedCaptureWithCount(_ id: String, run: String, extraTotal: Int = 0) async throws -> (manifest: [String: Any], count: Int) {
+        let result = try await sendCaptureWithCount(id, run: run, modelRequired: false, extraTotal: extraTotal)
+        guard let manifest = result.manifest else {
             throw MacError(code: "needs-update", message: "Update Counterpart on your Mac to rebuild a scan from its photos.")
         }
-        return manifest
+        return (manifest, result.count)
     }
 
     /// The photos chosen for a project still being sent, kept beside them in the cache.
@@ -163,10 +169,12 @@ typealias MacError = CompanionError
     }
 
     /// Sends chosen photos; they leave this phone's cache once the Mac has every one.
-    func sendChosen(_ id: String, _ photos: [ChosenPhoto], forMessage: Bool = false) async throws {
+    func sendChosen(_ id: String, _ photos: [ChosenPhoto], forMessage: Bool = false,
+                    offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
         guard !photos.isEmpty else { return }
         let files = photos.map { UploadFile.image($0.url, name: "photo-\($0.id)") }
-        try await uploader.send(files, to: id, forMessage: forMessage)
+        let counts = reportProgress ? sendCountReporter(for: id, offset: offset, total: total) : nil
+        try await uploader.send(files, to: id, forMessage: forMessage, counts: counts)
         for photo in photos { try? FileManager.default.removeItem(at: photo.url) }
     }
 
@@ -827,6 +835,25 @@ typealias MacError = CompanionError
 
     /// How much of each project's send has reached the Mac (0…1), for the Sending card.
     var onSendProgress: @MainActor @Sendable (String, Double) -> Void = { _, _ in }
+    /// How many files of each project's send have reached the Mac (`arrived`, `total`), for the Sending card.
+    var onSendCounts: @MainActor @Sendable (String, Int, Int) -> Void = { _, _, _ in }
+
+    /// Reports combined `(arrived, total)` counts and fractional progress across multi-stage sends
+    /// (capture files followed by attached photos) so completion is never shown while photos remain.
+    private func sendCountReporter(for id: String, offset: Int = 0, total: Int? = nil, extraTotal: Int = 0) -> @Sendable (Int, Int) -> Void {
+        let reportProgress = onSendProgress
+        let reportCounts = onSendCounts
+        return { arrived, stageTotal in
+            let combinedTotal = total ?? (stageTotal + extraTotal)
+            guard combinedTotal > 0 else { return }
+            let combinedArrived = min(offset + arrived, combinedTotal)
+            let share = Double(combinedArrived) / Double(combinedTotal)
+            Task { @MainActor in
+                reportProgress(id, share)
+                reportCounts(id, combinedArrived, combinedTotal)
+            }
+        }
+    }
 
     /// Sends a walk-around scan so the Mac can rebuild it (only what the Mac lacks; a send cut short resumes).
     ///
@@ -842,6 +869,10 @@ typealias MacError = CompanionError
     /// A stopped scan (`modelRequired: false`) has photos and no phone model: it sends the photos alone, and only to a
     /// Mac that rebuilds from them.
     func sendCapture(_ id: String, run: String, modelRequired: Bool = true) async throws -> [String: Any]? {
+        try await sendCaptureWithCount(id, run: run, modelRequired: modelRequired).manifest
+    }
+
+    func sendCaptureWithCount(_ id: String, run: String, modelRequired: Bool = true, extraTotal: Int = 0) async throws -> (manifest: [String: Any]?, count: Int) {
         guard UUID(uuidString: run) != nil, run == run.lowercased() else { throw MacError(code: "invalid-request", message: "That request isn't allowed.") }
         let folder = URL.documentsDirectory.appending(path: "NativeCaptures/\(run)", directoryHint: .isDirectory)
         let model = folder.appending(path: "Models/model-mobile.usdz")
@@ -854,8 +885,7 @@ typealias MacError = CompanionError
         guard hasModel || !names.isEmpty else { throw MacError(code: "no-photos", message: "The scan has no photos. Scan it again.") }
         // Marked as the phone's preview on every path, so a Mac never mistakes it for a full scan.
         let preview = UploadFile(kind: .scan, name: "scan.usdz", source: .file(model), type: "model/vnd.usdz+zip", preview: true)
-        let report = onSendProgress
-        let progress: @Sendable (Double) -> Void = { share in Task { @MainActor in report(id, share) } }
+        let counts = sendCountReporter(for: id, extraTotal: extraTotal)
         // A send cut short keeps the way it started: frames already there mean every image, a model alone the older
         // send. A fresh one asks the Mac; if that question fails, the send fails and resumes, it never guesses.
         let held = try await client.get(id)
@@ -864,10 +894,10 @@ typealias MacError = CompanionError
         else if held.scan != nil || names.isEmpty { rebuilds = false }
         else { rebuilds = try await client.capabilities().contains("objectCaptureImages") }
         guard rebuilds else {
-            guard hasModel else { return nil }
+            guard hasModel else { return (nil, 0) }
             let files = [preview] + ProjectUploader.spread(names, count: 24).map { UploadFile.image(images.appending(path: $0), name: $0) }
-            try await uploader.send(files, to: id, progress: progress)
-            return nil
+            try await uploader.send(files, to: id, counts: counts)
+            return (nil, files.count)
         }
         let frames = try ProjectUploader.captureFrames(((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? []))
         let manifest = Self.captureManifest(frames.map(\.name))
@@ -876,9 +906,9 @@ typealias MacError = CompanionError
         let files = frames.map { UploadFile.image(images.appending(path: $0.file), name: $0.name, kind: .capture) } + (hasModel ? [preview] : [])
         let sending = try await Self.declareThenUpload(project: id, run: run,
             declare: { try await declare(id, run: run, manifest: manifest) },
-            upload: { try await uploader.send(files, to: id, progress: progress) })
+            upload: { try await uploader.send(files, to: id, counts: counts) })
         guard sending else { throw Self.removedWhileSending }
-        return manifest
+        return (manifest, files.count)
     }
 
 
@@ -888,6 +918,10 @@ typealias MacError = CompanionError
     }
 
     func uploadHandheld(_ id: String) async throws -> [String: Any] {
+        try await uploadHandheldWithCount(id).manifest
+    }
+
+    private func uploadHandheldWithCount(_ id: String, extraTotal: Int = 0) async throws -> (manifest: [String: Any], count: Int) {
         let folder = HandheldCapture.folder(id)
         guard FileManager.default.fileExists(atPath: folder.appending(path: "finished").path) else {
             throw MacError(code: "unfinished-capture", message: "This capture hasn't finished saving. Your capture is still saved on this phone.")
@@ -909,8 +943,9 @@ typealias MacError = CompanionError
             if hasDepth { files.append(UploadFile(kind: .depth, name: depthName, source: .file(depth), type: "application/octet-stream")) }
             files.append(UploadFile(kind: .capture, name: name, source: .file(folder.appending(path: name)), type: "image/heic"))
         }
-        try await uploader.send(files, to: id)
-        return ["version": 1, "images": names, "depthRequired": depthRequired]
+        let counts = sendCountReporter(for: id, extraTotal: extraTotal)
+        try await uploader.send(files, to: id, counts: counts)
+        return (["version": 1, "images": names, "depthRequired": depthRequired], files.count)
     }
 
     // MARK: 3D

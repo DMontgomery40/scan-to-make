@@ -1860,5 +1860,81 @@ class HomeLayoutTests {
         state.showing(CLIP, false)
         assertEquals(false, CLIP in state.onScreen.value)
     }
+
+    /** #908: never show "Update Counterpart" copy when the computer is unreachable; only when /healthz answered without mcpCopies. */
+    @Test fun printerSoftwareUpdateCopyAppearsOnlyAfterComputerAnswersWithoutMcpCopies() {
+        app.pairingStore.save(v2Record(), false)
+        var reachable = false
+        val transport = FakeTransport { request, _ ->
+            if (!reachable) throw TransportException("unreachable")
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to emptyMap<String, Boolean>()))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        state.loaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(id = "p1s", name = "Bambu Lab P1S", backend = "bambu-printer-mcp")), "p1s")
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.waitForIdle()
+        val updateCopy = "Update Counterpart on your computer to see its printer software here."
+        compose.onNodeWithText(updateCopy).assertDoesNotExist()
+        org.junit.Assert.assertFalse(state.capabilitiesLoaded.value)
+
+        reachable = true
+        kotlinx.coroutines.runBlocking { state.loadCapabilities() }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(updateCopy)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(updateCopy).assertExists()
+    }
+
+    /** #907: an interrupted scan draft sorts ahead of Ready projects on Home and shows uploaded count, offline explanation, and live X-of-Y sending progress on ProjectScreen. */
+    @Test fun interruptedUploadSortsAheadOfReadyAndShowsProgressAndOfflineDraftCopy() {
+        app.pairingStore.save(v2Record(), false)
+        val draftId = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a99"
+        val partialJson = WireJson.parseToJsonElement(
+            """{"id":"$draftId","title":"Cable clip","instructions":"Copy cable clip","state":"new","createdAtMs":1,"updatedAtMs":10,"capture":["0001.jpg","0002.jpg","0003.jpg"]}"""
+        ).jsonObject
+        val partial = requireNotNull(Project.decode(partialJson))
+        var reachable = false
+        val transport = FakeTransport { request, _ ->
+            if (!reachable) throw TransportException("unreachable")
+            if (request.url.endsWith("/v1/objects/$draftId")) {
+                HttpReply(200, WireJson.encodeToString(JsonElement.serializer(), JsonObject(mapOf("object" to partialJson))).toByteArray())
+            } else {
+                json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.projects.value = listOf(project("ready-1", "Ready hook", "ready"), partial)
+        state.loaded.value = true
+        state.localScans.value = setOf(draftId)
+        state.link.value = com.scantomake.counterpart.api.MacLink.NotAnswering
+        compose.setContent { WithApp {
+            var opened by remember { mutableStateOf<String?>(null) }
+            if (opened == null) HomeScreen(open = { id, _ -> opened = id }, newProject = {}, printers = {}, settings = {})
+            else com.scantomake.counterpart.ui.ProjectScreen(opened!!, back = { opened = null }, print = {}, printing = {}, scan = {})
+        } }
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Cable clip"))
+        val draftBounds = compose.onNodeWithText("Cable clip").fetchSemanticsNode().boundsInRoot
+        val readyBounds = compose.onNodeWithText("Ready hook").fetchSemanticsNode().boundsInRoot
+        assertTrue("pending-send draft should appear before Ready project in Home grid", draftBounds.top < readyBounds.top || (draftBounds.top == readyBounds.top && draftBounds.left < readyBounds.left))
+
+        compose.onNodeWithText("Cable clip").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("3 photos already on your computer", substring = true)
+        compose.onNodeWithTag("draft-away-note").performScrollTo().assertTextContains("Waiting for your computer to answer", substring = true)
+        compose.onNodeWithTag("finish-sending").performScrollTo().assertIsNotEnabled()
+
+        reachable = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.sending.value = setOf(draftId)
+        state.setSendCounts(draftId, 53, 105)
+        compose.waitForIdle()
+        compose.onNodeWithTag("sending-counts").performScrollTo().assertTextEquals("53 of 105")
+    }
 }
 

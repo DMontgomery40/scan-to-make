@@ -1076,6 +1076,67 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(ProjectUploader.spread(Array(0..<3), count: 24), [0, 1, 2])
     }
 
+    func testUploadRetriesTransientNetworkDropAndReportsCounts() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        final class Tracker: @unchecked Sendable {
+            let lock = NSLock()
+            var postAttempts: [String: Int] = [:]
+            var reported: [(Int, Int)] = []
+            func bump(_ name: String) -> Int { lock.withLock { postAttempts[name, default: 0] += 1; return postAttempts[name]! } }
+            func record(_ a: Int, _ t: Int) { lock.withLock { reported.append((a, t)) } }
+        }
+        let tracker = Tracker()
+        let fake = FakeTransport { request, _ in
+            if request.httpMethod == "GET" {
+                return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": [], "capture": ["0001.heic"]]])
+            }
+            let name = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "name" })?.value ?? ""
+            if name == "0002.heic" && tracker.bump(name) == 1 {
+                throw URLError(.networkConnectionLost)
+            }
+            return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
+        }
+        let uploader = ProjectUploader(client: try client(fake))
+        let count = try await uploader.send([
+            UploadFile(kind: .capture, name: "0001.heic", source: .bytes(Data("a".utf8)), type: "image/heic"),
+            UploadFile(kind: .capture, name: "0002.heic", source: .bytes(Data("b".utf8)), type: "image/heic"),
+            UploadFile(kind: .capture, name: "0003.heic", source: .bytes(Data("c".utf8)), type: "image/heic"),
+        ], to: id, maxAttempts: 3, retryDelay: 0, counts: { arrived, total in
+            tracker.record(arrived, total)
+        })
+        XCTAssertEqual(count, 2, "0001 was already on the Mac; 0002 retried once and succeeded alongside 0003")
+        XCTAssertEqual(tracker.reported.first?.0, 1)
+        XCTAssertEqual(tracker.reported.last?.0, 3)
+        XCTAssertEqual(tracker.reported.last?.1, 3)
+    }
+
+    func testUploadDoesNotRetryNonTransientRefusal() async throws {
+        let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
+        final class Counter: @unchecked Sendable {
+            let lock = NSLock()
+            var posts = 0
+            func inc() { lock.withLock { posts += 1 } }
+        }
+        let counter = Counter()
+        let fake = FakeTransport { request, _ in
+            if request.httpMethod == "GET" {
+                return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": []]])
+            }
+            counter.inc()
+            return json(409, ["error": "conflict"])
+        }
+        let uploader = ProjectUploader(client: try client(fake))
+        do {
+            _ = try await uploader.send([
+                UploadFile(kind: .capture, name: "0001.heic", source: .bytes(Data("a".utf8)), type: "image/heic"),
+            ], to: id, maxAttempts: 3, retryDelay: 0)
+            XCTFail("expected conflict")
+        } catch let error as CompanionError {
+            XCTAssertEqual(error.code, "conflict")
+        }
+        XCTAssertEqual(counter.posts, 1, "409 conflict must not be retried")
+    }
+
     /// A walk-around's manifest is declared with exactly its four fields, before any frame.
     func testAWalkAroundIsDeclaredWithItsExactManifest() async throws {
         let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a02"
