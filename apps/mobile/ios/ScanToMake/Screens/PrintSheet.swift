@@ -999,7 +999,7 @@ private struct ProjectPrintSheet: View {
         if uncertain && !checked { return false }
         if !mappingReady { return false }
         // An AMS printer prints the spool you can see chosen here, never whatever the Mac last had set.
-        if !published && filamentKind == "ams" && chosen == nil { return false }
+        if !published && (loaded.stuck != nil || filamentKind == "ams" && chosen == nil) { return false }
         // A pause after the last layer would never happen: the Mac refuses it the same way.
         if offersPauses && pauseTooLate { return false }
         return true
@@ -1133,7 +1133,8 @@ private struct ProjectPrintSheet: View {
         }
         guard settled else { return "Reading the printer’s spools…" }
         if !mappingReady { return mapping?.stuck ?? "Check the spool for each colour to see the preview." }
-        if !published && filamentKind == "ams" && chosen == nil { return loaded.nothingToChoose ?? "Choose a spool to see the preview." }
+        if !published, let stuck = loaded.stuck { return stuck }
+        if !published && filamentKind == "ams" && chosen == nil { return "Choose a spool to see the preview." }
         return nil
     }
 

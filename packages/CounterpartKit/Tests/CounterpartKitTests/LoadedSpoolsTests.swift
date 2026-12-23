@@ -101,6 +101,11 @@ final class LoadedSpoolsTests: XCTestCase {
     }
 
     func testAProblemHoldsThePrintWhateverIsChosenUntilTheSpoolsAreReadAgain() async throws {
+        // A one-colour model's list keeps the same rule: the reason holds beside spools that could be chosen.
+        let list = try await loaded([spool(0), spool(1)], [blocked(6)], problem: "No loaded spool suits this model.")
+        XCTAssertEqual(list.stuck, "No loaded spool suits this model.")
+        let recovered = try await loaded([spool(0), spool(1)], [blocked(6)])
+        XCTAssertNil(recovered.stuck, "a blocked spool alone doesn't hold the others")
         let map = try await mapping([spool(0), spool(1)], [blocked(6)], problem: "No loaded spool suits the letters.")
         XCTAssertEqual(map.problem, "No loaded spool suits the letters.")
         XCTAssertFalse(map.ready(slots: map.suggestedSlots))

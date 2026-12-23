@@ -331,7 +331,7 @@ private struct ProjectPrintSheet: View {
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
     private var settled: Bool { filamentState == .done && loadedInventory == inventoryRequest }
     private var needsSpool: Bool {
-        !published && chosen == nil && (!filaments.isEmpty || loaded.hasBlocked || printer?.capabilities?.filaments == "ams")
+        !published && (loaded.stuck != nil || chosen == nil && (!filaments.isEmpty || loaded.hasBlocked || printer?.capabilities?.filaments == "ams"))
     }
     private var spoolNote: String? { chosen?.suggestion ?? (estimateState == .done ? estimate?.spoolNote : nil) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
@@ -795,7 +795,7 @@ private struct ProjectPrintSheet: View {
                 }
                 Text("Drawn from the sliced file this button sends.").font(.caption2).foregroundStyle(.tertiary)
             } else if settled && (needsSpool || !mappingReady) {
-                Text(mapping?.stuck ?? loaded.nothingToChoose ?? "Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
+                Text(mapping?.stuck ?? loaded.stuck ?? "Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else if let failure = previewFailure {
                 Label("Couldn’t preview this plate", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
