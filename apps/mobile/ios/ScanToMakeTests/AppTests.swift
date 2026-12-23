@@ -2472,4 +2472,41 @@ extension AppTests {
         XCTAssertTrue(hideWasMain)
         XCTAssertEqual(hideOptions, [])
     }
+
+    func testMobilePlatePlanFiltersEligibleSTLsGroupsColoursAndEnforcesSpoolLimit() {
+        var caps = PrinterDestination.Capabilities()
+        caps.plateLayout = true
+        caps.plateFilamentLimit = 2
+        let h3c = PrinterDestination(id: "h3c", name: "H3C", backend: "bambu-printer-mcp", state: "ready", capabilities: caps)
+
+        func makeProject(_ id: String, state: Project.State, model: String?, draft: Bool = false) -> Project {
+            var project = Project(id: id, createdAtMs: 1, updatedAtMs: 100, state: state)
+            project.title = id
+            project.current = model.map { Project.Result(model: $0, renders: [], summary: id, draft: draft ? Project.DesignDraft(reasons: ["check"]) : nil) }
+            return project
+        }
+        let stlA = makeProject("a", state: .ready, model: "current/a.stl")
+        let stlB = makeProject("b", state: .printed, model: "current/b.stl")
+        let stlC = makeProject("c", state: .confirmed, model: "current/c.stl")
+        let draftSTL = makeProject("d", state: .ready, model: "current/d.stl", draft: true)
+        let model3mf = makeProject("e", state: .ready, model: "current/e.3mf")
+        let building = makeProject("f", state: .touchingUp, model: "current/f.stl")
+
+        var plan = MobilePlatePlan(starting: stlA, printer: h3c, library: [stlA, stlB, stlC, draftSTL, model3mf, building])
+        XCTAssertEqual(plan.projects.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(plan.items.count, 1)
+        XCTAssertNil(plan.exceededSpoolLimit)
+
+        plan.toggle(stlB)
+        plan.toggle(stlC)
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2, 3])
+        XCTAssertEqual(plan.exceededSpoolLimit, 2)
+
+        plan.useColour(for: "c", matching: "a")
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2, 1])
+        XCTAssertNil(plan.exceededSpoolLimit)
+
+        plan.shared = true
+        XCTAssertEqual(plan.items.map(\.filament), [1, 1, 1])
+    }
 }

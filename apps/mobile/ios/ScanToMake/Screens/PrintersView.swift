@@ -28,6 +28,14 @@ struct PrintersView: View {
                         Button { adding = true } label: { Label("Add Printer…", systemImage: "plus.circle.fill") }
                             .accessibilityIdentifier("add-printer")
                     }
+                    if store.macCapabilities.contains("filamentLibrary") {
+                        NavigationLink {
+                            FilamentLibraryView(store: store)
+                        } label: {
+                            Label("Filament Library", systemImage: "swatchpalette")
+                        }
+                        .accessibilityIdentifier("printers-filament-library")
+                    }
                 } footer: {
                     Text(store.macCapabilities.contains("printerAdd")
                          ? "Printers live in bambu-printer-mcp and mcp-3D-printer-server on \(store.macName ?? "your Mac"). Add one here, or pick a printer to change its MCP or connection."

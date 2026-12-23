@@ -1,47 +1,9 @@
 import Foundation
 import CounterpartKit
 
-/// A spare spool can guide a design. It has no printer, slot or live filament identity.
-public struct SpareFilament: Decodable, Sendable, Identifiable, Equatable {
-    public let id: String
-    public let material: String
-    public let colour: String
-    public let name: String?
-}
-
-public struct SpareFilamentForm: Sendable, Equatable {
-    public let id: String?
-    public var material: String
-    public var colour: String
-    public var name: String
-
-    public init(_ spool: SpareFilament? = nil) {
-        id = spool?.id
-        material = spool?.material ?? ""
-        colour = spool?.colour ?? "#808080"
-        name = spool?.name ?? ""
-    }
-
-    public var hex: String? {
-        var value = colour.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix("#") { value.removeFirst() }
-        guard value.utf8.count == 6, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
-        return "#" + value.uppercased()
-    }
-    fileprivate var trimmedMaterial: String { material.trimmingCharacters(in: .whitespacesAndNewlines) }
-    fileprivate var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    public var problem: String? {
-        if trimmedMaterial.isEmpty { return "Enter the material printed on the spool." }
-        if trimmedMaterial.utf16.count > 48 { return "Use up to 48 characters for the material." }
-        if hex == nil { return "Choose a color or enter six hex digits, such as #7C4F35." }
-        if trimmedName.utf16.count > 80 { return "Use up to 80 characters for the name." }
-        let hidden = CharacterSet.controlCharacters.union(.newlines)
-        if [trimmedMaterial, trimmedName].contains(where: { $0.rangeOfCharacter(from: hidden) != nil }) {
-            return "Enter each label on one line using visible characters."
-        }
-        return nil
-    }
-}
+public typealias SpareFilament = CounterpartKit.SpareFilament
+public typealias SpareFilamentForm = CounterpartKit.SpareFilamentForm
+public typealias PlateLayoutItem = CounterpartKit.PlateLayoutItem
 
 public extension ControlClient {
     private struct SpareReply: Decodable { let spools: [SpareFilament] }
@@ -268,17 +230,6 @@ public enum EstimateOutcome: Sendable, Equatable {
     }
     /// A refusal specifically blocks this slice. The sheet also waits for a successful preview before sending.
     public var holdsPrint: Bool { if case .refused = self { return true } else { return false } }
-}
-
-/// One library model as selected. The number identifies a colour on this plate, never a physical printer slot.
-public struct PlateLayoutItem: Equatable, Sendable {
-    public let id: String
-    public let updatedAtMs: Double
-    public let filament: Int
-
-    public init(id: String, updatedAtMs: Double, filament: Int) {
-        self.id = id; self.updatedAtMs = updatedAtMs; self.filament = filament
-    }
 }
 
 /// Files held in this Mac's project folder, as reported over the local control socket.

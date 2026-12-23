@@ -240,6 +240,14 @@ struct MacSettingsSections: View {
                 }
                 .padding(.vertical, 2)
             }
+            if model.store.macCapabilities.contains("filamentLibrary") {
+                NavigationLink {
+                    FilamentLibraryView(store: model.store)
+                } label: {
+                    Label("Filament Library", systemImage: "swatchpalette")
+                }
+                .accessibilityIdentifier("filament-library-row")
+            }
         } header: { Text("Printers") } footer: {
             Text("Printer software and updates run on \(model.macName).")
         }

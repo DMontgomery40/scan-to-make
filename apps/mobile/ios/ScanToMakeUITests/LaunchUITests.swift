@@ -2384,6 +2384,55 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(notice.exists)
     }
 
+    func testOfflinePrinterShowsNoticeAndLetsMeSwitchToReadyPrinterWithProjectsPresent() {
+        let app = launch(set: "offline-printer", screen: "print-one")
+        let notice = app.descendants(matching: .any)["print-printer-offline"]
+        XCTAssertTrue(notice.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.buttons["print-now"].isEnabled)
+        XCTAssertFalse(app.buttons["Read Again"].exists)
+        let other = app.buttons["print-destination-mcp-garage"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        other.tap()
+        XCTAssertTrue(app.staticTexts["No AMS"].waitForExistence(timeout: 15))
+        XCTAssertFalse(notice.exists)
+    }
+
+    func testFilamentLibraryIsReachableInSettingsWithProjectsPresent() {
+        let app = launch(screen: "settings")
+        let row = app.buttons["filament-library-row"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.tap()
+        let walnut = app.staticTexts["Walnut"]
+        XCTAssertTrue(walnut.waitForExistence(timeout: 10))
+        let add = app.buttons["add-spare-filament"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let material = app.textFields["spare-material"]
+        XCTAssertTrue(material.waitForExistence(timeout: 5))
+        material.tap()
+        material.typeText("PETG")
+        let save = app.buttons["save-spare-filament"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        save.tap()
+        XCTAssertTrue(app.staticTexts["PETG"].waitForExistence(timeout: 10))
+    }
+
+    func testPrintTogetherCreatesPlateWithProjectsPresent() {
+        let app = launch(set: "plate-together", screen: "print-one")
+        let together = app.buttons["print-together"]
+        XCTAssertTrue(together.waitForExistence(timeout: 15))
+        together.tap()
+        let create = app.buttons["create-plate"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        XCTAssertFalse(create.isEnabled)
+        let otherRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND isEnabled == true", "plate-project-"))
+        XCTAssertTrue(otherRows.firstMatch.waitForExistence(timeout: 5))
+        otherRows.firstMatch.tap()
+        XCTAssertTrue(create.isEnabled)
+        create.tap()
+        XCTAssertTrue(app.staticTexts["plate-created-note"].waitForExistence(timeout: 15))
+    }
+
     func testAddStatusOnlyPrinterWithProjects() throws {
         let app = try openAddPrinter(fixture: "printer-setup-status.json")
         let found = app.buttons["add-printer-found-ssdp:32XTEST"]

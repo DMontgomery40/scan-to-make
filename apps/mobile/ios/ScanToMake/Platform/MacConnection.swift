@@ -27,6 +27,10 @@ typealias MacError = CompanionError
     func colourMapping(_ id: String) async throws -> ColourMapping { try await client.colourMapping(id) }
     func passActivity(_ id: String, index: Int) async throws -> [StmObject.Activity] { try await client.passActivity(id, index: index) }
     func selectPrinter(_ id: String, destinationId: String) async throws -> StmObject { try await client.selectPrinter(id, destinationId: destinationId) }
+    func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> StmObject { try await client.makePlate(destinationId: destinationId, items: items) }
+    func spareFilaments() async throws -> [SpareFilament] { try await client.spareFilaments() }
+    func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] { try await client.saveSpareFilament(form) }
+    func removeSpareFilament(_ id: String) async throws -> [SpareFilament] { try await client.removeSpareFilament(id) }
     func list() async throws -> [StmObject] { try await client.list() }
     func get(_ id: String) async throws -> StmObject { try await client.get(id) }
     /// How a fit's size is settled goes as fields. A Mac that doesn't take them would design without them, so it
