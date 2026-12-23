@@ -14,6 +14,12 @@ export interface Plate {
   /** Its last send may have reached the printer: printing it again asks "I checked the printer". */
   uncertain?: boolean;
 }
+/** A file's own plates, bound to its bytes: a design's (`current.plateFile`) or an imported original's (`files.receipts`). */
+export interface PlateFile {
+  sha256: string;
+  name?: string;
+  plates: { index: number; name: string; sliced?: boolean; thumbnail?: string }[];
+}
 export interface Field {
   name: string;
   title: string;
@@ -201,6 +207,8 @@ export interface Project {
      * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate).
      */
     parts?: { id: string; name?: string; colour?: string; plate?: number; painted?: boolean; mesh: string }[];
+    /** The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md). */
+    plateFile?: PlateFile;
   };
   scan?: string;
   /** A designer's file and plate the person chose (the companion's `publishedSelection`). */
@@ -212,7 +220,7 @@ export interface Project {
   pictures?: { part?: string; scan?: string; together?: string; photo?: string };
   /** A picture the computer has not drawn, by role: drawing now, or failed (none is coming until what it shows changes). */
   pictureStates?: { part?: "drawing" | "failed"; scan?: "drawing" | "failed"; together?: "drawing" | "failed"; photo?: "drawing" | "failed" };
-  files?: { original: string[] };
+  files?: { original: string[]; current?: string; receipts?: PlateFile[] };
   plates?: Plate[];
   ask?: Ask;
   reconstructionReview?: ReconstructionReview;

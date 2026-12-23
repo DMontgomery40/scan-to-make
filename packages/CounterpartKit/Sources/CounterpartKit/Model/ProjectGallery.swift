@@ -97,6 +97,13 @@ public struct ProjectGallery: Equatable, Sendable {
                                      colour: part.colour, measures: "Together", sizeMm: nil, photos: []))
             }
         }
+        // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
+        // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
+        if parts.count > 1, parts.allSatisfy(\.isPlate), !project.usesCopyWorkflow, let seats = project.current?.seats, !seats.isEmpty,
+           let scan = scans.first, scan.lowercased().hasSuffix(".usdz"), let whole = project.partMesh, whole != "model.stl" {
+            entries.append(Entry(id: "together", kind: .together, label: "Together", drawing: .assembly(part: whole, object: scan, seats: seats),
+                                 colour: .neutral, measures: "Together", sizeMm: nil, photos: []))
+        }
         for (index, scan) in scans.enumerated() {
             entries.append(Entry(id: "scan-\(index)", kind: .scan, label: scans.count > 1 ? "Scan \(index + 1)" : "What you scanned",
                                  drawing: .model(scan), colour: .own, measures: "Scan", sizeMm: nil, photos: project.scanPhotos))

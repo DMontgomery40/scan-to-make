@@ -97,7 +97,11 @@ test("a project's picture is the object alone on the stage, never a photo of the
 test("every client derives the same pictures from the shared gallery cases", () => {
   const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
   assert.ok(doc.cases.length >= 8);
-  for (const item of doc.cases) {
+  // `designs`: a sealed design shown from its history has its own pictures, never the newest design's.
+  const shownCases = doc.cases.flatMap((item: { name: string; project: Project; designs?: Record<string, unknown[]> }) => [item,
+    ...Object.entries(item.designs ?? {}).map(([id, entries]) => ({ name: `${item.name}, design ${id}`, project: showingDesign(item.project, id), entries }))]);
+  assert.ok(shownCases.length > doc.cases.length);
+  for (const item of shownCases) {
     const entries = gallery(item.project as Project);
     assert.deepEqual(entries.map((e) => e.id), item.entries.map((e: { id: string }) => e.id), item.name);
     if (item.photoPicture) assert.equal(photoPicture(item.project as Project), item.photoPicture, item.name);
@@ -125,6 +129,19 @@ test("every client derives the same pictures from the shared gallery cases", () 
   }
   const many = doc.cases.find((c: { name: string }) => c.name.includes("six plates"));
   assert.equal(gallery(many.project).length, 6, "a designer's six plates: six labelled entries");
+});
+
+test("an earlier design never carries the newest design's plates or plate choice", () => {
+  const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
+  const p = doc.cases.find((c: { name: string }) => c.name.startsWith("a fit laid out on two plates")).project as Project;
+  const [onePiece, threePlates, newest] = p.versions!.map((v) => showingDesign(p, v.id));
+  assert.equal(onePiece!.plates, undefined);
+  assert.equal(onePiece!.publishedSelection, undefined);
+  assert.deepEqual(threePlates!.plates!.map((plate) => [plate.plateIndex, plate.name, plate.selected]), [[0, "Cradle", false], [1, "Feet", false], [2, "Clips", false]]);
+  assert.equal(threePlates!.publishedSelection, undefined);
+  assert.deepEqual(newest!.plates, p.plates, "the same file: its plates as they are, with what printed and which is chosen");
+  assert.deepEqual(newest!.publishedSelection, p.publishedSelection);
+  assert.equal(p.plates!.length, 2, "the project itself is untouched");
 });
 
 test("a finished print asks Did it fit? until it's answered, as the other clients do", () => {

@@ -522,12 +522,14 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         /// #691: each printable part of a multi-part 3MF as its own mesh, from the printer MCP's `counterpart_part_meshes`
         /// (packages/contracts/fixtures/project-parts.json). Absent from an MCP without the tool: the merged mesh, neutral.
         public var parts: [ResultPart]?
+        /// The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md).
+        public var plateFile: PlateFile?
         public init(model: String, renders: [String], sizeMm: [Double]? = nil, summary: String? = nil, changes: [Change]? = nil, ownSettings: Bool? = nil,
-                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil) {
+                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil) {
             self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
-            self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts
+            self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
         }
-        private enum CodingKeys: String, CodingKey { case model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts }
+        private enum CodingKeys: String, CodingKey { case model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -542,6 +544,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             seats = (try? c.decodeIfPresent([Seat].self, forKey: .seats)) ?? nil
             mergedMesh = (try? c.decodeIfPresent(String.self, forKey: .mergedMesh)) ?? nil
             draft = (try? c.decodeIfPresent(DesignDraft.self, forKey: .draft)) ?? nil
+            plateFile = (try? c.decodeIfPresent(PlateFile.self, forKey: .plateFile)) ?? nil
             // All or nothing (review of #872, P2-4): one malformed part and the design is drawn as if it had no parts (the
             // merged mesh, neutral), never with a piece silently missing. Android and Linux read it the same way.
             let decoded = (try? c.decodeIfPresent([ResultPart].self, forKey: .parts)) ?? nil
@@ -552,6 +555,19 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             } else {
                 parts = nil
             }
+        }
+    }
+
+    /// A file's own plates, bound to its bytes: a design's (`Result.plateFile`) or an imported original's (`files.receipts`).
+    public struct PlateFile: Codable, Equatable, Sendable {
+        public var sha256: String
+        public var name: String?
+        public var plates: [Plate]
+        public struct Plate: Codable, Equatable, Sendable {
+            public var index: Int
+            public var name: String
+            public var sliced: Bool?
+            public var thumbnail: String?
         }
     }
 

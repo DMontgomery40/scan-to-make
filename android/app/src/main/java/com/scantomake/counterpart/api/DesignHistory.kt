@@ -105,6 +105,34 @@ class DesignHistory(val project: Project) {
 }
 
 /**
+ * A sealed design's own plates, by the bytes it was sealed from, never the newest design's (CounterpartKit
+ * `sealedPlates`): the project's rows for that same file, else the plates sealed with the design, else those of the
+ * imported original it is. Null for one with none. A row made here names and pictures its plate; choosing, printing and
+ * progress read the project's own.
+ */
+private fun Project.sealedPlates(version: DesignVersion, result: JsonObject?): JsonArray? {
+    fun objects(element: kotlinx.serialization.json.JsonElement?) = (element as? JsonArray)?.map { it as? JsonObject }.orEmpty()
+    fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+    val sha = version.modelSha256
+    val listed = objects(raw["plates"]).filterNotNull().filter { it.text("id")?.startsWith("$sha:") == true }
+    if (listed.isNotEmpty()) return JsonArray(listed)
+    val receipts = objects(files?.get("receipts"))
+    val imported = receipts.indexOfFirst { it?.text("sha256") == sha }
+    val own = (result?.get("plateFile") as? JsonObject)?.takeIf { it.text("sha256") == sha }
+    val file = own ?: receipts.getOrNull(imported) ?: return null
+    val rows = objects(file["plates"]).map { plate ->
+        val index = plate?.get("index") as? JsonPrimitive ?: return null
+        JsonObject(listOfNotNull(
+            "id" to JsonPrimitive("$sha:${index.content}"), "fileIndex" to JsonPrimitive(if (own != null) 0 else imported), "plateIndex" to index,
+            "name" to JsonPrimitive(plate.text("name").orEmpty()), "fileName" to JsonPrimitive(file.text("name") ?: version.result.model.substringAfterLast('/')),
+            plate.text("thumbnail")?.let { "thumbnail" to JsonPrimitive(it) },
+            "selected" to JsonPrimitive(false), "sliced" to (plate["sliced"] ?: JsonPrimitive(false)), "status" to JsonPrimitive("not-printed"),
+        ).toMap())
+    }
+    return rows.takeIf { it.isNotEmpty() }?.let(::JsonArray)
+}
+
+/**
  * A view of one sealed design in the existing stage (CounterpartKit `Project.showingDesign`). This value never goes back
  * to the store. Built from the wire object with the design's own fields, so every getter that reads `raw` (`picture`,
  * `pictures`, `pictureStates`) agrees with the design shown, never the newest's.
@@ -126,6 +154,9 @@ fun Project.showingDesign(id: String?): Project {
     put("current", versionRaw["result"])
     put("picture", versionRaw["picture"]); put("pictures", versionRaw["pictures"]); put("pictureStates", versionRaw["pictureStates"])
     put("outcome", versionRaw["outcome"]); view.remove("status")
+    val plates = sealedPlates(version, versionRaw["result"] as? JsonObject)
+    put("plates", plates)
+    if (plates?.any { ((it as? JsonObject)?.get("selected") as? JsonPrimitive)?.content == "true" } != true) view.remove("publishedSelection")
     view["versions"] = JsonArray(listOf(versionRaw))
     view["prints"] = JsonArray(attemptsRaw)
     put("print", attemptsRaw.lastOrNull()?.let { attempt ->
