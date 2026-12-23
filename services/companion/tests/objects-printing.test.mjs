@@ -475,6 +475,21 @@ test('a design whose 3MF keeps no filament settings still gives each plate the f
   }
 });
 
+test('a part name used on two plates cannot move a declaration to a different filament', async t => {
+  const colours = [{colour:'#111111', material:'PETG'}, {name:'Body', colour:'#FFD200', material:'PLA'}];
+  for (const extruders of [[1,2], [3,1]]) {
+    const f = await plated(t, [{...platedDesign(['Body','body'], {settings:false, extruders}), colours}]);
+    for (const i of [0,1]) {
+      await f.service.selectPlate(f.object.id, 0, i);
+      const index = extruders[i], slot = index === 1 ? 0 : 1;
+      const mapping = await f.service.colourMapping(f.object.id);
+      assert.deepEqual(mapping.filaments.map(({index, material, slot}) => [index, material, slot]), [[index, colours[slot].material, slot]]);
+      await f.service.estimate(f.object.id);
+      assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, Array.from({length:Math.max(...extruders)}, (_, j) => j+1 === index ? slot : -1));
+    }
+  }
+});
+
 test('the same file written again without its colours keeps them, the chosen plate and the spools chosen for it', async t => {
   for (const settings of [true, false]) {
     const design = platedDesign(['stand', 'pads'], {settings}), plain = {...design, colours: undefined};

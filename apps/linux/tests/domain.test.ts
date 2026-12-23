@@ -1312,6 +1312,8 @@ test("the project page with other projects present: designs under the stage, an 
   const quiet = { ...page, ask: undefined } as Project;
   const live = pageOf(page, undefined, projects, queue), quietLive = pageOf(quiet, undefined, projects, queue);
   const viewing = pageOf(page, firstDesign!.id, projects, queue), quietViewing = pageOf(quiet, firstDesign!.id, projects, queue);
+  assert.doesNotMatch(pageOf({ ...page, kind: "fit" }, undefined, projects), /Add original files/);
+  assert.match(pageOf({ ...page, kind: "published" }, undefined, projects), /Add original files/);
   assert.equal(disabled(/<button[^>]*data-testid="print"[^>]*>/.exec(quietViewing)![0]), true, "Print waits while an earlier design is on the stage");
   assert.equal(disabled(/<button[^>]*data-testid="print"[^>]*>/.exec(quietLive)![0]), false, "Print works with the newest on the stage");
   for (const html of [live, viewing]) {

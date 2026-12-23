@@ -33,7 +33,7 @@ async function setup(t, designs, {start = true} = {}) {
     for (const plate of plates) {
       const stlPath = join(folder, `${plate.index}.stl`);
       await writeFile(stlPath, `solid p\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid p\n`);
-      parts.push({id: `${plate.index}/1`, name: plate.objects[0] ?? `part ${plate.index}`, plate: plate.index, stlPath});
+      parts.push({id: `${plate.index}/1`, name: plate.objects[0] ?? `part ${plate.index}`, plate: plate.index, filament:plate.filaments[0]?.index, stlPath});
     }
     return {parts, skipped: []};
   };
@@ -180,6 +180,30 @@ test('a changed design starts at its first plate with nothing printed; the same 
     assert.deepEqual(chosen(same), [[0, 'Plate 1', false, 'not-printed'], [1, 'Plate 2', true, 'printed']], pass);
     assert.equal(same.versions.length, 2, pass);
   }
+});
+
+test('part meshes sharing a name on different plates keep their own colours', async t => {
+  const colours = [{colour:'#000000', material:'PC'}, {name:'Body', colour:'#FEC600', material:'TPU'}];
+  for (const extruders of [[1,2], [3,1]]) {
+    const f = await setup(t, [{...platedDesign(['Body','Body'], {settings:false, extruders}), colours}]);
+    const expected = extruders.map(i => colours[i === 1 ? 0 : 1].colour);
+    assert.deepEqual(f.object.current.parts.map(part => part.colour), expected);
+    assert.deepEqual(f.object.versions[0].result.parts.map(part => part.colour), expected);
+  }
+});
+
+test('a verified receipt for the same bytes fills in the earlier design’s plates only on a matching file', async t => {
+  const two = platedDesign(['stand','pads'], NAMES);
+  const other = platedDesign(['case','strap'], {plateNames:['Case','Strap']});
+  const f = await setup(t, [{bytes:two.bytes}, two, {...other,sameMesh:true}, platedDesign(['new piece'])]);
+  assert.equal(f.object.versions[0].result.plateFile, undefined);
+  const learned = await f.correct();
+  assert.equal(learned.versions.length, 1);
+  assert.deepEqual(learned.versions[0].result.plateFile, learned.current.plateFile);
+  assert.deepEqual(learned.versions[0].result.plateFile.plates.map(row => row.name), NAMES.plateNames);
+  await f.correct();
+  const later = await f.correct();
+  assert.deepEqual(later.versions[0].result.plateFile, learned.current.plateFile);
 });
 
 test('a pass that says nothing changed but wrote another 3MF is bound to the file it wrote', async t => {

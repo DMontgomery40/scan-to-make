@@ -684,16 +684,18 @@ export function ProjectPage({
                   ? "Mark selected plate not printed"
                   : "Mark selected plate printed"}
               </Action>
-              <Action
-                disabled={activePrint(p)}
-                run={async () => {
-                  const r = await importFiles(p.id, "model");
-                  if (r.object) apply(r.object);
-                  if (r.errors.length) throw new Error(r.errors.join("\n"));
-                }}
-              >
-                Add original files…
-              </Action>
+              {p.kind === "published" && (
+                <Action
+                  disabled={activePrint(p)}
+                  run={async () => {
+                    const r = await importFiles(p.id, "model");
+                    if (r.object) apply(r.object);
+                    if (r.errors.length) throw new Error(r.errors.join("\n"));
+                  }}
+                >
+                  Add original files…
+                </Action>
+              )}
             </section>
             </fieldset>
           )}

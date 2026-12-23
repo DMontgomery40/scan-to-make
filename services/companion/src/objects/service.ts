@@ -551,6 +551,31 @@ function forgetOwnSettings(object: StmObject): Pick<StmObject, 'current'> {
 function isMultipart(object: Pick<StmObject, 'current'>): boolean {
   return object.current?.model.toLowerCase().endsWith('.3mf') === true;
 }
+
+// A pass declares the whole design. A name can identify a filament only when it is unique
+// on both sides, even if the other part with that name is on a different plate.
+function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name?: string; index?: number}[], slots: number) {
+  const key = (value?: string) => value?.trim().toLowerCase();
+  const unique = (names: {name?: string}[]) => {
+    const once = new Set<string>(), repeated = new Set<string>();
+    for (const entry of names) {
+      const name = key(entry.name);
+      if (name) (once.has(name) ? repeated : once).add(name);
+    }
+    for (const name of repeated) once.delete(name);
+    return once;
+  };
+  const fileNames = unique(file), declarations = unique(declared);
+  const named = new Map<string, T>();
+  for (const entry of declared) {
+    const name = key(entry.name);
+    if (name && fileNames.has(name) && declarations.has(name)) named.set(name, entry);
+  }
+  const used = [...new Set(file.flatMap(({index}) => index ? [index] : []))].sort((a, b) => a - b);
+  const count = Math.max(slots, used.at(-1) ?? 0);
+  const ordered = new Map(used.map((index, i) => [index, declared.length === count ? declared[index - 1] : declared.length === used.length ? declared[i] : undefined]));
+  return {count, lookup: (name?: string, index?: number) => named.get(key(name) ?? '') ?? (index ? ordered.get(index) : undefined)};
+}
 /** #874 P2-3: a part mesh the printer MCP writes is read only up to these sizes (all of a design's parts or none). */
 const MiB = 1024 * 1024, PART_MESH_LIMIT = 64 * MiB, PART_MESHES_LIMIT = 256 * MiB;
 type ModelParts = NonNullable<NonNullable<StmObject['current']>['parts']>;
@@ -1500,8 +1525,8 @@ export class ObjectService {
     const declared = object.current?.filaments ?? [];
     // The filaments the design prints with. One a pass made has all its plates', whichever is chosen and whether or not
     // there is a choice: a 3MF that keeps no filament settings (both MCPs write and read one) says how many nowhere else.
-    const used = [...new Set((madeByPass(object) ? (listed?.plates ?? []).flatMap(item => item.filaments ?? []) : fromFile).map(filament => filament.index))].sort((a, b) => a - b);
-    const slots = Math.max(listed?.projectFilaments?.length ?? 0, ...used);
+    const file = madeByPass(object) ? (listed?.plates ?? []).flatMap(item => item.filaments ?? []) : fromFile;
+    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0);
     if (object.current?.arrangedPlate) {
       // A 3MF reader may name only the first of several objects sharing
       // an extruder. Show the whole group, matched by index, never by title.
@@ -1511,16 +1536,8 @@ export class ObjectService {
       return {filaments:fromFile.map((entry,i) => ({...entry, name:declared[i]!.name ?? entry.name})),slots,version};
     }
     if (!fromFile.length) return {filaments: [], slots: 0, version};
-    // Name matching only where the name is unique on both sides; duplicates fall back to position.
-    const count = (values: (string | undefined)[]) => values.reduce((map, name) => name ? map.set(name.trim().toLowerCase(), (map.get(name.trim().toLowerCase()) ?? 0) + 1) : map, new Map<string, number>());
-    const declaredCounts = count(declared.map(entry => entry.name)), fileCounts = count(fromFile.map(filament => filament.name));
-    const byName = new Map(declared.flatMap(entry => entry.name && declaredCounts.get(entry.name.trim().toLowerCase()) === 1 && fileCounts.get(entry.name.trim().toLowerCase()) === 1
-      ? [[entry.name.trim().toLowerCase(), entry] as const] : []));
-    // A pass declares its design's filaments in order, every one or every one it prints with, never one plate's: a plate
-    // that prints only the second takes the second's.
-    const inOrder = (index: number) => declared.length === slots ? declared[index - 1] : declared.length === used.length ? declared[used.indexOf(index)] : undefined;
     const filaments = fromFile.map(filament => {
-      const declaredEntry = (filament.name ? byName.get(filament.name.trim().toLowerCase()) : undefined) ?? inOrder(filament.index);
+      const declaredEntry = lookup(filament.name, filament.index);
       return {index: filament.index,
         ...((filament.name ?? declaredEntry?.name) ? {name: filament.name ?? declaredEntry!.name} : {}),
         ...((filament.colour ?? declaredEntry?.colour) ? {colour: filament.colour ?? declaredEntry!.colour} : {}),
@@ -3100,6 +3117,7 @@ export class ObjectService {
       }
       await mkdir(folder, {mode: 0o700});
       const parts: NonNullable<NonNullable<StmObject['current']>['parts']> = [];
+      const {lookup} = declaredFilaments(declared ?? [], listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
       for (const [index, part] of listed.parts.entries()) {
         stop?.throwIfAborted();
         // Snapshot through one bounded, no-follow handle, then validate those exact bytes in our private folder.
@@ -3109,7 +3127,7 @@ export class ObjectService {
         const target = join(folder, name);
         await writeFile(target, mesh, {mode: 0o600, flag: 'wx'});
         if (!await isValidStl(target)) throw new Error(`the mesh of part ${part.name ?? part.id} isn’t a complete STL`);
-        const said = declared?.find(item => item.name && part.name && item.name.toLowerCase() === part.name.toLowerCase()) ?? (part.filament ? declared?.[part.filament - 1] : undefined);
+        const said = lookup(part.name, part.filament);
         const colour = said?.colour ?? part.colour;
         parts.push({id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
           ...(part.painted ? {painted: true} : {}), mesh: join('current', 'parts', name)});
@@ -4513,8 +4531,11 @@ export class ObjectService {
     // sealVersion returns as it was) stays the same design, and says what the project's draft now says: set, replaced
     // or (#790 (c)) cleared.
     const existing = version && !changed ? beforeSeal.versions?.find(v => v.id === version.id) : undefined;
-    const syncedResult = existing && current && JSON.stringify(existing.result.draft) !== JSON.stringify(current.draft)
-      ? (({draft: _draft, ...rest}) => current.draft ? {...rest, draft: current.draft} : rest)(existing.result) : undefined;
+    // A newer MCP may identify plates in a file sealed without them. An unchanged pass can still
+    // write different 3MF bytes, so only the verified receipt for this exact file can fill the gap.
+    const learned = existing && !existing.result.plateFile && current?.plateFile?.sha256 === existing.modelSha256 ? current.plateFile : undefined;
+    const syncedResult = existing && current && (learned || JSON.stringify(existing.result.draft) !== JSON.stringify(current.draft))
+      ? (({draft: _draft, ...rest}) => ({...rest, ...(current.draft ? {draft: current.draft} : {}), ...(learned ? {plateFile: learned} : {})}))(existing.result) : undefined;
     const updated = await store.update(id, o => ({...(changed ? (({outcome: _outcome, ...rest}) => rest)(o) : o),
       state: state === 'ready' && !changed && o.outcome === 'works' ? 'confirmed' : state, progress: undefined,
       ...(current ? {current} : {}),

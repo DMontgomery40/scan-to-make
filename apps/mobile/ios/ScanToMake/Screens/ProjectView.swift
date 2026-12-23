@@ -319,7 +319,7 @@ struct ProjectView: View {
                 }
 
                 if (object.plates?.count ?? 0) > 1 {
-                    ProjectPlatesView(project: object, busy: working || away, thumbnail: { plate in
+                    ProjectPlatesView(project: object, busy: working || away || earlierShown, thumbnail: { plate in
                         ProjectImage(project: object, path: plate.thumbnail, maxPixelSize: 400, contentMode: .fit)
                     }, select: { plate in
                         act { try await store.mac.client.selectPlate(object.id, fileIndex: plate.fileIndex, plateIndex: plate.plateIndex) }
