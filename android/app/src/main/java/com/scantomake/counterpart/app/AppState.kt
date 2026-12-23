@@ -205,6 +205,9 @@ class AppState(private val app: Counterpart) {
     /** #691: per project, the last event saying its design's files changed in place (`current`, `versions`): the stage
      *  keys its part meshes on it, so remade parts are drawn again without leaving the page. */
     val designRevisions = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Bumped by every `settings.changed` event (and a resync): screens showing the computer's settings, such as the
+     *  Filament Library, read them again. */
+    val settingsChanges = MutableStateFlow(0)
 
     suspend fun reload(id: String): CompanionException? = try {
         val latest = app.companion.get(id)
@@ -275,7 +278,7 @@ class AppState(private val app: Counterpart) {
                     eventStream(app.companion).collect { update ->
                         eventsSupported.value = true; answered()
                         when (update) {
-                            EventUpdate.Resync -> { load(); loadPrinters() }
+                            EventUpdate.Resync -> { load(); loadPrinters(); settingsChanges.update { it + 1 } }
                             is EventUpdate.Event -> {
                                 val e = update.event
                                 // In the foreground it shows unless its project's page or Printing screen is showing
@@ -288,6 +291,7 @@ class AppState(private val app: Counterpart) {
                                 val pid = e.projectId
                                 if (pid != null && e.changesDesign) designRevisions.update { it + (pid to e.seq) }
                                 if (pid != null) { if (e.type == "project.deleted") remove(pid) else reload(pid) }
+                                else if (e.type == "settings.changed") settingsChanges.update { it + 1 }
                                 else if (e.type.startsWith("mcp.update.")) {
                                     e.data?.mcpId?.let { mcpUpdateEvents.value = mcpUpdateEvents.value + (it to e); noteMcpUpdate(it, e.type.removePrefix("mcp.update.")) }
                                     loadPrinters()

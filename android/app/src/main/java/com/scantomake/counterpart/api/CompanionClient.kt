@@ -97,6 +97,9 @@ class CompanionClient(
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
         private val POST_PRINTER_MCP = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")
         private val POST_PRINTER_SETUP = Pattern("/v1/printers/setup/(discover|check|obtain|add)")
+        private val FILAMENT_ITEM = Pattern("/v1/filaments/$UUID")
+        /** Print Together asks the companion to arrange and slice-check up to 64 models: allow it the companion's 180 s. */
+        const val PLATE_TIMEOUT_MS = 180_000L
 
         /** The scope a route needs (its path without the query), or null when the phone never calls it. */
         fun scope(method: String, path: String): String? {
@@ -106,6 +109,7 @@ class CompanionClient(
                     if (path == "/v1/objects" || path == "/v1/objects/printers" || ONE_PATTERN.matches(path) || GET_PASS_ACTIVITY.matches(path)) return "projects:read"
                     if (path == "/healthz") return "generation:health"
                     if (path == "/v1/events" || path == "/v1/settings" || path == "/v1/settings/cad" || path == "/v1/devices") return "projects:read"
+                    if (path == "/v1/filaments") return "projects:read"
                     if (GET_OBJECT_FILE.matches(path)) return "projects:read"
                     if (GET_OBJECT_PRINTER.matches(path) || GET_PRINTER_CAMERA.matches(path)) return "printer-handoff:use"
                     if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
@@ -118,11 +122,18 @@ class CompanionClient(
                 "DELETE" -> {
                     if (ONE_PATTERN.matches(path)) return "captures:import"
                     if (DELETE_DEVICE.matches(path)) return "projects:write"
+                    if (FILAMENT_ITEM.matches(path)) return "projects:write"
                 }
-                "PUT" -> if (PUT_SCAN.matches(path)) return "captures:import"
+                "PUT" -> {
+                    if (PUT_SCAN.matches(path)) return "captures:import"
+                    if (path == "/v1/filaments") return "projects:write"
+                }
                 "POST" -> {
                     if (POST_BLENDER.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
+                    // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
+                    if (path == "/v1/objects/plate") return "captures:import"
+                    if (path == "/v1/filaments") return "projects:write"
                     if (POST_PRINT.matches(path)) return "printer-handoff:use"
                     if (path == "/v1/devices/live-activity-tokens") return "projects:write"
                     if (POST_SETTINGS_ACTION.matches(path)) return "projects:write"
@@ -144,14 +155,15 @@ class CompanionClient(
             val newer = path.startsWith("/v1/events") || path.startsWith("/v1/settings") || path.endsWith("/camera.jpg") || path.contains("/print/") ||
                 path.endsWith("/estimate") || path.contains("/asks/") || path.startsWith("/v1/devices") || path.endsWith("/settings") ||
                 path.startsWith("/v1/printers/") || path.startsWith("/v1/objects/printers/") ||
-                path.endsWith("/capture-camera") || path.endsWith("/reconstruction") || path.contains("/reconstruction-preview")
+                path.endsWith("/capture-camera") || path.endsWith("/reconstruction") || path.contains("/reconstruction-preview") ||
+                path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
             return when {
                 reply.status == 401 || reply.status == 403 -> CompanionException("pairing", "Connect to your computer again.")
                 // #827: only a companion from before the fix refuses the project list, and it does so when no printer is set up.
                 // A newer companion refuses it only when it runs without a capture folder; that companion is unsupported (the
                 // computer app's agent always has one), so it isn't told apart here (review F8).
                 reply.status == 404 && path == "/v1/objects" -> CompanionException("not-set-up", "Add your printer on your computer first: in Counterpart, open Settings › Printers.")
-                reply.status == 404 && path.endsWith("/filaments") -> CompanionException("not-set-up", "Update Counterpart on your computer to choose a filament here.")
+                reply.status == 404 && path.startsWith("/v1/objects/") && path.endsWith("/filaments") -> CompanionException("not-set-up", "Update Counterpart on your computer to choose a filament here.")
                 reply.status == 404 && path.endsWith("/camera.jpg") && code == "not-found" && message?.contains("camera") == true ->
                     CompanionException("no-camera", "This printer has no camera Counterpart can use.")
                 reply.status == 404 && (newer || code == "method-not-allowed") -> CompanionException.unsupported
@@ -360,6 +372,39 @@ class CompanionClient(
     suspend fun filaments(id: String): List<PrinterFilament> = request("GET", "/v1/objects/$id/filaments").opt<List<PrinterFilament>>("filaments") ?: emptyList()
     suspend fun colourMapping(id: String): ColourMapping = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/colour-mapping"))
     suspend fun selectPrinter(id: String, destinationId: String) = one(request("POST", "/v1/objects/$id/printer", jsonOf("destinationId" to destinationId)))
+
+    /**
+     * Print Together (`POST /v1/objects/plate`, `/healthz` `makePlate`): a new ready project whose editable 3MF holds
+     * every picked STL project on one plate, its colour groups as given. The originals stay as they are. Never sent
+     * again by itself: a lost reply may follow a plate that was made.
+     */
+    suspend fun makePlate(destinationId: String, items: List<PlateLayoutItem>): Project {
+        record("printer-handoff:use")
+        val body = JsonObject(mapOf("destinationId" to JsonPrimitive(destinationId),
+            "items" to kotlinx.serialization.json.JsonArray(items.map { it.toJson() })))
+        return one(request("POST", "/v1/objects/plate", body, timeoutMs = PLATE_TIMEOUT_MS))
+    }
+
+    // MARK: Filament library (docs/protocols/settings.md, `/healthz` `filamentLibrary`)
+
+    private fun spools(o: JsonObject): List<SpareFilament> = o["spools"]?.let {
+        try { WireJson.decodeFromJsonElement<List<SpareFilament>>(it) } catch (_: Exception) { null }
+    } ?: throw invalid()
+
+    /** The spare spools the computer keeps for designs. */
+    suspend fun spareFilaments(): List<SpareFilament> = spools(request("GET", "/v1/filaments"))
+
+    /** Adds a spool (no id) or changes one; the reply is the whole library. Checked first, as the companion checks it. */
+    suspend fun saveSpareFilament(form: SpareFilamentForm): List<SpareFilament> {
+        form.problem?.let { throw CompanionException("invalid-request", it) }
+        return spools(request("POST", "/v1/filaments", form.body))
+    }
+
+    /** Removes one spool by its id; the reply is the whole library. */
+    suspend fun removeSpareFilament(id: String): List<SpareFilament> {
+        if (!UUID_PATTERN.matches(id)) throw CompanionException.transport("invalid-request")
+        return spools(request("DELETE", "/v1/filaments/$id"))
+    }
 
     /**
      * Slices exactly what Print would send with these choices: time, grams, layers, and the printer MCP's pictures
