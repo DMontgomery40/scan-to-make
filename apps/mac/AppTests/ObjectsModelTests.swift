@@ -769,6 +769,30 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertLessThan(control.lowerBound, try XCTUnwrap(view.range(of: "Spare filament")).lowerBound)
     }
 
+    func testAPrinterThatOnlyShowsItsStatusIsNeverSentAsTheDefault() async throws {
+        let companion = FakeObjects()
+        let model = await modelWithPrinters(companion)
+        let current = PrinterDestination(id: "current", name: "P1S", backend: "test", state: "ready")
+        let watched = PrinterDestination(id: "watched", name: "Farm printer", backend: "test", state: "monitoring")
+        await companion.setPrinters([current, watched, .init(id: "h3c", name: "H3C", backend: "test", state: "offline")])
+        await model.refreshPrinters()
+        let picker = try XCTUnwrap(DefaultPrinterSettings(objects: model).picker)
+        picker.selection.wrappedValue = "watched"
+        await Task.yield()
+        XCTAssertNil(model.defaultPrinterChange.saving)
+        picker.selection.wrappedValue = "h3c"
+        for _ in 0..<200 {
+            if model.savedDefaultPrinter == "h3c" { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let requests = await companion.defaultRequests
+        XCTAssertEqual(requests, ["h3c"], "an offline printer can be the default; a status-only one can't")
+        await companion.setDefault("current")
+        await companion.setPrinters([current, watched])
+        await model.refreshPrinters()
+        XCTAssertNil(DefaultPrinterSettings(objects: model).picker, "nothing else to choose")
+    }
+
     func testTheDefaultPrinterIsOnlyOfferedWhereItCanBeSaved() async throws {
         let companion = FakeObjects()
         let older = await modelWithPrinters(companion, capable: false)

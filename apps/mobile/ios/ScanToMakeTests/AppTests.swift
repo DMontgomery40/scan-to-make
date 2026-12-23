@@ -478,6 +478,9 @@ import CounterpartKit
         let store = await store(mac)
         XCTAssertEqual(store.savedDefaultPrinter, "current")
         XCTAssertEqual(DefaultPrinterSection(store: store).picker?.selection.wrappedValue, "current")
+        // A printer that only shows its status can't be the default: choosing it sends nothing (the POSTs below).
+        DefaultPrinterSection(store: store).picker?.selection.wrappedValue = "watched"
+        await Task.yield()
         await store.setDefaultPrinter("h3c")
         XCTAssertEqual(store.savedDefaultPrinter, "h3c")
         XCTAssertEqual(store.defaultPrinterChange, .init())
@@ -1096,7 +1099,8 @@ private actor DefaultPrinterMac: HTTPTransport {
             saved = path.split(separator: "/").map(String.init)[3]
             if next == .saveThenDrop { throw TransportError("network") }
         } else if path != "/v1/objects/printers" { return try json(["error": ["code": "not-found", "message": "Not found"]], 404) }
-        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "state": "ready"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
+        return try json(["defaultDestinationId": saved, "destinations": [["id": "current", "name": "P1S", "backend": "test", "state": "ready"],
+            ["id": "watched", "name": "Farm printer", "backend": "test", "state": "monitoring"], ["id": "h3c", "name": "H3C", "backend": "test"]]])
     }
 }
 

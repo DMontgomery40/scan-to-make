@@ -8,7 +8,12 @@ public struct DefaultPrinterPicker: View {
         public var id: String, name: String
         /// Tells two printers with one name apart: their MCP or address.
         public var detail: String?
-        public init(id: String, name: String, detail: String? = nil) { self.id = id; self.name = name; self.detail = detail }
+        /// The companion only shows this printer's status and refuses it as the default: listed, never choosable. An
+        /// offline printer can still be the default, for when it's back.
+        public var statusOnly: Bool
+        public init(id: String, name: String, detail: String? = nil, statusOnly: Bool = false) {
+            self.id = id; self.name = name; self.detail = detail; self.statusOnly = statusOnly
+        }
     }
 
     let printers: [Printer]
@@ -22,15 +27,15 @@ public struct DefaultPrinterPicker: View {
         self.printers = printers; self.saved = saved; self.change = change; self.canChange = canChange; self.choose = choose
     }
 
-    /// With one printer that is already the default there is nothing to choose.
+    /// With no printer to choose but the one that is already the default, there is nothing to offer.
     public static func isUseful(printers: [Printer], saved: String?) -> Bool {
-        printers.count > 1 || (!printers.isEmpty && !printers.contains { $0.id == saved })
+        printers.contains { $0.id != saved && !$0.statusOnly }
     }
 
     /// The control's value: the choice being saved, else the companion's default.
     public var selection: Binding<String> {
         Binding(get: { change.saving ?? saved ?? "" }, set: { id in
-            guard canChange, printers.contains(where: { $0.id == id }) else { return }
+            guard canChange, printers.contains(where: { $0.id == id && !$0.statusOnly }) else { return }
             choose(id)
         })
     }
@@ -45,13 +50,19 @@ public struct DefaultPrinterPicker: View {
         guard let printer = printers.first(where: { $0.id == saved }) else {
             return "The default printer isn’t set up any more. Choose another for projects that don’t have their own printer."
         }
+        guard !printer.statusOnly else {
+            return "\(title(printer)) shows its status only, so nothing prints there. Choose another for projects that don’t have their own printer."
+        }
         return "Projects without their own printer print on \(title(printer)). Projects with their own printer keep it."
     }
 
     public var body: some View {
         if canChange {
             Picker("Default printer", selection: selection) {
-                ForEach(printers) { Text(title($0)).tag($0.id) }
+                ForEach(printers) { printer in
+                    Text(printer.statusOnly ? "\(title(printer)) · Status only" : title(printer)).tag(printer.id)
+                        .selectionDisabled(printer.statusOnly)
+                }
                 if !printers.contains(where: { $0.id == saved }) { Text("Choose a printer").tag(saved ?? "") }
             }
             .pickerStyle(.menu)

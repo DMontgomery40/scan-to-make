@@ -82,7 +82,7 @@ struct DefaultPrinterSection: View {
     /// The printers as the control lists them; nil when there is nothing to choose, or the Mac hasn't said what it can do.
     var picker: DefaultPrinterPicker? {
         let printers = (store.catalog?.destinations ?? []).map {
-            DefaultPrinterPicker.Printer(id: $0.id, name: $0.name, detail: $0.address ?? $0.via)
+            DefaultPrinterPicker.Printer(id: $0.id, name: $0.name, detail: $0.address ?? $0.via, statusOnly: $0.isMonitoring)
         }
         guard store.capabilitiesLoaded, DefaultPrinterPicker.isUseful(printers: printers, saved: store.savedDefaultPrinter) else { return nil }
         return DefaultPrinterPicker(printers: printers, saved: store.savedDefaultPrinter, change: store.defaultPrinterChange,

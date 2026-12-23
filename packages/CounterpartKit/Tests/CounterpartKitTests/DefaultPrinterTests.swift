@@ -140,6 +140,20 @@ final class DefaultPrinterTests: XCTestCase {
         XCTAssertEqual(chosen, ["h3c"], "nothing is sent to an older companion, or for a printer that isn't listed")
     }
 
+    /// The companion refuses a printer that only shows its status, so the control lists it and never sends it.
+    @MainActor func testAStatusOnlyPrinterIsListedButNeverChosen() {
+        let watched = DefaultPrinterPicker.Printer(id: "watched", name: "Farm printer", statusOnly: true)
+        var chosen: [String] = []
+        func picker(_ saved: String?) -> DefaultPrinterPicker { .init(printers: two + [watched], saved: saved, change: .init()) { chosen.append($0) } }
+        picker("current").selection.wrappedValue = "watched"
+        XCTAssertEqual(chosen, [])
+        picker("watched").selection.wrappedValue = "h3c"
+        XCTAssertEqual(chosen, ["h3c"])
+        XCTAssertTrue(picker("watched").words.hasPrefix("Farm printer shows its status only"))
+        XCTAssertFalse(DefaultPrinterPicker.isUseful(printers: [two[0], watched], saved: "current"), "nothing else to choose")
+        XCTAssertTrue(DefaultPrinterPicker.isUseful(printers: [two[0], watched], saved: "watched"))
+    }
+
     @MainActor func testTheRowsAreVisibleInEveryState() async {
         func height(_ picker: DefaultPrinterPicker) -> CGFloat {
             NSHostingView(rootView: VStack(alignment: .leading) { picker }.frame(width: 360)).fittingSize.height
@@ -161,6 +175,7 @@ final class DefaultPrinterTests: XCTestCase {
         XCTAssertFalse(DefaultPrinterPicker.isUseful(printers: [two[0]], saved: "current"))
         XCTAssertTrue(DefaultPrinterPicker.isUseful(printers: [two[0]], saved: "gone"))
         XCTAssertTrue(DefaultPrinterPicker.isUseful(printers: two, saved: "current"))
+        XCTAssertTrue(DefaultPrinterPicker.isUseful(printers: two, saved: nil))
         let twins = [DefaultPrinterPicker.Printer(id: "a", name: "P1S", detail: "192.0.2.4"), .init(id: "b", name: "P1S", detail: "192.0.2.5"), .init(id: "c", name: "H3C", detail: "192.0.2.6")]
         let picker = DefaultPrinterPicker(printers: twins, saved: "a", change: .init()) { _ in }
         XCTAssertEqual(twins.map(picker.title), ["P1S · 192.0.2.4", "P1S · 192.0.2.5", "H3C"])
