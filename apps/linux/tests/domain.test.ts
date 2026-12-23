@@ -1378,6 +1378,7 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 async function withDesktop(
   answer: (method: string, params: Record<string, unknown>) => unknown,
   exercise: (page: HTMLElement, show: (element: import("react").ReactElement) => Promise<void>) => Promise<void>,
+  companion: { capabilities?: Record<string, unknown>; events?: () => Promise<unknown> } = {},
 ) {
   const { parseHTML } = await import("linkedom");
   const { act } = await import("react");
@@ -1407,10 +1408,10 @@ async function withDesktop(
     if (command === "save_change_queue") return;
     assert.equal(command, "control");
     const { method, params } = args as {method: string; params: Record<string, unknown>};
-    if (method === "events.wait") return new Promise(() => {});
+    if (method === "events.wait") return companion.events?.() ?? new Promise(() => {});
     if (method === "confirmations.list") return {items: []};
     if (method === "settings.get") return {settings: {}};
-    if (method === "status.get") return {capabilities: {}};
+    if (method === "status.get") return {capabilities: companion.capabilities ?? {}};
     return answer(method, params);
   });
   try {
@@ -2353,4 +2354,205 @@ test("Print Together keeps the starting project and stops at 64 selections", asy
     await togglePart(page, "Part 0");
     assert.equal(inputs[64].disabled,false);
   });
+});
+
+// #913: David, Dec 23: "it won't let me change default printer".
+const DEFAULT_PRINTER = 'select[aria-label="Default printer"]';
+const readyP1S = {...offlinePrinter,state:"ready"};
+const statusOnly = {id:"wall",name:"Wall",backend:"test",state:"ready",capabilities:{statusOnly:true}};
+const chosen = (page: HTMLElement, selector: string) => page.querySelector<HTMLSelectElement>(selector)!.value;
+/** Settings → Printers in the real window, with a project present. The companion keeps `state.defaultDestinationId`. */
+async function withPrinterSettings(
+  state: {defaultDestinationId?: string; destinations: object[]},
+  answer: (method: string, params: Record<string, unknown>) => unknown,
+  exercise: (page: HTMLElement) => Promise<void>,
+  companion: Parameters<typeof withDesktop>[2] = {capabilities:{defaultPrinter:true}},
+) {
+  const { App } = await import("../src/App");
+  await withDesktop((method,params) => {
+    if (method === "objects.list") return {objects:[project]};
+    if (method === "jobs.active") return {items:[]};
+    if (method === "printers.mcps") return {packages:[]};
+    if (method === "printers.route") return {route:null};
+    return answer(method,params) ?? (method === "objects.printers" ? {...state} : assert.fail(method));
+  }, async (page,show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!,/Mount/);
+    await openSettings(page);
+    await exercise(page);
+  }, companion);
+}
+const openSettings = (page: HTMLElement) => act(async () => {
+  [...page.querySelectorAll("button")].find(b => b.textContent?.includes("⚙ Settings"))!.click();
+});
+
+test("#913: Settings → Printers saves a default printer with projects present, offline ones too, and shows it saved", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,offlinePrinter,statusOnly]};
+  const reply = pendingReply();
+  const writes: unknown[] = [];
+  await withPrinterSettings(state,(method,params) => {
+    if (method === "printers.setDefault") { writes.push(params); return reply.promise; }
+  }, async page => {
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    const option = (id: string) => page.querySelector(`${DEFAULT_PRINTER} option[value="${id}"]`)!;
+    assert.match(option("p1s").textContent!,/P1S · offline/);
+    assert.equal(option("p1s").hasAttribute("disabled"),false);
+    assert.ok(option("wall").hasAttribute("disabled"),"a printer that only reports its status can't print");
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/Saving…/);
+    assert.doesNotMatch(page.textContent!,/Saved\./);
+    assert.ok(page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled);
+    state.defaultDestinationId = "p1s";
+    await act(async () => { reply.resolve({...state}); });
+    assert.deepEqual(writes,[{destinationId:"p1s"}]);
+    assert.match(page.textContent!,/Saved\. P1S is your default printer\./);
+    assert.equal(page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled,false);
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await openSettings(page);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s","still saved when Settings opens again");
+  });
+});
+
+test("#913: no default-printer control for a companion that can't save one, or without printers", async () => {
+  const destinations = [livePrinter,offlinePrinter];
+  for (const [printers,capabilities] of [[destinations,{}],[[],{defaultPrinter:true}]] as const)
+    await withPrinterSettings({defaultDestinationId:"h3c",destinations:[...printers]},() => undefined, async page => {
+      assert.match(page.textContent!,/Your printers/);
+      assert.ok(!page.querySelector(DEFAULT_PRINTER));
+    }, {capabilities});
+});
+
+test("#913: a refused default keeps the saved one and says why; an unconfirmed one shows none until a reload answers", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S]};
+  let failure: unknown = {refused:true,message:"P1S is no longer set up."};
+  let unreadable = false;
+  let writes = 0;
+  await withPrinterSettings(state,method => {
+    if (method === "printers.setDefault") { writes++; throw failure; }
+    if (method === "objects.printers" && unreadable) throw "The companion is not answering.";
+  }, async page => {
+    const locked = () => page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled;
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/P1S is no longer set up\./);
+    assert.doesNotMatch(page.textContent!,/Reload Printers|Saved\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    assert.equal(locked(),false);
+
+    failure = {refused:false,message:"timed out"};
+    unreadable = true;
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/couldn’t confirm the change/);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"");
+    assert.ok(locked());
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/The companion is not answering\./);
+    assert.ok(locked(),"a failed reload settles nothing");
+    unreadable = false;
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/Your default printer didn’t change\. Choose it again\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    assert.equal(locked(),false);
+
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    state.defaultDestinationId = "old"; // it was saved after all, under the printer's other id
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/Saved\. P1S is your default printer\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s");
+    assert.equal(writes,3,"nothing is ever sent again by itself");
+  });
+});
+
+test("#913: a read or an answer from before the last choice never brings the old default back", async () => {
+  const third = {...livePrinter,id:"a1",name:"A1"};
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S,third]};
+  const answers = [pendingReply(),pendingReply()];
+  let held: ReturnType<typeof pendingReply> | undefined;
+  let writes = 0;
+  await withPrinterSettings(state,method => {
+    if (method === "printers.setDefault") return answers[writes++].promise;
+    if (method === "objects.printers" && held) return held.promise;
+  }, async page => {
+    const reopen = async () => {
+      await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+      await openSettings(page);
+    };
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    // Settings closed and opened again while the first choice is still being saved: its read is held, and a second choice goes out.
+    const before = {...state};
+    const late = held = pendingReply();
+    await reopen();
+    await chooseOption(page,DEFAULT_PRINTER,"a1");
+    state.defaultDestinationId = "a1";
+    await act(async () => { answers[1].resolve({...state}); });
+    assert.match(page.textContent!,/Saved\. A1 is your default printer\./);
+    await act(async () => { answers[0].resolve({...before,defaultDestinationId:"p1s"}); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1","the first choice's late answer");
+    const followUp = held = pendingReply();
+    await act(async () => { late.resolve(before); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1","the read that began before the choice");
+    held = undefined;
+    await act(async () => { followUp.resolve({...state}); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1");
+  });
+});
+
+test("#913: another device's default shows at once, even when a read is already under way", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S]};
+  const changed = pendingReply();
+  const pages: Promise<unknown>[] = [changed.promise];
+  let held: ReturnType<typeof pendingReply> | undefined;
+  await withPrinterSettings(state,method => {
+    if (method === "objects.printers" && held) return held.promise;
+  }, async page => {
+    const before = {...state};
+    const slow = held = pendingReply();
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await openSettings(page);
+    state.defaultDestinationId = "p1s";
+    await act(async () => {
+      changed.resolve({next:1,events:[{type:"settings.changed",title:"",body:"",data:{keys:["defaultPrinter"]}}]});
+    });
+    held = undefined;
+    await act(async () => { slow.resolve(before); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s");
+    assert.doesNotMatch(page.textContent!,/Saved\./,"nothing was saved here");
+  }, {capabilities:{defaultPrinter:true}, events:() => pages.shift() ?? new Promise(() => {})});
+});
+
+test("#913: Print names the printer its preview was sliced for, only to a companion that checks it", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const saved = {...stl,printerDestinationId:undefined};
+  const slice = (destinationId: string, sha: string) => ({destinationId,sliceSha256:sha.repeat(64),
+    preview:{sha256:sha.repeat(64),views:[{name:"top",label:destinationId + " from above",png:"",width:1,height:1}]}});
+  for (const capabilities of [{defaultPrinter:true},{},undefined]) {
+    const old = pendingReply();
+    const sliced: unknown[] = [];
+    const prints: Record<string, unknown>[] = [];
+    await withDesktop((method,params) => {
+      if (method === "objects.estimate") {
+        sliced.push(params.destinationId);
+        return params.destinationId === "p1s" ? old.promise : slice("h3c","b");
+      }
+      if (method === "objects.print") { prints.push(params); return {object:saved}; }
+      if (method === "objects.get") return {object:saved};
+      return {trays:[],filaments:[]};
+    }, async (page,show) => {
+      const sheet = (defaultDestinationId: string) => createElement(PrintSheet,{project:saved,printers:[readyP1S,livePrinter],
+        defaultDestinationId,capabilities,apply(){},onClose(){}});
+      // The project follows the default, saved under the printer's other id; it changes while the first printer slices.
+      await show(sheet("old"));
+      await waitForSlice();
+      await show(sheet("h3c"));
+      await waitForSlice();
+      await act(async () => { old.resolve(slice("p1s","a")); });
+      assert.deepEqual(sliced,["p1s","h3c"]);
+      assert.ok(page.querySelector('img[alt="h3c from above"]'));
+      assert.ok(!page.querySelector('img[alt="p1s from above"]'),"the old printer's late preview");
+      await press(page,"Print on H3C");
+      assert.equal(prints.length,1);
+      assert.equal(prints[0].sliceSha256,"b".repeat(64));
+      assert.equal(prints[0].expectedDestinationId,capabilities?.defaultPrinter ? "h3c" : undefined);
+      assert.equal("expectedDestinationId" in prints[0],!!capabilities?.defaultPrinter);
+    });
+  }
 });

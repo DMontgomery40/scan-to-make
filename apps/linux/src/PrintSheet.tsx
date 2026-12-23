@@ -32,6 +32,8 @@ interface PrintProps {
   projects?: Project[];
   printers: Printer[];
   defaultDestinationId?: string;
+  /** The companion's capabilities (`status.get`): one without `defaultPrinter` refuses `expectedDestinationId`. */
+  capabilities?: Record<string, unknown>;
   apply: (p: Project) => void;
   onClose: () => void;
 }
@@ -45,7 +47,7 @@ export function PrintSheet(props: PrintProps) {
 }
 
 function ProjectPrint({
-  project, projects = [], printers, defaultDestinationId, apply, onClose, created, onCreated,
+  project, projects = [], printers, defaultDestinationId, capabilities, apply, onClose, created, onCreated,
 }: PrintProps & { created: boolean; onCreated: (plate: Project) => void }) {
   const [plan, setPlan] = useState<PlatePlan>();
   // The plate this sheet prints: the one it opened on, or one chosen in it (Nov 6). Another device changing it makes
@@ -630,7 +632,8 @@ function ProjectPrint({
               throw new Error("Open Print to see what will print.");
             const result = await call<{ object: Project }>(
               "objects.print",
-              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked),
+              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
+                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined),
             );
             apply(result.object);
             onClose();

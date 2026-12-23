@@ -10,6 +10,7 @@ import type {
   PrintOptions,
   Project,
   Printer,
+  PrinterCatalog,
   Question,
   RawQuestion,
   SetupOptions,
@@ -552,12 +553,15 @@ export function printRequest(
   sliceSha256: string,
   expectedPlate?: string,
   checked?: boolean,
+  /** The printer that preview was sliced for: the companion refuses the print if the project now goes to another (#913). */
+  expectedDestinationId?: string,
 ) {
   const { destinationId: _destination, ...choices } = estimateRequest(id, c);
   return {
     ...choices,
     ...(expectedPlate ? { expectedPlate } : {}),
     ...(checked ? { checked: true } : {}),
+    ...(expectedDestinationId ? { expectedDestinationId } : {}),
     sliceSha256,
   };
 }
@@ -1200,6 +1204,12 @@ export function pageActions(p: Project, sending = false, projectSettings = true)
 export function resolvedPrinter<P extends { id: string; mcps?: { destinationId: string }[]; aliases?: string[] }>(printers: P[], id: string | undefined) {
   if (!id) return undefined;
   return printers.find((x) => x.id === id) ?? printers.find((x) => x.mcps?.some((m) => m.destinationId === id) || x.aliases?.includes(id));
+}
+
+/** Whether a catalog has `id`, or the printer it stands for now, as its default (#913). */
+export function isDefaultPrinter(catalog: PrinterCatalog, id: string) {
+  const printer = resolvedPrinter(catalog.destinations, id);
+  return !!printer && printer.id === resolvedPrinter(catalog.destinations, catalog.defaultDestinationId)?.id;
 }
 
 /**
