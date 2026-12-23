@@ -34,8 +34,6 @@ export type PrinterOrigin = 'printer-handoff' | 'counterpart' | 'claude-code' | 
 
 export interface PrinterCatalog {
   defaultDestinationId: string;
-  /** Bootstrap destination used by preferences saved before someone could choose the default. */
-  readonly originalDestinationId: string;
   /** Available with durable profile storage. False result means the printer disappeared. */
   setDefault?(id: string): Promise<boolean>;
   destinations: PrinterDestination[];
@@ -301,7 +299,6 @@ export async function loadPrinterCatalog(current: PrinterHandoffConfig, options:
   const path = options.profilesPath;
   const catalog: PrinterCatalog = {
     get defaultDestinationId() { return state.defaultDestinationId; },
-    get originalDestinationId() { return state.originalDestinationId; },
     get destinations() { return state.destinations; },
     get placeholder() { return state.placeholder; },
     resolve(id) { const config = state.configs.get(id); return config ? structuredClone(config) : undefined; },
@@ -504,5 +501,5 @@ async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatal
     .map(({id, name, backend, model, address, source, origin, folder, incomplete}) => ({id, name: unnamed.get(id) ?? name, backend, ...(model ? {model} : {}), ...(address ? {address} : {}), source, origin,
       ...(aliases.has(id) ? {aliases: aliases.get(id)!} : {}),
       ...(alternatives.has(id) ? {mcps: alternatives.get(id)!} : {}), ...(origin === 'counterpart' && folder ? {folder} : {}), ...(incomplete ? {incomplete} : {})}));
-  return {defaultDestinationId, originalDestinationId, preference, destinations, configs, canonical, candidates, choiceKeys, placeholder, named};
+  return {defaultDestinationId, preference, destinations, configs, canonical, candidates, choiceKeys, placeholder, named};
 }

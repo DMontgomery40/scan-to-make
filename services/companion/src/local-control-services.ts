@@ -354,10 +354,10 @@ export function createControlDispatcher(services: ControlServices) {
         }
         case 'jobs.active': parameters[method].parse(raw); return await activeJobs();
         case 'jobs.list': return await jobIndex(parameters[method].parse(raw));
-        case 'confirmations.list': return {items:printHandoff?.relay.pending() ?? []};
+        case 'confirmations.list': return {items:printHandoff?.relay.pending({unclaimedOnly:true}) ?? []};
         case 'confirmations.answer': {
           const {id,answer} = parameters[method].parse(raw);
-          if (!printHandoff?.relay.pending().some(item => item.id === id && item.expiresAtMs > Date.now()) || !printHandoff.relay.respond(id,answer)) throw new ControlFailure('not-found');
+          if (!printHandoff?.relay.pending({unclaimedOnly:true}).some(item => item.id === id && item.expiresAtMs > Date.now()) || !printHandoff.relay.respond(id,answer)) throw new ControlFailure('not-found');
           return {answered:true};
         }
         case 'doors.prepare': return await prepareDoor(parameters[method].parse(raw));

@@ -561,7 +561,10 @@ test('a stale defaults form cannot reassign a tray to the new default, and a del
   catalog.defaultDestinationId = 'current';
   assert.deepEqual((await service.get(id)).preferences.printDefaults,settings.printDefaults);
   catalog.defaultDestinationId = 'second';
-  await service.setProjectSettings(id,{...settings,expectedDestinationId:'second'});
+  const stale = await service.setProjectSettings(id,{...settings,expectedDestinationId:'second'});
+  assert.deepEqual(stale.preferences.printDefaults,{copies:2});
+  assert.deepEqual((await service.get(id)).preferences.printDefaults,{copies:2});
+  await service.setProjectSettings(id,{...settings,expectedDestinationId:'second',changeColour:true});
   assert.deepEqual((await service.get(id)).preferences.printDefaults,settings.printDefaults);
 });
 
@@ -574,4 +577,66 @@ test('a cold status-only printer cannot become the default while its metadata is
   catalog.setDefault = async () => assert.fail('a monitor cannot become the default printer');
   await assert.rejects(service.setDefaultPrinter('second'), /status|monitor|print/i);
   assert.deepEqual(seen,['second']);
+});
+
+test('generic confirmation controls cannot approve a project after the default changes', async t => {
+  const {service,object,catalog,routes,answers} = await fixture(t);
+  const printHandoff = routes.get('current');
+  const dispatch = createControlDispatcher({auth:{},companionVersion:'test',objects:service,printHandoff});
+  await service.print(object.id);
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const {id} = (await service.get(object.id)).printConfirmation;
+  catalog.defaultDestinationId = 'second';
+  const answer = {action:'accept',content:{confirmed:true}};
+  assert.deepEqual(await dispatch('confirmations.list',{}),{items:[]});
+  await assert.rejects(dispatch('confirmations.answer',{id,answer}),{code:'not-found'});
+  await assert.rejects(service.answerPrintConfirmation(object.id,id,answer), /printer.*changed/i);
+  await service.settled(object.id);
+  assert.equal(answers[0].answer.action,'decline');
+});
+
+test('a full pre-upgrade preview folder needs a printer ID for a hash already evicted before migration', async t => {
+  const {service,object,store,catalog,calls} = await fixture(t);
+  const shown = join(store.dir(object.id),'slices','shown');
+  await mkdir(shown,{recursive:true});
+  for (let i=0;i<8;i++) {
+    const recipe = String(i).repeat(64);
+    await writeFile(join(shown,recipe + '.' + recipe + '.json'),JSON.stringify({shape:{recipe}}));
+  }
+  catalog.defaultDestinationId = 'second';
+  const preview = await service.estimate(object.id);
+  await assert.rejects(service.print(object.id,{sliceSha256:preview.sliceSha256}), /identify the printer/);
+  assert.deepEqual(calls,[]);
+  await service.print(object.id,{sliceSha256:preview.sliceSha256,expectedDestinationId:preview.destinationId});
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const {id} = (await service.get(object.id)).printConfirmation;
+  await service.answerPrintConfirmation(object.id,id,{action:'decline'});
+  await service.settled(object.id);
+  assert.equal(calls[0].destination,'second');
+});
+
+test('a placeholder cannot transfer a pre-upgrade tray to the next printer, and an alias can still edit copies', async t => {
+  const {service,object,store,catalog} = await fixture(t);
+  catalog.placeholder = true;
+  await store.update(object.id,o=>({...o,preferences:{printDefaults:{quality:'fine',colour:{amsSlot:4}}}}));
+  catalog.defaultDestinationId = 'second';
+  assert.deepEqual((await service.get(object.id)).preferences.printDefaults,{quality:'fine'});
+  const original = catalog.canonical;
+  catalog.canonical = id => id === 'old-profile' ? 'second' : original(id);
+  await store.update(object.id,o=>({...o,printerDestinationId:'old-profile'}));
+  const answer = await service.setProjectSettings(object.id,{printDefaults:{copies:4},expectedDestinationId:'old-profile'});
+  assert.deepEqual(answer.preferences.printDefaults,{copies:4,colour:{amsSlot:4}});
+});
+
+test('duplicating a project on a non-bootstrap default keeps its last tray only on that printer', async t => {
+  const {service,object,store,catalog} = await fixture(t);
+  catalog.defaultDestinationId = 'second';
+  const settings = {copies:2,colour:{amsSlot:4}};
+  await store.update(object.id,o=>({...o,print:{bundleId:'past',destinationId:'second',settings}}));
+  const copy = await service.duplicate(object.id);
+  assert.deepEqual((await service.get(copy.id)).preferences.printDefaults,settings);
+  catalog.defaultDestinationId = 'current';
+  assert.deepEqual((await service.get(copy.id)).preferences.printDefaults,{copies:2});
+  catalog.defaultDestinationId = 'second';
+  assert.deepEqual((await service.get(copy.id)).preferences.printDefaults,settings);
 });

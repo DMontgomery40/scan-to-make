@@ -494,9 +494,12 @@ export const ProjectSettingsPatchSchema = ProjectPreferencesSchema.extend({
   versionId: z.string().min(1).max(128).optional(),
   status: ProjectStatusSchema.optional(), archived: z.boolean().optional(),
   printerDestinationId: z.string().min(1).max(256).nullable().optional(),
+  /** A change to the colour picker, as distinct from the full defaults echoed when editing copies. */
+  changeColour: z.literal(true).optional(),
   /** The printer shown when the settings form loaded its spool choices. */
   expectedDestinationId: z.string().min(1).max(256).optional(),
 }).refine(value => Object.keys(value).some(key => key !== 'expectedDestinationId')
+  && (!value.changeColour || value.expectedDestinationId !== undefined)
   && (value.expectedDestinationId === undefined || value.printDefaults !== undefined));
 export type ProjectSettingsPatch = z.infer<typeof ProjectSettingsPatchSchema>;
 

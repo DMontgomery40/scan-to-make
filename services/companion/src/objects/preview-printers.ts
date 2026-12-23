@@ -5,6 +5,7 @@ import {join} from 'node:path';
 // A hash-only client can return to an old sheet after its preview has been evicted, even after
 // a restart. Keep the printer identities for each distinct file independently of the eight large
 // preview files. The project owns this small index. It contains no paths or printer credentials.
+export const MAX_SHOWN_RECIPES = 8;
 type Index = Record<string, string[]>;
 
 async function bindings(project: string): Promise<Index> {
@@ -20,6 +21,9 @@ async function bindings(project: string): Promise<Index> {
     const match = /^([a-f0-9]{64})\.([a-f0-9]{64})\.json$/.exec(name);
     if (match) (index[match[1]!] ??= []).push('legacy/' + match[2]);
   }
+  // At the eviction limit a hash-only request may name a sheet that disappeared before this upgrade.
+  // Its destination cannot be reconstructed from the surviving recipes.
+  if (Object.values(index).flat().length >= MAX_SHOWN_RECIPES) index.unknownHistory = [];
   return index;
 }
 
@@ -37,6 +41,8 @@ export async function bindPreview(project: string, hash: string, printer: string
 }
 
 export async function previewIdentifiesPrinter(project: string, hash: string, printer: string) {
-  const found = (await bindings(project))[hash];
+  const index = await bindings(project);
+  if (index.unknownHistory) return 'needs-printer';
+  const found = index[hash];
   return found?.length === 1 && found[0] === printer;
 }

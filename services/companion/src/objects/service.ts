@@ -1,4 +1,4 @@
-import {bindPreview, previewIdentifiesPrinter} from './preview-printers.js';
+import {bindPreview, MAX_SHOWN_RECIPES, previewIdentifiesPrinter} from './preview-printers.js';
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
 import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate} from './plates.js';
 import {WorkerLifetime} from '../worker-group.js';
@@ -767,7 +767,8 @@ export class ObjectService {
         throw new InvalidStateError('Scanned copies are cleaned up by the code design engine. You can also choose Blender.');
       const verifyTarget = (o: StmObject) => {
         const target = patch.printerDestinationId === undefined ? this.#destinationId(o) : destination ?? this.#deps.printerCatalog?.defaultDestinationId;
-        if (patch.expectedDestinationId !== undefined && patch.expectedDestinationId !== target)
+        const expected = patch.expectedDestinationId;
+        if (expected !== undefined && (this.#deps.printerCatalog?.canonical(expected) ?? expected) !== target)
           throw new InvalidStateError('The printer changed. Reopen project settings to see its spools.');
         return target;
       };
@@ -775,29 +776,31 @@ export class ObjectService {
       // Validate all new fields before applying the existing status/archive actions.
       if (patch.status !== undefined) object = await this.#setStatusNow(id, patch.status, patch.versionId);
       if (patch.archived !== undefined) object = await this.#setArchivedNow(id, object, patch.archived);
-      const keys = Object.keys(patch).filter(key => key !== 'status' && key !== 'archived' && key !== 'versionId' && key !== 'expectedDestinationId');
+      const keys = Object.keys(patch).filter(key => key !== 'status' && key !== 'archived' && key !== 'versionId' && key !== 'expectedDestinationId' && key !== 'changeColour');
       if (!keys.length) return object;
       const updated = await this.#deps.store.update(id, o => {
         const preferences = {...o.preferences};
-        if (patch.printDefaults !== undefined) preferences.printDefaults = patch.printDefaults;
-        else if (patch.printerDestinationId !== undefined && (destination ?? this.#deps.printerCatalog?.defaultDestinationId) !== this.#destinationId(o) && preferences.printDefaults) {
-          const {colour: _colour, ...settings} = preferences.printDefaults;
-          preferences.printDefaults = settings;
+        const target = verifyTarget(o);
+        const moved = patch.printerDestinationId !== undefined && target !== this.#destinationId(o);
+        let colourPrinterKey = o.colourPrinterKey;
+        if (patch.printDefaults !== undefined || (moved && preferences.printDefaults)) {
+          const prior = preferences.printDefaults?.colour;
+          const {colour, ...settings} = patch.printDefaults ?? preferences.printDefaults ?? {};
+          // A fresh printer list can arrive before a fresh project. Editing copies never chooses a cached tray.
+          const keep = !moved && (patch.expectedDestinationId !== undefined ? !patch.changeColour
+            : JSON.stringify(colour) === JSON.stringify(prior));
+          const selected = keep ? prior : patch.printDefaults?.colour;
+          preferences.printDefaults = selected ? {...settings, colour: selected} : settings;
+          colourPrinterKey = !selected || !target ? undefined : keep ? this.#savedColourPrinter(o)
+            : printerIdentity(this.#deps.printerCatalog, target);
         }
         if (patch.designEngine !== undefined) preferences.designEngine = patch.designEngine;
         if (patch.notifications !== undefined) preferences.notifications = patch.notifications;
-        const moved = patch.printerDestinationId !== undefined && (destination ?? this.#deps.printerCatalog?.defaultDestinationId) !== this.#destinationId(o);
-        const target = verifyTarget(o);
-        const colour = patch.printDefaults?.colour;
-        // Older forms echo every field when editing quality or copies. An unchanged choice stays with its printer.
-        const retained = patch.expectedDestinationId === undefined && colour && JSON.stringify(colour) === JSON.stringify(o.preferences?.printDefaults?.colour);
-        const colourPrinterKey = patch.printDefaults === undefined ? (moved ? undefined : o.colourPrinterKey)
-          : !colour || !target ? undefined : retained ? this.#savedColourPrinter(o) : printerIdentity(this.#deps.printerCatalog, target);
         return {...o, colourPrinterKey, ...(patch.title !== undefined ? {title: patch.title} : {}),
           ...(patch.printerDestinationId !== undefined ? {printerDestinationId: destination ?? undefined} : {}), preferences, ...(moved ? forgetOwnSettings(o) : {})};
       });
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys}});
-      return this.#changed(updated);
+      return this.#changed(this.#settingsForPrinter(updated, this.#destinationId(updated)));
     });
   }
 
@@ -870,11 +873,14 @@ export class ObjectService {
         const credit = (source as StmObject & {credit?: unknown}).credit;
         // A copy is made from another project too: what was asked and answered there goes with it.
         const inherited = inheritHistory(source, projectTitle(source));
+        const target = this.#destinationId(source);
+        const printDefaults = this.#resolvedPrintDefaults(this.#settingsForPrinter(source, target));
+        const colourPrinterKey = printDefaults?.colour && target ? printerIdentity(this.#deps.printerCatalog, target) : undefined;
         const result = await this.#deps.store.update(duplicate.id, o => ({...o, state: 'ready', current, ...(source.checkedSizes?.length ? {checkedSizes: source.checkedSizes} : {}),
           ...(inherited.items.length || inherited.fit ? {inherited} : {}),
           title: `${projectTitle(source).slice(0, 114)} copy`, printerDestinationId: source.printerDestinationId,
-          ...(source.colourPrinterKey ? {colourPrinterKey: source.colourPrinterKey} : {}),
-          preferences: {...source.preferences, printDefaults: this.#resolvedPrintDefaults(source)}, ...(credit ? {credit} : {}),
+          ...(colourPrinterKey ? {colourPrinterKey} : {}),
+          preferences: {...source.preferences, printDefaults}, ...(credit ? {credit} : {}),
           ...(files ? {files} : {}), ...(publishedSelection ? {publishedSelection} : {}), ...(scan ? {scan} : {})}));
         // Born with its design sealed (review finding 5), so its first print names a design like any other project's.
         const sealed = result.kind !== 'published' ? await sealVersion(result, this.dir(result.id), current, {endedAtMs: Date.now()}) : undefined;
@@ -1369,8 +1375,14 @@ export class ObjectService {
 
   #savedColourPrinter(object: StmObject) {
     const catalog = this.#deps.printerCatalog;
-    const original = object.printerDestinationId ?? catalog?.originalDestinationId ?? catalog?.defaultDestinationId ?? 'current';
-    return object.colourPrinterKey ?? printerIdentity(catalog, original);
+    if (object.colourPrinterKey) return object.colourPrinterKey;
+    // When 'current' is only an installation target, the first listed printer can change on removal.
+    // A pre-upgrade tray with no project printer or stable identity has no safe owner in that catalog.
+    if (catalog?.placeholder && !object.printerDestinationId) return undefined;
+    const bootstrap = catalog?.destinations.length
+      ? catalog.destinations.find(destination => destination.source === 'current')?.id ?? 'current'
+      : catalog?.defaultDestinationId ?? 'current';
+    return printerIdentity(catalog, object.printerDestinationId ?? bootstrap);
   }
 
   /** Keep saved colours on disk, but expose and use them only on the printer where they were chosen. */
@@ -2339,8 +2351,13 @@ export class ObjectService {
       ? 'The model or its print settings changed since the preview. Open Print again to see what will print.'
       : 'Open Print to see what will print, then print it from there.');
     // Older clients send only the file hash. Two printers can produce byte-identical files.
-    if (shown.shape.destinationId !== route || (options.expectedDestinationId === undefined && catalog
-        && !await previewIdentifiesPrinter(this.#deps.store.dir(id), options.sliceSha256!, identity))) throw changed();
+    if (shown.shape.destinationId !== route) throw changed();
+    if (options.expectedDestinationId === undefined && catalog) {
+      const known = await previewIdentifiesPrinter(this.#deps.store.dir(id), options.sliceSha256!, identity);
+      if (known === 'needs-printer')
+        throw new InvalidStateError('This preview does not identify the printer. Update Counterpart on this device and open Print again.');
+      if (!known) throw changed();
+    }
     verifyPrinter();
     if (!shown.shape.previewed) throw new InvalidStateError(shown.shape.previewSupported ? NOTHING_TO_PREVIEW : previewUnavailable(runner.backend));
     const ask = await this.#legacyColourDesign(object) ? LEGACY_COLOUR_ASK : undefined;
@@ -3248,9 +3265,9 @@ export class ObjectService {
     await writeFile(join(directory, `${file.sha256}${extension}`), file.bytes, {mode: 0o600});
     // Keep the last few sheets' records only, and the files they name.
     const entries = (await readdir(directory).catch(() => [] as string[])).filter(name => name.endsWith('.json'));
-    if (entries.length > 8) {
+    if (entries.length > MAX_SHOWN_RECIPES) {
       const dated = await Promise.all(entries.map(async name => ({name, at: (await stat(join(directory, name)).catch(() => undefined))?.mtimeMs ?? 0})));
-      for (const {name} of dated.sort((a, b) => a.at - b.at).slice(0, entries.length - 8)) await rm(join(directory, name), {force: true});
+      for (const {name} of dated.sort((a, b) => a.at - b.at).slice(0, entries.length - MAX_SHOWN_RECIPES)) await rm(join(directory, name), {force: true});
       const left = await readdir(directory).catch(() => [] as string[]);
       const named = new Set(left.filter(name => name.endsWith('.json')).map(name => name.slice(0, 64)));
       for (const other of left) if (!named.has(other.slice(0, 64))) await rm(join(directory, other), {force: true});
@@ -3509,6 +3526,8 @@ export class ObjectService {
   }
 
   async #confirm(id: string, pending: PendingElicitation, printing: NonNullable<ObjectServiceDeps['print']>): Promise<void> {
+    // Claim synchronously. The shared relay must never expose this question on an unchecked answer route.
+    printing.services.relay.claim(pending.id);
     clearTimeout(this.#confirmations.get(id)?.timer);
     const timer = setTimeout(() => {
       void this.#gate(id, async () => {

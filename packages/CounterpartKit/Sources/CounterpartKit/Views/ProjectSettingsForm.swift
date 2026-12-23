@@ -170,7 +170,10 @@ public struct ProjectSettingsForm: View {
         guard let data = try? JSONEncoder().encode(defaults), case .object(var fields)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
         fields[key] = value
         var values: [String: JSONValue] = ["printDefaults": .object(fields)]
-        if context?.checksPrinter == true, let id = printer?.id { values["expectedDestinationId"] = .string(id) }
+        if context?.checksPrinter == true, let id = printer?.id {
+            values["expectedDestinationId"] = .string(id)
+            if key == "colour" { values["changeColour"] = .bool(true) }
+        }
         patch(values)
     }
     private func patch(_ values: [String: JSONValue]) { run { try await save(values) } }
