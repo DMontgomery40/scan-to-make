@@ -150,7 +150,15 @@ export function gallery(p: Project, parts: PrintablePart[] = printableParts(p)):
   const seats = p.current?.seats ?? [];
   // Only where it is drawn right today: a USDZ scan. A handheld STL scan gets no Together until the project carries its frame.
   const only = parts.length === 1 ? parts[0]! : undefined;
-  if (only && seats.length && scans.length && scans[0]!.toLowerCase().endsWith(".usdz")) {
+  const seated = seats.length > 0 && !!scans[0]?.toLowerCase().endsWith(".usdz");
+  if (seated && parts.length > 1 && parts.every((part) => part.plate) && p.kind !== "copy") {
+    // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
+    // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
+    const whole = partMesh(p);
+    if (whole && whole !== "model.stl") entries.push({ id: "together", kind: "together", label: "Together",
+      drawing: { assembly: { part: whole, object: scans[0]!, seats } }, colour: "neutral", measures: "Together" });
+  }
+  if (only && seated) {
     const turns = "model" in only.drawing || "parts" in only.drawing;
     // A copy's Together is the part in the scan's place (#691, CounterpartKit): the part as it is drawn, never the scan
     // drawn over it. A fit's is the part (its merged mesh, when drawn part by part) with the object in each seat.

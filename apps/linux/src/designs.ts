@@ -1,4 +1,4 @@
-import type { DesignVersion, PrintAttempt, Project } from "./types";
+import type { DesignVersion, Plate, PrintAttempt, Project } from "./types";
 
 /**
  * A project's designs and prints (#616 slice 1), ported from CounterpartKit `DesignHistory` so the words and the rules
@@ -103,6 +103,27 @@ export function sealedLine(p: Project, passStartedAtMs: number, timeZone?: strin
 }
 
 /**
+ * A sealed design's own plates, by the bytes it was sealed from, never the newest design's: the project's rows for that
+ * same file, else the plates sealed with the design, else those of the imported original it is. Undefined for one with
+ * none. A row made here names and pictures its plate; choosing, printing and progress read the project's own.
+ */
+function sealedPlates(p: Project, version: DesignVersion): Plate[] | undefined {
+  const sha = version.modelSha256;
+  const listed = p.plates?.filter((plate) => plate.id.startsWith(`${sha}:`));
+  if (listed?.length) return listed;
+  const own = version.result.plateFile;
+  const receipts = p.files?.receipts ?? [];
+  const imported = receipts.findIndex((file) => file.sha256 === sha);
+  const file = own?.sha256 === sha ? own : receipts[imported];
+  if (!file?.plates?.length) return undefined;
+  return file.plates.map((plate) => ({
+    id: `${sha}:${plate.index}`, fileIndex: file === own ? 0 : imported, plateIndex: plate.index, name: plate.name,
+    fileName: file.name ?? version.result.model.split("/").pop()!, ...(plate.thumbnail ? { thumbnail: plate.thumbnail } : {}),
+    selected: false, sliced: plate.sliced ?? false, status: "not-printed",
+  }));
+}
+
+/**
  * A view of one sealed design for the existing stage and header (Kit `Project.showingDesign`). It never goes back to
  * the companion. An unknown id, or none, is the project as it is.
  */
@@ -112,9 +133,12 @@ export function showingDesign(p: Project, id: string | undefined): Project {
   const tried = attempts(p, version);
   const last = tried.at(-1);
   const printed = printedAt(p, version) !== undefined;
+  const plates = sealedPlates(p, version);
   return {
     ...p,
     current: version.result,
+    plates,
+    publishedSelection: plates?.some((plate) => plate.selected) ? p.publishedSelection : undefined,
     picture: version.picture,
     pictures: version.pictures,
     pictureStates: version.pictureStates,

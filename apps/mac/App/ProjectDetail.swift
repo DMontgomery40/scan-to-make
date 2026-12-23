@@ -234,10 +234,7 @@ struct ProjectDetail: View {
                 : stageObject.picture(for: entry).flatMap(stageObject.projectFile)
             switch entry.drawing {
             case .model(let path):
-                // A design's own mesh (an earlier design's touched.stl, a multi-part design's merged model.stl, #769) only when
-                // it is on this Mac: a designed 3MF a pass made before merged meshes were kept keeps its picture.
-                if let url = path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.blenderModelURL)
-                    : stageObject.projectFile(path).flatMap({ FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }) {
+                if let url = mesh(path) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(entry.label). Drag to turn it, scroll to zoom.",
                                poster: poster, posterVersion: stageObject.updatedAtMs, posterLabel: entry.label,
@@ -245,8 +242,8 @@ struct ProjectDetail: View {
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
-            case .assembly(_, let scan, let seats):
-                if let url = stageObject.blenderModelURL, let scanURL = stageObject.projectFile(scan),
+            case .assembly(let part, let scan, let seats):
+                if let url = mesh(part), let scanURL = stageObject.projectFile(scan),
                    let scanVersion = FileVersion.existing(scanURL, projectVersion: stageObject.updatedAtMs) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(words.title) with what you scanned in place. Drag to turn it, scroll to zoom.",
@@ -281,6 +278,14 @@ struct ProjectDetail: View {
             StageStill(still: words.busy ? .waiting : .notAvailable, file: nil, version: stageObject.updatedAtMs, label: words.title,
                        unavailableLine: "Nothing to show yet.")
         }
+    }
+
+    /// A design's own mesh (an earlier design's touched.stl, a multi-part design's merged model.stl, #769) only when it is on
+    /// this Mac: a designed 3MF a pass made before merged meshes were kept keeps its picture. Together's part too: an earlier
+    /// design's seats never hold the newest design's mesh.
+    private func mesh(_ path: String) -> URL? {
+        path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.blenderModelURL)
+            : stageObject.projectFile(path).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
     /// An entry's still (`StageStill`, the stage's one still picture): its picture, or that one is coming, or that none

@@ -73,6 +73,8 @@ extension Project {
         let history = DesignHistory(self)
         view.current = version.result; view.picture = version.picture; view.pictures = version.pictures; view.pictureStates = version.pictureStates
         view.outcome = version.outcome; view.status = nil; view.versions = [version]
+        view.plates = sealedPlates(version)
+        if view.selectedPlate == nil { view.publishedSelection = nil }
         view.prints = history.attempts(version)
         view.print = nil
         if let attempt = history.attempts(version).last {
@@ -83,5 +85,28 @@ extension Project {
             : version.outcome == "works" ? .confirmed : history.unknownEnds(version) > 0 ? .sent : .ready
         view.updatedAtMs = version.sealedAtMs
         return view
+    }
+
+    /// A sealed design's own plates, by the bytes it was sealed from, never the newest design's: the project's rows for
+    /// that same file, else the plates sealed with the design, else those of the imported original it is. Nil for one with
+    /// none. A row made here names and pictures its plate; choosing, printing and progress read the project's own.
+    private func sealedPlates(_ version: DesignVersion) -> [ProjectPlate]? {
+        let sha = version.modelSha256
+        let listed = (plates ?? []).filter { $0.id.hasPrefix("\(sha):") }
+        if !listed.isEmpty { return listed }
+        var file = version.result.plateFile, fileIndex = 0
+        if file?.sha256 != sha {
+            let receipts = files?.object?["receipts"]?.array ?? []
+            guard let index = receipts.firstIndex(where: { $0.object?["sha256"]?.string == sha }),
+                  let data = try? JSONEncoder().encode(receipts[index]) else { return nil }
+            file = try? JSONDecoder().decode(PlateFile.self, from: data)
+            fileIndex = index
+        }
+        guard let file, !file.plates.isEmpty else { return nil }
+        let fileName = file.name ?? version.result.model.split(separator: "/").last.map(String.init) ?? ""
+        return file.plates.map { plate in
+            ProjectPlate(id: "\(sha):\(plate.index)", fileIndex: fileIndex, plateIndex: plate.index, name: plate.name, fileName: fileName,
+                         thumbnail: plate.thumbnail, selected: false, sliced: plate.sliced ?? false, status: "not-printed")
+        }
     }
 }
