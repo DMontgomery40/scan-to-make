@@ -17,6 +17,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -108,6 +109,65 @@ class AppStateTests {
         assertEquals(6, state.designRevisions.value[id])
         // The gallery now draws the design part by part.
         assertTrue(com.scantomake.counterpart.api.ProjectGallery.of(shown).first!!.drawing is com.scantomake.counterpart.api.ProjectGallery.Drawing.Parts)
+    }
+
+    /** Runs what the reads queue on the main thread until [done] (or 5 s pass). */
+    private fun runUntil(done: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && !done()) { dispatcher.scheduler.runCurrent(); Thread.sleep(20) }
+    }
+
+    private fun printers(default: String) = mapOf("defaultDestinationId" to default,
+        "destinations" to listOf(mapOf("id" to "p1s", "name" to "P1S"), mapOf("id" to "h3c", "name" to "H3C")))
+
+    /** #913: another device made the H3C the default (`settings.changed`, keys `defaultPrinter`): this phone reads it. */
+    @Test fun aDefaultPrinterChangedOnAnotherDeviceIsReadAgain() {
+        var default = "p1s"
+        var events = 0
+        transport.answer = { request, _ ->
+            when (java.net.URI(request.url).path) {
+                "/v1/objects" -> json(value = mapOf("objects" to emptyList<Any>()))
+                "/v1/objects/printers" -> json(value = printers(default))
+                "/healthz" -> json(value = mapOf("name" to "Test computer"))
+                "/v1/events" -> when (events++) {
+                    0 -> json(value = mapOf("next" to 5, "events" to emptyList<Any>()))
+                    1 -> { default = "h3c"; json(value = mapOf("next" to 6, "events" to listOf(mapOf("seq" to 6, "id" to "e6", "type" to "settings.changed",
+                        "title" to "Counterpart settings", "body" to "Settings updated", "notify" to "none", "data" to mapOf("keys" to listOf("defaultPrinter")))))) }
+                    else -> HttpReply(503, ByteArray(0))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        pair()
+        state.startFollowing()
+        runUntil { state.catalog.value?.defaultDestinationId == "h3c" }
+        assertEquals("requests: ${transport.paths.map { java.net.URI(it).path }}", "h3c", state.catalog.value?.defaultDestinationId)
+    }
+
+    /** #913: the Printers screen reads the list every 10 s. A read that left before the save never brings the old default back. */
+    @Test fun aPrinterListAskedForBeforeTheSaveNeverPutsTheOldDefaultBack() {
+        val oldList = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var default = "p1s"
+        var reads = 0
+        val slow = object : com.scantomake.counterpart.net.HttpTransport {
+            override suspend fun send(request: com.scantomake.counterpart.net.HttpRequest, trust: com.scantomake.counterpart.net.TrustPolicy, limit: Int, resourceTimeoutMs: Long): HttpReply =
+                when (java.net.URI(request.url).path) {
+                    "/v1/objects/printers" -> { reads++; val answer = json(value = printers(default)); if (reads == 1) oldList.await(); answer }
+                    "/v1/objects/printers/h3c/default" -> { default = "h3c"; json(value = printers(default)) }
+                    else -> json(404, mapOf("error" to "not-found"))
+                }
+        }
+        app.pairingStore.save(v2Record(), false)
+        app.companion = CompanionClient(PairingClient(app.pairingStore, slow), slow, null, null, app.cacheDir)
+        val poll = state.scope.launch { state.loadPrinters() }
+        runUntil { reads == 1 }
+        val save = state.scope.launch { state.makeDefaultPrinter("h3c") }
+        runUntil { save.isCompleted }
+        assertEquals("h3c", state.catalog.value?.defaultDestinationId)
+        oldList.complete(Unit)
+        runUntil { poll.isCompleted }
+        assertTrue(poll.isCompleted)
+        assertEquals("h3c", state.catalog.value?.defaultDestinationId)
     }
 
     @Test fun pairingWhileVisibleLoadsProjectsWithoutAScreenCallbackOrRelaunch() {

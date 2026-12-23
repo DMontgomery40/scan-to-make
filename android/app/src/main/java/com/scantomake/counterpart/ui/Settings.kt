@@ -42,6 +42,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -70,6 +72,28 @@ fun PrintersScreen(back: () -> Unit) {
     var adding by remember { mutableStateOf(false) }
     var library by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val defaultId = catalog?.resolved(null)?.id
+    var savingDefault by remember { mutableStateOf<String?>(null) }
+    /** The printer that couldn't be made the default, and why. */
+    var defaultProblem by remember { mutableStateOf<Pair<String, String>?>(null) }
+    LaunchedEffect(defaultId) { defaultProblem = null }
+    fun makeDefault(printer: String) {
+        if (savingDefault != null) return
+        savingDefault = printer; defaultProblem = null
+        // The app's scope: leaving this screen doesn't drop the computer's answer.
+        state.scope.launch {
+            try { state.makeDefaultPrinter(printer) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                defaultProblem = printer to (e.message ?: "Your computer couldn’t save that change.")
+                // The answer may be all that was lost: what the computer has now is what this screen shows.
+                launch {
+                    state.loadPrinters()
+                    if (state.catalog.value?.resolved(null)?.id == printer) defaultProblem = null
+                }
+            } finally { savingDefault = null }
+        }
+    }
     LaunchedEffect(Unit) { state.loadCapabilities() }
     LaunchedEffect(Unit) { while (true) { state.loadPrinters(); kotlinx.coroutines.delay(10_000) } }
     // The computer's Add printer…, here (`printerAdd`): what the MCPs found, filled in.
@@ -85,15 +109,26 @@ fun PrintersScreen(back: () -> Unit) {
             if (list == null) Text("Reading the printers on your computer…", color = Palette.secondary)
             else if (list.isEmpty()) Text(if ("printerAdd" in capabilities) "No printers are set up on your computer yet." else "No printers are set up on your computer yet. Add one in Counterpart on your computer (bambu-printer-mcp or mcp-3D-printer-server).", color = Palette.secondary)
             if ("printerAdd" in capabilities) PrimaryButton("Add a Printer", Modifier.fillMaxWidth().testTag("add-printer")) { adding = true }
+            val severalPrinters = (list?.size ?: 0) > 1
+            if (severalPrinters && capabilitiesLoaded && "defaultPrinter" !in capabilities)
+                Text("Update Counterpart on your computer to change the default printer here.", color = Palette.needsYou, fontSize = 13.sp)
+            // Its card shows why; a printer that has left the list says so here.
+            defaultProblem?.takeIf { (id, _) -> list?.none { it.id == id } == true }?.let { (_, words) -> Text(words, color = Palette.failed, fontSize = 13.sp) }
             list?.forEach { d ->
-                GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlassCard(Modifier.fillMaxWidth().testTag("printer-card-${d.id}")) { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Dot(when (d.state) { "ready" -> Palette.okGreen; "busy", "printing" -> Palette.filament; "offline" -> Palette.failed; else -> Palette.secondary })
                         Spacer(Modifier.width(8.dp))
                         Text(d.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        if (d.id == catalog?.defaultDestinationId) Text("Default", color = Palette.filament, fontSize = 12.sp)
+                        if (d.id == defaultId) Text("Default", Modifier.testTag("default-printer"), color = Palette.filament, fontSize = 12.sp)
+                        else if ("defaultPrinter" in capabilities) TextButton(onClick = { makeDefault(d.id) }, enabled = savingDefault == null,
+                            modifier = Modifier.testTag("make-default-${d.id}").semantics { contentDescription = "Make ${d.name} the default printer" }) {
+                            Text(if (savingDefault == d.id) "Saving…" else "Make Default")
+                        }
                     }
                     Text("${d.stateWords} · via ${d.via}", color = Palette.secondary, fontSize = 13.sp)
+                    if (d.id == defaultId && severalPrinters) Text("Projects print here unless you choose another printer for them.", color = Palette.secondary, fontSize = 12.sp)
+                    defaultProblem?.takeIf { it.first == d.id }?.let { Text(it.second, color = Palette.failed, fontSize = 13.sp) }
                     state.printing(d.id)?.let { Text("Printing ${state.words(it).title}", fontSize = 13.sp) }
                     d.capabilities?.let { c ->
                         Text(listOfNotNull(if (c.progress) "Progress" else null, if (c.camera != "none") "Camera" else null, if (c.pause) "Pause" else null,

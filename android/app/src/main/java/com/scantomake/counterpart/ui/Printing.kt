@@ -78,6 +78,7 @@ import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectAction
 import com.scantomake.counterpart.api.ProjectWords
 import com.scantomake.counterpart.api.SliceEstimate
+import com.scantomake.counterpart.api.UnavailableSpool
 import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
 import kotlinx.coroutines.delay
@@ -123,7 +124,10 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var expectedPlate by remember(id) { mutableStateOf(project.selectedPlate?.id) }
     var choosingPlate by remember { mutableStateOf(false) }
     val plateChanged = !choosingPlate && project.selectedPlate?.id != expectedPlate
-    var destinationId by remember { mutableStateOf(project.printerDestinationId ?: catalog?.defaultDestinationId) }
+    // The printer picked in this sheet, until the project has it. Opening the sheet picks nothing: a project without a
+    // printer of its own is never given one here, and keeps following the computer's default (#913).
+    var picked by remember { mutableStateOf<String?>(null) }
+    val destinationId = picked ?: project.printerDestinationId ?: catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
     var quality by remember { mutableStateOf(PrintQuality.Standard) }
     var strength by remember { mutableStateOf(PrintStrength.Standard) }
     var copies by remember { mutableStateOf(1) }
@@ -131,6 +135,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var pauseText by remember { mutableStateOf("") }
     var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
     var colour by remember { mutableStateOf<PrintColour?>(null) }
+    // Loaded spools that can't print now, each with the computer's reason, and its words when none suits (#912).
+    var unavailable by remember { mutableStateOf<List<UnavailableSpool>>(emptyList()) }
+    var spoolProblem by remember { mutableStateOf<String?>(null) }
     // A multi-colour model: each part's spool, as the printer MCP proposes it.
     var mapping by remember { mutableStateOf<ColourMapping?>(null) }
     var mappingSlots by remember { mutableStateOf<Map<Int, Int>>(emptyMap()) }
@@ -177,7 +184,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion)
     // A multi-colour model slices only with a spool for every part, from one feed.
-    val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams")
+    // Spools that can't be used, or the computer's word that none suits, never fall back to printing without a choice.
+    val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams" ||
+        unavailable.isNotEmpty() || spoolProblem != null)
     val feedNote = (colour as? PrintColour.Tray)?.filament?.suggestion ?: estimate?.spoolNote?.takeUnless { estimating }
     val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
@@ -193,9 +202,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val plateId = project.selectedPlate?.id
 
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
-    LaunchedEffect(catalog?.defaultDestinationId) {
-        if (destinationId == null) destinationId = catalog?.defaultDestinationId?.takeIf { it.isNotBlank() }
-    }
+    LaunchedEffect(project.printerDestinationId) { picked = null }
     // An offline printer is read again until it reconnects; its spools are read only then.
     LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
     // "I checked" was about the plate it was ticked for.
@@ -204,20 +211,23 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
         val target = destination?.id
-        feedProblem = null; filaments = null; colour = null; selectingPrinter = canPrepare; printerProblem = null
+        feedProblem = null; filaments = null; colour = null; unavailable = emptyList(); spoolProblem = null; selectingPrinter = canPrepare; printerProblem = null
         if (!canPrepare) { spoolReads.cancel(); return@LaunchedEffect }
         var selected = false
         try {
-            if (destinationId != null && destinationId != project.printerDestinationId) state.show(app.companion.selectPrinter(id, destinationId!!))
+            picked?.takeIf { it != project.printerDestinationId }?.let { state.show(app.companion.selectPrinter(id, it)) }
             selected = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: Exception) { if (spoolReads.isCurrent(read)) printerProblem = e.message ?: "The printer couldn't be selected." }
         finally { if (spoolReads.isCurrent(read)) selectingPrinter = false }
         if (!selected || !spoolReads.isCurrent(read) || published) return@LaunchedEffect
         try {
-            val list = app.companion.filaments(id).filter { it.destinationId == target }
+            val loaded = app.companion.filaments(id)
             if (!spoolReads.isCurrent(read)) return@LaunchedEffect
+            val list = loaded.filaments.filter { it.destinationId == target }
             filaments = list
+            unavailable = loaded.unavailable.filter { it.destinationId == target }
+            spoolProblem = loaded.problem?.takeIf { it.isNotBlank() }
             colour = list.singleOrNull { it.suggested == true }?.let { PrintColour.Tray(it) }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (spoolReads.isCurrent(read)) feedProblem = e.message }
@@ -232,7 +242,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         try {
             val loaded = app.companion.colourMapping(id)
             if (!mappingReads.isCurrent(read)) return@LaunchedEffect
-            if (loaded.filaments.isNotEmpty()) { mapping = loaded; mappingSlots = loaded.proposedSlots }
+            // A published file has no other spool choice: the computer's word that nothing suits it holds Print too.
+            if (loaded.filaments.isNotEmpty() || (published && !loaded.problem.isNullOrBlank())) { mapping = loaded; mappingSlots = loaded.proposedSlots }
             mappingLoaded = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (mappingReads.isCurrent(read)) mappingProblem = e.message }
@@ -286,7 +297,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 val selected = d.id == destination?.id
                 // Offline printers are dimmed and can't be chosen; a saved one stays selected and says why.
                 Row(Modifier.fillMaxWidth().testTag("print-destination-${d.id}").alpha(if (d.isOffline) 0.5f else 1f).clip(RoundedCornerShape(16.dp)).background(Palette.card)
-                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && d.canPreparePrint) { destinationId = d.id }.padding(14.dp),
+                    .border(2.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(16.dp)).clickable(enabled = !working && d.canPreparePrint) { if (!selected) picked = d.id }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Icon(CIcons.Printer, null, tint = if (selected) Palette.filament else Palette.secondary); Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text(d.stateWords, color = Palette.secondary, fontSize = 12.sp) }
@@ -343,11 +354,18 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             val parts = mapping
             if (parts != null) {
                 SectionTitle("Colours")
+                val nothingUsable = parts.trays.isEmpty()
+                val nothingSuits = if (partSpools != null) null
+                    else parts.problem?.takeIf { it.isNotBlank() } ?: NO_USABLE_SPOOL.takeIf { nothingUsable && parts.unavailable.isNotEmpty() }
+                nothingSuits?.let {
+                    Text(it, Modifier.testTag("spool-problem"), color = Palette.needsYou)
+                    ReadSpoolsAgain(enabled = !working) { mappingAttempt++ }
+                }
                 parts.filaments.forEach { part ->
                     var open by remember(part.index) { mutableStateOf(false) }
                     val chosen = parts.trays.firstOrNull { it.slot == mappingSlots[part.index] }
                     val partName = part.name ?: "Part ${part.index}"
-                    val spool = chosen?.title ?: "Choose a spool"
+                    val spool = chosen?.title ?: if (nothingUsable) "No usable spool" else "Choose a spool"
                     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // A faint ring, so a black part or spool still shows on the dark sheet (emulator check, #365).
@@ -358,7 +376,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                         Box(Modifier.padding(start = 32.dp, top = 4.dp)) {
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
-                                    .clickable(enabled = !working, role = Role.Button) { open = true }
+                                    .clickable(enabled = !working && !nothingUsable, role = Role.Button) { open = true }
                                     .semantics { contentDescription = "Spool for $partName, $spool" }
                                     .heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -372,11 +390,18 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                                     androidx.compose.material3.DropdownMenuItem(text = { Text(tray.title) },
                                         onClick = { mappingSlots = mappingSlots + (part.index to tray.slot); open = false })
                                 }
+                                // The rest of what is loaded, so the list is as long as the printer's own.
+                                parts.unavailable.forEach { blocked ->
+                                    androidx.compose.material3.DropdownMenuItem(text = { UnavailableSpoolRow(blocked, dot = false) }, onClick = {}, enabled = false)
+                                }
                             }
                         }
                         parts.note(part, mappingSlots)?.let { Text(it, color = Palette.secondary, fontSize = 12.sp, modifier = Modifier.padding(start = 32.dp)) }
                     }
                 }
+                // Nothing to open a list for: what is loaded, and why it can't be used, stands here instead.
+                if (nothingUsable) parts.unavailable.forEach { UnavailableSpoolRow(it) }
+                if (parts.unavailable.isNotEmpty() && nothingSuits == null) ReadSpoolsAgain(enabled = !working) { mappingAttempt++ }
                 if (mixedFeeds) Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.",
                     color = Palette.needsYou, fontSize = 12.sp)
             }
@@ -389,8 +414,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             val list = filaments
             if (!published && parts == null) when {
                 feedProblem != null || (list != null && list.isEmpty() && spoolNeeded) -> {
-                    Text(feedProblem ?: "No loaded spools were reported.", color = Palette.needsYou)
-                    Text("Read Again", color = Palette.filament, modifier = Modifier.clickable(enabled = !working) { feedAttempt++ }.padding(8.dp))
+                    Text(feedProblem ?: spoolProblem ?: if (unavailable.isEmpty()) "No loaded spools were reported." else NO_USABLE_SPOOL,
+                        Modifier.testTag("spool-problem"), color = Palette.needsYou)
+                    ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
                 }
                 list == null -> Text("Asking the printer what's loaded…", color = Palette.secondary)
                 list.isEmpty() -> if (feedNote == null) Text("Check the loaded spool against the slicer’s preset before printing.", color = Palette.secondary)
@@ -406,10 +432,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
 
             if (!published && parts == null) {
-                if (spoolNeeded && !list.isNullOrEmpty()) Text("Choose a spool to see the preview.", color = Palette.secondary)
+                if (spoolNeeded && !list.isNullOrEmpty()) {
+                    spoolProblem?.let { Text(it, Modifier.testTag("spool-problem"), color = Palette.needsYou) }
+                    Text("Choose a spool to see the preview.", color = Palette.secondary)
+                }
                 feedNote?.let {
                     Text(it, color = Palette.secondary, fontSize = 13.sp)
                 }
+                unavailable.forEach { UnavailableSpoolRow(it) }
+                if (unavailable.isNotEmpty() && !list.isNullOrEmpty()) ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
             }
 
             SectionTitle("What will print")
@@ -443,9 +474,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             scope.launch {
                 try {
                     state.show(app.companion.print(id, PrintChoice(singleSpool, selectedQuality, selectedStrength, checked, selectedCopies,
-                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate))
+                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate,
+                        // The printer this preview was sliced for, as the computer named it: if the default moved since, it refuses.
+                        expectedDestinationId = estimate?.destinationId?.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }))
                     printing()
-                } catch (e: CompanionException) { problem = e.message } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
+                } catch (e: CompanionException) {
+                    problem = e.message
+                    // Refused because the default moved: show the printer the computer uses now, and preview it there.
+                    if ("defaultPrinter" in capabilities) state.scope.launch { state.loadPrinters() }
+                } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
             }
         }
     }
@@ -493,6 +530,13 @@ fun Segmented(options: List<String>, selected: Int, enabled: Boolean = true, cho
         }
     }
 }
+
+/** Every loaded spool is one the printer can't use now, and the computer sent no words of its own. */
+const val NO_USABLE_SPOOL = "None of the loaded spools can be used right now."
+
+@Composable
+private fun ReadSpoolsAgain(enabled: Boolean, read: () -> Unit) =
+    Text("Read Again", color = Palette.filament, modifier = Modifier.clickable(enabled = enabled, role = Role.Button, onClick = read).padding(8.dp))
 
 fun hexColor(hex: String?): Color {
     val digits = (hex ?: "").removePrefix("#")
