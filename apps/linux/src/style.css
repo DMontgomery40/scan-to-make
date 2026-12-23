@@ -1240,5 +1240,26 @@ fieldset.waits:disabled { opacity: 0.6; }
   padding: 3px;
 }
 .library-row select { max-width: 48%; }
+/* #912: every loaded spool a print can't use, with its reason. */
+.spool-notes ul {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 9px;
+}
+.spool-notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  overflow-wrap: anywhere;
+}
+.spool-notes .swatch {
+  width: 18px;
+  flex: none;
+}
+.spool-notes small {
+  display: block;
+}
 .print-layout > * { min-width: 0; }
 .print-layout select { max-width: 100%; }

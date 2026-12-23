@@ -1099,6 +1099,7 @@ export function ProjectPage({
           projects={projects}
           printers={printers}
           defaultDestinationId={defaultDestinationId}
+          capabilities={capabilities}
           apply={apply}
           onClose={() => setPrint(false)}
         />

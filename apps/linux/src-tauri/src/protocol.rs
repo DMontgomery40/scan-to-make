@@ -57,6 +57,7 @@ pub fn allowed(method: &str) -> bool {
             | "printers.remove"
             | "printers.completeSettings"
             | "printers.chooseMcp"
+            | "printers.setDefault"
             | "printers.route"
             | "printers.camera"
             | "devices.list"
@@ -115,6 +116,12 @@ fn valid_params(method: &str, params: &Value) -> bool {
                         && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
                 })
         }
+        "printers.setDefault" => {
+            fields.len() == 1
+                && params["destinationId"]
+                    .as_str()
+                    .is_some_and(|s| (1..=256).contains(&s.encode_utf16().count()))
+        }
         "objects.makePlate" => {
             fields.len() == 2
                 && params["destinationId"]
@@ -162,9 +169,11 @@ pub fn deadline(method: &str, params: &Value) -> u64 {
         "objects.addFile" => 122_000,
         "printers.updateMcp" | "printers.installMcp" | "printers.discover" => 17_000,
         "printers.check" | "printers.obtain" => 62_000,
-        "printers.add" | "printers.remove" | "printers.chooseMcp" | "printers.completeSettings" => {
-            32_000
-        }
+        "printers.add"
+        | "printers.remove"
+        | "printers.chooseMcp"
+        | "printers.setDefault"
+        | "printers.completeSettings" => 32_000,
         "objects.pausePrint" | "objects.resumePrint" | "objects.cancelPrint" => 132_000,
         // The companion starts the printer MCP to ask cad_status (40 s); Set Up returns while it installs.
         "cad.status" | "cad.setup" => 42_000,
@@ -302,6 +311,27 @@ mod tests {
         assert!(validate("objects.correct", &json!({"photos":["/etc/passwd"]})).is_err());
         assert!(allowed("objects.answerReconstruction"));
         assert!(!allowed("objects.reconstructionPreview"));
+    }
+    #[test]
+    fn validates_the_default_printer() {
+        assert!(validate("printers.setDefault", &json!({"destinationId":"workshop"})).is_ok());
+        assert!(validate("printers.setDefault", &json!({"destinationId":"x".repeat(256)})).is_ok());
+        for bad in [
+            json!({}),
+            json!([]),
+            json!({"destinationId":""}),
+            json!({"destinationId":null}),
+            json!({"destinationId":7}),
+            json!({"destinationId":"x".repeat(257)}),
+            json!({"destinationId":"workshop","id":"project"}),
+        ] {
+            assert!(validate("printers.setDefault", &bad).is_err(), "{bad}");
+        }
+        // The window outlasts the companion, as for every other printer change.
+        assert_eq!(
+            deadline("printers.setDefault", &json!({})),
+            deadline("printers.chooseMcp", &json!({}))
+        );
     }
     #[test]
     fn validates_spare_filaments() {

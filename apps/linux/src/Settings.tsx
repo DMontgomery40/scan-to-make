@@ -1,10 +1,10 @@
 import { FilamentLibrary } from "./FilamentLibrary";
-import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, printerSoftwareRow, printerStatus, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
+import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { mcpUpdateNotice, mcpPhase, type McpPhase } from "./domain";
-import { call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware } from "./bridge";
+import { call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware, uncertainWrite, writeMessage } from "./bridge";
 import type { ObtainStep } from "./types";
 import { invoke } from "@tauri-apps/api/core";
 import { Action, Modal } from "./ui";
@@ -16,6 +16,7 @@ import type {
   LoginKind,
   ModelRecord,
   Printer,
+  PrinterCatalog,
   Route,
   SetupOptions,
 } from "./types";
@@ -80,8 +81,15 @@ export function Pairing({
     </dialog>
   );
 }
+/** The default printer as the companion keeps it. Absent when the companion is too old to change it. */
+export interface DefaultPrinterControl {
+  id?: string;
+  choose: (destinationId: string) => Promise<PrinterCatalog>;
+  reload: () => Promise<PrinterCatalog>;
+}
 export function Settings({
   printers,
+  defaultPrinter,
   onClose,
   onRefresh,
   onPair,
@@ -90,6 +98,7 @@ export function Settings({
   recordMcpNotice,
 }: {
   printers: Printer[];
+  defaultPrinter?: DefaultPrinterControl;
   onClose: () => void;
   onRefresh: () => Promise<void>;
   onPair: () => Promise<void>;
@@ -117,7 +126,7 @@ export function Settings({
         <section>
           {tab === "General" && <General />}
           {tab === "Printers" && (
-            <Printers printers={printers} onRefresh={onRefresh} notices={mcpNotices} settingsVersion={settingsVersion} setNotice={recordMcpNotice} />
+            <Printers printers={printers} defaultPrinter={defaultPrinter} onRefresh={onRefresh} notices={mcpNotices} settingsVersion={settingsVersion} setNotice={recordMcpNotice} />
           )}{" "}
           {tab === "Model access" && <Models />}
           {tab === "Devices" && <Devices onPair={onPair} />}{" "}
@@ -725,12 +734,14 @@ function Devices({ onPair }: { onPair: () => Promise<void> }) {
 }
 function Printers({
   printers,
+  defaultPrinter,
   onRefresh,
   notices,
   settingsVersion = 0,
   setNotice,
 }: {
   printers: Printer[];
+  defaultPrinter?: DefaultPrinterControl;
   onRefresh: () => Promise<void>;
   notices: Record<string, string>;
   settingsVersion?: number;
@@ -762,6 +773,7 @@ function Printers({
         <h3>Your printers</h3>
         <button onClick={() => setAdding(true)}>Add printer…</button>
       </div>
+      {defaultPrinter && printers.length > 0 && <DefaultPrinter printers={printers} control={defaultPrinter} />}
       {printers.map((p) => (
         <PrinterRow
           key={p.id}
@@ -900,6 +912,63 @@ function Printers({
         />
       )}
     </>
+  );
+}
+/** #913: the printer for every project without its own. "Saved" only ever repeats what the companion's catalog says. */
+function DefaultPrinter({ printers, control }: { printers: Printer[]; control: DefaultPrinterControl }) {
+  const [asked, setAsked] = useState("");
+  const [phase, setPhase] = useState<"saving" | "saved" | "unconfirmed">();
+  const [error, setError] = useState("");
+  const current = resolvedPrinter(printers, control.id);
+  const settle = (catalog: PrinterCatalog, id: string) => {
+    const kept = isDefaultPrinter(catalog, id);
+    setPhase(kept ? "saved" : undefined);
+    setError(kept ? "" : "Your default printer didn’t change. Choose it again.");
+  };
+  const choose = async (id: string) => {
+    if (!id || phase === "saving") return;
+    setAsked(id);
+    setPhase("saving");
+    setError("");
+    try {
+      settle(await control.choose(id), id);
+    } catch (e) {
+      const uncertain = uncertainWrite(e);
+      setPhase(uncertain ? "unconfirmed" : undefined);
+      setError(uncertain
+        ? "Counterpart couldn’t confirm the change. Reload your printers to check the default."
+        : writeMessage(e));
+    }
+  };
+  // While nobody can say which printer is the default, none is shown as it.
+  const value = phase === "saving" ? asked : phase === "unconfirmed" ? "" : current?.id ?? "";
+  return (
+    <div className="default-printer">
+      <label className="field">
+        Default printer
+        <select aria-label="Default printer" aria-describedby="default-printer-help" value={value} disabled={phase === "saving" || phase === "unconfirmed"}
+          onChange={(e) => void choose(e.target.value)}>
+          {!value && <option value="" disabled>{phase === "unconfirmed" ? "Not confirmed" : "Choose a printer…"}</option>}
+          {printers.map((p) => (
+            // An offline printer can be the default for when it's back; one that only reports status can never print.
+            <option key={p.id} value={p.id} disabled={isMonitoring(p)}>
+              {p.name} · {printerStatus(p)}
+            </option>
+          ))}
+        </select>
+        <small id="default-printer-help">Projects print here unless you chose another printer for them.</small>
+      </label>
+      {phase === "saving" && <p role="status">Saving…</p>}
+      {phase === "saved" && current && isDefaultPrinter({ destinations: printers, defaultDestinationId: control.id }, asked) && (
+        <p role="status">Saved. {current.name} is your default printer.</p>
+      )}
+      {error && <p role="alert" className="error">{error}</p>}
+      {phase === "unconfirmed" && (
+        <Action onError={setError} run={async () => settle(await control.reload(), asked)}>
+          Reload Printers
+        </Action>
+      )}
+    </div>
   );
 }
 function PrinterRow({

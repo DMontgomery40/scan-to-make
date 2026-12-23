@@ -26,12 +26,14 @@ import {
   DRAFT_PRINT_NOTE,
 } from "./domain";
 import { Action, Modal } from "./ui";
-import type { ColourMapping, Estimate, Filament, Printer, Project } from "./types";
+import type { ColourMapping, Estimate, Filament, Printer, Project, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
   printers: Printer[];
   defaultDestinationId?: string;
+  /** The companion's capabilities (`status.get`): one without `defaultPrinter` refuses `expectedDestinationId`. */
+  capabilities?: Record<string, unknown>;
   apply: (p: Project) => void;
   onClose: () => void;
 }
@@ -44,8 +46,35 @@ export function PrintSheet(props: PrintProps) {
     onCreated={plate => { props.apply(plate); setMade(plate); }} />;
 }
 
+/** #912: every other loaded spool, with why this print can't use it. */
+function SpoolNotes({ problem, unavailable = [], readAgain }: SpoolLimits & { readAgain: () => void }) {
+  if (!problem && !unavailable.length) return null;
+  return (
+    <div className="notice spool-notes">
+      {problem && <p>{problem}</p>}
+      {!!unavailable.length && (
+        <>
+          <p>Loaded, but not usable for this print:</p>
+          <ul>
+            {unavailable.map((f) => (
+              <li key={f.slot}>
+                <span className="swatch" style={{ backgroundColor: f.colour }} />
+                <span>{spoolTitle(f)}<small>{f.reason}</small></span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      <button type="button" onClick={readAgain}>Read Again</button>
+    </div>
+  );
+}
+const unavailableOptions = (limits: SpoolLimits | undefined) => limits?.unavailable?.map((f) => (
+  <option key={`unavailable-${f.slot}`} value={f.slot} disabled>{spoolTitle(f)}</option>
+));
+
 function ProjectPrint({
-  project, projects = [], printers, defaultDestinationId, apply, onClose, created, onCreated,
+  project, projects = [], printers, defaultDestinationId, capabilities, apply, onClose, created, onCreated,
 }: PrintProps & { created: boolean; onCreated: (plate: Project) => void }) {
   const [plan, setPlan] = useState<PlatePlan>();
   // The plate this sheet prints: the one it opened on, or one chosen in it (Nov 6). Another device changing it makes
@@ -97,6 +126,7 @@ function ProjectPrint({
   const [filaments, setFilaments] = useState<Filament[]>([]);
   const [loadedFor, setLoadedFor] = useState<string>();
   const [feedProblem, setFeedProblem] = useState("");
+  const [feedLimits, setFeedLimits] = useState<SpoolLimits>();
   const [feedAttempt, setFeedAttempt] = useState(0);
   // A multi-colour model: each part's spool, as the printer MCP proposes it (`objects.colourMapping`).
   const [mapping, setMapping] = useState<ColourMapping>();
@@ -104,6 +134,7 @@ function ProjectPrint({
   // Until the mapping answers, nothing slices: an estimate without its per-part spools would print one colour.
   const [mappingLoaded, setMappingLoaded] = useState<string>();
   const [mappingProblem, setMappingProblem] = useState("");
+  const [mappingLimits, setMappingLimits] = useState<SpoolLimits>();
   const [mappingAttempt, setMappingAttempt] = useState(0);
   const [slot, setSlot] = useState("");
   const [material, setMaterial] = useState("");
@@ -143,11 +174,12 @@ function ProjectPrint({
     setMappingSlots({});
     setMappingLoaded(undefined);
     setMappingProblem("");
+    setMappingLimits(undefined);
     if (destination && canRead)
       void call<ColourMapping>("objects.colourMapping", { id: project.id }).then(
         (r) => {
           if (!live) return;
-          if (r.trays?.some(t => t.destinationId !== destination) ||
+          if ([...(r.trays ?? []), ...(r.unavailable ?? [])].some(t => t.destinationId !== destination) ||
               (r.trays && new Set(r.trays.map(t => t.slot)).size !== r.trays.length)) {
             setMappingProblem("The printer’s spool list changed. Read the spools again.");
             return;
@@ -156,6 +188,7 @@ function ProjectPrint({
             setMapping(r);
             setMappingSlots(proposedSlots(r));
           }
+          setMappingLimits({unavailable: r.unavailable, problem: r.problem});
           setMappingLoaded(source);
         },
         (e) => {
@@ -173,10 +206,11 @@ function ProjectPrint({
     setFilaments([]);
     setLoadedFor(undefined);
     setFeedProblem("");
+    setFeedLimits(undefined);
     setSlot("");
     setEstimate(undefined);
     if (destination && canRead && !published)
-      void call<{ filaments: Filament[] }>("objects.filaments", {
+      void call<{ filaments: Filament[] } & SpoolLimits>("objects.filaments", {
         id: project.id,
       }).then(
         (r) => {
@@ -185,11 +219,13 @@ function ProjectPrint({
               (f) => f.destinationId === destination,
             );
             if ((r.filaments.length && !matching.length) ||
+                r.unavailable?.some(f => f.destinationId !== destination) ||
                 new Set(matching.map(f => f.slot)).size !== matching.length) {
               setFeedProblem("The printer’s spool list changed. Read the spools again.");
               return;
             }
             setFilaments(matching);
+            setFeedLimits({unavailable: r.unavailable, problem: r.problem});
             setLoadedFor(source);
             const suggested = matching.filter((f) => f.suggested);
             if (suggested.length === 1) setSlot(String(suggested[0].slot));
@@ -252,8 +288,10 @@ function ProjectPrint({
   const currentKey = useRef(key);
   currentKey.current = key;
   const shown = shownSlice(estimate);
+  const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
+  const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
   const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
-    (loadedFor === source && !filaments.length && caps?.filaments === "single"
+    (nothingListed && caps?.filaments === "single"
       ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
   const ensureCurrent = async () => {
     const { object } = await call<{ object: Project }>("objects.get", {
@@ -305,7 +343,9 @@ function ProjectPrint({
     !!destination &&
     !(offers("layerPauses") && pausesProblem) &&
     mappingLoaded === source &&
-    (published || !!mapping || (loadedFor === source && (selectedSpool != null || (!filaments.length && caps?.filaments !== "ams")))) &&
+    // A 3MF with no colours to map has nothing to choose, so the server's problem holds it.
+    (mapping ? true : published ? !mappingLimits?.problem
+      : loadedFor === source && (selectedSpool != null || (nothingListed && caps?.filaments !== "ams"))) &&
     // A multi-colour model prints only with a spool for every part, from one feed.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
@@ -510,6 +550,7 @@ function ProjectPrint({
                         {spoolTitle(t)}
                       </option>
                     ))}
+                    {unavailableOptions(mappingLimits)}
                   </select>
                   {partNote(mapping, part, mappingSlots) && <small>{partNote(mapping, part, mappingSlots)}</small>}
                 </label>
@@ -519,14 +560,9 @@ function ProjectPrint({
               )}
             </fieldset>
           )}
+          {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
-          {(feedProblem || (loadedFor === source && !filaments.length && caps?.filaments === "ams")) && (
-            <div className="notice">
-              <p>{feedProblem || "No loaded spools were reported."}</p>
-              <button type="button" onClick={() => setFeedAttempt(n => n + 1)}>Read Again</button>
-            </div>
-          )}
-          {!!filaments.length && <label className="field">
+          {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
             <select value={slot} onChange={(e) => setSlot(e.target.value)}>
               <option value="">Choose a spool</option>
@@ -535,11 +571,16 @@ function ProjectPrint({
                   {spoolTitle(f)}
                 </option>
               ))}
+              {unavailableOptions(feedLimits)}
             </select>
           </label>}
           {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
           {spoolNote && <p className="hint">{spoolNote}</p>}
-          {caps?.materialChoice === true && loadedFor === source && !feedProblem && caps.filaments !== "ams" && !filaments.length && (
+          <SpoolNotes unavailable={feedLimits?.unavailable} readAgain={() => setFeedAttempt((n) => n + 1)}
+            problem={feedProblem || feedLimits?.problem ||
+              (noneUsable ? "None of the loaded spools can be used for this print."
+                : nothingListed && caps?.filaments === "ams" ? "No loaded spools were reported." : undefined)} />
+          {caps?.materialChoice === true && nothingListed && !feedProblem && caps.filaments !== "ams" && (
             <label className="field">
               What’s loaded?
               <select
@@ -630,7 +671,8 @@ function ProjectPrint({
               throw new Error("Open Print to see what will print.");
             const result = await call<{ object: Project }>(
               "objects.print",
-              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked),
+              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
+                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined),
             );
             apply(result.object);
             onClose();
