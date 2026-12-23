@@ -1104,7 +1104,10 @@ test('a spool blocked after it was chosen is refused at the preview, at Print an
 test('malformed or contradictory blocked spools stop the menu, the preview and the send (#912)', async t => {
   const f = await docked(t, [5]);
   const answers = f.runner.proposeFilaments, changed = change => async input => { const answer = structuredClone(await answers(input)); change(answer); return answer; };
-  const malformed = [...Object.keys(blockedRow(f.docks.now[4])).map(key => [`no ${key}`, answer => { delete answer.unavailable[0][key]; }]),
+  const malformed = [...['slot', 'label', 'feed', 'reason'].map(key => [`no ${key}`, answer => { delete answer.unavailable[0][key]; }]),
+    // Only a blocked row may leave these out: a spool to choose is sent back by them.
+    ...['name', 'material', 'colour', 'filamentId'].flatMap(key => [[`a spool to choose with no ${key}`, answer => { delete answer.trays[0][key]; }],
+      [`a blocked spool whose ${key} is null`, answer => { answer.unavailable[0][key] = null; }]]),
     ['a blank reason', answer => { answer.unavailable[0].reason = ' '; }], ['a colour name', answer => { answer.unavailable[0].colour = 'pink'; }],
     ['a list that is not one', answer => { answer.unavailable = null; }]];
   const contradictory = [['a spool both offered and blocked', answer => { answer.unavailable[0].slot = 28; }],
@@ -1127,6 +1130,20 @@ test('malformed or contradictory blocked spools stop the menu, the preview and t
   // Anything else on a row stays here.
   f.runner.proposeFilaments = changed(answer => { answer.unavailable[0].profile = '/profiles/dock-5.json'; });
   assert.ok(!JSON.stringify(await f.menu()).includes('/profiles/'));
+});
+
+test('a blocked spool the printer knows nothing about is listed with only what was reported (#912)', async t => {
+  const f = await docked(t, [5]), {name: _name, material: _material, colour: _colour, filamentId: _id, ...dock} = f.docks.now[4];
+  f.docks.now[4] = dock;
+  const row = {slot:32, label:'AMS-3H 5', feed:'ams', reason:dock.reason, destinationId:'default'};
+  const menu = await f.menu();
+  assert.deepEqual(menu.unavailable, [row], 'nothing is filled in for the missing name, material, colour and id');
+  assert.equal(menu.filaments.length, 8);
+  assert.ok((await f.service.estimate(f.object.id, {filament:menu.filaments[0]})).sliceSha256, 'the others still print');
+  // Alone in the printer, it is shown with the refusal and nothing runs.
+  f.docks.now = [dock];
+  assert.deepEqual(await f.menu(), {filaments:[], unavailable:[row], problem:dock.reason});
+  await f.nothingRuns({message:dock.reason});
 });
 
 test('an MCP that lists no blocked spools answers exactly as before (#912)', async t => {

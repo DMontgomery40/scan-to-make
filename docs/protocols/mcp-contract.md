@@ -98,14 +98,15 @@ The companion also validates the proposal in `objects/filament-proposal.ts`. For
 
 ```json
 {"unavailable": [{"slot": 32, "label": "AMS-3H 5", "name": "Pink PETG", "colour": "#F5A3C7", "material": "PETG",
-  "filamentId": "GFG01", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it in Bambu Studio, then refresh the spools."}]}
+  "filamentId": "GFG01", "feed": "ams", "reason": "The hotend in dock 5 is unverified. Re-read it in Bambu Studio, then refresh the spools."},
+ {"slot": 34, "label": "AMS-3H 7", "feed": "ams", "reason": "A spool is loaded, but the printer doesn't say what it is. Set its filament, then refresh the spools."}]}
 ```
 
-- All eight fields are required, with the same limits as in `trays`. `reason` is a sentence for a person, up to 1,024 characters. The MCP decides which spools are blocked and why. The companion adds `destinationId`, shows the reason as given and drops any other field, so a profile path never reaches a client.
+- `slot`, `label`, `feed` and `reason` are required. Leave out `name`, `material`, `colour` or `filamentId` when a sensor reports a spool but the printer doesn't say what it is. The companion leaves them out too and fills nothing in, so a client must show a row without them. A field that is sent has the same limits as in `trays`, where every one of them stays required. `reason` is a sentence for a person, up to 1,024 characters. The MCP decides which spools are blocked and why. The companion adds `destinationId`, shows the reason as given and drops any other field, so a profile path never reaches a client.
 - `objects.filaments`, `objects.colourMapping` and their phone routes pass the list on as `unavailable`, beside `filaments` or `trays`. A client shows these rows and never lets one be chosen.
 - `problem` is the MCP's refusal, its first `problems` message or a `single` note that needs a choice. It is sent only when no choice in the sheet can lift it: `trays` is empty, or a colour's verdict is `none`. A refusal that another spool would settle, such as a saved spool that is now blocked, sends no `problem` and suggests nothing.
 - Without `unavailable`, or with an empty list, those refusals are still errors (409), as before.
-- A row with a missing or invalid field makes the whole result unreadable, and the person is asked to update the MCP. A result that contradicts itself is refused with the MCP's first problem, or a request to refresh the spools. That means a slot listed twice or also in `trays`, a blocked slot proposed, selected or mapped, or every spool blocked with no refusal.
+- A row without a required field, or with an invalid value in any field, makes the whole result unreadable, and the person is asked to update the MCP. A result that contradicts itself is refused with the MCP's first problem, or a request to refresh the spools. That means a slot listed twice or also in `trays`, a blocked slot proposed, selected or mapped, or every spool blocked with no refusal.
 - Estimate and Print use the same check. They stop on any problem, and on a result that lists blocked spools without a complete mapping. They never fall back to the MCP's own spool selection.
 
 ## Not MCP

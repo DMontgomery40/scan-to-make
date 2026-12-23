@@ -21,12 +21,12 @@ export const ProposalTraySchema = z.object({
 });
 const slot = z.number().int().min(0).max(4095);
 /**
- * A loaded spool the MCP won't print from now, with its reason in words for a person. Shown, never selectable. An
- * MCP that omits the list says nothing about blocked spools; one that sends it owes every field. Anything else on a
- * row (a profile path) is dropped here.
+ * A loaded spool the MCP won't print from now, with its reason in words for a person. Shown, never selectable. A
+ * sensor can report a spool the printer knows nothing else about, so what it is may be missing, and stays missing: a
+ * selectable tray still owes all of it. Anything else on a row (a profile path) is dropped here.
  */
 const UnavailableTraySchema = ProposalTraySchema.pick({slot: true, label: true, name: true, colour: true, material: true, filamentId: true, feed: true})
-  .extend({reason: z.string().trim().min(1).max(1024)});
+  .partial({name: true, colour: true, material: true, filamentId: true}).extend({reason: z.string().trim().min(1).max(1024)});
 const singleSpool = z.object({
   proposedSlot: slot.optional(), selectedSlot: slot.optional(),
   useSlicerDefault: z.literal(true).optional(), spoolId: z.number().int().positive().optional(),
