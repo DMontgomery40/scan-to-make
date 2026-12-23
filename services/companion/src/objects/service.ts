@@ -805,7 +805,9 @@ export class ObjectService {
           // A fresh printer list can arrive before a fresh project. Editing copies never chooses a cached tray.
           const keep = !moved && (patch.expectedDestinationId !== undefined ? !patch.changeColour
             : JSON.stringify(colour) === JSON.stringify(prior));
-          const selected = keep ? (owner ? prior : undefined) : patch.printDefaults?.colour;
+          // A move can include the entire old form. Only a new picker action is for the new printer.
+          const selected = keep ? (owner ? prior : undefined)
+            : moved && !patch.changeColour ? undefined : patch.printDefaults?.colour;
           preferences.printDefaults = selected ? {...settings, colour: selected} : settings;
           historicalFeed = keep ? fromHistory(o, selected) : undefined;
           colourPrinterKey = !selected || !target ? undefined : keep ? owner

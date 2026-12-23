@@ -655,6 +655,24 @@ for (const route of ['selectPrinter', 'setProjectSettings']) {
   });
 }
 
+test('changing printer and copies together cannot select an echoed feed from the old printer', async t => {
+  for (const colour of [{amsSlot:2}, {external:true}]) {
+    const {service, object, store} = await fixture(t);
+    await store.update(object.id, o => ({...o, print:{bundleId:'old', destinationId:'current', settings:{colour}}}));
+    const duplicate = await service.duplicate(object.id);
+    const patched = await service.duplicate(object.id);
+    const change = {printerDestinationId:'second', printDefaults:{copies:2,colour},expectedDestinationId:'second'};
+    for (const id of [object.id, duplicate.id]) {
+      const updated = await service.setProjectSettings(id,change);
+      assert.equal(updated.printerDestinationId,'second');
+      assert.deepEqual(updated.preferences.printDefaults,{copies:2});
+      assert.deepEqual((await store.get(id)).preferences.printDefaults,{copies:2});
+    }
+    const deliberate = await service.setProjectSettings(patched.id,{...change,changeColour:true});
+    assert.deepEqual(deliberate.preferences.printDefaults,change.printDefaults);
+  }
+});
+
 test('editing copies preserves the previous print colour only on the printer it used', async t => {
   const {service,object,store,catalog} = await fixture(t);
   catalog.defaultDestinationId = 'second';
