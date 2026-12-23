@@ -1899,7 +1899,8 @@ private struct PhoneProjectSettings: View {
         } catch { filamentProblem = (error as? CompanionError)?.message ?? "Couldn't read the printer's filament." }
         return .init(printers: catalog.destinations.map { .init(id: $0.id, name: $0.name,
             quality: $0.offersQuality, strength: $0.offersStrength, copies: $0.capabilities?.copies == true, materialChoice: $0.capabilities?.materialChoice == true) },
-            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: ["connected", "not-running"].contains(fusion ?? ""), filamentProblem: filamentProblem)
+            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: ["connected", "not-running"].contains(fusion ?? ""), filamentProblem: filamentProblem,
+            checksPrinter: store.macCapabilities.contains("defaultPrinter"))
     }
 }
 

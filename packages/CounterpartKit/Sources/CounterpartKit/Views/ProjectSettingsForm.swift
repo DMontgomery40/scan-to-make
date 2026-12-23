@@ -23,9 +23,11 @@ public struct ProjectSettingsForm: View {
         public var printers: [Printer], defaultPrinter: String?
         public var colours: [Colour], fusionAvailable: Bool
         public var filamentProblem: String?
-        public init(printers: [Printer], defaultPrinter: String?, colours: [Colour], fusionAvailable: Bool, filamentProblem: String? = nil) {
+        public var checksPrinter: Bool
+        public init(printers: [Printer], defaultPrinter: String?, colours: [Colour], fusionAvailable: Bool, filamentProblem: String? = nil, checksPrinter: Bool = false) {
             self.printers = printers; self.defaultPrinter = defaultPrinter; self.colours = colours
             self.fusionAvailable = fusionAvailable; self.filamentProblem = filamentProblem
+            self.checksPrinter = checksPrinter
         }
     }
     private let project: Project
@@ -167,7 +169,9 @@ public struct ProjectSettingsForm: View {
     private func printPatch(_ key: String, _ value: JSONValue?) {
         guard let data = try? JSONEncoder().encode(defaults), case .object(var fields)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
         fields[key] = value
-        patch(["printDefaults": .object(fields)])
+        var values: [String: JSONValue] = ["printDefaults": .object(fields)]
+        if context?.checksPrinter == true, let id = printer?.id { values["expectedDestinationId"] = .string(id) }
+        patch(values)
     }
     private func patch(_ values: [String: JSONValue]) { run { try await save(values) } }
     private func run(_ body: @escaping () async throws -> Void) {

@@ -92,6 +92,8 @@ Keys of the `z.object` schemas in `services/printer-handoff/src/counterpart.ts`.
 
 The companion also validates the proposal in `objects/filament-proposal.ts`. For one colour the response carries `single.proposedSlot`, `selectedSlot`, `reason`, `note` and `needsChoice`. A verified selection supplies `selection.material` and, where applicable, `useAms`, `amsSlots`, `autoMatchAms`, `profile`, `colour` and `spoolId`. The companion rechecks these before dispatch. Only a fixed feed without an explicit request may use `single.useSlicerDefault`. A proposal without a `single` reply to that request requires a printer software update.
 
+For pre-sliced models the handoff checks the input schema of `counterpart_propose_filaments`. When it advertises `sliced_project`, the initial proposal and every recheck include `sliced: true` and `sliced_project: {three_mf_path, plate_index}`. The temporary file holds the verified original 3MF. The index is zero-based. The handoff removes the copy after each call. The MCP verifies plate compatibility and its refusal also applies when the person accepted automatic choices.
+
 ### Blocked spools
 
 `unavailable` is an optional sibling of `trays` in the `counterpart_propose_filaments` result (#912): the loaded spools the MCP won't print from now. `trays` keeps only spools a person can choose, so blocked ones never go there.

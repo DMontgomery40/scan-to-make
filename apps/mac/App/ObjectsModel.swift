@@ -861,7 +861,8 @@ struct SocketObjects: ObjectsCompanion {
         } catch { filamentProblem = Self.sentence(for: error) }
         return .init(printers: catalog.destinations.map { .init(id: $0.id, name: $0.name,
             quality: $0.capabilities?.quality ?? false, strength: $0.capabilities?.strength ?? false, copies: $0.capabilities?.copies == true, materialChoice: $0.capabilities?.materialChoice == true) },
-            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: fusion, filamentProblem: filamentProblem)
+            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: fusion, filamentProblem: filamentProblem,
+            checksPrinter: capabilities?.defaultPrinter == true)
     }
 
     /// Archive hides a project from the sidebar's groups and keeps everything; Unarchive brings its status back.

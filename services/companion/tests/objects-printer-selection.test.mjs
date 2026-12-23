@@ -1,11 +1,12 @@
 import test from 'node:test';
 import {proposeSingleSpool} from './fixtures/mcp-propose-filaments.mjs';
 import assert from 'node:assert/strict';
-import {mkdir, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {HandoffBundleStore, InMemoryElicitationRelay} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
+import {bindPreview, previewIdentifiesPrinter} from '../dist/objects/preview-printers.js';
 import {PrintGate} from '../dist/printing/print-gate.js';
 import {ObjectService, InvalidStateError} from '../dist/objects/service.js';
 import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
@@ -514,4 +515,63 @@ test('an unpinned project retains its quality but never offers a tray saved on a
   assert.equal((await store.get(object.id)).printerDestinationId, undefined);
   catalog.defaultDestinationId = 'current';
   assert.deepEqual((await service.get(object.id)).preferences.printDefaults, defaults);
+});
+
+test('an evicted hash-only preview cannot print on another printer with identical sliced bytes', async t => {
+  const {service, store, object, catalog, calls} = await fixture(t);
+  const first = await service.estimate(object.id);
+  const shown = join(store.dir(object.id), 'slices', 'shown');
+  for (let copies = 2; copies <= 11; copies++) await service.estimate(object.id, {copies});
+  const remaining = await readdir(shown);
+  assert.equal(remaining.filter(f => f.endsWith('.json')).length, 8);
+  assert.ok(!remaining.some(f => f.startsWith(first.sliceSha256)));
+  catalog.defaultDestinationId = 'second';
+  const second = await service.estimate(object.id);
+  assert.equal(second.sliceSha256, first.sliceSha256);
+  await assert.rejects(service.print(object.id, {sliceSha256:first.sliceSha256}), /printer.*changed/i);
+  assert.equal(calls.length,0);
+});
+
+test('pre-upgrade records accept a fresh equivalent recipe but cannot authorize a different printer after eviction', async t => {
+  const root = await tempDir('legacy-preview-');
+  t.after(() => rm(root, {recursive:true,force:true}));
+  const shown = join(root,'slices','shown'), a = 'a'.repeat(64), b = 'b'.repeat(64);
+  const oldRecipe = 'c'.repeat(64), newRecipe = 'd'.repeat(64);
+  await mkdir(shown,{recursive:true});
+  for (const hash of [a,b]) await writeFile(join(shown,hash + '.' + oldRecipe + '.json'),JSON.stringify({shape:{recipe:oldRecipe}}));
+  await bindPreview(root,a,'printer-a',oldRecipe);
+  assert.equal(await previewIdentifiesPrinter(root,a,'printer-a'),true);
+  await rm(shown,{recursive:true});
+  await bindPreview(root,b,'printer-b',newRecipe);
+  assert.equal(await previewIdentifiesPrinter(root,b,'printer-b'),false);
+  await bindPreview(root,a,'printer-b',newRecipe);
+  assert.equal(await previewIdentifiesPrinter(root,a,'printer-b'),false);
+  assert.equal(await previewIdentifiesPrinter(root,a,'printer-a'),false);
+});
+
+test('a stale defaults form cannot reassign a tray to the new default, and a deliberate new choice can', async t => {
+  const {service, object, catalog} = await fixture(t);
+  const colour = {amsSlot:3}, id = object.id;
+  await service.setProjectSettings(id,{printDefaults:{colour}});
+  catalog.defaultDestinationId = 'second';
+  const settings = {printDefaults:{colour,copies:2}};
+  await assert.rejects(service.setProjectSettings(id,{...settings,expectedDestinationId:'current'}),/printer changed/i);
+  await service.setProjectSettings(id,settings);
+  assert.deepEqual((await service.get(id)).preferences.printDefaults,{copies:2});
+  catalog.defaultDestinationId = 'current';
+  assert.deepEqual((await service.get(id)).preferences.printDefaults,settings.printDefaults);
+  catalog.defaultDestinationId = 'second';
+  await service.setProjectSettings(id,{...settings,expectedDestinationId:'second'});
+  assert.deepEqual((await service.get(id)).preferences.printDefaults,settings.printDefaults);
+});
+
+test('a cold status-only printer cannot become the default while its metadata is loading', async t => {
+  const seen = [];
+  const printers = {...fixedPrinter(), capabilities:()=>undefined, capabilitiesForPrint:async id=>{
+    seen.push(id); return {statusOnly:true,contract:'counterpart/1'};
+  }};
+  const {service,catalog} = await fixture(t,{printers});
+  catalog.setDefault = async () => assert.fail('a monitor cannot become the default printer');
+  await assert.rejects(service.setDefaultPrinter('second'), /status|monitor|print/i);
+  assert.deepEqual(seen,['second']);
 });

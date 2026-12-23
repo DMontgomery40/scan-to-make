@@ -277,12 +277,31 @@ test('a published multi-colour 3MF maps its designer colours to loaded spools; a
 
   const g = await setup(t, {reports: [status('RUNNING', 10)]});
   await multipart(g, {bytes, kind: 'published', publishedSelection: {fileIndex: 0, plateIndex: 0, sliced: true}});
+  const runner = g.deps.print.services.runner, propose = runner.proposeFilaments, seen = [];
+  runner.proposeFilaments = async function(input) { seen.push(input); return propose.call(this,input); };
+  const mapping = await g.service.colourMapping(g.object.id);
+  assert.ok(!('slicedProject' in mapping));
+  const pla = mapping.trays.find(t => t.slot === 1);
+  await g.service.estimate(g.object.id, {filaments:[pla,pla], filamentsModelVersion:mapping.modelVersion});
   await g.service.print(g.object.id);
   await g.approve();
   await g.service.settled(g.object.id);
   // Sliced for PLA: the black PETG spool is not eligible at all (the MCP would refuse it at dispatch).
-  assert.deepEqual(g.runs[0].selection.amsMapping, [1, 1]);
-  assert.equal(g.runs[0].options.slicer?.loadFilaments, undefined, 'an already-sliced file is never re-sliced with new profiles');
+  const sent = g.runs.find(run => run.options);
+  assert.deepEqual(sent.selection.amsMapping, [1, 1]);
+  assert.ok(seen.length >= 4);
+  assert.ok(seen.some(p => !p.chosen) && seen.filter(p => p.chosen).length >= 2);
+  for (const check of seen) assert.deepEqual(check.slicedProject,{bytes,plateIndex:0});
+  assert.equal(sent.options.slicer?.loadFilaments, undefined, 'an already-sliced file is never re-sliced with new profiles');
+});
+
+test('a pre-sliced plate refusal holds even the default proposal before slicing', async t => {
+  const f = await setup(t);
+  const bytes = twoPart3mf({filament_colour:['#000000','#FFFFFF'], filament_type:['PLA','PLA']});
+  await multipart(f, {bytes,kind:'published',publishedSelection:{fileIndex:0,plateIndex:0,sliced:true}});
+  f.deps.print.services.runner.proposeFilaments = async () => { throw new Error('file check failed'); };
+  await assert.rejects(f.service.estimate(f.object.id), /read the printer’s filament/);
+  assert.deepEqual(f.runs, []);
 });
 
 test('profiles and mapping cover every declared slot, and choices for an older model are refused', async t => {
