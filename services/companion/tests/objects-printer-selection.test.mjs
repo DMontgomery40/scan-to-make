@@ -640,3 +640,28 @@ test('duplicating a project on a non-bootstrap default keeps its last tray only 
   catalog.defaultDestinationId = 'second';
   assert.deepEqual((await service.get(copy.id)).preferences.printDefaults,settings);
 });
+
+for (const route of ['selectPrinter', 'setProjectSettings']) {
+  test('pinning a placeholder catalog default cannot claim its predecessor’s tray via ' + route, async t => {
+    const {service,object,store,catalog} = await fixture(t);
+    catalog.placeholder = true;
+    await store.update(object.id,o=>({...o,preferences:{printDefaults:{quality:'fine',colour:{amsSlot:4}}}}));
+    catalog.defaultDestinationId = 'second';
+    assert.deepEqual((await service.get(object.id)).preferences.printDefaults,{quality:'fine'});
+    const pinned = route === 'selectPrinter' ? await service.selectPrinter(object.id,'second')
+      : await service.setProjectSettings(object.id,{printerDestinationId:'second'});
+    assert.deepEqual(pinned.preferences.printDefaults,{quality:'fine'});
+    assert.deepEqual((await service.get(object.id)).preferences.printDefaults,{quality:'fine'});
+  });
+}
+
+test('editing copies preserves the previous print colour only on the printer it used', async t => {
+  const {service,object,store,catalog} = await fixture(t);
+  catalog.defaultDestinationId = 'second';
+  const colour = {amsSlot:4};
+  await store.update(object.id,o=>({...o,print:{bundleId:'past',destinationId:'second',settings:{colour}}}));
+  const edited = await service.setProjectSettings(object.id,{printDefaults:{copies:3,colour},expectedDestinationId:'second'});
+  assert.deepEqual(edited.preferences.printDefaults,{copies:3,colour});
+  catalog.defaultDestinationId = 'current';
+  assert.deepEqual((await service.get(object.id)).preferences.printDefaults,{copies:3});
+});

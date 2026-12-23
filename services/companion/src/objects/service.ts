@@ -783,15 +783,17 @@ export class ObjectService {
         const target = verifyTarget(o);
         const moved = patch.printerDestinationId !== undefined && target !== this.#destinationId(o);
         let colourPrinterKey = o.colourPrinterKey;
-        if (patch.printDefaults !== undefined || (moved && preferences.printDefaults)) {
-          const prior = preferences.printDefaults?.colour;
+        if (patch.printDefaults !== undefined || (patch.printerDestinationId !== undefined && preferences.printDefaults)) {
+          const prior = this.#resolvedPrintDefaults(o)?.colour;
+          const owner = preferences.printDefaults ? this.#savedColourPrinter(o)
+            : target && printerIdentity(this.#deps.printerCatalog, target);
           const {colour, ...settings} = patch.printDefaults ?? preferences.printDefaults ?? {};
           // A fresh printer list can arrive before a fresh project. Editing copies never chooses a cached tray.
           const keep = !moved && (patch.expectedDestinationId !== undefined ? !patch.changeColour
             : JSON.stringify(colour) === JSON.stringify(prior));
-          const selected = keep ? prior : patch.printDefaults?.colour;
+          const selected = keep ? (owner ? prior : undefined) : patch.printDefaults?.colour;
           preferences.printDefaults = selected ? {...settings, colour: selected} : settings;
-          colourPrinterKey = !selected || !target ? undefined : keep ? this.#savedColourPrinter(o)
+          colourPrinterKey = !selected || !target ? undefined : keep ? owner
             : printerIdentity(this.#deps.printerCatalog, target);
         }
         if (patch.designEngine !== undefined) preferences.designEngine = patch.designEngine;
@@ -1704,11 +1706,15 @@ export class ObjectService {
       const chosen = catalog?.canonical(destinationId);
       if (!chosen || !catalog?.destinations.some(destination => destination.id === chosen) || !catalog.resolve(chosen))
         throw new InvalidStateError('That printer is no longer available. Choose another printer.');
-      return this.#changed(await this.#deps.store.update(id, o => {
-        const {colour: _colour, ...defaults} = o.preferences?.printDefaults ?? {};
-        return {...o, printerDestinationId: chosen, ...(this.#destinationId(o) !== chosen && o.preferences?.printDefaults
-          ? {colourPrinterKey: undefined, preferences: {...o.preferences, printDefaults: defaults}} : {}), ...(this.#destinationId(o) !== chosen ? forgetOwnSettings(o) : {})};
-      }));
+      const updated = await this.#deps.store.update(id, o => {
+        const moved = this.#destinationId(o) !== chosen;
+        const owner = this.#savedColourPrinter(o);
+        const {colour, ...defaults} = o.preferences?.printDefaults ?? {};
+        return {...o, printerDestinationId: chosen, ...(colour && (moved || !owner)
+          ? {colourPrinterKey: undefined, preferences: {...o.preferences, printDefaults: defaults}}
+          : colour ? {colourPrinterKey: owner} : {}), ...(moved ? forgetOwnSettings(o) : {})};
+      });
+      return this.#changed(this.#settingsForPrinter(updated, chosen));
     });
   }
 
