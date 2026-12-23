@@ -1205,11 +1205,17 @@ test('Print Another rechecks the chosen spool on its own printer, including the 
     assert.deepEqual(await suggested(), [slot], 'restore only the exact choice that the server verifies');
     assert.deepEqual(sent.chosen, [{index:1, slot, colour:'#77EDD7', material:'PETG', filamentId:'GFG01'}]);
     assert.ok(!JSON.stringify((await service.get(object.id)).print.spoolDecision).includes('/profiles/'));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:2},expectedDestinationId:'default'});
+    assert.deepEqual(await suggested(), [slot], 'editing copies preserves the last confirmed identity');
     inventory.trays[1].tray_info_idx = 'DIFFERENT';
     assert.deepEqual(await suggested(), [], 'a replaced spool needs a new choice, even when the colour still matches');
     await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'a-different-printer'}}));
     assert.deepEqual(await suggested(), [0]);
     assert.equal(sent.chosen, undefined, 'never replay the choice on a different printer');
+    await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'default'}}));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:2},expectedDestinationId:'default',changeColour:true});
+    assert.deepEqual(await suggested(), [0], 'returning to printer defaults clears the old choice');
+    assert.equal(sent.chosen, undefined);
   }
 });
 
@@ -1220,6 +1226,32 @@ test('Print Another gets a fresh suggestion for legacy slot-only history and hon
   assert.deepEqual(await suggested(), [0]);
   await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:2}}}}));
   assert.deepEqual(await suggested(), [2]);
+});
+
+test('editing copies and duplicating a project never turn an old feed into a new spool selection', async () => {
+  for (const colour of [{amsSlot:2}, {external:true}]) {
+    const {service, object, store, runner, printers} = await setup();
+    printers.capabilities = () => ({contract:'counterpart/1', filaments:'ams', copies:true});
+    await store.update(object.id, o => ({...o, print:{bundleId:'old',destinationId:'default',settings:{colour}}}));
+    const proposed = runner.proposeFilaments.bind(runner);
+    const requests = [];
+    runner.proposeFilaments = input => { requests.push(input.single); return proposed(input); };
+    const suggested = async id => (await service.filaments(id)).filter(t => t.suggested).map(t => t.slot);
+    assert.deepEqual(await suggested(object.id), [0]);
+    const early = await service.duplicate(object.id);
+    for (const id of [object.id, early.id]) {
+      for (const copies of [2, 3]) {
+        const result = await service.setProjectSettings(id, {printDefaults:{copies,colour},expectedDestinationId:'default'});
+        assert.deepEqual(result.preferences.printDefaults, {copies,colour});
+        assert.deepEqual(await suggested(id), [0]);
+      }
+      await service.estimate(id);
+    }
+    assert.deepEqual(await suggested((await service.duplicate(object.id)).id), [0]);
+    assert.ok(requests.length > 6 && requests.every(request => !request.feed && request.slot === undefined));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:3,colour:{amsSlot:2}},expectedDestinationId:'default',changeColour:true});
+    assert.deepEqual(await suggested(object.id), [2]);
+  }
 });
 
 test('missing printer info cannot turn an outdated service into a feedless printer', async () => {

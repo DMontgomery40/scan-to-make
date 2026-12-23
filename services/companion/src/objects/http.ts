@@ -167,7 +167,7 @@ export function publicObject(stored: StmObject): PublicObject {
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
-  const {colourPrinterKey: _colourPrinterKey, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
+  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
   if (shown.captureDeclared) {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;

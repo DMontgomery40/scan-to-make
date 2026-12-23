@@ -516,12 +516,26 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
     spools:recipe.multipart?.identities, spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
+/** Only a deliberate preference can select a feed. A remembered slot is display history. */
+function defaultsForJob(object: StmObject): PrintSettings | undefined {
+  const settings = object.preferences?.printDefaults;
+  if (!object.historicalFeed || !settings?.colour) return settings;
+  const {colour: _colour, ...rest} = settings;
+  return rest;
+}
+
+function fromHistory(object: StmObject, colour: PrintSettings['colour']): true | undefined {
+  if (object.preferences?.printDefaults && !object.historicalFeed) return undefined;
+  const feed = colour ? 'amsSlot' in colour || 'external' in colour : object.print?.spoolDecision?.chosen;
+  return feed ? true : undefined;
+}
+
 /**
  * The request as Print applies it: saved defaults fill gaps; a 3MF owns its colours; saved pauses never apply; a
  * file that prints with its own settings (a designer's 3MF) gets no quality or strength the request didn't name.
  */
 function printOptions(object: StmObject, options: PrintOptions, ownSettings: boolean): PrintOptions {
-  const {pauseBeforeLayers: _savedPauses, ...defaults} = {...object.preferences?.printDefaults};
+  const {pauseBeforeLayers: _savedPauses, ...defaults} = {...defaultsForJob(object)};
   if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
   if (isMultipart(object) || options.filament) delete defaults.colour;
   if (ownSettings) { delete defaults.quality; delete defaults.strength; }
@@ -782,7 +796,7 @@ export class ObjectService {
         const preferences = {...o.preferences};
         const target = verifyTarget(o);
         const moved = patch.printerDestinationId !== undefined && target !== this.#destinationId(o);
-        let colourPrinterKey = o.colourPrinterKey;
+        let colourPrinterKey = o.colourPrinterKey, historicalFeed = o.historicalFeed;
         if (patch.printDefaults !== undefined || (patch.printerDestinationId !== undefined && preferences.printDefaults)) {
           const prior = this.#resolvedPrintDefaults(o)?.colour;
           const owner = preferences.printDefaults ? this.#savedColourPrinter(o)
@@ -793,12 +807,13 @@ export class ObjectService {
             : JSON.stringify(colour) === JSON.stringify(prior));
           const selected = keep ? (owner ? prior : undefined) : patch.printDefaults?.colour;
           preferences.printDefaults = selected ? {...settings, colour: selected} : settings;
+          historicalFeed = keep ? fromHistory(o, selected) : undefined;
           colourPrinterKey = !selected || !target ? undefined : keep ? owner
             : printerIdentity(this.#deps.printerCatalog, target);
         }
         if (patch.designEngine !== undefined) preferences.designEngine = patch.designEngine;
         if (patch.notifications !== undefined) preferences.notifications = patch.notifications;
-        return {...o, colourPrinterKey, ...(patch.title !== undefined ? {title: patch.title} : {}),
+        return {...o, colourPrinterKey, historicalFeed, ...(patch.title !== undefined ? {title: patch.title} : {}),
           ...(patch.printerDestinationId !== undefined ? {printerDestinationId: destination ?? undefined} : {}), preferences, ...(moved ? forgetOwnSettings(o) : {})};
       });
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys}});
@@ -881,7 +896,7 @@ export class ObjectService {
         const result = await this.#deps.store.update(duplicate.id, o => ({...o, state: 'ready', current, ...(source.checkedSizes?.length ? {checkedSizes: source.checkedSizes} : {}),
           ...(inherited.items.length || inherited.fit ? {inherited} : {}),
           title: `${projectTitle(source).slice(0, 114)} copy`, printerDestinationId: source.printerDestinationId,
-          ...(colourPrinterKey ? {colourPrinterKey} : {}),
+          ...(colourPrinterKey ? {colourPrinterKey, historicalFeed: fromHistory(source, printDefaults?.colour)} : {}),
           preferences: {...source.preferences, printDefaults}, ...(credit ? {credit} : {}),
           ...(files ? {files} : {}), ...(publishedSelection ? {publishedSelection} : {}), ...(scan ? {scan} : {})}));
         // Born with its design sealed (review finding 5), so its first print names a design like any other project's.
@@ -1427,12 +1442,12 @@ export class ObjectService {
     if (feed === 'single' || feed === 'none') return {filaments: []};
     if (feed !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
-    const saved = this.#settingsForPrinter(object, target).preferences?.printDefaults;
+    const saved = defaultsForJob(this.#settingsForPrinter(object, target));
     const recorded = object.print?.destinationId ?? object.print?.destination?.id;
     const lastPrinter = recorded && (this.#deps.printerCatalog?.canonical(recorded) ?? recorded);
     // Never turn an old slot number into a spool choice. Send the previous full identity back
     // to the MCP for this printer. A replacement leaves the sheet waiting for a new choice.
-    const previous = !saved && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const previous = (!saved || object.historicalFeed) && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
     const {proposal, destinationId} = await this.#proposal(object, {filaments: [],
       single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})}, {destinationId:target});
     const pick = proposal.single!;
@@ -1711,7 +1726,7 @@ export class ObjectService {
         const owner = this.#savedColourPrinter(o);
         const {colour, ...defaults} = o.preferences?.printDefaults ?? {};
         return {...o, printerDestinationId: chosen, ...(colour && (moved || !owner)
-          ? {colourPrinterKey: undefined, preferences: {...o.preferences, printDefaults: defaults}}
+          ? {colourPrinterKey: undefined, historicalFeed: undefined, preferences: {...o.preferences, printDefaults: defaults}}
           : colour ? {colourPrinterKey: owner} : {}), ...(moved ? forgetOwnSettings(o) : {})};
       });
       return this.#changed(this.#settingsForPrinter(updated, chosen));
