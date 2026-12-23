@@ -48,6 +48,7 @@ Both MCPs are on the Mac: `~/fleet/bambu-printer-mcp` and `~/fleet/mcp-3D-printe
 
 ## Rules:
 
+- Keep Opus off website copy. This includes public text, changelog entries, link previews, metadata, captions and text published from other files. Opus can work on the engineering and report facts for another writer to use.
 - remember that we're on ios/macos 27.7 and to design for liquidglass, and read the latest dev docs; things have significan't changed in apple app dev world even since your knowledge cutoff
 - use the t3 code ios dev when it makes sense, but sometimes unfortunately xcode via @BuildiOSapps mcp from codex makes more sense
 - it's a companion app, however, that doesn't mean the app is an afterthought, it should be designed as something that apple would feature in it's devday best examples.  Literally see and understand the latest ios apps that apple dev team has endorsed or showcased 
