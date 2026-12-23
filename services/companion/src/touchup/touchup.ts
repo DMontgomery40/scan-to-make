@@ -14,7 +14,11 @@ import {runTouchupWorker, publicTouchupText, type TouchupProgress, type TouchupR
 import {DESIGNER_FILE_REBUILT, designerEditProblem} from './designer-file.js';
 import {mcpPackageName} from '../printing/print-settings.js';
 
-interface DesignSpare { material:string; colour:string; name?:string }
+interface DesignSpare {
+  material:string; colour:string; name?:string;
+  vendor?:string; finish?:string; opacity?:'opaque' | 'translucent' | 'clear';
+  nozzleTemp?:number; softeningTemp?:number;
+}
 export interface TouchupInput {
   /** The previous attempt's session, with the engine it worked in: continued only by a pass on that engine. */
   resume?: {sessionId: string; passDir: string; sessionCwd?: string; photos?: string[]; engine?: DesignEngine};
@@ -178,12 +182,20 @@ async function connectedDesignGuidance(client: PassClient, handoff: PrinterHando
 }
 
 function designInventory(printer:DesignGuidance['printer'], spares?:DesignSpare[]):string {
-  // Group identical materials and products, keeping distinct colours. This is
-  // a palette for the designer, so repeated spools need only one mention.
-  const colours = new Map<string, {material:string; name?:string; colours:string[]}>();
-  for (const {material, name, colour} of spares ?? []) {
-    const key = JSON.stringify([material, name]);
-    const group = colours.get(key) ?? {material, ...(name ? {name} : {}), colours:[] as string[]};
+  // Group identical materials and products, keeping distinct colours and opacity/thermal hints.
+  const colours = new Map<string, {material:string; vendor?:string; name?:string; finish?:string; opacity?:string; nozzleTemp?:number; softeningTemp?:number; colours:string[]}>();
+  for (const {material, vendor, name, finish, opacity, nozzleTemp, softeningTemp, colour} of spares ?? []) {
+    const key = JSON.stringify([material, vendor, name, finish, opacity, nozzleTemp, softeningTemp]);
+    const group = colours.get(key) ?? {
+      material,
+      ...(vendor ? {vendor} : {}),
+      ...(name ? {name} : {}),
+      ...(finish ? {finish} : {}),
+      ...(opacity && opacity !== 'opaque' ? {opacity} : {}),
+      ...(nozzleTemp !== undefined ? {nozzleTemp} : {}),
+      ...(softeningTemp !== undefined ? {softeningTemp} : {}),
+      colours:[] as string[],
+    };
     if (!group.colours.includes(colour)) group.colours.push(colour);
     colours.set(key, group);
   }

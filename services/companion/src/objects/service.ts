@@ -20,7 +20,16 @@ import {PrinterUpdatingError, type PrintGate} from '../printing/print-gate.js';
 import {defaultRunPublished, folderAccess, publishedLink, type PublishedModel, type PublishedPassInput, type PublishedResult} from '../published/published.js';
 import {filamentProposalUnavailable, plateFilamentsUnavailable, ownSettingsUnavailable, previewUnavailable, sliceOverrides, settingsUnsupported} from '../printing/print-settings.js';
 import type {RuntimeSettings} from '../runtime-settings.js';
-import type {CompanionSettingsStore, SpareChange} from '../settings.js';
+import type {CompanionSettingsStore, SpareChange, SpareFilament} from '../settings.js';
+import {
+  assertLibraryCompatibleWithLoaded,
+  buildSetAmsSlotArgs,
+  FALLBACK_MATERIAL_DEFAULTS,
+  FilamentPresetsResponseSchema,
+  libraryFilamentFingerprint,
+  toCustomFilamentSpec,
+  type FilamentPreset,
+} from './filament-library.js';
 import type {CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PRINT_LOG, printEndFailure, printLogLine, printedOut, projectTitle, sizeText} from '../events/words.js';
 import {PassTimings, STAGE_DEFAULT_SEC, passEstimate, stageWords, type PassKind, type PassStage, type StageId} from '../touchup/stages.js';
@@ -331,7 +340,12 @@ export interface PrintOptions extends PrintSettings {expectedDestinationId?: str
   /** A multi-part 3MF: the spool chosen for each of the model's filaments, in filament order. */
   filaments?: FilamentChoice[];
   /** The model version those choices were made against (`colourMapping`'s), so a redesign can't inherit them. */
-  filamentsModelVersion?: string}
+  filamentsModelVersion?: string;
+  /** Optional Filament Library spool ID to compile a real slicer profile for a single-spool / fixed-feed print. */
+  libraryFilamentId?: string;
+  /** Optional positional Filament Library spool IDs (null = keep default slot profile) for multi-part prints. */
+  libraryFilamentIds?: (string | null)[];
+}
 /** One of a multi-part model's filaments with its suggested (or chosen) spool, for the print sheet. */
 export interface ColourMappingFilament extends ModelFilament {
   /** The MCP's proposed tray's absolute slot; absent when nothing can print this colour. */
@@ -356,7 +370,7 @@ const BAMBU_TO_STATUS: Record<string, string> = {idle: 'IDLE', preparing: 'PREPA
 
 export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, ConfirmationValue>} | {action: 'decline' | 'cancel'; content?: never};
 /** A loaded spool. `label` ("A2", "External") and `name` ("Sunflower Yellow PLA Basic") are the printer MCP's words for it. */
-export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
+export interface FilamentChoice {slot: number; colour: string; opacity?: 'opaque' | 'translucent' | 'clear'; material: string; name: string; filamentId: string; destinationId: string; label?: string;
   /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
   feed?: string; suggested?: boolean; suggestion?: string}
 /** A loaded spool the printer MCP won't print from now, and its `reason`. Shown beside the choices, never one of them. */
@@ -394,7 +408,7 @@ function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, in
  */
 export interface PrintSpool {index?: number; colour: string; material?: string; name?: string}
 const spool = (tray: FilamentChoice, index?: number): PrintSpool | undefined => {
-  const colour = /^#?([0-9A-Fa-f]{6})/.exec(tray.colour.trim());
+  const colour = /^#?([0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?)$/.exec(tray.colour.trim());
   return colour ? {...(index !== undefined ? {index} : {}), colour: `#${colour[1]!.toUpperCase()}`, ...(tray.material ? {material: tray.material} : {}), ...(tray.name ? {name: tray.name} : {})} : undefined;
 };
 /** The project as a locate pass finds it (docs/protocols/seats.md): everything it would otherwise disturb. */
@@ -741,6 +755,134 @@ export class ObjectService {
     const spools = await settings.changeSpare(change);
     await this.#emit({id: randomUUID(), type: 'settings.changed', data: {keys: ['spareFilaments']}});
     return spools;
+  }
+
+  /** Read installed slicer system and user filament presets with pre-filled defaults from the printer MCP. */
+  async filamentPresets(options: {destinationId?: string; material?: string; query?: string} = {}): Promise<{
+    slicer?: string; model?: string; nozzleDiameter?: string; presets: FilamentPreset[]; fallbackDefaults: typeof FALLBACK_MATERIAL_DEFAULTS;
+  }> {
+    const catalog = this.#deps.printerCatalog;
+    const candidates = [
+      ...(options.destinationId ? [catalog?.canonical(options.destinationId) ?? options.destinationId] : []),
+      ...(catalog?.defaultDestinationId ? [catalog.defaultDestinationId] : []),
+      ...(catalog?.destinations.map(d => d.id) ?? []),
+    ].filter((id, i, arr) => Boolean(id) && arr.indexOf(id) === i);
+    for (const id of candidates) {
+      const services = this.#deps.print?.destinations?.get(id);
+      if (!services?.runner.filamentPresets) continue;
+      try {
+        const raw = await services.runner.filamentPresets({
+          ...(options.material ? {material: options.material} : {}),
+          ...(options.query ? {query: options.query} : {}),
+        });
+        const parsed = FilamentPresetsResponseSchema.safeParse(raw);
+        if (parsed.success) {
+          return {
+            slicer: parsed.data.slicer,
+            ...(parsed.data.model ? {model: parsed.data.model} : {}),
+            ...(parsed.data.nozzleDiameter ? {nozzleDiameter: parsed.data.nozzleDiameter} : {}),
+            presets: parsed.data.presets,
+            fallbackDefaults: FALLBACK_MATERIAL_DEFAULTS,
+          };
+        }
+      } catch (error) {
+        if (error instanceof PrinterMcpError && error.code === 'filament-presets-unavailable') continue;
+        // Try next printer MCP before returning built-in defaults.
+      }
+    }
+    return {presets: [], fallbackDefaults: FALLBACK_MATERIAL_DEFAULTS};
+  }
+
+  /** Import user filament presets from the installed slicer into the shared Filament Library. */
+  async importFilamentPresets(options: {destinationId?: string; presetIds?: string[]} = {}): Promise<{spools: SpareFilament[]; imported: number}> {
+    const {presets} = await this.filamentPresets({...(options.destinationId ? {destinationId: options.destinationId} : {})});
+    const wanted = options.presetIds?.length ? new Set(options.presetIds) : undefined;
+    const chosen = presets.filter(preset => (wanted ? wanted.has(preset.id) : preset.source === 'user'));
+    const before = await this.spareFilaments();
+    if (!chosen.length) return {spools: before, imported: 0};
+    const spools = await this.spareFilaments({
+      import: chosen.map(preset => ({
+        material: preset.material.slice(0, 48),
+        colour: preset.defaultColour ?? (preset.defaultOpacity === 'clear' ? '#00000000' : preset.defaultOpacity === 'translucent' ? '#80808080' : '#808080'),
+        opacity: preset.defaultOpacity,
+        name: preset.displayName.slice(0, 80),
+        vendor: preset.vendor.slice(0, 64),
+        basePreset: preset.id.slice(0, 200),
+        ...(preset.filamentId ? {filamentId: preset.filamentId.slice(0, 32)} : {}),
+        settings: preset.settings,
+        source: 'slicer-import' as const,
+      })),
+    });
+    return {spools, imported: Math.max(0, spools.length - before.length)};
+  }
+
+  /** Read a printer's live loaded and unavailable spools directly, without needing a project. */
+  async printerFilaments(destinationId: string): Promise<FilamentMenu> {
+    const catalog = this.#deps.printerCatalog;
+    const canonical = catalog?.canonical(destinationId) ?? destinationId;
+    const services = this.#deps.print?.destinations?.get(canonical);
+    if (!services) throw new InvalidStateError('That printer is no longer available.');
+    if (!services.runner.proposeFilaments) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    let value: unknown;
+    try { value = await services.runner.proposeFilaments({single: {}, filaments: []}); }
+    catch (error) {
+      if (error instanceof PrinterMcpError && error.code === 'filament-proposal-unavailable') throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+      if (error instanceof PrinterMcpError && error.detail) {
+        const route = services.runner.session?.config ?? catalog?.resolve(canonical);
+        const detail = publicTouchupText(error.detail, route ? route.process.env : undefined);
+        if (detail) throw new InvalidStateError(this.#publicText(detail));
+      }
+      throw new InvalidStateError('Couldn’t read the printer’s filament. Check its connection and try again.');
+    }
+    const proposal = readFilamentProposal(value);
+    if (!proposal) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (conflictingSpools(proposal))
+      throw new ConflictingSpoolsError(proposal.problems[0]?.message ?? 'The printer service reported conflicting spools. Refresh the loaded spools and try again.');
+    const blocking = proposal.trays.length ? undefined : (proposal.problems[0]?.message ?? (proposal.single?.needsChoice ? proposal.single.note : undefined));
+    return {
+      filaments: proposal.trays.map(tray => {
+        const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, canonical);
+        return choice;
+      }),
+      ...ObjectService.#blocked(proposal, canonical, blocking),
+    };
+  }
+
+  /** Declare a non-RFID AMS or external slot on a printer using a Filament Library entry (or clear it). */
+  async setPrinterSlot(input: {
+    destinationId: string; amsId?: number; trayId?: number; external?: boolean; nozzle?: 'main' | 'deputy';
+    libraryFilamentId?: string; clear?: boolean;
+  }): Promise<{result: unknown; spools?: FilamentMenu}> {
+    const catalog = this.#deps.printerCatalog;
+    const canonical = catalog?.canonical(input.destinationId) ?? input.destinationId;
+    const services = this.#deps.print?.destinations?.get(canonical);
+    if (!services) throw new InvalidStateError('That printer is no longer available.');
+    if (!services.runner.setAmsSlot) throw new InvalidStateError('This printer service cannot declare AMS slots.');
+    let spoolEntry: SpareFilament | undefined;
+    if (!input.clear) {
+      if (!input.libraryFilamentId) throw new InvalidStateError('Choose a filament from your Filament Library first.');
+      const library = await this.spareFilaments();
+      spoolEntry = library.find(s => s.id === input.libraryFilamentId);
+      if (!spoolEntry) throw new InvalidStateError('That filament is no longer in your Filament Library.');
+    }
+    const args = buildSetAmsSlotArgs(input, spoolEntry, input.clear === true);
+    let result: unknown;
+    try { result = await services.runner.setAmsSlot(args); }
+    catch (error) {
+      if (error instanceof PrinterMcpError && error.code === 'slot-declare-unsupported') {
+        throw new InvalidStateError('Update your printer service in Settings → Printers to assign filaments to slots.');
+      }
+      throw new InvalidStateError(error instanceof PrinterMcpError && error.detail ? error.detail : error instanceof Error ? error.message : 'Couldn’t update that filament slot.');
+    }
+    const spools = await this.printerFilaments(canonical).catch(() => undefined);
+    return {result, ...(spools ? {spools} : {})};
+  }
+
+  async #resolveLibrarySpool(id: string): Promise<SpareFilament> {
+    const library = await this.spareFilaments();
+    const match = library.find(s => s.id === id);
+    if (!match) throw new InvalidStateError('The chosen Filament Library profile was removed. Open Print again to choose a filament.');
+    return match;
   }
 
   async updateSettings(patch: CompanionSettingsPatch) {
@@ -1579,8 +1721,8 @@ export class ObjectService {
 
   /** A spool from the MCP's proposal, as the print sheet and the dispatch recheck read it. */
   static #choice(tray: ProposalTray, destinationId: string): LiveFilament {
-    // The MCP's own colour, unchanged: the sheet sends it back as the spool's identity.
-    return {slot: tray.slot, colour: tray.colour, material: tray.material, filamentId: tray.filamentId,
+    // The MCP's own colour and opacity, unchanged: the sheet sends it back as the spool's identity.
+    return {slot: tray.slot, colour: tray.colour, ...(tray.opacity ? {opacity: tray.opacity} : {}), material: tray.material, filamentId: tray.filamentId,
       destinationId, name: tray.name, label: tray.label, feed: tray.feed, ...(tray.profile ? {profile: tray.profile} : {}),
       ...(tray.nozzle ? {nozzle:tray.nozzle} : {})};
   }
@@ -1709,10 +1851,39 @@ export class ObjectService {
     if (filamentNozzles.length && filamentNozzles.length !== slots)
       throw new InvalidStateError('A selected nozzle could not be read. Reload the printer’s spools.');
     if (proposal.sliceDiameter !== undefined) mapped.nozzleDiameterMm = proposal.sliceDiameter;
-    return {selection: mapped, multipart, slicer: {
+
+    let customFilaments: (ReturnType<typeof toCustomFilamentSpec> | null)[] | undefined;
+    let customRecheck: (() => Promise<void>) | undefined;
+    if (options.libraryFilamentIds?.some(Boolean)) {
+      if (options.libraryFilamentIds.length !== model.length)
+        throw new InvalidStateError('Custom filament profiles must match the model’s colours.');
+      const resolvedBySlot = new Map<number, {id: string; fingerprint: string; spec: ReturnType<typeof toCustomFilamentSpec>}>();
+      for (let i = 0; i < model.length; i++) {
+        const libId = options.libraryFilamentIds[i];
+        if (!libId) continue;
+        const libSpool = await this.#resolveLibrarySpool(libId);
+        const liveTray = at(model[i]!.index);
+        assertLibraryCompatibleWithLoaded(libSpool, liveTray.material);
+        resolvedBySlot.set(model[i]!.index, {id: libId, fingerprint: libraryFilamentFingerprint(libSpool), spec: toCustomFilamentSpec(libSpool)});
+      }
+      customFilaments = Array.from({length: slots}, (_, i) => resolvedBySlot.get(i + 1)?.spec ?? null);
+      customRecheck = async () => {
+        for (const [idx, expected] of resolvedBySlot) {
+          const currentSpool = await this.#resolveLibrarySpool(expected.id);
+          assertLibraryCompatibleWithLoaded(currentSpool, at(idx).material);
+          if (libraryFilamentFingerprint(currentSpool) !== expected.fingerprint)
+            throw new InvalidStateError('A Filament Library profile changed after previewing. Reopen Print and check the preview.');
+        }
+      };
+    }
+    const finalMultipart = customRecheck
+      ? {...multipart, recheck: async () => { await multipart.recheck(); await customRecheck!(); }}
+      : multipart;
+    return {selection: mapped, multipart: finalMultipart, slicer: {
       ...(filamentNozzles.length ? {filamentNozzles} : {}),
       loadFilaments: ordered.map(tray => tray.profile!).join(';'),
-      filamentColours: ordered.map(tray => tray.colour.slice(0, 7).toUpperCase()).join(';'),
+      ...(customFilaments ? {customFilaments} : {}),
+      filamentColours: ordered.map(tray => tray.colour.toUpperCase()).join(';'),
     }};
   }
 
@@ -2525,8 +2696,17 @@ export class ObjectService {
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
     const colour = options.colour, choice = options.filament;
     const feed = await this.#filamentFeed(destinationId);
-    // A destination without a feed (for example a file export) supplies no spool choices.
-    if (!choice && !colour && (!feed || feed === 'none')) return selection ? {selection} : {};
+    // A destination without a feed (for example a file export) supplies no live spool choices,
+    // but can still compile an explicit Filament Library profile if the person chose one.
+    if (!choice && !colour && (!feed || feed === 'none')) {
+      if (!options.libraryFilamentId) return selection ? {selection} : {};
+      const libSpool = await this.#resolveLibrarySpool(options.libraryFilamentId);
+      const spec = toCustomFilamentSpec(libSpool);
+      return {
+        selection: {...selection, material: spec.material},
+        slicer: {customFilaments: [spec], ...(spec.colour ? {filamentColours: spec.colour.toUpperCase()} : {})},
+      };
+    }
     if (choice && choice.destinationId !== (destinationId ?? 'default'))
       throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
     const single = singleRequest(selection?.material, colour);
@@ -2566,13 +2746,33 @@ export class ObjectService {
     };
     const {material: _material, useAms: _useAms, amsSlots: _slots, amsMapping: _mapping, autoMatchAms: _auto, ...printer} = selection ?? {};
     const nozzle = plan.tray?.nozzle;
-    return {selection:{...printer, ...plan.selection, ...(nozzle ? {nozzleDiameterMm:nozzle.diameter} : {})},
-      ...(plan.profile ? {slicer:{loadFilaments:plan.profile,
-        ...(nozzle ? {filamentNozzles:[nozzle]} : {}),
-        ...(plan.colour ? {filamentColours:plan.colour.slice(0,7).toUpperCase()} : {})}} : {}),
+    let customSpec: ReturnType<typeof toCustomFilamentSpec> | undefined;
+    let fullRecheck = recheck;
+    if (options.libraryFilamentId) {
+      const libSpool = await this.#resolveLibrarySpool(options.libraryFilamentId);
+      const liveMaterial = plan.tray?.material ?? plan.selection?.material;
+      if (liveMaterial) assertLibraryCompatibleWithLoaded(libSpool, liveMaterial);
+      customSpec = toCustomFilamentSpec(libSpool);
+      const expectedFingerprint = libraryFilamentFingerprint(libSpool);
+      fullRecheck = async () => {
+        await recheck();
+        const freshSpool = await this.#resolveLibrarySpool(options.libraryFilamentId!);
+        if (liveMaterial) assertLibraryCompatibleWithLoaded(freshSpool, liveMaterial);
+        if (libraryFilamentFingerprint(freshSpool) !== expectedFingerprint)
+          throw new InvalidStateError('The chosen Filament Library profile changed after previewing. Reopen Print and check the preview.');
+      };
+    }
+    const slicerFields: PrinterSlicer = {
+      ...(plan.profile ? {loadFilaments: plan.profile} : {}),
+      ...(customSpec ? {customFilaments: [customSpec]} : {}),
+      ...(nozzle ? {filamentNozzles: [nozzle]} : {}),
+      ...(customSpec?.colour ? {filamentColours: customSpec.colour.toUpperCase()} : plan.colour ? {filamentColours: plan.colour.toUpperCase()} : {}),
+    };
+    return {selection:{...printer, ...plan.selection, ...(customSpec && !plan.selection ? {material: customSpec.material} : {}), ...(nozzle ? {nozzleDiameterMm:nozzle.diameter} : {})},
+      ...(Object.keys(slicerFields).length ? {slicer: slicerFields} : {}),
       single:{decision:{proposedSlot,selectedSlot,reason,note,
         ...(choice && plan.tray ? {chosen:chosenIdentity(plan.tray)} : {})}, ...(plan.tray ? {tray:plan.tray} : {}),
-        spoolId:plan.spoolId, useSlicerDefault:plan.useSlicerDefault, recheck}};
+        spoolId:plan.spoolId, useSlicerDefault:plan.useSlicerDefault, recheck: fullRecheck}};
   }
 
   /**
@@ -3730,7 +3930,15 @@ export class ObjectService {
       const settings = this.#deps.settings;
       const input: TouchupInput = {worker, ...(resume && !opts.locate ? {resume} : {}), root: join(dir, 'passes'), objectId: 'pass', scan, photos, currentModel: fromCurrent && !designer, handoff, claudePath: this.#deps.claudePath,
         ...(!opts.locate && settings?.spares ? {readSpares: async () => (await settings.spares()).map(
-          ({material, colour, name}) => ({material, colour, ...(name ? {name} : {})}))} : {}),
+          ({material, colour, name, vendor, finish, opacity, settings: s}) => ({
+            material, colour,
+            ...(name ? {name} : {}),
+            ...(vendor ? {vendor} : {}),
+            ...(finish ? {finish} : {}),
+            ...(opacity && opacity !== 'opaque' ? {opacity} : {}),
+            ...(s?.nozzleTemp !== undefined ? {nozzleTemp: s.nozzleTemp} : {}),
+            ...(s?.softeningTemp !== undefined ? {softeningTemp: s.softeningTemp} : {}),
+          }))} : {}),
         ...(opts.locate ? {locate: true, ...(object.current?.summary ? {summary: object.current.summary} : {})} : {}),
         // A change restates where the scanned object sits (docs/protocols/seats.md).
         ...(fromCurrent && object.current?.seats?.length ? {seats: object.current.seats} : {}),

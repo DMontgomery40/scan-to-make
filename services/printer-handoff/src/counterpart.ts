@@ -53,6 +53,8 @@ export const counterpartPrinterInfoSchema = z.object({
     partMeshes: z.boolean().optional().catch(undefined),
     plateLayout: z.boolean().optional().catch(undefined),
     plateFilamentLimit: z.number().int().min(1).max(64).optional().catch(undefined),
+    filamentPresets: z.boolean().optional().catch(undefined),
+    customFilaments: z.boolean().optional().catch(undefined),
   }),
 });
 export type CounterpartPrinterInfo = z.infer<typeof counterpartPrinterInfoSchema>;
@@ -72,7 +74,8 @@ const designFacts = z.object({
   tools:z.array(z.object({id:numberId, diameterMm:dimension.max(10), type:inventoryText.optional(), flow:inventoryText.optional(),
     dock:numberId.optional(), slot:numberId.optional()})).max(64).optional(),
   loaded:z.array(z.object({slot:numberId, feed:inventoryText, label:inventoryText.optional(), name:inventoryText.optional(),
-    material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}$/).optional()})).max(64).optional(),
+    material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/).optional(),
+    opacity:z.enum(['opaque','translucent','clear']).optional()})).max(64).optional(),
 });
 export type DesignFacts = Omit<z.infer<typeof designFacts>, 'contract'> & {configuredNozzleMm?:number; configuredNozzleType?:string};
 
@@ -390,6 +393,8 @@ export interface PrinterCapabilities {
   /** Can lay out independent designs as separate build items on a single plate. */
   plateLayout?: true;
   plateFilamentLimit?: number;
+  filamentPresets?: true;
+  customFilaments?: true;
   copies: boolean;
   /** slice_stl takes pause_at_layers. */
   layerPauses: boolean;
@@ -479,6 +484,8 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
       plateLayout:true as const,
       ...(info.capabilities.plateFilamentLimit ? {plateFilamentLimit:info.capabilities.plateFilamentLimit} : {}),
     } : {}),
+    ...(!statusOnly && has('counterpart_filament_presets') ? {filamentPresets:true as const} : {}),
+    ...(!statusOnly && hasArgs(catalog, 'slice_stl', ['custom_filaments']) ? {customFilaments:true as const} : {}),
     copies: !statusOnly && copies, layerPauses: !statusOnly && layerPauses,
     // Choosing a material makes sense only when this connection accepts a print.
     materialChoice: !statusOnly,

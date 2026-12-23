@@ -49,14 +49,74 @@ export const filamentNozzleSchema = z.strictObject({
   diameter: nozzleDiameterSchema, flow: z.string().min(1).max(64),
 });
 
+export const filamentOpacitySchema = z.enum(['opaque', 'translucent', 'clear']);
+export type FilamentOpacity = z.infer<typeof filamentOpacitySchema>;
+
+export const filamentSlicerSettingsSchema = z.strictObject({
+  nozzleTempInitial: z.number().int().min(1).max(350).optional(),
+  nozzleTemp: z.number().int().min(1).max(350).optional(),
+  nozzleTempMin: z.number().int().min(1).max(350).optional(),
+  nozzleTempMax: z.number().int().min(1).max(350).optional(),
+  bedTempTexturedInitial: z.number().int().min(0).max(150).optional(),
+  bedTempTextured: z.number().int().min(0).max(150).optional(),
+  bedTempSmoothInitial: z.number().int().min(0).max(150).optional(),
+  bedTempSmooth: z.number().int().min(0).max(150).optional(),
+  bedTempCoolInitial: z.number().int().min(0).max(150).optional(),
+  bedTempCool: z.number().int().min(0).max(150).optional(),
+  bedTempSuperTackInitial: z.number().int().min(0).max(150).optional(),
+  bedTempSuperTack: z.number().int().min(0).max(150).optional(),
+  bedTempEngInitial: z.number().int().min(0).max(150).optional(),
+  bedTempEng: z.number().int().min(0).max(150).optional(),
+  chamberTemp: z.number().int().min(0).max(100).optional(),
+  softeningTemp: z.number().int().min(20).max(300).optional(),
+  flowRatio: z.number().min(0.5).max(1.5).optional(),
+  maxVolumetricSpeed: z.number().min(0.5).max(100).optional(),
+  pressureAdvance: z.number().min(0).max(2).nullable().optional(),
+  diameterMm: z.number().min(1.5).max(3.0).optional(),
+  density: z.number().min(0.5).max(5.0).optional(),
+  shrinkagePct: z.number().min(80).max(120).optional(),
+  costPerKg: z.number().min(0).max(10000).optional(),
+  fanMinSpeed: z.number().int().min(0).max(100).optional(),
+  fanMaxSpeed: z.number().int().min(0).max(100).optional(),
+  noCoolingFirstLayers: z.number().int().min(0).max(100).optional(),
+  fullFanSpeedLayer: z.number().int().min(0).max(100).optional(),
+  slowDownLayerTime: z.number().min(0).max(300).optional(),
+  slowDownMinSpeed: z.number().min(1).max(500).optional(),
+  overhangFanSpeed: z.number().int().min(0).max(100).optional(),
+  auxFanSpeed: z.number().int().min(0).max(100).optional(),
+  exhaustFanSpeed: z.number().int().min(0).max(100).optional(),
+  retractionLength: z.number().min(0).max(15).nullable().optional(),
+  retractionSpeed: z.number().min(1).max(150).nullable().optional(),
+  zHop: z.number().min(0).max(10).nullable().optional(),
+  wipe: z.boolean().nullable().optional(),
+  wipeDistance: z.number().min(0).max(20).nullable().optional(),
+  dryingTemp: z.number().int().min(30).max(120).nullable().optional(),
+  dryingHours: z.number().int().min(1).max(72).nullable().optional(),
+  requiredNozzleHrc: z.number().int().min(0).max(100).nullable().optional(),
+});
+export type FilamentSlicerSettings = z.infer<typeof filamentSlicerSettingsSchema>;
+
+export const customFilamentSpecSchema = z.strictObject({
+  name: z.string().trim().min(1).max(120),
+  basePreset: z.string().trim().min(1).max(200).optional(),
+  vendor: z.string().trim().min(1).max(80).optional(),
+  material: z.string().trim().min(1).max(48),
+  filamentId: z.string().trim().max(32).optional(),
+  colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/).optional(),
+  opacity: filamentOpacitySchema.optional(),
+  settings: filamentSlicerSettingsSchema.optional(),
+});
+export type CustomFilamentSpec = z.infer<typeof customFilamentSpecSchema>;
+
 export const printerSlicerSchema = z.strictObject({
   type: z.string().trim().min(1).max(64).optional(),
   profile: z.string().trim().min(1).max(4096).optional(),
   filamentProfile: z.string().trim().min(1).max(4096).optional(),
   loadFilaments: z.string().trim().min(1).max(4096).optional(),
+  customFilaments: z.array(z.union([z.null(), customFilamentSpecSchema])).min(1).max(64).optional(),
   filamentNozzles: z.array(filamentNozzleSchema).min(1).max(64).optional(),
-  /** One `#RRGGBB` per filament in order, `;`-separated — `slice_stl`'s `filament_colours` shape. */
-  filamentColours: z.string().regex(/^#[0-9a-fA-F]{6}(;#[0-9a-fA-F]{6}){0,63}$/).optional(),
+  /** One `#RRGGBB` or `#RRGGBBAA` per filament in order, `;`-separated — `slice_stl`'s `filament_colours` shape. */
+  filamentColours: z.string().regex(/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?(;#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?){0,63}$/).optional(),
   templateName: z.string().trim().min(1).max(256).optional(),
   /** The print sheet's quality and strength (PRD §8.5), passed to slice_stl as chosen: the MCP owns the numbers (PRD §8.0). */
   quality: z.enum(['draft', 'standard', 'fine']).optional(),

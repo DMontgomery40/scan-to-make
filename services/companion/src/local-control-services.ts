@@ -378,8 +378,8 @@ export function createControlDispatcher(services: ControlServices) {
         }
         case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
-        case 'filaments.list': case 'filaments.save': case 'filaments.remove':
-        case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.route': case 'settings.get': case 'settings.set': {
+        case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
+        case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.filaments': case 'printers.setSlot': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate) {
             parameters[method].parse(raw);
@@ -456,12 +456,16 @@ export function createControlDispatcher(services: ControlServices) {
               }
             }
             if (method === 'printers.setDefault') return await objects.setDefaultPrinter(parameters[method].parse(raw).destinationId);
+            if (method === 'printers.filaments') return await objects.printerFilaments(parameters[method].parse(raw).destinationId);
+            if (method === 'printers.setSlot') return await objects.setPrinterSlot(parameters[method].parse(raw));
             if (method === 'printers.route') {
               const {destinationId, route} = parameters[method].parse(raw);
               return {route: await objects.printRoute(destinationId, route) ?? null};
             }
             if (method === 'settings.get') return {settings: await objects.settings()};
             if (method === 'filaments.list') return {spools:await objects.spareFilaments()};
+            if (method === 'filaments.presets') return await objects.filamentPresets(parameters[method].parse(raw));
+            if (method === 'filaments.import') return await objects.importFilamentPresets(parameters[method].parse(raw));
             if (method === 'filaments.save') return {spools:await objects.spareFilaments({save:parameters[method].parse(raw)})};
             if (method === 'filaments.remove') return {spools:await objects.spareFilaments({remove:parameters[method].parse(raw).id})};
             if (method === 'settings.set') return {settings: await objects.updateSettings(parameters[method].parse(raw))};

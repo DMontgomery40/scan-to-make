@@ -40,6 +40,7 @@ const answer = z.union([
 // The preview and Print must accept the same full identity, including the optional note shown on the sheet.
 const trayChoice = z.strictObject({
   slot: z.number().int().min(0).max(4095), colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/),
+  opacity: z.enum(['opaque', 'translucent', 'clear']).optional(),
   material: z.string().min(1).max(128), name: z.string().max(256), filamentId: z.string().max(128),
   destinationId: z.string().min(1).max(256), label: z.string().max(64).optional(), feed: z.string().max(32).optional(),
   suggested: z.boolean().optional(), suggestion: z.string().max(1024).optional(),
@@ -50,6 +51,8 @@ const printChoices = {
   colour: PrintColourSchema.optional(), pauseBeforeLayers: PrintSettingsSchema.shape.pauseBeforeLayers,
   copies: z.number().int().min(1).max(64).optional(), filament: trayChoice.optional(),
   filaments: z.array(trayChoice).min(1).max(64).optional(), filamentsModelVersion: z.string().min(1).max(128).optional(),
+  libraryFilamentId: z.uuid().optional(),
+  libraryFilamentIds: z.array(z.uuid().nullable()).min(1).max(64).optional(),
 };
 const oneColour = (args: {filament?: unknown; colour?: unknown}) => !(args.filament && args.colour);
 
@@ -118,6 +121,16 @@ export const parameters = {
   'objects.camera': z.strictObject({id: z.uuid()}),
   'printers.camera': z.strictObject({destinationId: z.string().min(1).max(256)}),
   'printers.setDefault': z.strictObject({destinationId: z.string().regex(/^[A-Za-z0-9_-]{1,256}$/)}),
+  'printers.filaments': z.strictObject({destinationId: z.string().min(1).max(256)}),
+  'printers.setSlot': z.strictObject({
+    destinationId: z.string().min(1).max(256),
+    amsId: z.number().int().min(0).max(135).optional(),
+    trayId: z.number().int().min(0).max(8).optional(),
+    external: z.boolean().optional(),
+    nozzle: z.enum(['main', 'deputy']).optional(),
+    libraryFilamentId: z.uuid().optional(),
+    clear: z.boolean().optional(),
+  }),
   'printers.route': z.strictObject({destinationId: z.string().min(1).max(256), route: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/).optional()}),
   'printers.mcps': z.strictObject({retry: z.boolean().optional()}),
   'printers.installMcp': z.strictObject({package: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server'])}),
@@ -139,6 +152,15 @@ export const parameters = {
   'cad.setup': empty,
   'settings.get': empty,
   'filaments.list': empty,
+  'filaments.presets': z.strictObject({
+    destinationId: z.string().min(1).max(256).optional(),
+    material: z.string().max(48).optional(),
+    query: z.string().max(120).optional(),
+  }),
+  'filaments.import': z.strictObject({
+    destinationId: z.string().min(1).max(256).optional(),
+    presetIds: z.array(z.string().min(1).max(200)).max(128).optional(),
+  }),
   'filaments.save': spareEdit,
   'filaments.remove': z.strictObject({id:z.uuid()}),
   // Export Diagnostics (#799): the companion's own state, redacted, and each printer MCP's own bundle.

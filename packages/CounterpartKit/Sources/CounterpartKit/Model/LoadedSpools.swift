@@ -1,5 +1,41 @@
 import Foundation
 
+/// Visual light transmission of a filament. Preserved end-to-end with 8-digit RGBA hex (`#RRGGBB80` / `#00000000`).
+public enum FilamentOpacity: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case opaque
+    case translucent
+    case clear
+
+    public var title: String {
+        switch self {
+        case .opaque: "Opaque"
+        case .translucent: "Translucent"
+        case .clear: "Clear"
+        }
+    }
+
+    public static func infer(colour: String?, name: String? = nil) -> FilamentOpacity {
+        if let raw = colour?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let hex = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+            if hex.count == 8, let alpha = Int(hex.suffix(2), radix: 16) {
+                if alpha == 0 { return .clear }
+                if alpha < 0xF0 { return .translucent }
+            }
+        }
+        let lowered = (name ?? "").lowercased()
+        if lowered.contains("translucent") {
+            if lowered.contains("clear") && !["pink", "teal", "blue", "green", "red", "orange", "purple", "gray", "grey", "brown", "olive", "yellow", "smoke", "black"].contains(where: lowered.contains) {
+                return .clear
+            }
+            return .translucent
+        }
+        if lowered.contains("transparent") || lowered.contains("clear") {
+            return .clear
+        }
+        return .opaque
+    }
+}
+
 /// What tells one loaded spool from another, in either kit's `PrinterFilament`.
 public protocol LoadedSpool: Equatable, Sendable {
     var slot: Int { get }
@@ -23,22 +59,32 @@ public struct UnavailableSpool: Decodable, Identifiable, Equatable, Hashable, Se
     /// Why, in the companion's words.
     public let reason: String
     public let name: String?, material: String?, colour: String?, filamentId: String?
+    public let opacity: FilamentOpacity?
     public var id: String { "\(destinationId)#\(slot)" }
 
     public init(slot: Int, label: String, feed: String, destinationId: String, reason: String, name: String? = nil,
-                material: String? = nil, colour: String? = nil, filamentId: String? = nil) {
+                material: String? = nil, colour: String? = nil, filamentId: String? = nil, opacity: FilamentOpacity? = nil) {
         self.slot = slot; self.label = label; self.feed = feed; self.destinationId = destinationId; self.reason = reason
-        self.name = name; self.material = material; self.colour = colour; self.filamentId = filamentId
+        self.name = name; self.material = material; self.colour = colour; self.filamentId = filamentId; self.opacity = opacity
     }
 
     /// "A5 · Green PETG", as an available spool reads; its place alone when the printer doesn't know what it is.
     public var title: String { [label, name.said ?? material.said].compactMap { $0 }.joined(separator: " · ") }
     public var isExternal: Bool { feed == "external" }
+    public var resolvedOpacity: FilamentOpacity { opacity ?? .infer(colour: colour, name: name ?? material) }
 
     /// Red, green, blue in 0…1; nil when the colour isn't known.
     public var rgb: (red: Double, green: Double, blue: Double)? {
         guard let digits = colour?.drop(while: { $0 == "#" }).prefix(6), digits.count == 6, let value = Int(digits, radix: 16) else { return nil }
         return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
+    }
+
+    public var rgba: (red: Double, green: Double, blue: Double, alpha: Double)? {
+        guard let rgb else { return nil }
+        if let raw = colour?.drop(while: { $0 == "#" }), raw.count == 8, let a = Int(raw.suffix(2), radix: 16) {
+            return (rgb.red, rgb.green, rgb.blue, Double(a) / 255)
+        }
+        return (rgb.red, rgb.green, rgb.blue, resolvedOpacity == .clear ? 0 : resolvedOpacity == .translucent ? 0.5 : 1)
     }
 }
 

@@ -3,17 +3,59 @@ import {randomUUID} from 'node:crypto';
 import {dirname} from 'node:path';
 import {z} from 'zod';
 import {CompanionSettingsSchema, CompanionSettingsPatchSchema, type CompanionSettings, type CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
+import {filamentOpacitySchema, filamentSlicerSettingsSchema} from '@scan-to-make/printer-handoff';
 import {InvalidStateError} from './objects/errors.js';
+import {normalizeLibraryColour} from './objects/filament-library.js';
 
-// Only the library editor and the design pass read these. No tray or
-// destination IDs here. Spares cannot enter a print's spool mapping.
+// Saved filament library entries carry real slicer profile settings, opacity
+// (opaque, translucent, clear) and optional vendor/preset links. They carry no
+// printer, slot or live AMS identity, and can be compiled into real slicer
+// profiles when chosen or used to declare a non-RFID slot.
 const label = (limit:number) => z.string().trim().min(1).max(limit).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u);
-export const spareEdit = z.strictObject({
-  id:z.uuid().optional(), material:label(48), colour:z.string().regex(/^#[a-fA-F0-9]{6}$/).transform(s => s.toUpperCase()), name:label(80).optional(),
+const spareBase = z.strictObject({
+  id:z.uuid().optional(),
+  material:label(48),
+  colour:z.string().regex(/^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/).transform(s => s.toUpperCase()),
+  opacity:filamentOpacitySchema.optional(),
+  name:label(80).optional(),
+  vendor:label(64).optional(),
+  finish:label(48).optional(),
+  basePreset:label(200).optional(),
+  filamentId:z.string().trim().regex(/^[A-Za-z0-9_-]{1,32}$/).optional(),
+  settings:filamentSlicerSettingsSchema.optional(),
+  notes:label(240).optional(),
+  source:z.enum(['manual', 'preset', 'slicer-import']).optional(),
 });
-const library = z.array(spareEdit.required({id:true})).max(256);
+
+function validateAndNormalizeSpare<T extends z.infer<typeof spareBase>>(value: T, ctx: z.RefinementCtx): T {
+  const s = value.settings;
+  if (s) {
+    if (s.nozzleTempMin !== undefined && s.nozzleTempMax !== undefined && s.nozzleTempMin > s.nozzleTempMax) {
+      ctx.addIssue({code: 'custom', path: ['settings', 'nozzleTempMin'], message: 'Minimum nozzle temp cannot exceed maximum nozzle temp.'});
+    }
+    if (s.nozzleTemp !== undefined && s.nozzleTempMax !== undefined && s.nozzleTemp > s.nozzleTempMax) {
+      ctx.addIssue({code: 'custom', path: ['settings', 'nozzleTemp'], message: 'Nozzle temp cannot exceed maximum nozzle temp.'});
+    }
+    if (s.nozzleTempInitial !== undefined && s.nozzleTempMax !== undefined && s.nozzleTempInitial > s.nozzleTempMax) {
+      ctx.addIssue({code: 'custom', path: ['settings', 'nozzleTempInitial'], message: 'First-layer nozzle temp cannot exceed maximum nozzle temp.'});
+    }
+    if (s.fanMinSpeed !== undefined && s.fanMaxSpeed !== undefined && s.fanMinSpeed > s.fanMaxSpeed) {
+      ctx.addIssue({code: 'custom', path: ['settings', 'fanMinSpeed'], message: 'Minimum fan speed cannot exceed maximum fan speed.'});
+    }
+  }
+  const normalized = normalizeLibraryColour(value.colour, value.opacity);
+  return {
+    ...value,
+    colour: normalized.colour,
+    ...(normalized.opacity !== 'opaque' || value.opacity !== undefined ? {opacity: normalized.opacity} : {}),
+  };
+}
+
+export const spareEdit = spareBase.transform((value, ctx) => validateAndNormalizeSpare(value, ctx));
+const storedSpare = spareBase.required({id:true}).transform((value, ctx) => validateAndNormalizeSpare(value, ctx));
+const library = z.array(storedSpare).max(256);
 export type SpareFilament = z.infer<typeof library>[number];
-export type SpareChange = {save:z.input<typeof spareEdit>} | {remove:string};
+export type SpareChange = {save:z.input<typeof spareEdit>} | {remove:string} | {import:z.input<typeof spareEdit>[]};
 
 // General values are supplied by the Mac, never guessed by the companion. Empty notification
 // maps mean the documented platform defaults; stored false values always remain explicit.
@@ -74,6 +116,21 @@ export class CompanionSettingsStore {
   changeSpare(change:SpareChange): Promise<SpareFilament[]> {
     const write = this.#writing.catch(() => undefined).then(async () => {
       const spools = await this.spares();
+      if ('import' in change) {
+        const keyOf = (s: {basePreset?: string; name?: string; material: string}) =>
+          `${(s.basePreset ?? s.name ?? '').trim().toLowerCase()}|${s.material.trim().toLowerCase()}`;
+        const existing = new Set(spools.map(keyOf));
+        for (const item of change.import) {
+          if (spools.length >= 256) break;
+          const parsed = spareEdit.parse(item);
+          const key = keyOf(parsed);
+          if (existing.has(key)) continue;
+          existing.add(key);
+          spools.push({...parsed, id: parsed.id ?? randomUUID()});
+        }
+        await this.#replace({...this.#document, spareFilaments:spools});
+        return structuredClone(spools);
+      }
       const id = 'save' in change ? change.save.id : z.uuid().parse(change.remove);
       const index = spools.findIndex(spool => spool.id === id);
       if (id !== undefined && index < 0) throw new InvalidStateError('That spool is no longer in your library. Reopen the library to see the latest list.');
