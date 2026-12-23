@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {filamentNozzleSchema, nozzleDiameterSchema} from '@scan-to-make/printer-handoff';
 
 /**
  * The printer MCP's `counterpart_propose_filaments` result (docs/protocols/mcp-contract.md): which loaded spool
@@ -15,6 +16,7 @@ export const ProposalTraySchema = z.object({
   filamentId: z.string().max(128),
   feed: z.string().min(1).max(32),
   sliceable: z.boolean(),
+  nozzle: filamentNozzleSchema.optional(),
   profile: z.string().startsWith('/').max(4096).optional(),
 });
 const slot = z.number().int().min(0).max(4095);
@@ -31,6 +33,7 @@ export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | '
   chosen?: {index: number; slot: number; colour: string; material: string; filamentId: string};
 };
 export const FilamentProposalSchema = z.object({
+  sliceDiameter: nozzleDiameterSchema.optional(),
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),
   trays: z.array(ProposalTraySchema).max(256),

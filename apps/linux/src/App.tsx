@@ -383,6 +383,7 @@ export function App() {
                     <Picture
                       id={p.id}
                       path={projectThumbnail(p)}
+                      revision={p.updatedAtMs}
                       alt={p.title}
                     />
                     <div>

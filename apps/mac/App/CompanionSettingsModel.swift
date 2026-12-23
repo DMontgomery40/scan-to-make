@@ -21,9 +21,9 @@ import ControlKit
     private lazy var phoneFusion = PhoneFusionSetup(
         report: { [weak self] in
             guard let self else { return }
-            // The printer MCP finds Fusion and says whether it is set up (fusion_mcp_setup), checked in the background so
-            // this report never waits on it; nothing is reported before the first answer. Running is that app open here.
-            guard let setup = FusionSetup.latest(state: Installation(bundle: .main).state, socket: self.socket) else { return }
+            // Only report a setup the user checked. The running-app list is local to macOS
+            // and does not contact Fusion or start its bridge.
+            guard let setup = FusionSetup.latest else { return }
             let running = setup.fusionPath.map { path in
                 NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.standardizedFileURL.path == URL(fileURLWithPath: path).standardizedFileURL.path }
             } ?? false

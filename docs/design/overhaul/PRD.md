@@ -57,7 +57,7 @@ Reviewed Dec 12 against `main` at `eeb1f809`, the Dec 11 changes and the package
 | Fusion design engine (§8.9) | Built; a private real-worker pass made a parametric cube. Being retired (§8.9) | Not accepted · Fusion add-in setup comes from the printer MCP's `fusion_mcp_setup` (§8.0 item 11, #349) |
 | Help, docs site, credits (§5.9, §15) | Built; Help opens counterpart.dtmont.com/help.html on both | — |
 | No plate checks anywhere (§5.6) | Built in the app and both MCPs | — |
-| Finding and adding printers (§5.8) | Setup fields, discovery and supported operations come from the MCPs. Both found the P1S on Nov 5. Both recognise the H3C in simulated reports and declare monitoring only. | Check the H3C when it arrives (#892). Neither a serial number nor a replay establishes hardware support. |
+| Finding and adding printers (§5.8) | Setup fields, discovery and supported operations come from the MCPs. Both found the P1S on Nov 5. The local Mac build sent an H3C job with two 0.4 mm Standard tools through the Bambu MCP and recorded completion for the matching job. | Mixed sizes and flows have Studio and simulated rack coverage. Hardware testing for those combinations remains open (#892). |
 | Blender add-on install and repair (§8.9) | Built: the printer MCP's `blender_mcp_setup` checks and replaces the add-on; the companion keeps the states, the print gate and the lock (`touchup/addon-repair.ts`, #349) | Not accepted |
 | Remote MCP `/v1/mcp` (§8.12) | Built; tool scopes and argument kinds come from the MCPs (§8.0 item 5) | Not accepted |
 | Android app (§16) | API 35 emulator paired to the Mac, listed projects after relaunch and showed both caliper previews on Nov 5. #333 fixed the pairing refresh and text contrast. Earlier designs and prints are implemented (#743). | Repeat a fresh pairing without relaunch and check earlier designs on the installed build. Physical capture and print remain open. |
@@ -360,6 +360,8 @@ David, 2026-11-02: "'you're request' like the dialogue words, and the model/llm 
 
 ### 5.5 Print
 
+**Print Together on Mac.** When the selected printer advertises independent plate layout, a finished local STL project can start a new plate with other STL projects. Choose one spool per project or group projects by colour number. Counterpart arranges separate models without rescaling and saves the combined 3MF as a new project. Choose loaded spools, check the slice preview and use the usual Print button. When the printer service reports a nozzle for each spool, the picker shows its size and flow. Each colour group uses its own tool and profile. A tool change after slicing invalidates the preview. A model that changes during layout invalidates the request, including a replacement with the same filename and library timestamp. Changes to the plate edit its own saved 3MF. Before accepting an edit Counterpart checks that each part still belongs to the same project and spool group. Original projects and print histories stay unchanged.
+
 **Status:** Built on iPhone, Mac, Android and Linux. Per-part AMS colours **accepted on device Nov 4** (iPhone, P1S). Copies, pause before a layer, plates and the legacy-colour choice are built, not accepted on the published MCPs.
 
 **AirPods: accepted on device, Nov 4 evening** (AirPods Max hanger, project `5158831c`): David printed it through the app, on its side, it ended done, and the project is confirmed. Before that, the auditor's check: Both failed prints ran on builds from before #303, in the as-designed pose: 48 mm tall, 240 layers, no supports, after Studio's floating-cantilever "needs a yes". The 11:17Z print was cancelled at layer 17; at 13:06Z the printer stopped it at layer 0. The second bundle has `clean_flat.stl` from lay_flat. No #303 build has sliced or printed it since, and there's no `slices/` cache, so the next Print slices fresh. An engineering slice through the installed bambu-printer-mcp 1.1.57 and Bambu Studio with `orient: true` stands it on its side: 80 mm, 400 layers, with no Studio warning. Overhang wall time drops from 91 s to 0.2 s and bridges from 685 s to 81 s; tree(auto) supports would add only 68 s. The design pass predates the supports field (`current.supports` is absent), so the app sends no supports choice and the preset decides (off). Behaviour unchanged; David presses Print. Receipts: `~/scan-to-make-work/airpods-slice-check/`.
@@ -369,11 +371,11 @@ Screenshots of the variants: `screens/phone-print-one.jpg` (one colour), `screen
 
 **Layout:**
 - **Printer.** A horizontal row of cards, one per printer, read from both MCPs. Each card shows the name, model, a ready dot and its spool colours.
-  - Offline printers are dimmed and show why.
-  - The last printer used is preselected.
+  - Offline printers are dimmed and show why. On Mac and iOS, a saved offline printer keeps its selection and the sheet waits for reconnection or a different choice before reading spools.
+  - The last printer used is preselected. If the default is offline when a new project is created, fresh reports can preselect the only ready printer that accepts prints. Later status changes never move that project to another printer.
 - **Plate preview.** The model on a plate, with time, grams and layer count as glass capsules. These come from slicing with the printer MCP (`slice_stl` and its estimate) as soon as a printer is chosen.
 - **Colours.**
-  - **v1: one colour.** Pick an AMS slot or the loaded spool. It's preselected by matching the MCP's live filaments to the profile's material. Grams are shown.
+  - **v1: one colour.** Pick an AMS slot or the loaded spool. It's preselected by matching the MCP's live filaments to the profile's material. If the MCP offers no usable spools, show its explanation. If it rejects a saved spool but offers others, leave them available for a new choice. Grams are shown.
   - **Multi-colour (M3b), when the model has separate parts.** One row per part (`GET /v1/objects/<id>/colour-mapping`), each starting on the nearest loaded spool. "Closest colour loaded" is said out loud when the match is loose. Print stays off until every part has a spool, and AMS trays and the external spool can't be mixed. The chosen order travels with Estimate and Print, bound to the model version (`filamentsModelVersion`) so a redesign can't inherit old choices. The same rows are on the Mac (#293) and the iPhone (`5864c56`); the phone never says "Open Counterpart on your Mac". The pipeline is in §8.5.
   - **A colour design from before colour parts existed** (#306) keeps only one merged STL. Print asks first: **Make it again in colour** (a new pass) or **Print in one colour**. It never quietly adopts old pass outputs.
   - The mockup shows the multi-colour version.
@@ -1112,18 +1114,17 @@ For every event with `notify ≠ none`:
 
 **Decision (David, Nov 9):** Counterpart moves to one design engine. A design or cleanup pass is the same headless `claude -p` worker writing and running a Python script in one confined, headless environment that the printer MCP owns (`cad/1`: `cad_status`, `cad_setup`, `cad_run`, `cad_check_fit` and the `cad_design` prompt). Two prototypes showed it does both jobs better than Blender and Fusion: fit designs exact to calipers plus clearance, a 1 mm change as one parameter edit, the articulated unicorn Blender never finished (`~/scan-to-make-work/cad-engine-prototype-2026-11-09/report.md`); cleanup with letters rebuilt, a bottle label smoothed and cap ribs regular, a potato kept, and a script that regenerates each model (`~/scan-to-make-work/mesh-cleanup-prototype-2026-11-09/report.md`). Blender and Fusion are the path being retired.
 
-**Status.** The code engine is available in both published MCPs. The companion prefers it for fits and copies when ready. Existing Blender and Fusion routes remain available, including for projects that need their original editor. Stage 2 in §8.0 item 13 depends on real fit and cleanup acceptance.
+**Engine selection.** For normal design, scan cleanup and revision passes the companion uses Python and build123d through the selected printer’s MCP. The worker stays on that engine across retries. A readiness failure, unsupported input or conversion error surfaces the reason and the next action.
 
-**Choosing the engine** (`touchup/touchup.ts`, `codeEngineFor` and `chooseEngine`), from the MCP's structured answers only:
-
-| The printer MCP | The pass |
+| Project setting or input | Engine |
 |---|---|
-| lists `cad_status` and `cad_run`, and `cad_status` says `ready: true` | the code engine, for a fit and for a copy or cleanup; no Blender launch, scene reset, Fusion document or their locks |
-| lists them, but `cad_status` isn't `ready` (not installed, or installed and not verified since an update, or an error) | today's engine (Blender for a copy, Fusion or Blender for a fit), and the pass's activity says: "This pass used Blender because the code design engine isn't set up. Set it up in Settings for faster designs and cleanups." |
-| doesn't list them (an older MCP, or one with `CAD_ENABLED=0`) | today's engine, unchanged, with no note |
-| any, with the project's own engine choice (Blender or Fusion) | that choice, exactly as before |
+| Automatic, including a prior Fusion archive | The code engine. An old design can contribute its saved mesh. |
+| Editable designer 3MF with `cad_run` declaring `three_mf` and `three_mf_project` | The code engine edits a copy and validates the returned archive against the source settings. |
+| Designer 3MF on an older MCP without that archive contract | Explain the required update and leave the project unchanged. |
+| Blender selected explicitly | Blender. |
+| Fusion selected explicitly for a fit | Fusion with document binding. |
 
-Also on today's path: a change to a Fusion design (it goes back to Fusion), and a copy of a designer's 3MF (it is edited in place, and `cad/1` writes no 3MF project). A capture the companion's converter can't read (§ below) runs on today's engine with its own note.
+**Printer and materials.** Each pass gets the project’s selected destination, including its current route. An optional `counterpart_design_context` read adds build limits, installed nozzles, tool and feed assignments and current materials and colours. A stale or conflicting report supplies no live inventory. The designer also gets the local spare palette, grouped by material and name and labelled as requiring loading. Keep the inventory in the request, separate from the design and physics prompts. Use one short instruction and let the model judge whether more tools or materials serve the request. Every retry and continuation gets the current context. The print path rechecks the actual loaded spools independently.
 
 Every pass reads `cad_status` with the same 30 s deadline as Settings (`CAD_STATUS_TIMEOUT_MS`). After an MCP update that changes the engine, the first `cad_status` re-runs the engine's confined round trip by itself (bambu-printer-mcp 1.1.90, mcp-3D-printer-server 1.2.72: 14–22 s measured, and it waits up to 25 s for a busy engine). A caller that gives up cancels that re-check. Until Nov 12 a pass gave up at 15 s, so the first pass after such an update fell back to Blender with "isn't set up". A project whose passes ran on Blender moves to the code engine on its next request once `cad_status` is ready; nothing about the project holds it on Blender, except its own engine choice (#609; David, Nov 11: "Use the new design engine so that this comes with the under desk screw").
 
@@ -1171,7 +1172,7 @@ Engineering proof: installed Claude Code **2.1.321**, one tiny `-p --output-form
 
 **Both Blender and Autodesk Fusion are optional dependencies of Counterpart.** Printing existing models that need no changes and reprinting projects must work without either. Their installation and readiness only gate the cleanup, design or editing operation that actually uses them, never pairing, printer setup or printing an existing model.
 
-Without the code engine, scan cleanup uses Blender, and designing a part from scratch ("make something that fits") uses Autodesk Fusion when the user has Fusion installed and set up; otherwise it uses Blender. Both are reached the same way: through a bridge inside the user's printer MCP. The design pass only ever talks to the printer MCP, so nothing changes in the app's UI.
+The Mac shows a setup or readiness problem if the Python engine cannot run. Choosing Fusion explicitly for a fit project, or choosing Blender, uses the selected editor through the printer MCP. A legacy MCP that cannot produce a 3MF can keep its existing 3MF editor.
 
 **The worker's rules are composed per pass (Nov 9).** Every pass gets a short shared core: the engine's tools, reading the photos and request, measured versus estimated sizes, planning the print with the printer MCP's guidance, export orientation and supports, units, checkpoints, inspecting from six sides, the final export, and when to ask or fail. On top of it, only the sections the pass needs (`ruleSections` in `touchup/invocation.ts`):
 
@@ -1237,9 +1238,7 @@ The installed MCP declares the design and slicing prompts, code engine prompt an
 | `fusion_mcp_new_design` | Opens a new parametric design document, through `execute_code` with `app.documents.add(FusionDesignDocumentType)`. Faust tools need an active design (issue #12), so the pass calls this first. |
 | `fusion_mcp_export` | `{output_dir, name}` writes `<name>.stl` (`export_stl`), `<name>.f3d` (`export_f3d`) and `<name>.parameters.json` (`get_parameters`) into the MCP's allowed output directory, and returns their absolute paths. The STL then goes to `get_stl_info`, `lay_flat` and `slice_stl` like any other model. |
 
-**Choosing between them** (when the code engine can't run the pass). The companion picks the engine for each pass. The agent doesn't choose.
-- **Copy an object** (scan cleanup and touch-up): Blender.
-- **Make something that fits:** Fusion if `fusion_mcp_status` reports `connected` (calling it with `launch: true` first). Otherwise Blender.
+**Legacy editors.** Automatic design never launches Fusion or Blender. An explicit fit-project setting can open Fusion. The Mac checks the optional Fusion integration when requested in Settings. The Blender editor remains available when explicitly selected.
 - The pass prompt names the engine and the bridge tools for it, and stays generic about the object.
 - The pass result records `engine: "code"|"fusion"|"blender"`. For Fusion it also keeps the project's `design.f3d` and `parameters.json`, so a later "Ask for changes" pass starts from the parametric design instead of the mesh.
 

@@ -27,6 +27,7 @@
 		24B88C1F9C6213A8FEF0BE4B /* LocalNetworkAccessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67B5A7B68401A1C2066938E8 /* LocalNetworkAccessTests.swift */; };
 		2AFEF9B7E77E6523E4538EAC /* LocalNetworkAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD9DBB2EF82457ECF76708AF /* LocalNetworkAccess.swift */; };
 		30653F2CB50DEEE4D55AF066 /* ModelMesh.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23E6083F6062B543A95EE19 /* ModelMesh.swift */; };
+		31ABE9406EB6D47E2DD23D07 /* FilamentLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDFBBAB5457A5C57F7D869FE /* FilamentLibrary.swift */; };
 		31CDDE74BDE90572E866C4E8 /* Events.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5843CF243A6B90D769EE203F /* Events.swift */; };
 		31D3BC527DD87CAF4BEFC838 /* ModelAccessViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 597C236AD2F8BEAB989B447D /* ModelAccessViews.swift */; };
 		35B0A87F5842970A2E221D59 /* EventRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF2310321F74FA746A9806F7 /* EventRelay.swift */; };
@@ -45,6 +46,7 @@
 		52B7AB859F3BB9583DD551AF /* ModelAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 395FAD075324D0E7AA16BA42 /* ModelAccess.swift */; };
 		5EFB72A689F7CD3F8B60CBFC /* FileImagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59A8B37FDCCE714A49CB678C /* FileImagesTests.swift */; };
 		63E97B5537218BF3EC17EB05 /* CounterpartKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9E8C01A4BBA1C6DDB8368206 /* CounterpartKit */; };
+		659544E4D660B1DCDE9A88B5 /* FilamentLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDFBBAB5457A5C57F7D869FE /* FilamentLibrary.swift */; };
 		685F7884CACEC1D1FA9A8105 /* AgentManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 910E4B0114E7E04F953E42A1 /* AgentManagerTests.swift */; };
 		6864F6F6BA0E296FAE5E85AD /* EventRelayPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45CABA4399301F85B9574DC6 /* EventRelayPolicy.swift */; };
 		6A1364A94FD373B88332345B /* Inspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3319AED6056A50D85042664F /* Inspector.swift */; };
@@ -219,6 +221,7 @@
 		B5F06994F3DC2679FF8587BB /* ObjectsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObjectsModel.swift; sourceTree = "<group>"; };
 		B8FC0CEA3CCA9AA8B21FB7AF /* AgentKitTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AgentKitTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BA5042DB008B425E2606B911 /* ModelAccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelAccessModel.swift; sourceTree = "<group>"; };
+		BDFBBAB5457A5C57F7D869FE /* FilamentLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilamentLibrary.swift; sourceTree = "<group>"; };
 		C3DD660C3DBD81EE6B5FCF9A /* CompanionSettingsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionSettingsModel.swift; sourceTree = "<group>"; };
 		C676E514E2134A0A699D7260 /* Published.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Published.swift; sourceTree = "<group>"; };
 		C7E10258D71E1A28BE7C0F61 /* CompanionModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionModel.swift; sourceTree = "<group>"; };
@@ -346,6 +349,7 @@
 				1496538ABC8C1B43DD7C1B15 /* Diagnostics.swift */,
 				CF2310321F74FA746A9806F7 /* EventRelay.swift */,
 				45CABA4399301F85B9574DC6 /* EventRelayPolicy.swift */,
+				BDFBBAB5457A5C57F7D869FE /* FilamentLibrary.swift */,
 				78DF45C7E52F301838B8C603 /* Files.swift */,
 				9FE7B5E2AF7AE14627DA9569 /* FusionSetup.swift */,
 				87778C7477AB7FC555B4F7F8 /* InfoPlist.strings */,
@@ -576,6 +580,7 @@
 				35B0A87F5842970A2E221D59 /* EventRelay.swift in Sources */,
 				879AC1D559DCB7BD49228BB3 /* EventRelayPolicy.swift in Sources */,
 				A2B32923C3B51ACAF1B96258 /* Events.swift in Sources */,
+				31ABE9406EB6D47E2DD23D07 /* FilamentLibrary.swift in Sources */,
 				798AD45D8324CCB7C0055EAD /* Files.swift in Sources */,
 				007B0087635810646A5380B8 /* FusionSetup.swift in Sources */,
 				6A1364A94FD373B88332345B /* Inspector.swift in Sources */,
@@ -627,6 +632,7 @@
 				6864F6F6BA0E296FAE5E85AD /* EventRelayPolicy.swift in Sources */,
 				E32237FBE24D39E4554A3475 /* EventRelayTests.swift in Sources */,
 				31CDDE74BDE90572E866C4E8 /* Events.swift in Sources */,
+				659544E4D660B1DCDE9A88B5 /* FilamentLibrary.swift in Sources */,
 				5EFB72A689F7CD3F8B60CBFC /* FileImagesTests.swift in Sources */,
 				F0CF25101EB20428E8A0FC06 /* Files.swift in Sources */,
 				6C161D805C690DB83F6BD900 /* FusionSetUpFlowTests.swift in Sources */,

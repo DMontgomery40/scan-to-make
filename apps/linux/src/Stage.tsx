@@ -4,8 +4,10 @@ import type { Project } from "./types";
 import { canLocate, filePath, gallery, drawnColour, photoPicture, still, sizeText, stageStill, pictureClock, type GalleryKind, type Still } from "./gallery";
 const PICTURE_CACHE_MAX = 128;
 const pictureCache = new Map<string, string>();
-function pictureKey(id: string, path: string): string {
-  return `${id}\0${path}`;
+/** Only generated pictures have a content-specific path. The same
+ * current/renders/... path can contain a different design after an edit. */
+export function pictureKey(id: string, path: string, revision?: number): string {
+  return `${id}\0${path}\0${path.startsWith("pictures/") ? "" : revision ?? ""}`;
 }
 function getCachedPicture(key: string): string | undefined {
   const url = pictureCache.get(key);
@@ -50,6 +52,7 @@ function hasValidNormals(geometry: {
 export function Picture({
   id,
   path,
+  revision,
   alt,
   className = "",
   onFailed,
@@ -57,6 +60,7 @@ export function Picture({
 }: {
   id: string;
   path?: string;
+  revision?: number;
   alt: string;
   className?: string;
   /** Called when the picture can't be fetched or decoded, so a caller can hide what it framed (review F2 on #456). */
@@ -64,47 +68,39 @@ export function Picture({
   /** What the placeholder says while the picture comes. */
   loadingText?: string;
 }) {
-  const key = path ? pictureKey(id, path) : undefined;
-  const [src, setSrc] = useState<string | undefined>(() =>
-    key ? getCachedPicture(key) : undefined,
-  );
+  const key = path ? pictureKey(id, path, revision) : undefined;
+  const cacheable = revision !== undefined || path?.startsWith("pictures/") === true;
+  const [image, setImage] = useState<{key: string; url: string}>();
+  const src = image && image.key === key ? image.url : undefined;
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let live = true;
     setFailed(false);
     if (!path || !key) {
-      setSrc(undefined);
+      setImage(undefined);
       return;
     }
-    const cached = getCachedPicture(key);
+    let ownedUrl: string | undefined;
+    const cached = cacheable ? getCachedPicture(key) : undefined;
     if (cached) {
-      setSrc(cached);
+      setImage({ key, url: cached });
       return;
     }
-    setSrc(undefined);
+    setImage(undefined);
     void artifact(id, path).then(
       (bytes) => {
         if (!live) return;
-        const already = getCachedPicture(key);
+        const already = cacheable ? getCachedPicture(key) : undefined;
         if (already) {
-          setSrc(already);
+          setImage({ key, url: already });
           return;
         }
         const ext = path.split(".").pop()?.toLowerCase();
-        const url = putCachedPicture(
-          key,
-          URL.createObjectURL(
-            new Blob([bytes as BlobPart], {
-              type:
-                ext === "png"
-                  ? "image/png"
-                  : ext === "webp"
-                    ? "image/webp"
-                    : "image/jpeg",
-            }),
-          ),
-        );
-        setSrc(url);
+        const type = ext === "png" ? "image/png" : ext === "webp" ? "image/webp" : "image/jpeg";
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
+        if (cacheable) putCachedPicture(key, url);
+        else ownedUrl = url;
+        setImage({ key, url });
       },
       () => {
         if (live) {
@@ -115,17 +111,18 @@ export function Picture({
     );
     return () => {
       live = false;
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [id, path, key]);
+  }, [id, path, key, cacheable]);
   return src ? (
     <img
       className={className}
       src={src}
       alt={alt}
       onError={() => {
-        if (key) evictCachedPicture(key, src);
+        if (key && cacheable) evictCachedPicture(key, src);
         setFailed(true);
-        setSrc(undefined);
+        setImage(undefined);
         onFailed?.();
       }}
     />
@@ -377,9 +374,10 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
   /** A second sentence for the settled reason: where else to see it ("Explore in 3D shows the model itself."). */
   also?: string;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedKey, setFailedKey] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const path = typeof shown === "object" ? shown.picture : undefined;
+  const picture = path ? pictureKey(project.id, path, project.updatedAtMs) : undefined;
   const waitingKey = `${project.id}#${role ?? ""}#${label}#${shown === "waiting" ? "waiting" : path ?? "none"}#${attempt}`;
   // Every new thing to wait for starts its own clock; Try again starts it again (`pictureClock`).
   const [, setTick] = useState(0);
@@ -389,10 +387,10 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
   useEffect(() => () => clock.current?.stop(), []);
   const settled = stageStill(project, shown, label, unavailableLine, clock.current.waited(waitingKey), role);
   const coming = `${label}: coming from your computer`;
-  if (path && !failed)
+  if (path && failedKey !== picture)
     return (
-      <Picture key={`${path}#${attempt}`} id={project.id} path={path} alt={`${label}, as your computer drew it`} className="hero-picture"
-        loadingText={coming} onFailed={() => setFailed(true)} />
+      <Picture key={`${path}#${attempt}`} id={project.id} path={path} revision={project.updatedAtMs} alt={`${label}, as your computer drew it`} className="hero-picture"
+        loadingText={coming} onFailed={() => setFailedKey(picture)} />
     );
   const settledLine = settled.state === "picture" ? "" : settled.state === "not available" && settled.retry && also ? `${settled.line} ${also}` : settled.line;
   const line = path ? "The picture didn't come from your computer." : settledLine;
@@ -403,7 +401,7 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
       <span aria-hidden="true">{state === "loading" ? "…" : "◇"}</span>
       <p>{line}</p>
       {retry && (
-        <button onClick={() => { setFailed(false); setAttempt((n) => n + 1); }}>Try again</button>
+        <button onClick={() => { setFailedKey(undefined); setAttempt((n) => n + 1); }}>Try again</button>
       )}
     </div>
   );

@@ -250,6 +250,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   if (name === 'clear_hms_errors') {await confirmPrint();return text({status:'success'});}
   if (name === 'camera_snapshot') return text({format: 'jpeg', base64: 'ZmFrZQ==', savedTo: join(directory, 'snapshot.jpg')});
   if (name === 'print_3mf' || name === 'upload_gcode' || name === 'process_and_print_stl') {
+    const outcome = process.env.HANDOFF_FIXTURE_DISPATCH;
+    if (['not-sent','wrong-tool','unknown','rejected'].includes(outcome)) {
+      const message = 'Check the nozzle at dock 5.';
+      return {isError:true, content:[{type:'text',text:message}], structuredContent:{
+        status:'error', message, tool:outcome === 'wrong-tool' ? 'slice_stl' : name,
+        printOutcome:outcome === 'wrong-tool' ? 'not-sent' : outcome,
+        ...(outcome === 'unknown' ? {code:'printer-not-ready'} : {}),
+        ...(outcome === 'rejected' ? {code:'printer-command-rejected'} : {}),
+      }};
+    }
     // As bambu-printer-mcp 1.1.57 / mcp-3d-printer-server 1.2.31 return a refusal: the words plus a stable code.
     if (process.env.HANDOFF_FIXTURE_DISPATCH === 'preflight-error') return {isError:true, content:[{type:'text',text:'Error: Printer state FAILED is not safely idle.'}],
       structuredContent:{status:'error', retryable:false, suggestion:'Fix the printer state first.', message:'Printer state FAILED is not safely idle.', tool:name, code:'printer-not-ready'}};

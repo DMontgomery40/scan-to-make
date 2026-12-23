@@ -72,6 +72,33 @@ final class OnDeviceLibraryTests: XCTestCase {
         XCTAssertEqual(third.entries.count, 1)
     }
 
+    func testReplacementSurvivesRestartWithoutFlushingAndFailureKeepsThePreviousFile() throws {
+        let library = OnDeviceLibrary(base: base)
+        library.use(mac: "mac")
+        let first = try library.commit(try arrived("first"), project: Self.id, name: "model.stl", version: 1, file: "model.stl")
+        library.flush()
+        let second = try library.commit(try arrived("second"), project: Self.id, name: "model.stl", version: 2, file: "model.stl")
+        let reopened = OnDeviceLibrary(base: base)
+        reopened.use(mac: "mac")
+        XCTAssertEqual(reopened.file(project: Self.id, name: "model.stl", version: 2), second)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        let index = try XCTUnwrap(library.root).appending(path: "index.json")
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try library.commit(try arrived("third"), project: Self.id, name: "model.stl", version: 3, file: "model.stl"))
+        XCTAssertEqual(library.latest(project: Self.id, name: "model.stl")?.url, second)
+        XCTAssertEqual(try Data(contentsOf: second), Data("second".utf8))
+    }
+
+    func testARepeatDownloadRepairsTheFileIfTheIndexOutlivedIt() throws {
+        let library = OnDeviceLibrary(base: base)
+        library.use(mac: "mac")
+        let previous = try library.commit(try arrived("first"), project: Self.id, name: "model.stl", version: 1, file: "model.stl")
+        try FileManager.default.removeItem(at: previous)
+        let again = try library.commit(try arrived("repair"), project: Self.id, name: "model.stl", version: 1, file: "model.stl")
+        XCTAssertEqual(try Data(contentsOf: again), Data("repair".utf8))
+    }
+
     func testTheLibraryIsExcludedFromBackup() throws {
         let library = OnDeviceLibrary(base: base)
         library.use(mac: "https://mac:9077")

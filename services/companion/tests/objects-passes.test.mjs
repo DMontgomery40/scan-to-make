@@ -24,7 +24,7 @@ async function setup(t, outcomes) {
   const runTouchup = async input => {
     inputs.push(input);
     const outcome = outcomes[inputs.length - 1];
-    input.onStage?.('preparing', outcome.engine === 'code' ? 'code' : 'blender');
+    input.onStage?.('preparing', outcome.engine ?? 'blender');
     if (outcome.liveSession) input.onProgress?.({seconds: 0, toolCalls: 0, sessionId: outcome.liveSession, passDir: join(root, `pass-${inputs.length}`), resumable: true});
     if (outcome.wait) await new Promise(resolve => { gate = resolve; });
     input.onStage?.('working', outcome.engine ?? 'blender');
@@ -227,6 +227,8 @@ test('a design pass reports stages with an estimate, its title, what changed, an
     {engine: 'fusion', result: {summary: 'Wider.'}},
   ]);
   const object = await f.service.create('A mic mount for the stand', 'fit');
+  await f.service.setProjectSettings(object.id, {designEngine:'fusion'});
+  f.events.length = 0;
   const started = await f.service.start(object.id);
   assert.equal(started.passes[0].trigger, 'new');
   assert.equal(started.passes[0].stages[0].id, 'preparing');
@@ -250,7 +252,7 @@ test('a design pass reports stages with an estimate, its title, what changed, an
   assert.equal(await readFile(join(f.service.dir(object.id), 'current', 'parameters.json'), 'utf8'), '{"width":40}');
   const pass = ready.passes[0];
   assert.deepEqual(pass.stages.map(stage => [stage.id, stage.words, stage.endedAtMs !== undefined]), [
-    ['preparing', 'Getting Blender ready', true], ['working', 'Designing it', true], ['saving', 'Saving the result', true]]);
+    ['preparing', 'Getting Fusion ready', true], ['working', 'Designing it', true], ['saving', 'Saving the result', true]]);
   assert.equal(pass.engine, 'fusion');
   assert.equal(pass.estimate, undefined);
   assert.deepEqual(f.events.map(e => e.type), ['pass.started', 'pass.stage', 'pass.stage', 'pass.ready']);

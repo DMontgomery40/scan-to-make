@@ -58,11 +58,15 @@ public struct PackedModelMesh: Sendable, Equatable {
 
     /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
     public static func readAll(_ urls: [URL], recover: Bool = false) async -> [PackedModelMesh]? {
+        await readAll(urls, recover: recover, maxWorkers: ProcessInfo.processInfo.activeProcessorCount)
+    }
+
+    static func readAll(_ urls: [URL], recover: Bool, maxWorkers: Int) async -> [PackedModelMesh]? {
         guard !Task.isCancelled else { return nil }
         if urls.isEmpty { return [] }
         let worker = Task.detached(priority: .userInitiated) { () -> [PackedModelMesh]? in
-            let limit = min(urls.count, max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8)))
-            if limit == 1 {
+            let limit = min(urls.count, max(1, min(maxWorkers, 8)))
+            if urls.count == 1 {
                 guard let mesh = read(urls[0], recover: recover) else { return nil }
                 return [mesh]
             }

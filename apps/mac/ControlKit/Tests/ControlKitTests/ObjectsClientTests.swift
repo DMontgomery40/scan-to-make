@@ -28,6 +28,108 @@ private func failure(_ request: [String: Any], _ code: String) throws -> Data {
 }
 
 final class ObjectsClientTests: XCTestCase {
+    func testFilamentLibraryReadsAddsEditsAndRemovesWithoutAProjectOrPrinter() async throws {
+        let spool: [String: String] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35"]
+        let updated = ["id": id, "material": "Custom blend", "colour": "#334455"]
+        func server(_ method: String, _ params: [String: String], _ result: [[String: String]]) throws -> UnixFixture {
+            try UnixFixture { request in
+                XCTAssertEqual(request["method"] as? String, method)
+                XCTAssertEqual(request["params"] as? [String: String], params)
+                return [try reply(request, result: ["spools": result])]
+            }
+        }
+        let list = try server("filaments.list", [:], [])
+        let initial = try await ControlClient(socketPath: list.path).spareFilaments()
+        XCTAssertTrue(initial.isEmpty)
+        let add = try server("filaments.save", spool.filter { $0.key != "id" }, [spool])
+        var draft = SpareFilamentForm()
+        draft.material = " PLA Wood "
+        draft.colour = "7c4f35"
+        draft.name = " Walnut "
+        let added = try await ControlClient(socketPath: add.path).saveSpareFilament(draft)
+        let saved = try XCTUnwrap(added.first)
+        XCTAssertEqual(saved.name, "Walnut")
+        XCTAssertEqual(saved.colour, "#7C4F35")
+        let edit = try server("filaments.save", updated, [updated])
+        draft = SpareFilamentForm(saved)
+        draft.name = "  "
+        draft.material = "Custom blend"
+        draft.colour = "#334455"
+        let edited = try await ControlClient(socketPath: edit.path).saveSpareFilament(draft)
+        XCTAssertEqual(edited.first?.id, id)
+        XCTAssertNil(edited.first?.name)
+        let remove = try server("filaments.remove", ["id": id], [])
+        let final = try await ControlClient(socketPath: remove.path).removeSpareFilament(id)
+        XCTAssertEqual(final, [])
+        withExtendedLifetime([list, add, edit, remove]) {}
+    }
+
+    func testSpareFilamentNeedsAMaterialAndSixColorDigitsAndBoundsItsOptionalLabel() {
+        var draft = SpareFilamentForm()
+        XCTAssertNotNil(draft.problem)
+        draft.material = "Custom PLA"
+        for entry in ["#fff", "#ff11aa00", "#11xxxx", "#１２３４５６", "   "] {
+            draft.colour = entry
+            XCTAssertNotNil(draft.problem, entry)
+        }
+        draft.colour = "#C0FFEE"
+        draft.name = String(repeating: "a", count: 80)
+        XCTAssertNil(draft.problem)
+        draft.name += "a"
+        XCTAssertNotNil(draft.problem)
+        draft.name = ""
+        draft.material = String(repeating: "a", count: 49)
+        XCTAssertNotNil(draft.problem)
+        draft.material = "PLA\nWood"
+        XCTAssertNotNil(draft.problem)
+    }
+
+    func testDesignNotesDateFollowsTheSealedDesignOrMatchingPassAndNeverTheLastPrint() throws {
+        func decode(_ fields: [String: Any]) throws -> Project {
+            try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: ready.merging(fields) { $1 }))
+        }
+        let stamp = 1_700_000_000_000.0
+        let version: [String: Any] = ["id": "v1", "sealedAtMs": stamp, "modelSha256": "fixture", "result": ready["current"]!]
+        XCTAssertEqual(try decode(["versions": [version]]).designNotesDate, Date(timeIntervalSince1970: stamp / 1_000))
+        XCTAssertEqual(try decode([:]).designNotesDate, Date(timeIntervalSince1970: 0.002))
+        XCTAssertNil(try decode(["passes": []]).designNotesDate)
+        XCTAssertNil(try decode(["versions": [version], "current": ["model": "other.stl", "renders": [], "summary": "New note."]]).designNotesDate)
+    }
+
+    func testMakePlateSendsOnlyTheSelectedVersionsAndLogicalFilamentsToTheChosenPrinter() async throws {
+        let other = UUID().uuidString.lowercased()
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.makePlate")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(Set(params.keys), ["destinationId", "items"])
+            XCTAssertEqual(params["destinationId"] as? String, "office")
+            let items = try XCTUnwrap(params["items"] as? [[String: Any]])
+            XCTAssertEqual(items.compactMap { $0["id"] as? String }, [id, other])
+            XCTAssertEqual(items.compactMap { $0["updatedAtMs"] as? Double }, [1_800_000_000_500, 12])
+            XCTAssertEqual(items.compactMap { $0["filament"] as? Int }, [1, 2])
+            for item in items { XCTAssertEqual(Set(item.keys), ["id", "updatedAtMs", "filament"]) }
+            return [try objectReply(request, ready.merging(["id": "new-plate"]) { $1 })]
+        }
+        let made = try await ControlClient(socketPath: server.path).makePlate(destinationId: "office", items: [
+            PlateLayoutItem(id: id, updatedAtMs: 1_800_000_000_500, filament: 1),
+            PlateLayoutItem(id: other, updatedAtMs: 12, filament: 2),
+        ])
+        XCTAssertEqual(made.id, "new-plate")
+        XCTAssertGreaterThan(ControlClient.timeout(for: "objects.makePlate"), 180)
+        withExtendedLifetime(server) {}
+    }
+
+    func testPlateLayoutRequiresAnExplicitCapability() throws {
+        let base: [String: Any] = ["progress": true, "camera": "none", "filaments": "ams", "pause": false,
+                                  "resume": false, "cancel": false, "quality": true, "strength": true]
+        for value in [nil, false, true] as [Bool?] {
+            var fields = base
+            fields["plateLayout"] = value
+            let capabilities = try JSONDecoder().decode(PrinterCapabilities.self, from: JSONSerialization.data(withJSONObject: fields))
+            XCTAssertEqual(capabilities.plateLayout, value)
+        }
+    }
+
     func testBlenderRepairUsesCompanionStatusAndActions() async throws {
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "blender.update")

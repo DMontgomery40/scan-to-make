@@ -275,7 +275,11 @@ final class FileImagesTests: XCTestCase {
         mesh.withUnsafeIndices { bytes in
             XCTAssertEqual(Array(bytes.bindMemory(to: UInt32.self).prefix(9)), Array(0..<UInt32(9)))
         }
+        let serial = await ModelMesh.readAll(parts.map(\.url), materials: [0, 1, 0], opaque: false, maxWorkers: 1)
+        XCTAssertEqual(serial?.map(\.material), [0, 1, 0], "A single decoder must still load all three parts")
         try FileManager.default.removeItem(at: parts[1].url)
+        let serialMissing = await ModelMesh.readAll(parts.map(\.url), materials: [0, 1, 0], opaque: false, maxWorkers: 1)
+        XCTAssertNil(serialMissing)
         let incomplete = await StageModel.loadSTLs(parts)
         XCTAssertNil(incomplete, "One missing part must never turn into a successful partial drawing")
         let cancelled = Task { await ModelMesh.readAll([parts[0].url], materials: [0], opaque: true) }

@@ -15,7 +15,7 @@ const done = pass => ({status: 'done', model: join(pass.outDir, 'touched.stl'), 
 
 async function input(extra = {}) {
   const root = await tempDir('touchup-orch-');
-  return {root, objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')], handoff, claudePath: '/c', ...extra};
+  return {root, objectId: 'obj', preferredEngine: 'blender', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')], handoff, claudePath: '/c', ...extra};
 }
 function recorder(log, runDelayMs = 0) {
   return {
@@ -162,7 +162,7 @@ test('a batch ending in Fusion still releases the Blender used by its earlier pa
       getTool: () => ({inputSchema: {properties: {bind_document: {type: "boolean"}}}}),
       callTool: async () => ({content: [{type: 'text', text: JSON.stringify({connected: true, document_binding: 1, document_id: "owned-token"})}]})}),
   };
-  const first = await input(), last = await input({kind: 'fit'});
+  const first = await input(), last = await input({kind: 'fit', preferredEngine: 'fusion'});
   await Promise.all([runTouchup(first, blender), runTouchup(last, fusion)]);
   assert.equal(log.filter(item => item === 'ensureBlender').length, 1);
   assert.equal(log.filter(item => item === 'stopBlender').length, 1);

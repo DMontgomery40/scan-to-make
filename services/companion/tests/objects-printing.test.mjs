@@ -432,6 +432,83 @@ test('when the inventory cannot be read, a multi-part print falls back to the MC
   assert.equal(f.runs[0].selection.amsMapping, undefined);
 });
 
+for (const slot of [254, 255, 128]) {
+  test(`multipart rechecks and records the proposal's exact slot ${slot} without consulting display inventory`, async t => {
+    const f=await setup(t,{reports:[status('RUNNING',10)]});
+    await multipart(f,{bytes: twoPart3mf(),filaments:[{colour:'#A56837'},{colour:'#A56837'}]});
+    const runner=f.deps.print.services.runner;
+    const identity={slot,colour:'#A56837',material:'PLA',filamentId:'GFA16'};
+    const tray={...identity,label:'Fixture',name:'Brown PLA Wood',feed:slot>=254?'external':'ams',profile:'/p/wood.json',sliceable:true};
+    let checks=0,display=0;
+    runner.filaments=async()=>{display++;return {trays:[]};};
+    runner.proposeFilaments=async ({filaments,chosen})=>{
+      const mapping=filaments.map(({index})=>({index,slot}));
+      if(chosen) {
+        assert.deepEqual(chosen,filaments.map(({index})=>({index,...identity})));
+        checks++;
+      }
+      return {contract:'counterpart/1',trays:[tray],proposal:mapping.map(row=>({...row,verdict:'same-colour'})),mapping,problems:[]};
+    };
+    await f.service.print(f.object.id);
+    await f.approve();
+    const sent=await f.service.settled(f.object.id);
+    assert.deepEqual(f.runs[0].selection.amsMapping,[slot,slot]);
+    assert.equal(f.runs[0].selection.useAms,slot===128);
+    assert.ok(checks>=2,'checked before dispatch and after the printer question');
+    assert.equal(display,0);
+    assert.deepEqual(sent.print.spools,[1,2].map(index=>({index,colour:identity.colour,material:'PLA',name:tray.name})));
+  });
+}
+
+test('a single STL rechecks the selected hotend even when the spool and profile stay the same', async t => {
+  const f = await setup(t, {reports:[status('RUNNING',10)]});
+  const runner = f.deps.print.services.runner;
+  const propose = runner.proposeFilaments.bind(runner);
+  let changed = false;
+  runner.proposeFilaments = async input => {
+    const answer = await propose(input);
+    for (const tray of answer.trays)
+      tray.nozzle = {diameter:0.6,flow:changed?'standard':'high_flow'};
+    return answer;
+  };
+  const run = runner.runBundle;
+  runner.runBundle = (...args) => {
+    changed = true;
+    return run(...args);
+  };
+  await f.service.print(f.object.id);
+  const failed = await f.service.settled(f.object.id);
+  assert.equal(changed,true);
+  assert.equal(failed.state,'failed');
+  assert.match(failed.failure ?? '',/filament or its slicing profile changed/);
+});
+
+test('an unchanged spool with a different hotend flow stops the dispatch after slicing', async t => {
+  const f = await setup(t, {reports:[status('RUNNING',10)]});
+  await multipart(f, {bytes:twoPart3mf(),filaments:[{colour:'#111111'},{colour:'#FFD200'}]});
+  const runner = f.deps.print.services.runner;
+  let replaced = false;
+  const run = runner.runBundle;
+  runner.runBundle = (...args) => {
+    replaced = true;
+    return run(...args);
+  };
+  runner.proposeFilaments = async ({filaments}) => {
+    const mapping = filaments.map(({index})=>({index,slot:27+index}));
+    const trays = mapping.map(({index,slot})=>({
+      slot, colour:index===1?'#111111':'#FFD200', material:'PLA', filamentId:'GFA00',
+      label:'Tool '+index, name:'PLA Basic', feed:'ams', profile:'/p/basic.json', sliceable:true,
+      nozzle:{diameter:0.4,flow:index===1 && !replaced?'high_flow':'standard'},
+    }));
+    return {contract:'counterpart/1',trays,proposal:mapping.map(row=>({...row,verdict:'same-colour'})),mapping,problems:[]};
+  };
+  await f.service.print(f.object.id);
+  const failed = await f.service.settled(f.object.id);
+  assert.equal(replaced,true);
+  assert.equal(failed.state,'failed');
+  assert.match(failed.failure ?? '',/changed before printing started/);
+});
+
 test('a spool swapped while slicing stops the dispatch before anything is sent', async t => {
   const f = await setup(t, {reports: [status('RUNNING', 10)]});
   await multipart(f, {bytes: twoPart3mf(), filaments: [{colour: '#111111'}, {colour: '#FFD200'}]});

@@ -556,7 +556,7 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(settings.ai?.scope, "model-jobs")
         XCTAssertEqual(settings.ai?.revision, "11111111-1111-4111-8111-111111111111")
         XCTAssertEqual(settings.fusion?.state, "unavailable")
-        XCTAssertEqual(settings.fusion?.message, "Open Counterpart on your Mac to check Fusion setup.")
+        XCTAssertEqual(settings.fusion?.message, "On your Mac, open Counterpart → Settings → AI and choose Check Fusion.")
     }
 
     func testScopes() {
@@ -1150,7 +1150,9 @@ final class CompanionClientTests: XCTestCase {
                 return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 1, "state": "new", "photos": [], "passes": [], "capture": have]])
             }
             let shouldFail: Bool = log.lock.withLock {
-                if let fail = log.fail, log.sent.count == fail { log.fail = nil; return true }
+                // Keep the simulated connection down until the next send. Other
+                // workers can finish while the first error is still unwinding.
+                if let fail = log.fail, log.sent.count >= fail { return true }
                 log.sent.append(request.url!.path + "?" + (request.url!.query ?? ""))
                 return false
             }
@@ -1162,9 +1164,8 @@ final class CompanionClientTests: XCTestCase {
             + [UploadFile(kind: .scan, name: "scan.usdz", source: .bytes(Data("preview".utf8)), type: "model/vnd.usdz+zip", preview: true)]
         log.fail = 25
         do { try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }; XCTFail("the fake drops the 26th file") } catch {}
-        let firstCount = log.lock.withLock { log.sent.count }
-        XCTAssertGreaterThanOrEqual(firstCount, 25)
-        XCTAssertLessThanOrEqual(firstCount, 28)
+        let firstCount = log.lock.withLock { log.fail = nil; return log.sent.count }
+        XCTAssertEqual(firstCount, 25)
         XCTAssertFalse(log.lock.withLock { log.sent }.contains { $0.contains("/scan") }, "the preview never goes before every image succeeds")
         log.lock.withLock { log.shares = [] }
         let count = try await uploader.send(files, to: id) { share in log.lock.withLock { log.shares.append(share) } }

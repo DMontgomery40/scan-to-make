@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {HandoffBundleStore, InMemoryElicitationRelay} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
+import {PrintGate} from '../dist/printing/print-gate.js';
 import {ObjectService, InvalidStateError} from '../dist/objects/service.js';
 import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
@@ -16,7 +17,7 @@ const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\n
 const CONFIRM = {type: 'object', properties: {confirmed: {type: 'boolean'}}, required: ['confirmed']};
 const until = async check => { for (let i = 0; i < 100; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error('timed out'); };
 
-async function fixture(t, {printers} = {}) {
+async function fixture(t, {printers, runTouchup, settings, printGate} = {}) {
   const root = await tempDir('object-printers-');
   t.after(() => rm(root, {recursive: true, force: true}));
   const current = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/ssh', args: ['retained-route'], env: {TOKEN: 'private-current-token'}}};
@@ -42,7 +43,7 @@ async function fixture(t, {printers} = {}) {
   }
   const store = new ObjectStore(join(root, 'objects'));
   const service = showing(new ObjectService({store, handoff: current, printerCatalog: catalog, claudePath: '/unused', ...(printers ? {printers} : {}),
-    runTouchup: async () => { throw new Error('unused'); }, stlInfo: async () => undefined,
+    runTouchup: runTouchup ?? (async () => { throw new Error('unused'); }), settings, printGate, stlInfo: async () => undefined,
     print: {services: routes.get('current'), destinations: routes}}));
   t.after(() => service.close());
   const object = await service.create('A hook.');
@@ -51,6 +52,30 @@ async function fixture(t, {printers} = {}) {
   await store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
   return {service, store, object, calls, answers, catalog, routes};
 }
+
+test('a new project remembers its printer once and never picks again for a preview, print or duplicate', async t => {
+  const printers = {...fixedPrinter(), nameOf: () => undefined, capabilities: () => ({contract:'counterpart/1', filaments:'none'}),
+    newProjectDestination: () => 'second', list: () => assert.fail('no printer discovery on creation')};
+  const {service, store, object, calls, catalog} = await fixture(t, {printers});
+  assert.equal(object.printerDestinationId, 'second');
+  assert.equal((await store.get(object.id)).printerDestinationId, 'second');
+  assert.equal(catalog.defaultDestinationId, 'current');
+  printers.newProjectDestination = () => assert.fail('an existing project must keep its destination');
+  const printing = await service.print(object.id);
+  assert.equal(printing.print.destination.id, 'second');
+  await until(async () => (await service.get(object.id)).printConfirmation);
+  const question = (await service.get(object.id)).printConfirmation;
+  await service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}});
+  await service.settled(object.id);
+  assert.deepEqual(calls.map(c => c.destination), ['second']);
+  await service.selectPrinter(object.id, 'current');
+  assert.equal((await service.duplicate(object.id)).printerDestinationId, 'current');
+  await service.setProjectSettings(object.id, {printerDestinationId:null});
+  const cleared = await service.get(object.id);
+  assert.equal(cleared.printerDestinationId, undefined);
+  assert.equal(cleared.print.destination.id, 'second');
+  assert.equal((await service.duplicate(object.id)).printerDestinationId, undefined);
+});
 
 test('selected printer dispatches through its own runner and confirmation relay; a running job cannot be retargeted', async t => {
   const {service, store, object, calls, answers} = await fixture(t);
@@ -267,4 +292,182 @@ test('a feed label alone cannot stand in for a successful printer capability rea
   await assert.rejects(service.filaments(object.id), /Check the printer connection/);
   await assert.rejects(service.estimate(object.id), /Check the printer connection/);
   assert.equal(calls.length, 0);
+});
+
+test('the Mac builds a new checked plate from saved revisions on the chosen printer, leaving originals and jobs alone', async t => {
+  const {readFile,stat} = await import('node:fs/promises');
+  const {zipSync,strToU8} = (await import('node:module')).createRequire(new URL('../../printer-handoff/package.json',import.meta.url))('fflate');
+  const printers={...fixedPrinter(),nameOf:()=>undefined, capabilities:id=>({contract:'counterpart/1',filaments:'ams',plateLayout:id==='second'})};
+  const printGate = new PrintGate();
+  const {service,store,object,routes,calls} = await fixture(t,{printers,printGate});
+  const first=await store.update(object.id,o=>({...o,title:'Hook'}));
+  const second=await service.duplicate(first.id);
+  const draft = [first,second].map((p,i)=>({id:p.id,updatedAtMs:p.updatedAtMs,filament:i+1}));
+  const parts = draft.map((p,i)=>({name:[first.title,second.title][i],filament:p.filament}));
+  const dispatch = createControlDispatcher({auth:{},companionVersion:'test',objects:service});
+  const make = (items=draft,destinationId='second')=>dispatch('objects.makePlate',{items,destinationId});
+  const runner = routes.get('second').runner;
+  let outputs=0,staged,replace=false,overwrite=false;
+  runner.makePlate = async input => {
+    outputs++;
+    assert.ok(printGate.held('second'));
+    assert.equal(printGate.beginUpdate(['second']),false);
+    staged=input.outPath;
+    assert.deepEqual(input.parts.map(({name,filament})=>({name,filament})),parts);
+    for (const part of input.parts) {
+      assert.ok(!part.path.startsWith(store.dir(first.id)));
+      assert.deepEqual(await readFile(part.path),STL);
+    }
+    if(replace)await store.update(second.id,o=>({...o,title:'Changed during layout'}));
+    if(overwrite) await writeFile(join(store.dir(second.id),'current','model.stl'),Buffer.from(STL.toString().replace('1 0 0','2 0 0')));
+    await writeFile(staged,zipSync({
+      '[Content_Types].xml':strToU8('<Types/>'),
+      '3D/3dmodel.model':strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
+      'Metadata/model_settings.config':strToU8('<config><object id="3"><part id="1"><metadata key="extruder" value="1"/></part><part id="2"><metadata key="extruder" value="2"/></part></object></config>'),
+    }));
+  };
+  const conflict = error=>error.code==='conflict';
+  assert.ok(printGate.beginUpdate(['second']));
+  await assert.rejects(make(), /software is updating/);
+  printGate.endUpdate(['second']);
+  assert.ok(!printGate.busy());
+  await assert.rejects(make(draft,'current'),conflict);
+  await assert.rejects(make(draft,'unknown'),conflict);
+  await assert.rejects(make([draft[0],draft[0]]),conflict);
+  await assert.rejects(make([draft[0],{...draft[1],filament:3}]),conflict);
+  await assert.rejects(make([draft[0],{...draft[1],path:'/not-an-input.stl'}]),{code:'invalid-request'});
+  await assert.rejects(make([draft[0],{...draft[1],updatedAtMs:1000}]),conflict);
+  assert.equal(outputs,0);
+  const {object:plate}=await make();
+  assert.ok(!printGate.busy());
+  await service.partsMeshed();
+  assert.equal(plate.state,'ready');
+  assert.equal(plate.printerDestinationId,'second');
+  const saved=await store.get(plate.id);
+  assert.deepEqual(saved.current.filaments,parts.map(({name})=>({name})));
+  assert.equal(saved.versions.length,1);
+  assert.equal(saved.print,undefined);
+  assert.deepEqual(await store.get(first.id),first);
+  assert.deepEqual(await store.get(second.id),second);
+  assert.deepEqual(calls,[]);
+  await assert.rejects(stat(staged),{code:'ENOENT'});
+  runner.filaments = async()=>[];
+  runner.proposeFilaments=async()=>({contract:'counterpart/1',proposal:[],trays:[],problems:[{code:'no-profile',message:'Loaded spools need a profile for this printer.'}]});
+  await assert.rejects(service.colourMapping(plate.id), /Loaded spools need a profile/);
+  overwrite=true;
+  await assert.rejects(make(), /selected project changed/);
+  await writeFile(join(store.dir(second.id),'current','model.stl'),STL);
+  overwrite=false;
+  replace=true;
+  await assert.rejects(make(), /selected project changed/);
+  assert.ok(!printGate.busy());
+  await assert.rejects(stat(staged),{code:'ENOENT'});
+  assert.equal((await store.list()).length,3);
+  const changed=await store.get(second.id);
+  for (const patch of [{state:'printing'}, {print:{uncertain:true,bundleId:'prior'}}, {current:{...second.current,draft:{}}}, {current:{model:'current/other.3mf',renders:[]}}]) {
+    const other=await store.update(second.id,()=>({...changed,...patch}));
+    await assert.rejects(make([draft[0],{...draft[1],updatedAtMs:other.updatedAtMs}]),conflict);
+  }
+  assert.equal(outputs,3);
+  assert.equal((await store.list()).length,3);
+});
+
+test('Print Together and its duplicate revise their own 3MFs and never need a source STL', async t => {
+  const {readFile} = await import('node:fs/promises');
+  const inputs=[];
+  const {service,object,store,routes}=await fixture(t,{runTouchup:async input=>{
+    inputs.push(input);
+    const passDir=await tempDir('plate-pass-');
+    const model=join(passDir,'touched.stl'), parts=join(passDir,'touched.3mf');
+    await writeFile(model,STL);
+    await writeFile(parts,Buffer.concat([await readFile(input.scan[0]),Buffer.from(' saved')]));
+    return {status:'done',passDir,model,parts,engine:'code',renders:[],checkpoints:[],stats:{toolCalls:1,seconds:1}};
+  }});
+  const filaments=[{name:'Left + Side'},{name:'Right'}];
+  const path='current/plate.3mf';
+  await rm(join(store.dir(object.id),'current','model.stl'));
+  await writeFile(join(store.dir(object.id),path),'original');
+  await store.update(object.id,o=>({...o,printerDestinationId:'second',kind:'fit',
+    current:{model:path,arrangedPlate:true,filaments,renders:[]}}));
+  let editedGroups=2;
+  routes.get('second').runner.modelPlates=async ({modelPath})=>({plates:[{index:0,sliced:false,objects:['Left','Side','Right'],
+    parts:['Left','Side','Right'].map((name,i)=>({name,filament:i===2?2:1,object:i+1})),
+    filaments:filaments.slice(0,modelPath.endsWith('touched.3mf') ? editedGroups : 2).map((f,i)=>({...f,index:i+1}))}]});
+  const copy=await service.duplicate(object.id);
+  for (const project of [copy,object]) {
+    await service.correct(project.id,'Round the left corner.');
+    const updated=await service.settled(project.id);
+    assert.equal(updated.state,'ready',updated.failure);
+    assert.deepEqual(inputs.at(-1).scan,[join(store.dir(project.id),path)]);
+    assert.equal(inputs.at(-1).designerCopy,true);
+    assert.equal(updated.current.arrangedPlate,true);
+    assert.deepEqual(updated.current.filaments,filaments);
+    assert.equal(await readFile(join(store.dir(project.id),updated.current.model),'utf8'),'original saved');
+  }
+  editedGroups=1;
+  await service.correct(object.id,'Round another corner.');
+  const failed=await service.settled(object.id);
+  assert.match(failed.failure,/spool groups/);
+  assert.equal(await readFile(join(store.dir(object.id),failed.current.model),'utf8'),'original saved');
+});
+
+test('updates cannot change the selected printer under a design, or consume an unanswered question', async t => {
+  const printGate = new PrintGate();
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const {service, store} = await fixture(t, {printGate,runTouchup:async () => {
+    entered.resolve();
+    await finish.promise;
+    throw new Error('worker stopped');
+  }});
+  const project = await service.create('A fitted insert','fit');
+  await service.selectPrinter(project.id,'second');
+  printGate.beginUpdate(['second']);
+  await assert.rejects(service.start(project.id),/software is updating/);
+  assert.equal(printGate.holding(),false);
+  printGate.endUpdate(['second']);
+  await service.start(project.id);
+  await entered.promise;
+  try {
+    assert.ok(printGate.held('current') && printGate.held('second'));
+    assert.equal(printGate.beginUpdate(['second']),false);
+  } finally { finish.resolve(); }
+  await service.settled(project.id);
+  assert.equal(printGate.busy(),false);
+  const before=await store.update(project.id, o=>({...o,state:'needs-closeup',
+    ask:{id:'clarify',question:'Which part?',answers:['text'],status:'open',askedAtMs:Date.now()}}));
+  assert.ok(printGate.beginUpdate(['second']));
+  await assert.rejects(service.answerCloseup(project.id,{text:'The loop.'}),/software is updating/);
+  assert.deepEqual(await store.get(project.id),before);
+  assert.ok(!printGate.holding());
+  printGate.endUpdate(['second']);
+});
+
+test('the native design pass follows the chosen active profile and passes only the user’s spare palette', async t => {
+  const {CompanionSettingsStore}=await import('../dist/settings.js');
+  const settings=new CompanionSettingsStore(join(await tempDir('design-spares-'),'settings.json'));
+  const inputs=[];
+  const {service,routes,catalog}=await fixture(t,{settings,runTouchup:async input=>{
+    inputs.push(input);
+    throw new Error('deliberate stop before the design worker');
+  }});
+  const dispatch=createControlDispatcher({auth:{},companionVersion:'test',objects:service});
+  const spare={material:'TPU',colour:'#F01234',name:'85A'};
+  const {spools} = await dispatch('filaments.save',spare);
+  assert.deepEqual((await dispatch('filaments.list',{})).spools,spools);
+  assert.ok(spools[0].id);
+  const session=catalog.resolve('second');
+  session.process.command='/selected/active';
+  routes.get('second').runner.session={config:session};
+  const project=await service.create('Make a fitted shoe insert.','fit');
+  await service.selectPrinter(project.id,'second');
+  const started=await service.start(project.id);
+  await service.settled(project.id);
+  assert.equal(started.passes[0].stages[0].words,'Getting the design engine ready');
+  assert.equal(inputs.length,1);
+  assert.equal(inputs[0].handoff.selection.host,'second.local');
+  assert.equal(inputs[0].handoff.process.command,session.process.command);
+  assert.deepEqual(await inputs[0].readSpares(),[spare]);
+  await assert.rejects(dispatch('filaments.save',{...spare,slot:5}),{code:'invalid-request'});
+  assert.deepEqual(await dispatch('filaments.remove',{id:spools[0].id}),{spools:[]});
+  assert.deepEqual(await inputs[0].readSpares(),[], 'a queued design reads the latest library');
 });

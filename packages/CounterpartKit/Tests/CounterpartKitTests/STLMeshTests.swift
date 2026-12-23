@@ -131,6 +131,10 @@ extension STLMeshTests {
         defer { try? FileManager.default.removeItem(at:url) }
         let whole = await PackedModelMesh.readAll([url,url],recover:true)
         XCTAssertEqual(whole?.count,2)
+        let sequential = await PackedModelMesh.readAll([url,url],recover:true,maxWorkers:1)
+        XCTAssertEqual(sequential?.count,2)
+        let sequentialMissing = await PackedModelMesh.readAll([url,url.appendingPathExtension("absent")],recover:true,maxWorkers:1)
+        XCTAssertNil(sequentialMissing)
         let missing = await PackedModelMesh.readAll([url,url.appendingPathExtension("absent")],recover:true)
         XCTAssertNil(missing)
         let task = Task { () -> [PackedModelMesh]? in

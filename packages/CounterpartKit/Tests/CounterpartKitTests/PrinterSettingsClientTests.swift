@@ -18,13 +18,16 @@ final class PrinterSettingsClientTests: XCTestCase {
         let printer = PrinterDestination(id: "office", name: "Office", backend: "bambu-printer-mcp", model: "p1s")
         XCTAssertFalse(printer.hasCamera)
         XCTAssertFalse(printer.isMonitoring)
+        XCTAssertTrue(printer.canPreparePrint)
         var monitor = printer
         for state in ["offline", "busy", "unknown", "ready"] {
             monitor.state = state
             monitor.capabilities = .init(camera: "none")
+            XCTAssertEqual(monitor.canPreparePrint, state != "offline")
             monitor.capabilities?.statusOnly = true
             let decoded = try JSONDecoder().decode(PrinterDestination.self, from: JSONEncoder().encode(monitor))
             XCTAssertTrue(decoded.isMonitoring)
+            XCTAssertFalse(decoded.canPreparePrint)
             XCTAssertEqual(decoded.displayState, state == "ready" ? "monitoring" : state)
             XCTAssertNotEqual(decoded.isReady, true)
             XCTAssertFalse(decoded.hasCamera)

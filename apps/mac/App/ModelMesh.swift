@@ -70,13 +70,14 @@ struct ModelMesh: Sendable {
     }
 
     /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
-    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool) async -> [Piece]? {
+    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool,
+                        maxWorkers: Int = ProcessInfo.processInfo.activeProcessorCount) async -> [Piece]? {
         guard !Task.isCancelled, urls.count == materials.count else { return nil }
         if urls.isEmpty { return [] }
         let worker = Task.detached(priority: .userInitiated) { () -> [Piece]? in
-            let limit = min(urls.count, max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8)))
+            let limit = min(urls.count, max(1, min(maxWorkers, 8)))
             var pieces: [Piece]
-            if limit == 1 {
+            if urls.count == 1 {
                 guard let mesh = read(urls[0]) else { return nil }
                 pieces = [(mesh, materials[0])]
             } else {

@@ -130,6 +130,12 @@ failure message when setup needs attention. Transport/unit tests do not establis
 provider login, live Fusion setup, or native phone acceptance.
 
 
+## Filament library
+
+Settings → Printers → Filament Library on Mac keeps up to 256 spare spools in the companion’s local settings document. Only the local `filaments.list`, `filaments.save` and `filaments.remove` methods edit or return this list. A spool has a UUID, a material of up to 48 characters, a `#RRGGBB` colour and an optional name of up to 80 characters. A save without an ID creates a new UUID. Updating or removing an unknown ID fails. After an uncertain save, reload before submitting again.
+
+Design passes receive the latest spare colours grouped by material and product name. The library has no physical slot assignments. Choosing a material for printing still requires a fresh check of the selected printer.
+
 ## The code design engine (`cad`)
 
 `cad` is the printer MCP's code design engine (PRD §8.9), as the companion reads it from the MCP's own `cad_status`

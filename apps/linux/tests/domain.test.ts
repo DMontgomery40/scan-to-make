@@ -1968,3 +1968,12 @@ test("#631: a 3MF without editable mappings previews without requesting or overr
     assert.match(page.textContent!, /Review this plate/);
   });
 });
+
+test("a retained picture distinguishes edited renders, while content-named pictures stay reusable", async () => {
+  const { pictureKey } = await import("../src/Stage");
+  const render = "current/renders/top.png";
+  assert.notEqual(pictureKey("hook", render, 1), pictureKey("hook", render, 2));
+  assert.notEqual(pictureKey("hook", render, 1), pictureKey("base", render, 1));
+  const drawing = "pictures/part-a-b.png";
+  assert.equal(pictureKey("hook", drawing, 1), pictureKey("hook", drawing, 2));
+});

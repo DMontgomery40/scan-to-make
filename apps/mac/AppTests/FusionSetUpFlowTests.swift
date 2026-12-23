@@ -20,6 +20,18 @@ final class FusionSetUpFlowTests: XCTestCase {
 
     private let ready = #"{"platform":"darwin","supported":true,"fusion":{"installed":true,"path":"/Applications/Autodesk Fusion.app"},"ready":true,"installed":{"addin":"installed","port_agent":"installed","env":"written"}}"#
 
+    func testCheckingSetupNeverAsksFusionToStartAndTheAnswerExpires() async throws {
+        let steps = FusionSetup.Steps(setup: { install in
+            XCTAssertFalse(install)
+            return MCPCall.Reply(isError: false, text: self.ready, server: "fixture")
+        }, status: { XCTFail("Checking setup must not launch Fusion"); return .notConfigured })
+        let setup = try await FusionSetup.check(steps: steps)
+        let now = Date()
+        let answer = FusionSetup.LastCheck(setup: setup, checkedAt: now)
+        XCTAssertEqual(answer.current(at: now.addingTimeInterval(599)), setup)
+        XCTAssertNil(answer.current(at: now.addingTimeInterval(600)))
+    }
+
     func testSetUpAsksThePrinterMCPToInstallThenAsksFusion() async throws {
         var asked: [Bool] = []
         let steps = FusionSetup.Steps(setup: { install in asked.append(install); return MCPCall.Reply(isError: false, text: self.ready, server: "bambu-printer-mcp") },

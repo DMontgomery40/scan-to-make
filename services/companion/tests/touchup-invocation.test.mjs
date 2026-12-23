@@ -354,6 +354,8 @@ test('a copy is made in the colours its photos show, and the code engine makes t
     assert.match(colours, /latest colour request takes priority over the photos and earlier passes/, engine);
     assert.match(colours, /For one colour, keep the whole shape in one STL and omit the 3MF and the parts list/, engine);
     assert.match(colours, /one part per colour/, engine);
+    assert.match(colours, /distinct materials as separate colours.*identical RGB/, engine);
+    assert.match(colours, /material family when requested or needed/, engine);
     assert.match(colours, /guidance on using several colours/, `${engine}: the printer's judgement is the MCP's`);
     assert.match(colours, /"Made as the original is: black letters in a wood-colour base\. Prints as one piece in two colours\."/, engine);
     assert.match(colours, /out\/touched\.3mf/, engine);

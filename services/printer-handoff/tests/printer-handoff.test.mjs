@@ -274,6 +274,8 @@ test('bambu sequence slices, inspects and prints after phone confirmation, with 
     use_printer_filaments: false, orient: true, arrange: true, ensure_on_bed: true,
   });
   assert.equal(calls[2].arguments.three_mf_path, result.slicedPath);
+  assert.deepEqual(calls[2].arguments.nozzle_diameters, [0.4]);
+  assert.equal('nozzle_diameter' in calls[2].arguments, false, 'print_3mf rejects both diameter fields together');
   assert.equal('cameraSnapshot' in f.seen.at(-1), false);
   assert.equal(f.relay.pending().length, 0);
 });
@@ -328,6 +330,7 @@ test('generic Bambu sequence prints the sliced 3MF with print_3mf', async t => {
   const calls = (await f.calls()).filter(entry => entry.tool);
   assert.deepEqual(calls.map(entry => entry.tool), ['slice_stl', 'print_3mf']);
   assert.equal(calls.at(-1).arguments.nozzle_diameter, '0.4');
+  assert.equal('nozzle_diameters' in calls.at(-1).arguments, false);
 });
 
 test('runBundle prints a claimed bundle and records the sliced artifact back', async t => {
@@ -511,6 +514,21 @@ test('a successful retry clears its prior failure code', async t => {
   assert.equal(result.manifest.failure, undefined);
 });
 
+
+test('only the dispatch tool’s own definite outcome clears uncertainty and preserves its reason', async t => {
+  for (const [dispatch, code] of [['not-sent','tool-failed'], ['wrong-tool','dispatch-uncertain'],
+    ['unknown','dispatch-uncertain'], ['rejected','printer-command-rejected']]) {
+    const f = await setup(t, {dispatch});
+    const store = new HandoffBundleStore(join(f.root, 'outcome'));
+    const bundle = await store.create({stl, prompt:'fixture', backend:'bambu-printer-mcp', selection});
+    await assert.rejects(f.runner.runBundle(store, bundle.id, {print:true}), error => {
+      assert.equal(error.code, code, dispatch);
+      assert.match(error.detail, /dock 5/);
+      return true;
+    });
+    assert.equal((await store.read(bundle.id)).status, code === 'dispatch-uncertain' ? 'uncertain' : 'failed');
+  }
+});
 
 test('a known pre-dispatch printer refusal preserves its reason without claiming it may have started', async t => {
   const f = await setup(t, {dispatch:'preflight-error'});

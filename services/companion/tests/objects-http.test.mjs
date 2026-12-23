@@ -1032,7 +1032,7 @@ test('saved project engine reaches the next worker and copies reject Fusion', as
   assert.equal(inputs[0].preferredEngine, 'blender');
   const copy = await service.create('Copy the clip', 'copy');
   await store.update(copy.id, o => ({...o, scan: 'scan.usdz'}));
-  await assert.rejects(service.setProjectSettings(copy.id, {designEngine: 'fusion'}), /cleaned up by the code design engine, or Blender without it/);
+  await assert.rejects(service.setProjectSettings(copy.id, {designEngine: 'fusion'}), /cleaned up by the code design engine/);
   // Nothing scanned: the request is a new design, which may use Fusion.
   const unscanned = await service.create('A guitar pick that says Vivi', 'copy');
   await service.setProjectSettings(unscanned.id, {designEngine: 'fusion'});
@@ -1170,6 +1170,35 @@ test('a cancelled thumbnail waiter releases its file before an earlier decoder f
     assert.deepEqual(calls, ['first']);
   } finally { release(); await Promise.all([first, last]); await previews.close(); }
   assert.deepEqual(calls, ['first', 'last']);
+});
+
+test('a shared thumbnail queued behind a busy worker uses a remaining viewer’s open file', {timeout:3000}, async () => {
+  const {ScanThumbnails} = await import('../dist/objects/scan-thumbnails.js');
+  const {open} = await import('node:fs/promises');
+  const jpeg = Buffer.from([0xff,0xd8,0xff,0xd9]);
+  const first = await open(new URL(import.meta.url)), second = await open(new URL(import.meta.url));
+  const active = new AbortController(), cancelled = new AbortController();
+  const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+  const draws = [];
+  const previews = new ScanThumbnails(async file => {
+    if (file === 'block') { entered.resolve(); await gate.promise; return; }
+    await file.stat();
+    draws.push(file);
+    return jpeg;
+  }, 1);
+  try {
+    const worker = previews.get('block', 'block', active.signal);
+    await entered.promise;
+    const rejected = assert.rejects(previews.get(first, 'same', cancelled.signal), {name:'AbortError'});
+    const remaining = previews.get(second, 'same', active.signal);
+    cancelled.abort();
+    await rejected;
+    await first.close();
+    gate.resolve();
+    await worker;
+    assert.deepEqual(await remaining, jpeg);
+    assert.deepEqual(draws, [second]);
+  } finally { gate.resolve(); await previews.close(); await first.close(); await second.close(); }
 });
 
 test('thumbnail cache hits return immediately without waiting on active decoders and concurrency is bounded', {timeout:3000}, async () => {

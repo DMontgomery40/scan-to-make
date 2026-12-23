@@ -32,11 +32,11 @@ export const TOUCHUP_RESULT_SCHEMA = {
         text: {type: 'string', maxLength: 200, description: 'One short line, at most 200 characters'},
         toleranceMm: {type: 'number', minimum: 0, description: 'For estimated sizes: plus or minus this many millimetres'},
       }}},
-    parts: {type: 'array', maxItems: 64, description: 'Only for a model in more than one colour: the parts of out/touched.3mf in filament order (the first prints on filament 1), each with its colour as #RRGGBB (the one the person asked for, or for a copy the original’s from the photos), so Counterpart can put it on the nearest loaded spool',
+    parts: {type: 'array', maxItems: 64, description: 'For a model with multiple colours or materials, list the parts of out/touched.3mf in filament order (the first prints on filament 1), each with its colour as #RRGGBB (the one the person asked for, or for a copy the original’s from the photos), so Counterpart can put it on the nearest loaded spool',
       items: {type: 'object', additionalProperties: false, required: ['colour'], properties: {
         name: {type: 'string', maxLength: 128, description: 'The part’s name in the 3MF, at most 128 characters, like "body" or "letters"'},
         colour: {type: 'string', pattern: '^#[0-9A-Fa-f]{6}$', description: 'The colour this part should print in, as #RRGGBB'},
-        material: {type: 'string', maxLength: 64, description: 'The material, at most 64 characters, only when the request names one for this part (for example PLA or PETG)'},
+        material: {type: 'string', maxLength: 64, description: 'The material family, at most 64 characters, such as PLA or TPU, when requested or needed for this part to work'},
       }}},
     ask: {type: 'object', additionalProperties: false, required: ['question'], description: 'When status is needs_closeup: the one question, and where to look',
       properties: {
@@ -171,7 +171,7 @@ Settle the sizes the part must fit in this order, before modelling anything that
  * others combine one STL per colour with counterpart_make_3mf. Either way they end as out/touched.3mf.
  */
 const COLOUR_RULES = (code: boolean, coloured: boolean) => `${RULE_SECTIONS.colours}
-- The person's latest colour request takes priority over the photos and earlier passes. For one colour, keep the whole shape in one STL and omit the 3MF and the parts list. This includes a request to make a previous multicolour design in one colour. The remaining instructions apply only to designs in several colours.
+- The person's latest colour request takes priority over the photos and earlier passes. Count distinct materials as separate colours here, even with identical RGB values. For one colour, keep the whole shape in one STL and omit the 3MF and the parts list. This includes a request to make a previous multicolour design in one colour. The remaining instructions apply only to designs in several colours.
 - Make the model in more than one colour when the person asks for colours. When the person leaves the colours up to you, match a copy to its original. When its photos plainly show it made of more than one material or colour (black letters standing in a wooden base, a red cap on a clear bottle), make it in those colours, one part per colour. Ink stays ink: a printed colour may become a part flush with the surface it is printed on, never raised. When the photos leave it unclear, make it in one colour.
 - Check the printer MCP’s guidance on using several colours before promising a multicolour part. Follow its instructions for this printer.
 ${code
@@ -184,9 +184,13 @@ ${code
       : "- Model each colour as its own body or object, export each one as an STL, and combine them with the printer MCP's counterpart_make_3mf into out/touched.3mf, one part per colour (part 1 on filament 1, and so on). Still export the whole model to out/touched.stl."}${coloured ? `
 - Slice the 3MF once with slice_stl. If the slice refuses with needs-more-filaments, say its slicer_report.message in your summary, as it is, and offer the one-colour print.` : ''}
 - Order the parts as the request names their colours, or for a copy from the largest part to the smallest. Build them lying the way the object should print: a 3MF keeps its placement exactly as made (Counterpart never re-orients a 3MF), so the orientation you model is the orientation that prints, supports included.
-- Report every part under "parts" in your answer, in that same order, with its name and its colour as #RRGGBB (the one the person asked for, or the original's from the photos), and its material only when the person named one: this list is how Counterpart knows which spool each part belongs on.
+- Report every part under "parts" in your answer, in that same order, with its name and its colour as #RRGGBB (the one the person asked for, or the original's from the photos), and the material family when requested or needed for that part to work. Counterpart uses this list to suggest spools.
 - Say it plainly in the summary's first sentence, naming colours, not materials you can't confirm, for example: "Made as the original is: black letters in a wood-colour base. Prints as one piece in two colours."
 - Counterpart prints the 3MF and puts each part on a spool; never tell the person how to slice, which filament slot to use or which layer height to pick.`;
+
+const DESIGNER_CODE_RULES = `${RULE_SECTIONS.designerCopy}
+- Give the working 3MF project as a declared input to cad_run. Use the printer MCP's instructions for editing an existing 3MF in mesh mode. Return that edited project from the final run so its 3MF, combined STL and views stay together. Counterpart copies the results.
+- Change only what the person requested. Preserve the other parts, plate placement, painted colours, print settings and all unrelated files. Never rebuild from the merged mesh or create a new project. Compare the result against the designer's original. If the edit would discard any other detail, explain the limitation and stop.`;
 
 const DESIGNER_COPY_RULES = `${RULE_SECTIONS.designerCopy}
 - The files list names a designer's 3MF project: that project is the thing being copied, and it prints with the designer's own parts, plate placement, painted colours and print settings. Change only what the person asked for, inside that project: edit its object models in place (for example re-paint or add faces with the same colour attributes the designer used, or change one object's mesh) and write the whole project, every other file unchanged, to out/touched.3mf. Never rebuild it from the merged mesh or with counterpart_make_3mf, never turn painted markings into separate parts, and never move, turn or rescale what the designer laid out. Export the merged mesh to out/touched.stl as well, for the renders. Check it against the designer's own file: everything the designer's file prints must still print. Counterpart refuses a copy whose print settings differ from the designer's file.`;
@@ -337,6 +341,7 @@ export const BLENDER_RULES = `${ON_ENGINE.blender}\n` + "- Reach Blender only th
  */
 export interface DesignGuidance {
   design?: string; slicing?: string; cad?: string;
+  printer?: import('@scan-to-make/printer-handoff').DesignFacts;
   onDemandTool?: string;
   onDemand?: {name:string; when:string}[];
   /**
@@ -384,7 +389,7 @@ export function systemRules(pass: PassRules, guidance: DesignGuidance = {}): str
   const text: Record<keyof typeof RULE_SECTIONS, () => string> = {
     newDesign: () => NEW_DESIGN_RULES(engineName), captured: () => CAPTURED_RULES(code ? '' : " Use Blender's existing sculpt, modelling and modifier tools for that cleanup."),
     fitSizes: () => FIT_SIZE_RULES(code ? CODE_FIT_CHECK : ''),
-    colours: () => COLOUR_RULES(code, guidance.partColours === true), designerCopy: () => DESIGNER_COPY_RULES, namedModel: () => NAMED_MODEL_RULES,
+    colours: () => COLOUR_RULES(code, guidance.partColours === true), designerCopy: () => code ? DESIGNER_CODE_RULES : DESIGNER_COPY_RULES, namedModel: () => NAMED_MODEL_RULES,
     seats: () => SEAT_RULES(code),
   };
   if (pass.locate) return [code ? CODE_LOCATE_CORE : BLENDER_RULES, LOCATE_RULES(code)].join('\n\n')

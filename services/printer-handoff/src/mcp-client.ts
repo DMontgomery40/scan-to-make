@@ -388,9 +388,19 @@ export class PrinterMcpClient {
     // A printer refusal names itself with a stable code in the MCP's structured error (both MCPs, src/refusal.ts):
     // keep the actionable refusal instead of inventing uncertainty. The app never reads the words (PRD §8.0).
     // printer-upload-failed: the file never reached the printer and no command was sent (bambu-printer-mcp 1.1.74).
-    if (result.isError && name === 'print_3mf') {
-      const code = (result.structuredContent as {code?: unknown} | undefined)?.code;
-      if (code === 'printer-command-rejected' || code === 'printer-not-ready' || code === 'printer-upload-failed') fail(code, undefined, failureDetail(result, this.#config));
+    if (result.isError && (name === 'print_3mf' || name === 'upload_gcode')) {
+      const {code, tool, status, printOutcome} = result.structuredContent ?? {};
+      // A newer server reports dispatch separately from the reason. An unknown outcome
+      // or a reply for another command cannot authorize another attempt.
+      const legacy = printOutcome === undefined && name === 'print_3mf';
+      const own = status === 'error' && tool === name;
+      if (code === 'printer-command-rejected' && (legacy || (own && printOutcome === 'rejected')))
+        fail(code, undefined, failureDetail(result, this.#config));
+      if (legacy || (own && printOutcome === 'not-sent')) {
+        if (code === 'printer-not-ready' || code === 'printer-upload-failed')
+          fail(code, undefined, failureDetail(result, this.#config));
+        if (!legacy) fail('tool-failed', undefined, failureDetail(result, this.#config), result.structuredContent);
+      }
     }
     // Unstructured tool errors can include a lost post-dispatch acknowledgement.
     // A declined confirmation is known not to dispatch; other ambiguous results

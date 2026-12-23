@@ -104,6 +104,10 @@ Destination `capabilities.materialChoice` (PR 5) says the same per printer; what
 | `objects.selectPrinter` | `{id, destinationId}` | `{object}` | |
 | `objects.filaments` | `{id}` | `{filaments}`; `suggested` from PR 2 | |
 | `objects.colourMapping` | `{id}` | `{filaments, trays, modelVersion}`: a multi-part model's filaments with the suggested spool for each colour; `modelVersion` binds the sheet's choices to these model bytes, plate and declared colours (#293) | |
+| `objects.makePlate` | `{destinationId, items: [{id, updatedAtMs, filament}]}` | `{object}` with its own editable 3MF. Pick 2–64 distinct finished local STL projects. Assign consecutive spool groups starting at 1. Requires destination `capabilities.plateLayout` and respects `plateFilamentLimit`. Leaves each source unchanged. | Mac |
+| `filaments.list` | `{}` | `{spools}` from the [local filament library](settings.md#filament-library) | Mac |
+| `filaments.save` | `{id?, material, colour, name?}` | `{spools}` after creating a spool or updating the given UUID | Mac |
+| `filaments.remove` | `{id}` | `{spools}` after removing that UUID | Mac |
 | `objects.estimate` | `{id, destinationId?, quality?: "draft"\|"standard"\|"fine", strength?: "standard"\|"strong"\|"max", filaments?: [tray…], filamentsModelVersion?}` | `PrintEstimate` `{destinationId, quality, strength, seconds?, grams?, layers?, layerHeightMm?, infillPercent?, wallLoops?, slicedAt}` | PR 2 `copies` from PR 8b. |
 | `objects.print` | `{id, checked?, filament?, filaments?: [tray…], filamentsModelVersion?, quality?, strength?, colour?: {auto: true}\|{amsSlot}\|{external: true}\|{material}}` | `{object}` (settings PR 2; `material` on every printer PR 5; `filaments` the spool per colour of a multi-part model with its required `filamentsModelVersion`, #293) | `copies` (1–64) from PR 8b; a Done project prints without `checked`. |
 | `objects.answerPrintConfirmation` | `{id, confirmationId, answer: {action: "accept", content: {<field>: boolean\|string ≤ 4096\|number}}\|{action: "decline"\|"cancel"}}` | `{object}`. An answer that doesn't fit the question is `invalid-request` with the field and reason as `message`. | strings and numbers PR 5 |
@@ -128,7 +132,7 @@ Destination `capabilities.materialChoice` (PR 5) says the same per printer; what
 | `liveActivity.tokens` | `{}` | `{pushToStart: [{deviceId, token, updatedAt}], activities: [{printId, deviceId, token, updatedAt}]}` | PR 3 |
 | `devices.list` | `{}` | as above, each device also with `model?` (the phone's `X-Scan-Device-Model`), `lastSeenAt?` (ms of its last authenticated request) and `legacy?: true` (below) | PR 3 for `model` and `lastSeenAt`, PR 5 for `legacy` |
 
-**Deadlines.** Every connection still carries one request. Its deadline is 10 s, except `events.wait` (its `timeoutMs` plus 5 s), `objects.estimate` (630 s: its slice may take 600 s, after the plates, settings and spools are read) and the printer methods whose rows give their own. A camera read gives up after 10 s.
+**Deadlines.** Every connection still carries one request. Its deadline is 10 s, except `events.wait` (its `timeoutMs` plus 5 s), `objects.makePlate` (180 s), `objects.estimate` (630 s: its slice may take 600 s, after the plates, settings and spools are read) and the printer methods whose rows give their own. A camera read gives up after 10 s.
 
 **`objects.addFile`.** `path` is an absolute path on this Mac: the companion reads the file itself because requests are capped at 64 KiB. It must be a regular file (a symlink is followed), and its extension and first bytes must agree.
 

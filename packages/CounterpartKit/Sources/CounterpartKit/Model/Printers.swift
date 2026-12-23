@@ -92,6 +92,9 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var isReady: Bool? { state.flatMap { $0 == "unknown" ? nil : $0 == "ready" && !isMonitoring } }
     public var isOffline: Bool { state == "offline" }
     public var isMonitoring: Bool { state == "monitoring" || capabilities?.statusOnly == true }
+    /// A saved offline printer stays selected. Resume spool reads once it reconnects.
+    /// An unknown state can still be probed, and a busy printer can preview the next job.
+    public var canPreparePrint: Bool { !isOffline && !isMonitoring }
     /// An idle monitor cannot accept a print. Live busy and offline states still matter.
     public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
     /// A connection must actually report a camera before the view asks for frames.
