@@ -184,11 +184,14 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion)
     // A multi-colour model slices only with a spool for every part, from one feed.
-    // Spools that can't be used, or the computer's word that none suits, never fall back to printing without a choice.
+    // Spools that can't be used never fall back to printing without a choice.
     val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams" ||
-        unavailable.isNotEmpty() || spoolProblem != null)
+        unavailable.isNotEmpty())
+    // The computer sends this only when no choice here can lift it (#912): nothing is sliced or printed until the spools
+    // are read again without it, whatever is chosen meanwhile.
+    val spoolRefusal = (if (mapping != null) mapping?.problem else spoolProblem.takeUnless { published })?.takeIf { it.isNotBlank() }
     val feedNote = (colour as? PrintColour.Tray)?.filament?.suggestion ?: estimate?.spoolNote?.takeUnless { estimating }
-    val readyToSlice = !spoolNeeded && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
+    val readyToSlice = !spoolNeeded && spoolRefusal == null && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
     val shownSlice = estimate?.shownSlice?.takeIf { !estimating }
     // Every spool's full label (an H3C's dock, nozzle diameter and flow) is part of what is sliced: another dock or flow
@@ -355,8 +358,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             if (parts != null) {
                 SectionTitle("Colours")
                 val nothingUsable = parts.trays.isEmpty()
-                val nothingSuits = if (partSpools != null) null
-                    else parts.problem?.takeIf { it.isNotBlank() } ?: NO_USABLE_SPOOL.takeIf { nothingUsable && parts.unavailable.isNotEmpty() }
+                val nothingSuits = spoolRefusal ?: NO_USABLE_SPOOL.takeIf { nothingUsable && parts.unavailable.isNotEmpty() }
                 nothingSuits?.let {
                     Text(it, Modifier.testTag("spool-problem"), color = Palette.needsYou)
                     ReadSpoolsAgain(enabled = !working) { mappingAttempt++ }
@@ -413,8 +415,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             if (!published && parts == null) SectionTitle("Filament")
             val list = filaments
             if (!published && parts == null) when {
-                feedProblem != null || (list != null && list.isEmpty() && spoolNeeded) -> {
-                    Text(feedProblem ?: spoolProblem ?: if (unavailable.isEmpty()) "No loaded spools were reported." else NO_USABLE_SPOOL,
+                feedProblem != null || (list != null && list.isEmpty() && (spoolNeeded || spoolRefusal != null)) -> {
+                    Text(feedProblem ?: spoolRefusal ?: if (unavailable.isEmpty()) "No loaded spools were reported." else NO_USABLE_SPOOL,
                         Modifier.testTag("spool-problem"), color = Palette.needsYou)
                     ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
                 }
@@ -432,15 +434,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
 
             if (!published && parts == null) {
-                if (spoolNeeded && !list.isNullOrEmpty()) {
-                    spoolProblem?.let { Text(it, Modifier.testTag("spool-problem"), color = Palette.needsYou) }
-                    Text("Choose a spool to see the preview.", color = Palette.secondary)
+                if (!list.isNullOrEmpty()) {
+                    if (spoolRefusal != null) Text(spoolRefusal, Modifier.testTag("spool-problem"), color = Palette.needsYou)
+                    else if (spoolNeeded) Text("Choose a spool to see the preview.", color = Palette.secondary)
                 }
                 feedNote?.let {
                     Text(it, color = Palette.secondary, fontSize = 13.sp)
                 }
                 unavailable.forEach { UnavailableSpoolRow(it) }
-                if (unavailable.isNotEmpty() && !list.isNullOrEmpty()) ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
+                if ((unavailable.isNotEmpty() || spoolRefusal != null) && !list.isNullOrEmpty()) ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
             }
 
             SectionTitle("What will print")

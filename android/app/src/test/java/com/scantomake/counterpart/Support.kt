@@ -1,6 +1,7 @@
 package com.scantomake.counterpart
 
 import com.scantomake.counterpart.core.WireJson
+import com.scantomake.counterpart.core.parseObject
 import com.scantomake.counterpart.core.toJson
 import com.scantomake.counterpart.net.HttpReply
 import com.scantomake.counterpart.net.HttpRequest
@@ -8,7 +9,12 @@ import com.scantomake.counterpart.net.HttpTransport
 import com.scantomake.counterpart.net.TrustPolicy
 import com.scantomake.counterpart.pairing.PairingRecord
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
@@ -23,6 +29,19 @@ val repoRoot: File by lazy {
 
 fun contractFixture(name: String) = File(repoRoot, "packages/contracts/fixtures/$name")
 fun kitFixture(name: String) = File(repoRoot, "packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/$name")
+
+/**
+ * What a computer sends for the default printer, the preview's printer and the loaded spools (#912, #913), recorded from the
+ * companion: [printerSelection]`("spools", "mixed")`. [P1S] is the default to begin with; the nine docks are the [H3C]'s.
+ */
+fun printerSelection(vararg path: String): JsonObject =
+    path.fold(parseObject(contractFixture("printer-selection.json").readText())!!) { at, key -> at.getValue(key).jsonObject }
+val P1S: String = printerSelection("defaultPrinter", "before")["defaultDestinationId"]!!.jsonPrimitive.content
+val H3C: String = printerSelection("defaultPrinter", "saved")["defaultDestinationId"]!!.jsonPrimitive.content
+/** A recorded refusal (`{status, body}`), and the sentence it gives the person. */
+fun JsonObject.reply() = json(getValue("status").jsonPrimitive.int, getValue("body"))
+val JsonObject.sentence: String get() = getValue("body").jsonObject.getValue("error").jsonObject.getValue("sentence").jsonPrimitive.content
+fun JsonObject.rows(key: String): List<JsonObject> = getValue(key).jsonArray.map { it.jsonObject }
 
 /** A transport that answers from a closure and records what it was asked (CounterpartKit's FakeTransport). */
 class FakeTransport(var answer: (HttpRequest, TrustPolicy) -> HttpReply) : HttpTransport {
