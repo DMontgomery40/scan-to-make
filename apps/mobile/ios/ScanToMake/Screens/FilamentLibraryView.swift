@@ -12,6 +12,7 @@ struct FilamentLibraryView: View {
     @State private var removing: SpareFilament?
     @State private var busy = false
     @State private var problem: String?
+    @State private var pendingReload = false
 
     private enum Operation { case read, save(SpareFilamentForm), remove(String) }
 
@@ -100,10 +101,20 @@ struct FilamentLibraryView: View {
         .disabled(busy)
         .task { await perform(.read) }
         .onChange(of: store.settingsChanges) {
-            guard !busy, editing == nil, removing == nil else { return }
+            if busy || editing != nil || removing != nil { pendingReload = true; return }
+            pendingReload = false
             Task { await perform(.read) }
         }
+        .onChange(of: editing != nil) { reloadIfPending() }
+        .onChange(of: removing != nil) { reloadIfPending() }
+        .onChange(of: busy) { reloadIfPending() }
         .refreshable { await perform(.read) }
+    }
+
+    private func reloadIfPending() {
+        guard pendingReload, !busy, editing == nil, removing == nil else { return }
+        pendingReload = false
+        Task { await perform(.read) }
     }
 
     private func openEditor(_ spool: SpareFilament?) {

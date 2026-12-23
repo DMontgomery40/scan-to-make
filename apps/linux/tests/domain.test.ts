@@ -2117,6 +2117,8 @@ test("Filament Library reloads live on settings.changed while idle and preserves
     await show(createElement("div", null, project.title, createElement(FilamentLibrary, { settingsVersion: 2 })));
     assert.equal(reads, 2, "does not clobber an open editor on external settings.changed");
     assert.equal((page.querySelector('[aria-label="Material"]') as HTMLInputElement).value, "ASA");
+    await press(page, "Cancel");
+    assert.equal(reads, 3, "reloads deferred external change once the editor closes");
   });
 });
 

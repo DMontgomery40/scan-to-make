@@ -401,14 +401,13 @@ export class PrinterHandoffRunner {
     });
   }
 
-  private async inspect(session: PrinterSession, slicedPath: string, selection: PrinterSelection, options: CallOptions, preview: boolean, printerKind?: string) {
+  private async inspect(session: PrinterSession, slicedPath: string, selection: PrinterSelection, options: CallOptions, preview: boolean, print3mf?: boolean) {
     const schema = session.hasTool('inspect_print_file') ? session.getTool('inspect_print_file').inputSchema : undefined;
-    // The multi-printer server lists its Bambu-only inspector on other connections too.
-    // Use its G-code check only when both ends agree on a non-Bambu route.
+    // When the MCP declares a G-code-only route (capabilities.print3mf === false) and its
+    // inspect_print_file schema requires a model key this printer does not have, use confirm_temperatures.
     const gcode = slicedPath.toLowerCase().endsWith('.gcode') && session.hasTool('confirm_temperatures');
-    const otherRoute = selection.printerType !== undefined
-      && selection.printerType !== 'bambu' && selection.printerType === printerKind;
-    if (schema && !(gcode && otherRoute && schema.required?.includes('bambu_model'))) {
+    const schemaNeedsModel = Boolean(schema?.required?.some(key => key.endsWith('_model')) && !selection.model);
+    if (schema && !(gcode && print3mf === false && schemaNeedsModel)) {
       const takesPreview = preview && Object.hasOwn(schema.properties ?? {}, 'include_preview');
       const result = await call(session, 'inspect_print_file', {
         ...(takesPreview ? {include_preview: true} : {}),
@@ -622,7 +621,7 @@ export class PrinterHandoffRunner {
     if (report?.failed) { logSlicerRefusal(report); throw new PrinterMcpError('slicer-error', undefined, report.message); }
     const slicerWarning = reused ? reused.slicerWarning : report?.message;
     await progress('inspecting');
-    const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true, info?.printer.kind);
+    const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true, info?.capabilities.print3mf);
     // The MCP's reading of the exact file (inspect_print_file `sliced`): its plates, estimate and settings.
     const facts = slicedFacts(inspection?.result);
     // Either reading of a second plate counts: the file's plates or the ones the slicer says it sliced.

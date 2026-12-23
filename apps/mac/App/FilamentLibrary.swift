@@ -16,6 +16,7 @@ struct SpareFilamentLibrary: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var search = ""
+    @State private var pendingReload = false
 
     private enum Operation { case read, save(SpareFilamentForm), remove(String) }
 
@@ -61,9 +62,13 @@ struct SpareFilamentLibrary: View {
         .disabled(busy).interactiveDismissDisabled(busy || editing)
         .task { await perform(.read) }
         .onReceive(NotificationCenter.default.publisher(for: Self.settingsChangedNotification)) { _ in
-            guard !busy, !editing, removing == nil else { return }
+            if busy || editing || removing != nil { pendingReload = true; return }
+            pendingReload = false
             Task { await perform(.read) }
         }
+        .onChange(of: editing) { reloadIfPending() }
+        .onChange(of: removing) { reloadIfPending() }
+        .onChange(of: busy) { reloadIfPending() }
         .confirmationDialog("Remove this spare?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { spool in
             Button("Remove", role: .destructive) { Task { await perform(.remove(spool.id)) } }
@@ -133,6 +138,12 @@ struct SpareFilamentLibrary: View {
             if let issue = form.problem { Text(issue).font(.caption).foregroundStyle(.secondary).gridCellColumns(2) }
         }
         .textFieldStyle(.roundedBorder)
+    }
+
+    private func reloadIfPending() {
+        guard pendingReload, !busy, !editing, removing == nil else { return }
+        pendingReload = false
+        Task { await perform(.read) }
     }
 
     private func edit(_ spool: SpareFilament?) {

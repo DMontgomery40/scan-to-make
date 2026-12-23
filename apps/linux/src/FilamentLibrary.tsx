@@ -31,8 +31,9 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
   const lastSettingsVersion = useRef(settingsVersion);
   useEffect(() => {
     if (settingsVersion === lastSettingsVersion.current) return;
+    if (busy || draft || removing) return;
     lastSettingsVersion.current = settingsVersion;
-    if (!busy && !draft && !removing) setReload((n) => n + 1);
+    setReload((n) => n + 1);
   }, [settingsVersion, busy, draft, removing]);
   useEffect(() => {
     let live = true;

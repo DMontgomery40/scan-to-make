@@ -30,11 +30,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select Xcode 27.2
-        # The app targets iOS 27: GitHub's image with Xcode 27 keeps it at Xcode_27.2.app; a Mac running the local gate already has it selected.
+      - name: Select Xcode 27
+        # The app targets iOS 27: GitHub's image with Xcode 27 keeps it at Xcode_27.2.app; a Mac running the local gate already has Xcode 27 selected.
         run: |
           if [ -d /Applications/Xcode_27.2.app ]; then sudo xcode-select -s /Applications/Xcode_27.2.app; fi
-          case "$(xcodebuild -version)" in "Xcode 27.2"*) ;; *) echo "Xcode 27.2 is required"; exit 1 ;; esac
+          case "$(xcodebuild -version)" in "Xcode 27.2"*|"Xcode 27.3"*) ;; *) echo "Xcode 27.2+ is required"; exit 1 ;; esac
       - name: Show Xcode and Swift versions
         run: |
           xcodebuild -version
@@ -56,11 +56,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select Xcode 27.2
-        # The app targets iOS 27: GitHub's image with Xcode 27 keeps it at Xcode_27.2.app; a Mac running the local gate already has it selected.
+      - name: Select Xcode 27
+        # The app targets iOS 27: GitHub's image with Xcode 27 keeps it at Xcode_27.2.app; a Mac running the local gate already has Xcode 27 selected.
         run: |
           if [ -d /Applications/Xcode_27.2.app ]; then sudo xcode-select -s /Applications/Xcode_27.2.app; fi
-          case "$(xcodebuild -version)" in "Xcode 27.2"*) ;; *) echo "Xcode 27.2 is required"; exit 1 ;; esac
+          case "$(xcodebuild -version)" in "Xcode 27.2"*|"Xcode 27.3"*) ;; *) echo "Xcode 27.2+ is required"; exit 1 ;; esac
       - name: The committed Xcode project matches project.yml
         working-directory: apps/mobile/ios
         run: |
