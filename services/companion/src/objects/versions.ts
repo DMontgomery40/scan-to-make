@@ -20,7 +20,7 @@ export interface DesignVersion {
 }
 export type PrintAttempt = NonNullable<StmObject['print']> & {id: string; startedAtMs: number; versionId?: string};
 export const restoredWords = "Earlier designs restored from this Mac's records, so what you printed stays printed.";
-async function hash(file: string): Promise<string> {
+export async function hash(file: string): Promise<string> {
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(file)) digest.update(chunk);
   return digest.digest('hex');

@@ -1,6 +1,6 @@
 import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, extname, join, resolve} from 'node:path';
-import {toolResultJson, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
+import {toolResultJson, type ModelFileInfo, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
 import type {TouchupPass} from './inputs.js';
 
 /**
@@ -119,6 +119,8 @@ interface CadReceipt {
   draft_reasons?: unknown;
   /** Optional: the 3MF project the run wrote when its build() returned project_3mf(), one part per colour (#858). */
   three_mf?: unknown;
+  /** Optional: what that project holds (`plate_count`, and `plates` as list_3mf_plates numbers them), written with it. */
+  three_mf_project?: unknown;
 }
 interface CadRun {dir: string; receipt: CadReceipt; manifest: string; stl: string; script: string; parameters: string; completedAt: string}
 
@@ -168,7 +170,7 @@ async function validRuns(cadDir: string, validStl: StlCheck): Promise<CadRun[]> 
  * Nothing the worker made is changed.
  */
 export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' | 'checkpointsDir'>, validStl: StlCheck,
-  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true}> {
+  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown}> {
   const valid = await validRuns(passCadDir(pass), validStl);
   const selected = valid.filter(run => run.receipt.final === true);
   // #788: with no final run, a pass the worker answered as done keeps its last valid run as a draft, never nothing.
@@ -186,6 +188,7 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
   for (const [view, path] of Object.entries(renders)) { const file = inside(model.dir, path); if (file && await isFile(file)) views.push({view, file}); }
   views.sort((a, b) => Number(b.view === 'contact') - Number(a.view === 'contact') || a.view.localeCompare(b.view));
   const touched = join(pass.outDir, 'touched.stl'), parts = inside(model.dir, model.receipt.three_mf);
+  let project: {project?: unknown} = {};
   try {
     await mkdir(pass.checkpointsDir, {recursive: true});
     for (const [index, run] of runs.entries()) await copyFile(run.stl, join(pass.checkpointsDir, `${String(index + 1).padStart(3, '0')}.stl`));
@@ -193,15 +196,43 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     await copyFile(model.stl, touched);
     // #858, #859 fix 5: a run whose build() returned project_3mf() made its colour parts with the model, in one run.
     // Its 3MF is the pass's multi-part file, beside the merged mesh it was written with (the STL in the same run).
-    if (parts && await isFile(parts)) await copyFile(parts, join(pass.outDir, 'touched.3mf'));
+    // What the receipt says that file holds goes with it, and only with it (`designPlates` checks it against the bytes).
+    if (parts && await isFile(parts)) {
+      await copyFile(parts, join(pass.outDir, 'touched.3mf'));
+      if (model.receipt.three_mf_project !== undefined) project = {project: model.receipt.three_mf_project};
+    }
   } catch (error) {
     // Nothing half-kept: without its design source the model is not offered either.
     await rm(touched, {force: true}).catch(() => undefined);
     throw error;
   }
-  if (!draft) return {design, final: true};
+  if (!draft) return {design, final: true, ...project};
   const reasons = draftReasons(draft.receipt);
-  return {design, draft: reasons.length ? {reasons} : {}};
+  return {design, draft: reasons.length ? {reasons} : {}, ...project};
+}
+
+/** A designed 3MF's plates, as printed: good only for the file whose bytes have this SHA-256. */
+export interface DesignPlates {sha256: string; plates: ModelFileInfo['plates']}
+/**
+ * The plates a cad/1 receipt says its 3MF project has (`three_mf_project.plates`: 0-based index, name and parts), for the
+ * file that was inspected: bound to its bytes, and only when the file itself has exactly those plates, none of them
+ * sliced. Undefined for one plate, which needs no choosing, and for an MCP that doesn't say. Throws when the receipt and
+ * the file disagree, so the wrong plate can't be offered under a name.
+ */
+export function designPlates(project: unknown, file: Pick<ModelFileInfo, 'sha256' | 'plates'>): DesignPlates | undefined {
+  const said = project && typeof project === 'object' ? project as {plates?: unknown; plate_count?: unknown} : {};
+  if (said.plates === undefined || said.plates === null) return undefined;
+  const rows = Array.isArray(said.plates) ? said.plates.map(row => row && typeof row === 'object' ? row as Record<string, unknown> : {}) : [];
+  if (rows.length === 1 && file.plates.length < 2) return undefined;
+  const indices = rows.map(row => row.index), held = new Set(file.plates.map(plate => plate.index));
+  if (rows.length < 2 || (said.plate_count !== undefined && said.plate_count !== rows.length)
+      || !indices.every(index => typeof index === 'number' && Number.isSafeInteger(index) && held.has(index))
+      || new Set(indices).size !== rows.length || held.size !== rows.length || file.plates.some(plate => plate.sliced))
+    throw new Error('The plates it reports are not the ones in its file.');
+  const words = (value: unknown) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 256) : '';
+  return {sha256: file.sha256, plates: rows.map(row => ({index: row.index as number, name: words(row.name) || `Plate ${(row.index as number) + 1}`,
+    objects: [...new Set((Array.isArray(row.parts) ? row.parts : []).map(part => words(part?.name)).filter(Boolean))], sliced: false}))
+    .sort((a, b) => a.index - b.index)};
 }
 
 /**

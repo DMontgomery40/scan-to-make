@@ -1,6 +1,6 @@
 import {bindPreview, MAX_SHOWN_RECIPES, previewIdentifiesPrinter} from './preview-printers.js';
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
-import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate} from './plates.js';
+import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate, selectionAfterPass} from './plates.js';
 import {WorkerLifetime} from '../worker-group.js';
 import {arrangePlate, checkPlateEdit, plateSource, type PlateItem} from './plate.js';
 import {copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
@@ -50,7 +50,7 @@ import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type To
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
-import {colourFileChanged, printedAt, sealVersion} from './versions.js';
+import {colourFileChanged, hash as fileSha256, printedAt, sealVersion} from './versions.js';
 import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mergeCheckedSizes, sizesMessage, sizesNote, withCheckedSizes} from './asks.js';
 /** An answer to an open question: photos, words, Best Guess, and for a sizes question its numbers with `measured`,
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
@@ -868,7 +868,7 @@ export class ObjectService {
       const request = fitRequest(source);
       const duplicate = await this.#deps.store.create(request.typed, kind, request.fit);
       try {
-        const current = source.current;
+        let current = source.current;
         // A copy keeps the scan it copies, or with nothing scanned its request would read as a new design.
         const scan = kind === 'copy' ? source.scan : undefined;
         // Duplicate the chosen original, not every alternate file or an earlier plate.
@@ -886,6 +886,15 @@ export class ObjectService {
           if (path === 'current/model.stl' && current.model !== path)
             await copyFile(join(this.dir(id), path), target).catch(error => { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; });
           else await copyFile(join(this.dir(id), path), target);
+        }
+        // #691: the parts' own meshes go with it, all of them or none: without them they are made again, below.
+        if (current.parts) {
+          const meshes = current.parts.map(part => part.mesh);
+          const whole = await Promise.all(meshes.map(mesh => stat(join(this.dir(id), mesh)).then(info => info.isFile(), () => false)));
+          if (whole.every(Boolean)) for (const mesh of new Set(meshes)) {
+            await mkdir(dirname(join(this.dir(duplicate.id), mesh)), {recursive: true});
+            await copyFile(join(this.dir(id), mesh), join(this.dir(duplicate.id), mesh));
+          } else current = (({parts: _parts, ...rest}) => rest)(current);
         }
         // A code design's inputs list names its own snapshots, so the copy gets its own list.
         if (isCodeDesign(current.design)) await copyDesign(absoluteDesign(this.dir(id), current.design), join(this.dir(duplicate.id), 'current', 'design'));
@@ -905,6 +914,7 @@ export class ObjectService {
         const sealed = result.kind !== 'published' ? await sealVersion(result, this.dir(result.id), current, {endedAtMs: Date.now()}) : undefined;
         const born = sealed ? await this.#deps.store.update(result.id, o => ({...o, versions: [sealed]}), {keepUpdatedAt: true}) : result;
         await this.#emit({id: randomUUID(), type: 'project.updated', projectId: born.id, data: {keys: ['created']}});
+        if (isMultipart(born) && !born.current!.parts) this.#queueParts(born.id, born.current!.model, born.current!.filaments);
         return this.#changed(born);
       } catch (error) { await this.#deps.store.remove(duplicate.id); throw error; }
     });
@@ -1044,11 +1054,16 @@ export class ObjectService {
     if (target && status !== 'archived') {
       // "Not printed" takes back a hand-set Printed as well as the answer (review finding 4); a print the monitor saw end
       // `done` is still on record in `prints` and still counts.
-      const {printedAtMs: _printed, ...rest} = target;
+      const {printedAtMs: _printed, ...taken} = target;
+      // A design on several plates: what is said of one leaves another that printed its date and the answer it was given
+      // (choosing a plate takes that answer off the project, so one still there is about this plate).
+      const otherPrinted = target.id === object.versions?.at(-1)?.id && projectPlates(object).some(plate => !plate.selected && plate.completedAtMs !== undefined);
+      const rest = otherPrinted ? target : taken;
       // An answer to “Did it fit?” can arrive days later. Only a print without
       // a recorded completion needs a manual date. Future attempts stay visible.
       const markPrinted = (status === 'printed' || status === 'works') && printedAt(target, object.prints) === undefined;
-      const version = {...(status === 'not-printed' ? rest : target), outcome: status === 'works' || status === 'needs-changes' ? status : undefined,
+      const version = {...(status === 'not-printed' ? rest : target), outcome: status === 'works' || status === 'needs-changes' ? status
+        : otherPrinted && !object.outcome ? target.outcome : undefined,
         ...(markPrinted ? {printedAtMs: Date.now()} : {})};
       if (version.outcome === undefined) delete version.outcome;
       answered = await this.#deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id === target.id ? version : v)}));
@@ -1470,7 +1485,7 @@ export class ObjectService {
    * (`list_3mf_plates` `filaments`, worked out as Bambu Studio does: PRD §8.0), overlaid with what the design pass
    * declared (a designed 3MF carries filaments but no colours); the project's declared filament count (slice_stl
    * takes one profile per declared filament); and a version of the model bytes and that answer. Declared colours
-   * match file filaments by part name first, then by position when the counts agree.
+   * match file filaments by part name first, then by number, then by position when the counts agree.
    */
   async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string; slicedProject?: FilamentProposalInput['slicedProject']}> {
     const bytes = isMultipart(object) && object.current ? await this.#modelBytes(object).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
@@ -1498,9 +1513,12 @@ export class ObjectService {
     const declaredCounts = count(declared.map(entry => entry.name)), fileCounts = count(fromFile.map(filament => filament.name));
     const byName = new Map(declared.flatMap(entry => entry.name && declaredCounts.get(entry.name.trim().toLowerCase()) === 1 && fileCounts.get(entry.name.trim().toLowerCase()) === 1
       ? [[entry.name.trim().toLowerCase(), entry] as const] : []));
-    const aligned = declared.length === fromFile.length;
+    // A pass declares every filament of its project, in order, so with as many declared as the project has the number
+    // says which: a plate that prints only the second filament takes the second's. A plate's own count says nothing then.
+    const whole = declared.length === slots, aligned = !object.current?.plateFile && declared.length === fromFile.length;
     const filaments = fromFile.map((filament, position) => {
-      const declaredEntry = (filament.name ? byName.get(filament.name.trim().toLowerCase()) : undefined) ?? (aligned ? declared[position] : undefined);
+      const declaredEntry = (filament.name ? byName.get(filament.name.trim().toLowerCase()) : undefined)
+        ?? (whole ? declared[filament.index - 1] : aligned ? declared[position] : undefined);
       return {index: filament.index,
         ...((filament.name ?? declaredEntry?.name) ? {name: filament.name ?? declaredEntry!.name} : {}),
         ...((filament.colour ?? declaredEntry?.colour) ? {colour: filament.colour ?? declaredEntry!.colour} : {}),
@@ -2261,12 +2279,10 @@ export class ObjectService {
       // An uncertain send stays on its own plate (plateProgress keeps it "unknown"); the others stay choosable (Nov 6).
       if (!Number.isSafeInteger(fileIndex) || !Number.isSafeInteger(plateIndex) || !projectPlates(object).some(p => p.fileIndex === fileIndex && p.plateIndex === plateIndex))
         throw new InvalidStateError('Choose a plate in this model.');
-      const file = object.files?.receipts?.[fileIndex]?.path;
+      const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
       // #691: another file's parts are its own, made after the choice is saved (#874 P1-1); another plate of the same
       // file keeps them (each part names its plate).
-      const another = !!file && file !== object.current?.model;
-      const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
-      if (another) this.#queueSelectedParts(updated);
+      if (updated.current?.model !== object.current?.model) this.#queueSelectedParts(updated);
       return updated;
     });
   }
@@ -3259,6 +3275,9 @@ export class ObjectService {
     const receipt = object.files?.receipts?.find(file => file.path === path);
     if (receipt && (receipt.byteLength !== bytes.length || receipt.sha256 !== createHash('sha256').update(bytes).digest('hex')))
       throw new InvalidFileError('The saved original changed. Share the designer’s file again before printing.');
+    // A design's plates are only those of the file they came with.
+    if (!receipt && object.current!.plateFile && object.current!.plateFile.sha256 !== createHash('sha256').update(bytes).digest('hex'))
+      throw new InvalidFileError('This design’s saved file changed. Ask for a change to make it again before printing.');
     return bytes;
   }
 
@@ -3357,7 +3376,8 @@ export class ObjectService {
     this.#changed(await this.#deps.store.update(id, o => {
       const receipts = (o.files?.receipts ?? []).map(({platesListed, ...receipt}) => listed.has(receipt.sha256)
         ? {...receipt, plates: listed.get(receipt.sha256)!} : {...receipt, ...(platesListed === false ? {platesListed} : {})});
-      const selected = o.publishedSelection && receipts[o.publishedSelection.fileIndex];
+      // A design made from the file has its own plates and choice (`current.plateFile`): the original's never replace them.
+      const selected = keptFile(o) && o.publishedSelection ? receipts[o.publishedSelection.fileIndex] : undefined;
       const plate = selected && listed.has(selected.sha256) ? (selected.plates.find(item => item.index === o.publishedSelection!.plateIndex) ?? selected.plates[0]) : undefined;
       return {...o, files: {...o.files!, receipts},
         ...(plate ? {publishedSelection: {fileIndex: o.publishedSelection!.fileIndex, plateIndex: plate.index, sliced: plate.sliced},
@@ -4412,6 +4432,11 @@ export class ObjectService {
       if (sameShape && await colourFileChanged(before.versions?.at(-1), result.parts ? threeMF : undefined)) {
         result = {...result, status: 'done'};
       }
+      // The plates belong to the exact bytes just kept: this pass's, or, when it wrote the same file again without
+      // saying, the ones already known for it.
+      const known = result.parts ? [result.plateFile, before.current?.plateFile].filter(file => !!file) : [];
+      const kept3MF = known.length ? await fileSha256(threeMF) : undefined;
+      const plateFile = known.find(file => file.sha256 === kept3MF);
       const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
@@ -4437,6 +4462,7 @@ export class ObjectService {
       current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
         ...(result.parts && before.current?.arrangedPlate ? {arrangedPlate:true as const, filaments:before.current.filaments} :
           result.parts && result.partColours?.length ? {filaments: result.partColours} : {}),
+        ...(plateFile ? {plateFile} : {}),
         // #874 P2-7: a pass that changed nothing keeps its parts listed (their files stay) until they're made again.
         ...(result.status === 'unchanged' && result.parts && before.current?.model === join('current', 'model.3mf') && before.current.parts ? {parts: before.current.parts} : {}),
         ...(result.changes?.length ? {changes: result.changes} : {}), ...(result.supports ? {supports: result.supports} : {}), engine, ...(design ? {design} : {}),
@@ -4481,7 +4507,8 @@ export class ObjectService {
       ...(version && changed ? {versions: [...(o.versions ?? []), version]} : {}),
       ...(existing && syncedResult ? {versions: (o.versions ?? []).map(v => v.id === existing.id ? {...v, result: syncedResult} : v)} : {}),
       // A copy's new model is no longer the kept designer file: its plate selection (and sliced plate) went with it.
-      ...(current && o.kind !== 'published' && o.publishedSelection ? {publishedSelection: undefined} : {}),
+      // A design on several plates has its own: the one chosen before while its file is the same, else the first.
+      ...(current && o.kind !== 'published' && (o.publishedSelection || current.plateFile) ? {publishedSelection: selectionAfterPass(o, current)} : {}),
       ...(!o.title && result.title ? {title: result.title} : {}),
       ...(o.kind ? {} : {kind}),
       ...(ask ? {ask} : {}),

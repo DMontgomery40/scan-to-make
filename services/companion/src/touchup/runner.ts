@@ -8,7 +8,7 @@ import {createInterface} from 'node:readline';
 import {inspectModelFile, readModelFile} from '@scan-to-make/printer-handoff';
 import type {TouchupPass} from './inputs.js';
 import type {TouchupInvocation} from './invocation.js';
-import {collectCodeRuns, type DesignSource} from './code-engine.js';
+import {collectCodeRuns, designPlates, type DesignPlates, type DesignSource} from './code-engine.js';
 
 export const TOUCHUP_TIMEOUT_MS = 2 * 60 * 60_000;
 export const TOUCHUP_INACTIVITY_MS = 10 * 60_000;
@@ -58,6 +58,8 @@ export interface TouchupResult {
   model?: string;
   /** A request in several colours: the printer MCP's multi-part 3MF (counterpart_make_3mf), each part on its filament. */
   parts?: string;
+  /** The plates of `parts`, when the design has more than one: as its cad/1 receipt says, checked against its bytes. */
+  plateFile?: DesignPlates;
   /** The colour (and material, when named) the worker declares for each of `parts`' filaments, in order. */
   partColours?: {name?: string; colour?: string; material?: string}[];
   /** Where the scanned object sits in the model, as the worker said (docs/protocols/seats.md); unchecked here. */
@@ -339,16 +341,23 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   // #858: it is read with a pass's limits (its whole mesh is in it), and one that is refused is never dropped silently.
   // #870 review: read capped (64 MiB) and without following a link, as every model file is, so a runaway file can't
   // fill memory; no file is a one-colour pass and says nothing, and any other read failure is said like a refusal.
-  const notKept = (error: unknown) => {
-    const said = publicText(`Counterpart couldn’t keep the multi-part file this pass made, so it prints as one piece in one colour. ${refusal(error)}`);
+  const say = (words: string) => {
+    const said = publicText(words);
     console.error(`touch-up: ${said}`);
     opts.onProgress?.({seconds: seconds(), toolCalls, activity: [{atMs: Date.now(), kind: 'message', text: said}]});
     return undefined;
   };
-  const parts = model === touched ? await readModelFile(partsPath).then(bytes => {
-    try { inspectModelFile(bytes, '3mf', {origin: 'pass'}); return partsPath; }
+  const notKept = (error: unknown) => say(`Counterpart couldn’t keep the multi-part file this pass made, so it prints as one piece in one colour. ${refusal(error)}`);
+  const inspected = model === touched ? await readModelFile(partsPath).then(bytes => {
+    try { return inspectModelFile(bytes, '3mf', {origin: 'pass'}); }
     catch (error) { return notKept(error); }
   }, (error: NodeJS.ErrnoException) => error?.code === 'ENOENT' ? undefined : notKept(error)) : undefined;
+  const parts = inspected ? partsPath : undefined;
+  // The plates to choose from are the receipt's, held to the very bytes just inspected. Without them the design is kept
+  // and prints its first plate, as every design did before; a receipt that disagrees with its file says so.
+  let plateFile: DesignPlates | undefined;
+  if (inspected) try { plateFile = designPlates(code?.project, inspected); }
+    catch { say('Counterpart couldn’t match this design’s plates to its file, so only its first plate can be printed.'); }
   const resumeIndex = inv.args.indexOf('--resume'), resumeId = resumeIndex < 0 ? undefined : inv.args[resumeIndex + 1];
   // Claude Code 2.1.321: exact loader error, exit 1, zero API time/turns. Init is not evidence either way.
   const resumeUnavailable = !!resumeId && run.exitCode === 1 && toolCalls === 0
@@ -357,7 +366,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     && Array.isArray(resultEvent.errors) && resultEvent.errors.includes(`No conversation found with session ID: ${resumeId}`);
   const base = {renders, ...(resumeUnavailable ? {resumeUnavailable: true} : {}), checkpoints: validCheckpoints, ...(run.sessionId ? {sessionId: run.sessionId} : {}),
     resumable: !!run.sessionId && !resultEvent && stopReason !== 'cancelled',
-    ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
+    ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(plateFile ? {plateFile} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
   const withModel = model ? {model} : {};
   const answer = resultEvent?.structured_output;
   const declared = parts ? partColours(answer, publicText) : undefined;
@@ -375,7 +384,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
 
   // A code pass whose selected run couldn't be kept says so, and offers no model without its design source.
   if (collectFailed !== undefined) {
-    const {parts: _parts, partColours: _colours, design: _design, seats: _seats, ...kept} = base as typeof base & {parts?: string; partColours?: unknown; design?: unknown; seats?: unknown};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown};
     return {...kept, status: 'failed', reason: publicText(`Counterpart couldn't keep this pass's design: ${collectFailed}`)};
   }
   if (ended.error) {

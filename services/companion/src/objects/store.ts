@@ -228,6 +228,13 @@ export interface StmObject {
     /** A plate made from separate local projects. Each named group owns exactly one 3MF filament index. */
     arrangedPlate?: true;
     /**
+     * A design laid out on more than one plate: the plates of this `model`, as the design engine's receipt gave them and
+     * its file confirmed, with that file's SHA-256. `publishedSelection` (file 0) is the one that prints. Absent for one
+     * plate, and for a design from an MCP that didn't say: those print as they always have. A designer's kept file has
+     * its plates in `files.receipts` instead, which a design never changes.
+     */
+    plateFile?: import('../touchup/code-engine.js').DesignPlates;
+    /**
      * #691: a multi-part 3MF's parts as the printer MCP meshed them (`counterpart_part_meshes`), each its own STL in the
      * 3MF's build frame, so they line up drawn together (`current/parts/part-<n>.stl`, or a sealed design's
      * `versions/<id>/parts/part-<n>.stl`), with the MCP's id (a key, never parsed), its name, the colour it prints in

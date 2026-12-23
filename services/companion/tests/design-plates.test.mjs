@@ -1,0 +1,262 @@
+// A design the code engine laid out on more than one plate prints any of them, chosen where a published model's plates
+// are (Forester phone holder, Dec 23: its second plate was in the file and nothing could reach it). The plates are the
+// receipt's, held to the bytes of the file they came with; the design stays editable and its versions stay as they were.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createServer} from 'node:http';
+import {existsSync} from 'node:fs';
+import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {InMemoryElicitationRelay} from '@scan-to-make/printer-handoff';
+import {ObjectStore} from '../dist/objects/store.js';
+import {ObjectService} from '../dist/objects/service.js';
+import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
+import {createControlDispatcher} from '../dist/local-control-services.js';
+import {designPlates} from '../dist/touchup/code-engine.js';
+import {mcpPlates} from './support/shown-print.mjs';
+import {codePasses, platedDesign} from './support/plated-design.mjs';
+import {tempDir} from './support/temp.mjs';
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const NAMES = {plateNames: ['Stand', 'Pads']};
+/** A service whose passes leave `designs`, in order, with a printer MCP that lists plates and meshes parts. */
+async function setup(t, designs, {start = true} = {}) {
+  const root = await tempDir('design-plates-');
+  const meshed = [];
+  const modelParts = async ({modelPath, outputDir}) => {
+    meshed.push(modelPath);
+    const {plates} = await mcpPlates({modelPath}), folder = join(outputDir, 'meshes');
+    await mkdir(folder);
+    const parts = [];
+    for (const plate of plates) {
+      const stlPath = join(folder, `${plate.index}.stl`);
+      await writeFile(stlPath, `solid p\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid p\n`);
+      parts.push({id: `${plate.index}/1`, name: plate.objects[0] ?? `part ${plate.index}`, plate: plate.index, stlPath});
+    }
+    return {parts, skipped: []};
+  };
+  const services = [];
+  t.after(async () => { for (const service of services) await service.close(); await rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}); });
+  const open = () => {
+    const service = new ObjectService({store: new ObjectStore(join(root, 'objects')), runTouchup: codePasses(join(root, `passes-${services.length}`), designs), stlInfo: async () => [1, 2, 3], claudePath: '/unused',
+      handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async () => {}},
+      print: {services: {store: undefined, relay: new InMemoryElicitationRelay({timeoutMs: 1000}), runner: {backend: 'bambu-printer-mcp', modelPlates: mcpPlates, modelParts, runBundle: async () => { throw new Error('unused'); }}}}});
+    services.push(service);
+    return service;
+  };
+  const f = {root, store: new ObjectStore(join(root, 'objects')), service: open(), meshed, reopen: async () => { await f.service.close(); f.service = open(); return f.service; }};
+  f.settle = async id => { await f.service.settled(id); await f.service.partsMeshed(); return f.service.get(id); };
+  f.object = await f.service.create('A phone holder for the Forester', 'fit');
+  if (start) { await f.service.start(f.object.id); f.object = await f.settle(f.object.id); }
+  f.shown = async () => publicObject(await f.service.get(f.object.id));
+  f.correct = async (words = 'A little taller') => { await f.service.correct(f.object.id, words); return f.settle(f.object.id); };
+  /** As the monitor leaves a print of the chosen plate that ended this way. */
+  f.printed = (sha, plateIndex, endState = 'done') => f.store.update(f.object.id, o => ({...o, state: endState === 'done' ? 'printed' : 'failed',
+    print: {bundleId: `b${plateIndex}`, printId: `p${plateIndex}-${endState}`, versionId: o.versions.at(-1).id, plate: {sha256: sha, plateIndex}, live: {state: endState}, monitor: {phase: 'ended', endState}}}));
+  return f;
+}
+const chosen = object => object.plates.map(plate => [plate.plateIndex, plate.name, plate.selected, plate.status]);
+
+test('a two-plate design is chosen through the same plate controls as a published file, on the Mac socket and over HTTP', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const f = await setup(t, [two]);
+  const first = await f.shown();
+  assert.equal(first.kind, 'fit', 'still a design, not a published file');
+  assert.equal(first.state, 'ready');
+  assert.deepEqual(chosen(first), [[0, 'Stand', true, 'not-printed'], [1, 'Pads', false, 'not-printed']]);
+  assert.deepEqual(first.plates.map(plate => plate.id), [`${sha256(two.bytes)}:0`, `${sha256(two.bytes)}:1`], 'each names the bytes it is a plate of');
+  assert.equal(first.files, undefined, 'no published originals are made up for it');
+
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: f.service});
+  const second = (await dispatch('objects.selectPlate', {id: f.object.id, fileIndex: 0, plateIndex: 1})).object;
+  assert.deepEqual(chosen(second), [[0, 'Stand', false, 'not-printed'], [1, 'Pads', true, 'not-printed']]);
+  assert.equal(second.state, 'ready');
+  for (const key of ['model', 'renders', 'design', 'parts', 'plateFile', 'sizeMm']) assert.deepEqual(second.current[key], first.current[key], `choosing a plate keeps the design's ${key}`);
+  assert.equal(first.current.parts.length, 2); assert.equal(first.current.renders.length, 1);
+  assert.match(first.current.design.script, /^current\/design\//);
+  assert.deepEqual(second.versions, first.versions, 'and is no new version');
+  assert.equal(f.meshed.length, 1, 'nor a reason to mesh the parts again');
+  await assert.rejects(dispatch('objects.selectPlate', {id: f.object.id, fileIndex: 0, plateIndex: 2}), /Choose a plate in this model/);
+  await assert.rejects(dispatch('objects.selectPlate', {id: f.object.id, fileIndex: 1, plateIndex: 0}), /Choose a plate in this model/);
+
+  assert.deepEqual(chosen(publicObject(await (await f.reopen()).get(f.object.id))), chosen(second), 'the choice outlives a restart');
+
+  const routes = createObjectRoutes(f.service), scopes = [];
+  const server = createServer((request, response) => void routes.handle(request, response, async scope => { scopes.push(scope); }, name => request.headers[name]));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/v1/objects/${f.object.id}`;
+  const select = body => fetch(`${url}/plate-selection`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+  const back = await select({fileIndex: 0, plateIndex: 0});
+  assert.equal(back.status, 200);
+  assert.deepEqual(chosen((await back.json()).object), chosen(first));
+  assert.equal((await select({fileIndex: 0, plateIndex: 2})).status, 409);
+  assert.deepEqual(chosen((await (await fetch(url)).json()).object), chosen(first), 'a refused choice changes nothing');
+  assert.deepEqual(scopes, ['captures:import', 'captures:import', 'projects:read']);
+});
+
+test('one plate, an MCP that lists none, and a receipt that disagrees with its file all print as before', async t => {
+  t.mock.method(console, 'error', () => {});
+  const one = platedDesign(['stand']), two = platedDesign();
+  const words = 'Counterpart couldn’t match this design’s plates to its file, so only its first plate can be printed.';
+  for (const [name, design, said] of [['one plate', one], ['an older MCP', {bytes: two.bytes}], ['a project with no plates', {bytes: two.bytes, project: {base: null, changes: []}}],
+    ['a receipt for another file', {bytes: two.bytes, project: platedDesign(['a', 'b', 'c']).project}, words]]) {
+    const f = await setup(t, [design]), object = await f.shown();
+    assert.equal(object.state, 'ready', name);
+    assert.equal(object.current.model, 'current/model.3mf', `${name}: the design is kept either way`);
+    assert.ok(!('plates' in object), `${name}: nothing to choose, so no client shows a picker`);
+    assert.equal(object.publishedSelection, undefined, name);
+    assert.equal(object.current.plateFile, undefined, name);
+    await assert.rejects(f.service.selectPlate(f.object.id, 0, 0), /Choose a plate in this model/);
+    assert.deepEqual((await f.service.get(f.object.id)).passes[0].activity?.map(item => item.text).filter(text => text.includes('plate')) ?? [], said ? [said] : [], name);
+  }
+});
+
+test('a receipt’s plates count only when the inspected file has exactly those, none sliced', () => {
+  const file = {sha256: 'f'.repeat(64), plates: [0, 1].map(index => ({index, name: `Plate ${index + 1}`, objects: [], sliced: false}))};
+  const row = (index, extra = {}) => ({index, name: ` Row\n${index} `, parts: [{name: 'pad'}, {name: 'pad'}, {name: ''}, null], ...extra});
+  assert.deepEqual(designPlates({plate_count: 2, plates: [row(1), row(0, {name: ''})]}, file), {sha256: file.sha256, plates: [
+    {index: 0, name: 'Plate 1', objects: ['pad'], sliced: false}, {index: 1, name: 'Row 1', objects: ['pad'], sliced: false}]});
+  for (const project of [undefined, null, 'x', {}, {plates: null}]) assert.equal(designPlates(project, file), undefined);
+  for (const plates of [[], 'x', [row(0)], [row(0), row(0)], [row(0), row(2)], [row(0), row(1), row(2)], [row(0), row('1')], [row(0), null], [row(0), row(1.5)]])
+    assert.throws(() => designPlates({plates}, file), /not the ones in its file/, JSON.stringify(plates));
+  assert.throws(() => designPlates({plates: [row(0), row(1)]}, {...file, plates: [...file.plates, {...file.plates[1], index: 2}]}), /not the ones in its file/, 'a plate it leaves out');
+  assert.throws(() => designPlates({plate_count: 3, plates: [row(0), row(1)]}, file), /not the ones in its file/);
+  assert.throws(() => designPlates({plates: [row(0), row(1)]}, {...file, plates: file.plates.map((plate, i) => ({...plate, sliced: i === 1}))}), /not the ones in its file/);
+  assert.equal(designPlates({plates: [row(0)]}, {...file, plates: []}), undefined, 'a plain 3MF with one plate has nothing to match');
+});
+
+test('a changed design starts at its first plate with nothing printed; the same file again keeps the choice and what printed', async t => {
+  const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'taller'});
+  // The third pass writes v2's file again without its plates (an older MCP), and the fourth says it changed nothing.
+  const f = await setup(t, [v1, v2, {bytes: v2.bytes}, {...v2, sameMesh: true}]);
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.printed(sha256(v1.bytes), 1);
+  assert.deepEqual(chosen(await f.shown()), [[0, 'Plate 1', false, 'not-printed'], [1, 'Plate 2', true, 'printed']]);
+  const sealed = (await f.service.get(f.object.id)).versions[0];
+
+  const changed = publicObject(await f.correct());
+  assert.deepEqual(changed.plates.map(plate => plate.id), [`${sha256(v2.bytes)}:0`, `${sha256(v2.bytes)}:1`]);
+  assert.deepEqual(chosen(changed), [[0, 'Plate 1', true, 'not-printed'], [1, 'Plate 2', false, 'not-printed']], 'v1’s print is not v2’s');
+  assert.equal(changed.versions.length, 2);
+  assert.deepEqual(changed.versions[0], publicObject({...changed, versions: [sealed]}).versions[0], 'the design that printed is as it was');
+  assert.equal(sha256(await readFile(join(f.store.dir(f.object.id), sealed.result.model))), sha256(v1.bytes));
+  assert.equal(changed.prints.find(print => print.printId === 'p1-done').versionId, sealed.id, 'and still the one that printed');
+
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.printed(sha256(v2.bytes), 1);
+  for (const pass of ['the same bytes with no plates said', 'a pass that changed nothing']) {
+    const same = publicObject(await f.correct('Check it once more'));
+    assert.deepEqual(chosen(same), [[0, 'Plate 1', false, 'not-printed'], [1, 'Plate 2', true, 'printed']], pass);
+    assert.equal(same.versions.length, 2, pass);
+  }
+});
+
+test('a pass that says nothing changed but wrote another 3MF is bound to the file it wrote', async t => {
+  const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'colours only'});
+  const f = await setup(t, [v1, {...v2, sameMesh: true}, {bytes: v1.bytes}, v1, {sameMesh: true}]);
+  await f.service.selectPlate(f.object.id, 0, 1);
+  const recoloured = publicObject(await f.correct('Swap the colours'));
+  assert.deepEqual(recoloured.plates.map(plate => [plate.id, plate.selected]), [[`${sha256(v2.bytes)}:0`, true], [`${sha256(v2.bytes)}:1`, false]]);
+  const unsaid = publicObject(await f.correct('Swap them back'));
+  assert.ok(!('plates' in unsaid), 'another file whose plates nobody said never gets the last one’s');
+  assert.equal(unsaid.publishedSelection, undefined); assert.equal(unsaid.current.plateFile, undefined);
+  assert.equal(publicObject(await f.correct('Say its plates')).plates.length, 2);
+  const single = publicObject(await f.correct('Make it one piece'));
+  assert.equal(single.current.model, 'current/model.stl');
+  assert.ok(!('plates' in single)); assert.equal(single.publishedSelection, undefined);
+});
+
+test('choosing a plate leaves what the last pass asked, or offers to retry, where it is', async t => {
+  const two = platedDesign();
+  const f = await setup(t, [two, {...two, answer: {status: 'needs_closeup', summary: 'One thing.', closeup: 'the clip', ask: {question: 'How wide is the clip?'}}},
+    {...two, limit: {kind: 'absolute', value: 3_600_000}}]);
+  const asking = await f.correct();
+  assert.equal(asking.state, 'needs-closeup'); assert.equal(asking.ask.status, 'open');
+  const still = await f.service.selectPlate(f.object.id, 0, 1);
+  assert.equal(still.state, 'needs-closeup'); assert.deepEqual(still.ask, asking.ask); assert.deepEqual(still.question, asking.question);
+  assert.equal(still.publishedSelection.plateIndex, 1);
+
+  const stopped = publicObject(await f.correct());
+  assert.equal(stopped.state, 'failed'); assert.equal(stopped.canRetryCleanup, true);
+  assert.equal(stopped.publishedSelection.plateIndex, 1, 'the same file, so the same plate');
+  const switched = publicObject(await f.service.selectPlate(f.object.id, 0, 0));
+  assert.equal(switched.failure, stopped.failure); assert.equal(switched.canRetryCleanup, true);
+
+  // A print that failed is that plate's: another plate starts clean, and the failed one still says so.
+  await f.store.update(f.object.id, o => ({...o, state: 'ready', failure: undefined}));
+  await f.printed(sha256(two.bytes), 0, 'failed');
+  await f.store.update(f.object.id, o => ({...o, failure: 'The printer stopped.'}));
+  const clean = publicObject(await f.service.selectPlate(f.object.id, 0, 1));
+  assert.equal(clean.state, 'ready'); assert.equal(clean.failure, undefined); assert.equal(clean.print, undefined);
+  assert.deepEqual(clean.plates.map(plate => plate.status), ['failed', 'not-printed']);
+});
+
+test('a duplicate has the same plates and choice, its own part meshes, and nothing printed', async t => {
+  const f = await setup(t, [platedDesign()]);
+  await f.printed((await f.service.get(f.object.id)).current.plateFile.sha256, 0);
+  await f.service.selectPlate(f.object.id, 0, 1);
+  const source = await f.shown();
+  assert.equal(source.plates[0].status, 'printed');
+  const copy = await f.service.duplicate(f.object.id);
+  await f.service.partsMeshed();
+  const shown = publicObject(await f.service.get(copy.id));
+  assert.deepEqual(chosen(shown), [[0, 'Plate 1', false, 'not-printed'], [1, 'Plate 2', true, 'not-printed']]);
+  assert.deepEqual(shown.current.parts, source.current.parts);
+  for (const part of shown.current.parts) assert.ok(existsSync(join(f.store.dir(copy.id), part.mesh)), `${part.mesh} is the copy's own`);
+  assert.equal(f.meshed.length, 1, 'copied, not made again');
+  await f.service.selectPlate(copy.id, 0, 0);
+  assert.equal((await f.service.get(f.object.id)).publishedSelection.plateIndex, 1, 'the projects choose apart');
+
+  // A mesh gone from disk is never listed: the copy has them all made again.
+  await rm(join(f.store.dir(f.object.id), source.current.parts[1].mesh));
+  const again = await f.service.duplicate(f.object.id);
+  await f.service.partsMeshed();
+  assert.equal(f.meshed.length, 2);
+  const parts = (await f.service.get(again.id)).current.parts;
+  assert.equal(parts.length, 2);
+  for (const part of parts) assert.ok(existsSync(join(f.store.dir(again.id), part.mesh)));
+});
+
+test('a designer’s plated file, changed: the design’s plates replace the choice and the original stays as it came', async t => {
+  const original = platedDesign(['small', 'large'], {mark: 'designer'}), edited = platedDesign(['small', 'large', 'spare'], {mark: 'edited'});
+  const f = await setup(t, [edited], {start: false});
+  f.object = await f.service.create(undefined, 'copy');
+  await f.service.addScan(f.object.id, 'scan.3mf', original.bytes);
+  const asking = await f.service.start(f.object.id);
+  const kept = await f.service.answerAsk(f.object.id, asking.ask.id, ['0:1']);
+  assert.deepEqual(publicObject(kept).plates.map(plate => plate.id), [`${sha256(original.bytes)}:0`, `${sha256(original.bytes)}:1`]);
+  assert.equal(kept.current.plateFile, undefined, 'a kept file’s plates are its receipt’s');
+  await f.service.partsMeshed();
+  const meshed = f.meshed.length;
+
+  const changed = await f.correct('Add a spare');
+  assert.deepEqual(changed.files.receipts, kept.files.receipts);
+  assert.equal(sha256(await readFile(join(f.store.dir(f.object.id), kept.files.receipts[0].path))), sha256(original.bytes));
+  assert.deepEqual(publicObject(changed).plates.map(plate => [plate.id, plate.selected]), [0, 1, 2].map(index => [`${sha256(edited.bytes)}:${index}`, index === 0]));
+  const third = await f.service.selectPlate(f.object.id, 0, 2);
+  await f.service.partsMeshed();
+  assert.equal(third.current.model, 'current/model.3mf', 'never back to the original');
+  assert.deepEqual(third.files, changed.files);
+  assert.equal(f.meshed.length, meshed + 1, 'the design’s parts, once');
+  const copy = await f.service.duplicate(f.object.id);
+  assert.equal(copy.files, undefined); assert.equal(publicObject(copy).plates.length, 3); assert.equal(copy.publishedSelection.plateIndex, 2);
+});
+
+test('what is said of one plate leaves the other plate’s print and answer on the design', async t => {
+  const f = await setup(t, [platedDesign()]), version = async () => (await f.service.get(f.object.id)).versions[0];
+  await f.service.setStatus(f.object.id, 'works');
+  const marked = await version();
+  assert.ok(marked.printedAtMs); assert.equal(marked.outcome, 'works');
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.service.setStatus(f.object.id, 'printed');
+  assert.deepEqual((await f.shown()).plates.map(plate => plate.status), ['printed', 'printed']);
+  await f.service.setStatus(f.object.id, 'not-printed');
+  assert.deepEqual((await f.shown()).plates.map(plate => plate.status), ['printed', 'not-printed']);
+  assert.deepEqual(await version(), marked);
+  await f.service.selectPlate(f.object.id, 0, 0);
+  await f.service.setStatus(f.object.id, 'not-printed');
+  assert.equal((await version()).printedAtMs, undefined, 'the last plate taken back takes the design’s date');
+  assert.equal((await version()).outcome, undefined);
+});

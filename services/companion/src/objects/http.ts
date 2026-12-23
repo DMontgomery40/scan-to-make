@@ -172,7 +172,7 @@ export function publicObject(stored: StmObject): PublicObject {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;
   }
-  const plates = keptFile(object) ? projectPlates(object) : undefined;
+  const plates = keptFile(object) || object.current?.plateFile ? projectPlates(object) : undefined;
   if (plates && shown.current && (object.files?.receipts?.length ?? 0) > 1)
     shown.current = {...shown.current, parts: galleryParts(object, plates)};
   return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),

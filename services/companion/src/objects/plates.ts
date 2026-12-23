@@ -1,3 +1,5 @@
+import {basename} from 'node:path';
+import {failedPass} from './pass-end.js';
 import type {StmObject} from './store.js';
 
 export interface PlateIdentity {sha256: string; plateIndex: number}
@@ -15,18 +17,35 @@ export interface ProjectPlate extends PlateProgress {
   thumbnail?: string; selected: boolean; sliced: boolean;
 }
 const key = (plate: PlateIdentity) => `${plate.sha256}:${plate.plateIndex}`;
+/** The files whose plates this project prints: its kept originals, or the one 3MF its own design laid out on plates. */
+function plateFiles(object: StmObject): Pick<NonNullable<NonNullable<StmObject['files']>['receipts']>[number], 'sha256' | 'path' | 'name' | 'plates'>[] {
+  if (keptFile(object)) return object.files?.receipts ?? [];
+  const current = object.current;
+  return current?.plateFile ? [{...current.plateFile, path: current.model, name: basename(current.model)}] : [];
+}
 export function selectedPlateIdentity(object: StmObject): PlateIdentity | undefined {
   const selected = object.publishedSelection;
-  const file = selected && object.files?.receipts?.[selected.fileIndex];
+  const file = selected && plateFiles(object)[selected.fileIndex];
   return file && selected ? {sha256: file.sha256, plateIndex: selected.plateIndex} : undefined;
 }
+/**
+ * The plate the last print was of. Older builds did not freeze a plate on the print. A kept file's selection could not
+ * change during printing, so it is that one. A design had no plates to choose and printed its first: that counts for the
+ * plates of this model only when the version it printed is this very file, never for an earlier one's.
+ */
+function printedPlate(object: StmObject): PlateIdentity | undefined {
+  const print = object.print, file = object.current?.plateFile;
+  if (!print || print.plate) return print?.plate;
+  if (keptFile(object)) return selectedPlateIdentity(object);
+  const design = object.versions?.find(version => version.id === print.versionId);
+  return file && design?.modelSha256 === file.sha256 ? {sha256: file.sha256, plateIndex: 0} : undefined;
+}
 
-/** Save one result per original-file hash + plate, never one per attempt. The in-flight print owns its identity. */
+/** Save one result per file hash + plate, never one per attempt. The in-flight print owns its identity. */
 export function retainedPlateProgress(object: StmObject): Record<string, PlateProgress> {
   const saved = {...object.plateProgress};
   const print = object.print;
-  // Older builds did not freeze a plate on the print; their selection could not change during printing.
-  const plate = print?.plate ?? selectedPlateIdentity(object);
+  const plate = printedPlate(object);
   if (!print || !plate) return saved;
   const previous = saved[key(plate)];
   if (previous?.acknowledgedAtMs !== undefined && previous.printId === print.printId) return saved;
@@ -56,9 +75,10 @@ export function keptFile(object: Pick<StmObject, 'kind' | 'files' | 'current'>):
 }
 
 export function projectPlates(object: StmObject): ProjectPlate[] {
-  if (!keptFile(object)) return [];
+  const files = plateFiles(object);
+  if (!files.length) return [];
   const progress = retainedPlateProgress(object);
-  const rows = (object.files?.receipts ?? []).flatMap((file, fileIndex) =>
+  const rows = files.flatMap((file, fileIndex) =>
     (file.plates.length ? file.plates : [{index: 0, name: 'Model', sliced: false, thumbnail: undefined}]).map(plate => ({
       id: `${file.sha256}:${plate.index}`, fileIndex, plateIndex: plate.index, name: plate.name, fileName: file.name,
       ...(plate.thumbnail ? {thumbnail: plate.thumbnail} : {}), sliced: plate.sliced,
@@ -110,9 +130,9 @@ export function galleryParts(object: StmObject, plates: ProjectPlate[]) {
 export function acknowledgePlate(object: StmObject, status: 'printed' | 'not-printed'): Record<string, PlateProgress> {
   const saved = retainedPlateProgress(object), plate = selectedPlateIdentity(object);
   if (!plate) return saved;
-  const now = Date.now();
+  const now = Date.now(), printed = printedPlate(object);
   saved[key(plate)] = {status, acknowledgedAtMs: now,
-    ...(object.print?.printId ? {printId: object.print.printId} : {}),
+    ...(object.print?.printId && printed && key(printed) === key(plate) ? {printId: object.print.printId} : {}),
     ...(status === 'printed' ? {completedAtMs: saved[key(plate)]?.completedAtMs ?? now} : {})};
   return saved;
 }
@@ -124,8 +144,18 @@ export function plateNeedsPrinterCheck(object: StmObject): boolean {
 
 export function selectingPlate(object: StmObject, fileIndex: number, plateIndex: number): StmObject {
   const plate = projectPlates(object).find(item => item.fileIndex === fileIndex && item.plateIndex === plateIndex);
+  if (!plate || !object.current) throw new Error('Choose a plate in this model.');
+  if (!keptFile(object)) {
+    if (plate.selected) return object;
+    // Another plate of the same design: its pictures, source and parts stay, and so does what its last pass still asks or
+    // offers to retry. Only the last print, and what was said of it, belongs to the plate that printed.
+    const passWaits = object.state === 'needs-closeup' || failedPass(object) !== undefined;
+    return {...object, ...(passWaits ? {} : {state: 'ready' as const, failure: undefined}), plateProgress: retainedPlateProgress(object),
+      print: undefined, printConfirmation: undefined, progress: undefined, outcome: undefined, completion: undefined,
+      publishedSelection: {fileIndex, plateIndex, sliced: plate.sliced}};
+  }
   const file = object.files?.receipts?.[fileIndex];
-  if (!plate || !file || !object.current) throw new Error('Choose a plate in this model.');
+  if (!file) throw new Error('Choose a plate in this model.');
   // Selecting the current plate is a no-op unless it is the initial unanswered plate question.
   if (plate.selected && object.ask?.status !== 'open') return object;
   const switched = file.path !== object.current.model;
@@ -143,4 +173,13 @@ export function selectingPlate(object: StmObject, fileIndex: number, plateIndex:
     publishedSelection: {fileIndex, plateIndex, sliced: plate.sliced},
     ...(object.ask?.type === 'choice' && object.ask.status === 'open' ? {ask: {...object.ask, status: 'answered', choices: [`${fileIndex}:${plateIndex}`]}} : {}),
   };
+}
+
+/** The chosen plate once a pass has made `next`: the same one while its file's bytes are the same, else the first. */
+export function selectionAfterPass(before: StmObject, next: NonNullable<StmObject['current']>): StmObject['publishedSelection'] {
+  const file = next.plateFile;
+  if (!file) return undefined;
+  const was = selectedPlateIdentity(before);
+  const plate = file.plates.find(item => was?.sha256 === file.sha256 && item.index === was.plateIndex) ?? file.plates[0]!;
+  return {fileIndex: 0, plateIndex: plate.index, sliced: plate.sliced};
 }
