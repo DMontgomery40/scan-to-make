@@ -2424,12 +2424,14 @@ final class LayoutParityUITests: XCTestCase {
 
     // MARK: - #913, David: "it won't let me change default printer"
 
-    /// Scrolls the frontmost list down until `element` is in view.
+    /// Scrolls the frontmost list down until `element` is in view, by a drag up its middle: a swipe on the whole app leaves
+    /// a sheet's list where it is on the unfolded Duo.
     @discardableResult private func scroll(_ app: XCUIApplication, to element: XCUIElement) -> Bool {
         let window = app.windows.firstMatch
         for _ in 0..<12 {
             if element.shown(in: window) && element.isHittable { return true }
-            app.swipeUp()
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)))
         }
         return element.exists && element.isHittable
     }
