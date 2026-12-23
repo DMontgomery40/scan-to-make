@@ -1485,7 +1485,7 @@ export class ObjectService {
    * (`list_3mf_plates` `filaments`, worked out as Bambu Studio does: PRD §8.0), overlaid with what the design pass
    * declared (a designed 3MF carries filaments but no colours); the project's declared filament count (slice_stl
    * takes one profile per declared filament); and a version of the model bytes and that answer. Declared colours
-   * match file filaments by part name first, then by number, then by position when the counts agree.
+   * match file filaments by part name first, then by their order in the whole design when the counts agree.
    */
   async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string; slicedProject?: FilamentProposalInput['slicedProject']}> {
     const bytes = isMultipart(object) && object.current ? await this.#modelBytes(object).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
@@ -1498,7 +1498,10 @@ export class ObjectService {
       .update(`|plate:${plateIndex}|filaments:${JSON.stringify(plate?.filaments ?? [])}|declared:${JSON.stringify(object.current?.filaments ?? [])}`).digest('hex');
     const fromFile: ModelFilament[] = (plate?.filaments ?? []).map(({filamentId: _id, ...filament}) => filament);
     const declared = object.current?.filaments ?? [];
-    const slots = Math.max(listed?.projectFilaments?.length ?? 0, ...fromFile.map(filament => filament.index));
+    // The filaments the design prints with. One a pass made has all its plates', whichever is chosen and whether or not
+    // there is a choice: a 3MF that keeps no filament settings (both MCPs write and read one) says how many nowhere else.
+    const used = [...new Set((madeByPass(object) ? (listed?.plates ?? []).flatMap(item => item.filaments ?? []) : fromFile).map(filament => filament.index))].sort((a, b) => a - b);
+    const slots = Math.max(listed?.projectFilaments?.length ?? 0, ...used);
     if (object.current?.arrangedPlate) {
       // A 3MF reader may name only the first of several objects sharing
       // an extruder. Show the whole group, matched by index, never by title.
@@ -1513,12 +1516,11 @@ export class ObjectService {
     const declaredCounts = count(declared.map(entry => entry.name)), fileCounts = count(fromFile.map(filament => filament.name));
     const byName = new Map(declared.flatMap(entry => entry.name && declaredCounts.get(entry.name.trim().toLowerCase()) === 1 && fileCounts.get(entry.name.trim().toLowerCase()) === 1
       ? [[entry.name.trim().toLowerCase(), entry] as const] : []));
-    // A pass declares every filament of its project, in order, so with as many declared as the project has the number
-    // says which: a plate that prints only the second filament takes the second's. A plate's own count says nothing then.
-    const whole = declared.length === slots, aligned = !object.current?.plateFile && declared.length === fromFile.length;
-    const filaments = fromFile.map((filament, position) => {
-      const declaredEntry = (filament.name ? byName.get(filament.name.trim().toLowerCase()) : undefined)
-        ?? (whole ? declared[filament.index - 1] : aligned ? declared[position] : undefined);
+    // A pass declares its design's filaments in order, every one or every one it prints with, never one plate's: a plate
+    // that prints only the second takes the second's.
+    const inOrder = (index: number) => declared.length === slots ? declared[index - 1] : declared.length === used.length ? declared[used.indexOf(index)] : undefined;
+    const filaments = fromFile.map(filament => {
+      const declaredEntry = (filament.name ? byName.get(filament.name.trim().toLowerCase()) : undefined) ?? inOrder(filament.index);
       return {index: filament.index,
         ...((filament.name ?? declaredEntry?.name) ? {name: filament.name ?? declaredEntry!.name} : {}),
         ...((filament.colour ?? declaredEntry?.colour) ? {colour: filament.colour ?? declaredEntry!.colour} : {}),
@@ -4414,6 +4416,12 @@ export class ObjectService {
     const passDraft: NonNullable<StmObject['current']>['draft'] = result.model && result.draft
       ? (result.draft.reasons?.length ? {reasons: result.draft.reasons} : {}) : undefined;
     if (result.model) {
+      // Read once, and checked before anything of the project's is touched: what is kept below is these bytes. A file that
+      // is no longer the one whose plates were verified fails the pass, never a design that quietly prints its first plate.
+      const partsBytes = result.parts ? await readModelFile(result.parts) : undefined;
+      const partsSha256 = partsBytes ? createHash('sha256').update(partsBytes).digest('hex') : undefined;
+      if (result.plateFile && result.plateFile.sha256 !== partsSha256)
+        throw new InvalidFileError('This design’s file changed while Counterpart was saving it, so nothing from this pass was kept. Ask for it again.');
       const currentDir = join(dir, 'current'), rendersDir = join(currentDir, 'renders');
       await rm(rendersDir, {recursive: true, force: true});
       await mkdir(rendersDir, {recursive: true});
@@ -4427,16 +4435,17 @@ export class ObjectService {
       const before = await store.get(id);
       const sameShape = result.status === 'unchanged';
       const threeMF = join(currentDir, 'model.3mf');
-      if (result.parts) await copyFile(result.parts, threeMF);
+      // The file this project already had, written again: what was known and declared of it still holds.
+      const sameFile = !!partsSha256 && before.current?.model === join('current', 'model.3mf')
+        && (before.current.plateFile?.sha256 ?? await fileSha256(threeMF).catch(() => undefined)) === partsSha256;
+      if (partsBytes) await writeFile(threeMF, partsBytes);
       else await rm(threeMF, {force: true});
       if (sameShape && await colourFileChanged(before.versions?.at(-1), result.parts ? threeMF : undefined)) {
         result = {...result, status: 'done'};
       }
-      // The plates belong to the exact bytes just kept: this pass's, or, when it wrote the same file again without
-      // saying, the ones already known for it.
-      const known = result.parts ? [result.plateFile, before.current?.plateFile].filter(file => !!file) : [];
-      const kept3MF = known.length ? await fileSha256(threeMF) : undefined;
-      const plateFile = known.find(file => file.sha256 === kept3MF);
+      // A pass that wrote the same file again and didn't say its plates, or its colours, leaves the ones already known.
+      const plateFile = result.plateFile ?? (sameFile ? before.current?.plateFile : undefined);
+      const filaments = result.partColours?.length ? result.partColours : sameFile ? before.current?.filaments : undefined;
       const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
@@ -4461,7 +4470,7 @@ export class ObjectService {
       }
       current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
         ...(result.parts && before.current?.arrangedPlate ? {arrangedPlate:true as const, filaments:before.current.filaments} :
-          result.parts && result.partColours?.length ? {filaments: result.partColours} : {}),
+          result.parts && filaments ? {filaments} : {}),
         ...(plateFile ? {plateFile} : {}),
         // #874 P2-7: a pass that changed nothing keeps its parts listed (their files stay) until they're made again.
         ...(result.status === 'unchanged' && result.parts && before.current?.model === join('current', 'model.3mf') && before.current.parts ? {parts: before.current.parts} : {}),

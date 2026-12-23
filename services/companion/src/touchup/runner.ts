@@ -353,8 +353,8 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     catch (error) { return notKept(error); }
   }, (error: NodeJS.ErrnoException) => error?.code === 'ENOENT' ? undefined : notKept(error)) : undefined;
   const parts = inspected ? partsPath : undefined;
-  // The plates to choose from are the receipt's, held to the very bytes just inspected. Without them the design is kept
-  // and prints its first plate, as every design did before; a receipt that disagrees with its file says so.
+  // The plates to choose from are the inspected file's own, once the receipt says the very same ones. Without them the
+  // design is kept and prints its first plate, as every design did before; a receipt that disagrees with its file says so.
   let plateFile: DesignPlates | undefined;
   if (inspected) try { plateFile = designPlates(code?.project, inspected); }
     catch { say('Counterpart couldn’t match this design’s plates to its file, so only its first plate can be printed.'); }

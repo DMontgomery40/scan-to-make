@@ -214,25 +214,22 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
 /** A designed 3MF's plates, as printed: good only for the file whose bytes have this SHA-256. */
 export interface DesignPlates {sha256: string; plates: ModelFileInfo['plates']}
 /**
- * The plates a cad/1 receipt says its 3MF project has (`three_mf_project.plates`: 0-based index, name and parts), for the
- * file that was inspected: bound to its bytes, and only when the file itself has exactly those plates, none of them
- * sliced. Undefined for one plate, which needs no choosing, and for an MCP that doesn't say. Throws when the receipt and
- * the file disagree, so the wrong plate can't be offered under a name.
+ * The plates of a design's 3MF, when its cad/1 receipt (`three_mf_project.plates`) says it has more than one to choose.
+ * What a person reads and picks is the inspected file's own index, name and objects, bound to its bytes, never the
+ * receipt's. The MCP writes its receipt by reading that same file, so the two always agree on every plate's index and name:
+ * when they don't, the receipt is of another file, and this throws rather than offer a plate under a name nobody can
+ * vouch for. Undefined for one plate, which needs no choosing, and for an MCP that doesn't say.
  */
 export function designPlates(project: unknown, file: Pick<ModelFileInfo, 'sha256' | 'plates'>): DesignPlates | undefined {
   const said = project && typeof project === 'object' ? project as {plates?: unknown; plate_count?: unknown} : {};
   if (said.plates === undefined || said.plates === null) return undefined;
   const rows = Array.isArray(said.plates) ? said.plates.map(row => row && typeof row === 'object' ? row as Record<string, unknown> : {}) : [];
   if (rows.length === 1 && file.plates.length < 2) return undefined;
-  const indices = rows.map(row => row.index), held = new Set(file.plates.map(plate => plate.index));
-  if (rows.length < 2 || (said.plate_count !== undefined && said.plate_count !== rows.length)
-      || !indices.every(index => typeof index === 'number' && Number.isSafeInteger(index) && held.has(index))
-      || new Set(indices).size !== rows.length || held.size !== rows.length || file.plates.some(plate => plate.sliced))
+  const named = new Map<unknown, unknown>(rows.map(row => [row.index, row.name]));
+  if (rows.length < 2 || named.size !== rows.length || file.plates.length !== rows.length || (said.plate_count !== undefined && said.plate_count !== rows.length)
+      || !file.plates.every(plate => named.get(plate.index) === plate.name && !plate.sliced))
     throw new Error('The plates it reports are not the ones in its file.');
-  const words = (value: unknown) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 256) : '';
-  return {sha256: file.sha256, plates: rows.map(row => ({index: row.index as number, name: words(row.name) || `Plate ${(row.index as number) + 1}`,
-    objects: [...new Set((Array.isArray(row.parts) ? row.parts : []).map(part => words(part?.name)).filter(Boolean))], sliced: false}))
-    .sort((a, b) => a.index - b.index)};
+  return {sha256: file.sha256, plates: file.plates};
 }
 
 /**

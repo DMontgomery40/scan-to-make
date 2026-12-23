@@ -1,12 +1,13 @@
 // A design the code engine laid out on more than one plate prints any of them, chosen where a published model's plates
-// are (Forester phone holder, Dec 23: its second plate was in the file and nothing could reach it). The plates are the
-// receipt's, held to the bytes of the file they came with; the design stays editable and its versions stay as they were.
+// are (Forester phone holder, Dec 23: its second plate was in the file and nothing could reach it). The plates are its
+// file's own, once the receipt says the very same ones, and bound to those bytes; the design stays editable and its
+// versions stay as they were.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {InMemoryElicitationRelay} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -101,7 +102,8 @@ test('one plate, an MCP that lists none, and a receipt that disagrees with its f
   const one = platedDesign(['stand']), two = platedDesign();
   const words = 'Counterpart couldn’t match this design’s plates to its file, so only its first plate can be printed.';
   for (const [name, design, said] of [['one plate', one], ['an older MCP', {bytes: two.bytes}], ['a project with no plates', {bytes: two.bytes, project: {base: null, changes: []}}],
-    ['a receipt for another file', {bytes: two.bytes, project: platedDesign(['a', 'b', 'c']).project}, words]]) {
+    ['a receipt for another file', {bytes: two.bytes, project: platedDesign(['a', 'b', 'c']).project}, words],
+    ['a receipt with the names on the wrong plates', {bytes: platedDesign(['stand', 'pads'], NAMES).bytes, project: platedDesign(['stand', 'pads'], {plateNames: ['Pads', 'Stand']}).project}, words]]) {
     const f = await setup(t, [design]), object = await f.shown();
     assert.equal(object.state, 'ready', name);
     assert.equal(object.current.model, 'current/model.3mf', `${name}: the design is kept either way`);
@@ -113,18 +115,45 @@ test('one plate, an MCP that lists none, and a receipt that disagrees with its f
   }
 });
 
-test('a receipt’s plates count only when the inspected file has exactly those, none sliced', () => {
-  const file = {sha256: 'f'.repeat(64), plates: [0, 1].map(index => ({index, name: `Plate ${index + 1}`, objects: [], sliced: false}))};
-  const row = (index, extra = {}) => ({index, name: ` Row\n${index} `, parts: [{name: 'pad'}, {name: 'pad'}, {name: ''}, null], ...extra});
-  assert.deepEqual(designPlates({plate_count: 2, plates: [row(1), row(0, {name: ''})]}, file), {sha256: file.sha256, plates: [
-    {index: 0, name: 'Plate 1', objects: ['pad'], sliced: false}, {index: 1, name: 'Row 1', objects: ['pad'], sliced: false}]});
+test('the plates are the inspected file’s own, and only when the receipt says the very same ones', () => {
+  const plate = (index, name) => ({index, name, objects: [`object ${index}`], sliced: false});
+  const file = {sha256: 'f'.repeat(64), plates: [plate(0, 'Stand'), plate(1, 'Plate 2')]};
+  const row = (index, name = file.plates[index]?.name, extra = {}) => ({index, name, parts: [{name: 'whatever the receipt says'}], ...extra});
+  assert.deepEqual(designPlates({plate_count: 2, plates: [row(1), row(0)]}, file), {sha256: file.sha256, plates: file.plates}, 'in the file’s order, with the file’s objects');
   for (const project of [undefined, null, 'x', {}, {plates: null}]) assert.equal(designPlates(project, file), undefined);
-  for (const plates of [[], 'x', [row(0)], [row(0), row(0)], [row(0), row(2)], [row(0), row(1), row(2)], [row(0), row('1')], [row(0), null], [row(0), row(1.5)]])
-    assert.throws(() => designPlates({plates}, file), /not the ones in its file/, JSON.stringify(plates));
-  assert.throws(() => designPlates({plates: [row(0), row(1)]}, {...file, plates: [...file.plates, {...file.plates[1], index: 2}]}), /not the ones in its file/, 'a plate it leaves out');
-  assert.throws(() => designPlates({plate_count: 3, plates: [row(0), row(1)]}, file), /not the ones in its file/);
-  assert.throws(() => designPlates({plates: [row(0), row(1)]}, {...file, plates: file.plates.map((plate, i) => ({...plate, sliced: i === 1}))}), /not the ones in its file/);
-  assert.equal(designPlates({plates: [row(0)]}, {...file, plates: []}), undefined, 'a plain 3MF with one plate has nothing to match');
+  const refused = (project, of = file) => assert.throws(() => designPlates(project, of), /not the ones in its file/, JSON.stringify(project));
+  // Names on the wrong plates, or one the file doesn't give: the label a person would pick by.
+  refused({plates: [row(0, 'Plate 2'), row(1, 'Stand')]});
+  refused({plates: [row(0), row(1, 'Pads')]}); refused({plates: [row(0), {index: 1}]}); refused({plates: [row(0), row(1, 2)]});
+  for (const plates of [[], 'x', [row(0)], [row(0), row(0)], [row(0), row(2)], [row(0), row(1), row(2)], [row(0), row('1', 'Plate 2')], [row(0), null], [row(0), row(1.5)]]) refused({plates});
+  refused({plates: [row(0), row(1)]}, {...file, plates: [...file.plates, plate(2, 'Spare')]});
+  refused({plate_count: 3, plates: [row(0), row(1)]});
+  refused({plates: [row(0), row(1)]}, {...file, plates: [file.plates[0], {...file.plates[1], sliced: true}]});
+  assert.equal(designPlates({plates: [row(0)]}, {...file, plates: [plate(0, 'Plate 1')]}), undefined, 'one plate has nothing to choose');
+});
+
+test('a file that changes after its plates were checked fails the pass and leaves the design as it was', async t => {
+  t.mock.method(console, 'error', () => {});
+  const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'taller'}), other = platedDesign(['stand', 'pads'], {mark: 'swapped in'});
+  const words = 'This design’s file changed while Counterpart was saving it, so nothing from this pass was kept. Ask for it again.';
+  const f = await setup(t, [{...v1, swapped: other.bytes}, v1, {...v2, swapped: other.bytes}, {...v2, sameMesh: true, swapped: Buffer.from('gone')}, v2]);
+  assert.equal(f.object.state, 'failed'); assert.equal(f.object.failure, words);
+  assert.equal(f.object.current, undefined, 'a first design is not kept with one plate to print');
+  const files = async () => { const found = {}; for (const entry of await readdir(join(f.store.dir(f.object.id), 'current'), {recursive: true, withFileTypes: true}))
+    if (entry.isFile()) found[join(entry.parentPath, entry.name)] = sha256(await readFile(join(entry.parentPath, entry.name))); return found; };
+
+  await f.correct(); await f.service.selectPlate(f.object.id, 0, 1);
+  const kept = await f.service.get(f.object.id), disk = await files();
+  assert.equal(kept.state, 'ready');
+  for (const pass of ['another file', 'a file that is no model, after a pass that changed no mesh']) {
+    const refused = await f.correct();
+    assert.equal(refused.state, 'failed', pass); assert.equal(refused.failure, words, pass);
+    for (const key of ['current', 'versions', 'publishedSelection']) assert.deepEqual(refused[key], kept[key], `${pass}: ${key}`);
+    assert.deepEqual(await files(), disk, `${pass}: not one of the project’s files is touched`);
+    assert.equal(publicObject(refused).canRetryCleanup, false, 'its session ended with an answer: the person asks again');
+  }
+  const next = publicObject(await f.correct());
+  assert.equal(next.state, 'ready'); assert.deepEqual(next.plates.map(plate => plate.id), [0, 1].map(index => `${sha256(v2.bytes)}:${index}`));
 });
 
 test('a changed design starts at its first plate with nothing printed; the same file again keeps the choice and what printed', async t => {

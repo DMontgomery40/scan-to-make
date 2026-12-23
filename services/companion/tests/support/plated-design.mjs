@@ -11,20 +11,21 @@ const {zipSync, strToU8} = createRequire(new URL('../../../printer-handoff/packa
 const STL = 'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n';
 
 /**
- * One part on each plate, each on a filament of its own; `names` are the parts. The file leaves its plates unnamed, as
- * the MCP's do, and the receipt names them. `mark` makes another file of the same layout.
+ * One part on each plate, each on a filament of its own (its number, unless `extruders` says); `names` are the parts. The
+ * receipt says what reading the file back does, as the MCP's own: a plate the file leaves unnamed is "Plate N".
+ * `settings: false` is a project that keeps no filament settings. `mark` makes another file of the same layout.
  */
-export function platedDesign(names = ['stand', 'pads'], {mark = '', plateNames = names.map((_, i) => `Plate ${i + 1}`)} = {}) {
+export function platedDesign(names = ['stand', 'pads'], {mark = '', plateNames = [], extruders = names.map((_, i) => i + 1), settings = true} = {}) {
   const each = make => names.map((name, i) => make(name, i + 1)).join('');
   const bytes = Buffer.from(zipSync({'[Content_Types].xml': strToU8('<Types/>'),
     '3D/3dmodel.model': strToU8(`<model><!--${mark}--><resources>${each((_, id) => `<object id="${id}"><mesh/></object>`)}</resources><build>${each((_, id) => `<item objectid="${id}"/>`)}</build></model>`),
-    'Metadata/model_settings.config': strToU8(`<config>${each((name, id) => `<object id="${id}"><metadata key="name" value="${name}"/><metadata key="extruder" value="${id}"/>`
-      + `<part id="${id}" subtype="normal_part"><metadata key="name" value="${name}"/><metadata key="extruder" value="${id}"/></part></object>`)}${each((_, id) =>
-      `<plate><metadata key="plater_id" value="${id}"/><metadata key="plater_name" value=""/><model_instance><metadata key="object_id" value="${id}"/></model_instance></plate>`)}</config>`),
+    'Metadata/model_settings.config': strToU8(`<config>${each((name, id) => `<object id="${id}"><metadata key="name" value="${name}"/><metadata key="extruder" value="${extruders[id - 1]}"/>`
+      + `<part id="${id}" subtype="normal_part"><metadata key="name" value="${name}"/><metadata key="extruder" value="${extruders[id - 1]}"/></part></object>`)}${each((_, id) =>
+      `<plate><metadata key="plater_id" value="${id}"/><metadata key="plater_name" value="${plateNames[id - 1] ?? ''}"/><model_instance><metadata key="object_id" value="${id}"/></model_instance></plate>`)}</config>`),
     // One entry per filament, no colour or material of its own: those are the pass's to declare.
-    'Metadata/project_settings.config': strToU8(JSON.stringify({filament_colour: names.map(() => '')}))}, {mtime: new Date('2026-01-01T00:00:00Z')}));
-  return {bytes, project: {base: null, changes: [], plate_count: names.length, plates: names.map((name, index) => ({index, name: plateNames[index], build_items: [index],
-    parts: [{object_id: index + 1, build_object_id: index + 10, name, filament: index + 1}], filaments: [{index: index + 1, name}]}))}};
+    ...(settings ? {'Metadata/project_settings.config': strToU8(JSON.stringify({filament_colour: names.map(() => '')}))} : {})}, {mtime: new Date('2026-01-01T00:00:00Z')}));
+  return {bytes, project: {base: null, changes: [], plate_count: names.length, plates: names.map((name, index) => ({index, name: plateNames[index] ?? `Plate ${index + 1}`, build_items: [index],
+    parts: [{object_id: index + 1, build_object_id: index + 10, name, filament: extruders[index]}], filaments: [{index: extruders[index], name}]}))}};
 }
 
 /** `runTouchup` for a service: each pass is a code pass over the run that left the next of `designs`, read by the real runner. */
@@ -49,6 +50,8 @@ export function codePasses(root, designs) {
     // The mesh every one of these passes starts from is the mesh it leaves, so `sameMesh` is a pass that says nothing changed.
     const result = await runTouchupWorker({command: '/c', args: [], env: {}, cwd: pass.dir, mcpConfigPath: '', mcpConfig: {mcpServers: {}}, engine: 'code', worker}, pass,
       {onProgress: input.onProgress, ...(design.sameMesh ? {inputStlSha256: createHash('sha256').update(STL).digest('hex')} : {})});
+    // Another file put in its place once the runner has checked it, before the project keeps it.
+    if (design.swapped) await writeFile(result.parts, design.swapped);
     return {...result, passDir: pass.dir, engine: 'code'};
   };
 }
