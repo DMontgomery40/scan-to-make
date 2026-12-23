@@ -134,14 +134,23 @@ import CounterpartKit
         guard MobileCloud.configured else { return }
         // A missed push is recovered on foreground refresh, before any unavailable LAN request.
         await activities.reconcile(cloud.printUpdates, mayStart: true)
-        var settings = try? await companion.settings()
+        var settings: CompanionSettings?
+        var macReachable = false
+        do {
+            settings = try await companion.settings()
+            macReachable = true
+        } catch let failure as CompanionError {
+            macReachable = !failure.isUnreachable && !failure.needsPairing
+        } catch {
+            macReachable = false
+        }
         if let read = settings, let deviceId = status?.deviceId,
            let patch = PhoneNotificationMigration.patch(settings: read, deviceId: deviceId) {
             // Reconcile real local opt-outs before enabling any shared subscription. A failed
             // write keeps the local gate below and retries when the phone next refreshes.
             if let saved = try? await companion.changeSettings(patch) { settings = saved }
         }
-        await cloud.configureAlerts(settings: settings, localChoices: NotificationChoices.all.map { NotificationChoices.isOn($0.id) })
+        await cloud.configureAlerts(settings: settings, localChoices: NotificationChoices.all.map { NotificationChoices.isOn($0.id) }, macReachable: macReachable)
     }
 
     /// After pairing finishes on the pairing screen.

@@ -54,6 +54,7 @@ class AppState(private val app: Counterpart) {
         if (failure.isUnreachable || failure.needsPairing) { link.value = link.value.failed(failure); error.value = failure } else answered()
     }
     val capabilities = MutableStateFlow<Set<String>>(emptySet())
+    val capabilitiesLoaded = MutableStateFlow(false)
     val sending = MutableStateFlow<Set<String>>(emptySet())
     /** Project IDs with a finished scan on this phone; refreshed off the UI recomposition path. */
     val localScans = MutableStateFlow<Set<String>>(emptySet())
@@ -232,6 +233,7 @@ class AppState(private val app: Counterpart) {
     suspend fun loadCapabilities() {
         val health = try { app.companion.health() } catch (_: Exception) { return }
         capabilities.value = health.capabilities
+        capabilitiesLoaded.value = true
         loadMcpCopies()
         health.name?.let { if (it != macName.value) { app.prefs.edit().putString(MAC_NAME_KEY, it).apply(); macName.value = it } }
     }
@@ -239,7 +241,7 @@ class AppState(private val app: Counterpart) {
     fun reset() {
         following?.cancel(); following = null
         projects.value = emptyList(); loaded.value = false; error.value = null; catalog.value = null; link.value = MacLink.Checking
-        capabilities.value = emptySet(); eventsSupported.value = null; sendFailures.value = emptyMap()
+        capabilities.value = emptySet(); capabilitiesLoaded.value = false; eventsSupported.value = null; sendFailures.value = emptyMap()
         mcpUpdateAttempts.value = emptyMap()
         mcpWaits.values.forEach { it.cancel() }; mcpWaits.clear(); mcpUnheard.value = emptySet()
         mcpUpdateEvents.value = emptyMap(); mcpCopies.value = null; mcpCopiesProblem.value = null

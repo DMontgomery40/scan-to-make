@@ -184,6 +184,7 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
     val packages by state.mcpCopies.collectAsState()
     val readProblem by state.mcpCopiesProblem.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val capabilitiesLoaded by state.capabilitiesLoaded.collectAsState()
     val events by state.mcpUpdateEvents.collectAsState()
     var busy by remember { mutableStateOf<String?>(null) }
     val attempts by state.mcpUpdateAttempts.collectAsState()
@@ -272,6 +273,6 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
             if (event == null) attempt.problem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }
         }
         readProblem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }
-        if (!capabilities.contains("mcpCopies")) Text("Update Counterpart on your computer to see its printer software here.", color = Palette.secondary, fontSize = 12.sp)
+        if (capabilitiesLoaded && !capabilities.contains("mcpCopies")) Text("Update Counterpart on your computer to see its printer software here.", color = Palette.secondary, fontSize = 12.sp)
     }
 }

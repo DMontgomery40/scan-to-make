@@ -827,6 +827,8 @@ typealias MacError = CompanionError
 
     /// How much of each project's send has reached the Mac (0…1), for the Sending card.
     var onSendProgress: @MainActor @Sendable (String, Double) -> Void = { _, _ in }
+    /// How many files of each project's send have reached the Mac (`arrived`, `total`), for the Sending card.
+    var onSendCounts: @MainActor @Sendable (String, Int, Int) -> Void = { _, _, _ in }
 
     /// Sends a walk-around scan so the Mac can rebuild it (only what the Mac lacks; a send cut short resumes).
     ///
@@ -855,7 +857,9 @@ typealias MacError = CompanionError
         // Marked as the phone's preview on every path, so a Mac never mistakes it for a full scan.
         let preview = UploadFile(kind: .scan, name: "scan.usdz", source: .file(model), type: "model/vnd.usdz+zip", preview: true)
         let report = onSendProgress
+        let reportCounts = onSendCounts
         let progress: @Sendable (Double) -> Void = { share in Task { @MainActor in report(id, share) } }
+        let counts: @Sendable (Int, Int) -> Void = { arrived, total in Task { @MainActor in reportCounts(id, arrived, total) } }
         // A send cut short keeps the way it started: frames already there mean every image, a model alone the older
         // send. A fresh one asks the Mac; if that question fails, the send fails and resumes, it never guesses.
         let held = try await client.get(id)
@@ -866,7 +870,7 @@ typealias MacError = CompanionError
         guard rebuilds else {
             guard hasModel else { return nil }
             let files = [preview] + ProjectUploader.spread(names, count: 24).map { UploadFile.image(images.appending(path: $0), name: $0) }
-            try await uploader.send(files, to: id, progress: progress)
+            try await uploader.send(files, to: id, progress: progress, counts: counts)
             return nil
         }
         let frames = try ProjectUploader.captureFrames(((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? []))
@@ -876,7 +880,7 @@ typealias MacError = CompanionError
         let files = frames.map { UploadFile.image(images.appending(path: $0.file), name: $0.name, kind: .capture) } + (hasModel ? [preview] : [])
         let sending = try await Self.declareThenUpload(project: id, run: run,
             declare: { try await declare(id, run: run, manifest: manifest) },
-            upload: { try await uploader.send(files, to: id, progress: progress) })
+            upload: { try await uploader.send(files, to: id, progress: progress, counts: counts) })
         guard sending else { throw Self.removedWhileSending }
         return manifest
     }

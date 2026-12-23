@@ -871,7 +871,9 @@ struct ProjectView: View {
                     Text(recovering.map(MacConnection.recoveringWords) ?? (sending ? "Sending to your Mac" : "Your Mac is working on it")).font(.headline)
                         .accessibilityIdentifier(recovering != nil ? "stranded-scan-sending" : "working-title")
                     Spacer()
-                    if let left = work.remainingSec, let about = Format.about(max(60, left)) {
+                    if sending, let counts = store.sendCounts[object.id] {
+                        Text("\(counts.arrived) of \(counts.total)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    } else if let left = work.remainingSec, let about = Format.about(max(60, left)) {
                         Text(about).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
@@ -1139,8 +1141,13 @@ struct ProjectView: View {
     }
 
     private func draftCard(_ object: Project, _ words: ProjectWords) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let uploadedPhotos = object.capture?.count ?? 0
+        return VStack(alignment: .leading, spacing: 12) {
             Label(words.status, systemImage: "square.and.pencil").font(.headline)
+            if uploadedPhotos > 0 {
+                Text("\(uploadedPhotos) \(uploadedPhotos == 1 ? "photo" : "photos") already on your Mac. Send finishes the rest without re-scanning.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     if words.actions.contains(.finishSending) || words.actions.contains(.makeIt) {
@@ -1164,6 +1171,10 @@ struct ProjectView: View {
                 }
                 .controlSize(.large).font(.subheadline)
                 .disabled(working || away)
+            }
+            if away {
+                Text("Waiting for your Mac to answer before sending can continue.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .padding(16)

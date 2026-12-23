@@ -422,7 +422,7 @@ struct MCPCopiesView: View {
                 .accessibilityIdentifier("mcp-package-" + package.package)
             }
             if let problem = problem ?? store.mcpCopiesProblem { Text(problem).font(.footnote).foregroundStyle(.orange) }
-            if !store.macCapabilities.contains("mcpCopies") { Text("Update Counterpart on your computer to see its printer software here.").font(.footnote) }
+            if store.capabilitiesLoaded && !store.macCapabilities.contains("mcpCopies") { Text("Update Counterpart on your computer to see its printer software here.").font(.footnote) }
         }
         .padding(.vertical, 4)
         .buttonStyle(.borderless)
