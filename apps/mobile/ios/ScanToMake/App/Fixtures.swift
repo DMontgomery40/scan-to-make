@@ -954,6 +954,7 @@ enum Fixtures {
     /// `-CounterpartFixtureSet spools-nine|spools-blocked|spools-none|spools-back` (#912): the P1S's place taken by a printer
     /// with nine loaded docks. All usable; five not usable now, the last only sensed; none usable; none while a `blocked`
     /// file is in the folder, then all nine. With `-colors` the mic mount has two colours, each with a spool of its own.
+    /// `spools-external`: the second is an external spool loaded by hand, and one print can use it beside the docks.
     static var spoolSet: String? { Fixtures.set.hasPrefix("spools-") ? Fixtures.set.split(separator: "-").dropFirst().first.map(String.init) : nil }
 
     /// What that printer has loaded, its choices under `key`.
@@ -968,11 +969,15 @@ enum Fixtures {
         }
         var usable = Array(all[..<free])
         if !usable.isEmpty { usable[0]["suggested"] = true }
+        if spoolSet == "external" {
+            usable[1].merge(["label": "External", "feed": "external", "manualFeedNote": "Load this spool by hand before you print."]) { $1 }
+        }
         var blocked = all[free...].map { $0.merging(["reason": "The printer hasn’t verified this dock’s hotend."]) { $1 } }
         // Sensed, with no details: only what the companion always sends.
         if free == 4 { blocked[4] = ["slot": 8, "label": "Dock 9", "feed": "ams", "destinationId": "current", "reason": "The printer senses a spool here but can’t say what it is."] }
         var reply: [String: Any] = [key: usable, "unavailable": blocked]
         if free == 0 { reply["problem"] = "No loaded spool can print this now." }
+        if spoolSet == "external", key == "trays" { reply["mixedFeeds"] = true }
         return reply
     }
 

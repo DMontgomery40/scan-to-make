@@ -8,6 +8,26 @@ public protocol LoadedSpool: Equatable, Sendable {
     var material: String { get }
     var colour: String { get }
     var feed: String? { get }
+    /// "A2 · Sunflower Yellow PLA Basic", as the sheets name it.
+    var title: String { get }
+    /// What to do by hand to load it, in the companion's words. Display only: never part of what the spool is.
+    var manualFeedNote: String? { get }
+}
+
+public extension LoadedSpool {
+    /// What the print sheet says beside Print while this spool is chosen; nil when there is nothing to do by hand.
+    var loadingNote: SpoolLoadingNote? { manualFeedNote.said.map { .init(slot: slot, spool: title, note: $0) } }
+}
+
+/// How to load one chosen spool by hand, and which spool it is.
+public struct SpoolLoadingNote: Identifiable, Equatable, Sendable {
+    public let slot: Int
+    public let spool: String
+    /// The companion's words.
+    public let note: String
+    public var id: Int { slot }
+
+    public init(slot: Int, spool: String, note: String) { self.slot = slot; self.spool = spool; self.note = note }
 }
 
 /// A spool that is in the printer but can't be chosen now, with the companion's reason (#912, David: "it USED to list
@@ -128,6 +148,8 @@ public protocol SpoolMapping {
     var unavailable: [UnavailableSpool] { get }
     var problem: String? { get }
     var modelVersion: String? { get }
+    /// The companion says one print here can use spools from different feeds. An older one doesn't say, and it can't.
+    var mixedFeeds: Bool { get }
 }
 
 public extension SpoolMapping {
@@ -159,9 +181,19 @@ public extension SpoolMapping {
         return choices.count == filaments.count ? choices : nil
     }
 
-    /// The chosen spools come from more than one feed (the printer MCP's `feed`): one print feeds from one.
+    /// The chosen spools come from more than one feed (the printer MCP's `feed`), and this print can't take that: one
+    /// print feeds from one, unless the companion says otherwise (`mixedFeeds`).
     func mixesFeeds(slots: [Int: Int]) -> Bool {
-        Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+        !mixedFeeds && Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+    }
+
+    /// How to load the chosen spools that need it by hand: each spool once, in the model's order.
+    func loadingNotes(slots: [Int: Int]) -> [SpoolLoadingNote] {
+        var listed = Set<Int>()
+        return filaments.compactMap { part -> SpoolLoadingNote? in
+            guard let slot = slots[part.index], listed.insert(slot).inserted else { return nil }
+            return trays.first { $0.slot == slot }?.loadingNote
+        }
     }
 
     /// Whether these choices can be previewed and printed. The companion sends a `problem` when no choice here would lift

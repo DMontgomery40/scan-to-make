@@ -344,6 +344,34 @@ final class ObjectsClientTests: XCTestCase {
         }
     }
 
+    /// Both lists carry the note for a spool loaded by hand, and the mapping whether one print can mix feeds. An older
+    /// companion sends neither. The rules are the shared kit's (`LoadedSpoolsTests`), from the same replies.
+    func testMixedFeedsAndLoadingNotesArriveAndTheNoteIsNeverSentBack() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let replies = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mixed-feeds.json"))) as? [String: Any])
+        let colours = try XCTUnwrap(replies["colours"] as? [String: Any]), spools = try XCTUnwrap(replies["spools"] as? [String: Any])
+        for older in [false, true] {
+            let map = try UnixFixture { [try reply($0, result: older ? colours.filter { $0.key != "mixedFeeds" } : colours)] }
+            let mapping = try await ControlClient(socketPath: map.path).colourMapping(id)
+            XCTAssertEqual(mapping.mixedFeeds, !older)
+            XCTAssertEqual(mapping.ready(slots: [1: 0, 2: 254]), !older)
+            XCTAssertEqual(mapping.mixesFeeds(slots: [1: 0, 2: 254]), older)
+            XCTAssertTrue(mapping.ready(slots: [1: 0, 2: 1]))
+            XCTAssertEqual(mapping.loadingNotes(slots: [1: 0, 2: 254]).map(\.note), ["Load this spool by hand before you print."])
+            withExtendedLifetime(map) {}
+        }
+        let list = try UnixFixture { [try reply($0, result: spools)] }
+        let loaded = try await ControlClient(socketPath: list.path).filaments(id).filaments
+        XCTAssertNil(loaded[0].loadingNote)
+        XCTAssertEqual(loaded[1].loadingNote, .init(slot: 254, spool: "External · Red PLA Basic", note: "Load this spool by hand before you print."))
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(loaded[1])) as! [String: Any]
+        XCTAssertEqual(Set(encoded.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"])
+        guard case .object(let sent)? = PrintSettings(colour: .tray(loaded[1])).params["filament"] else { return XCTFail("the chosen spool is sent") }
+        XCTAssertEqual(Set(sent.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"])
+        withExtendedLifetime(list) {}
+    }
+
     /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,
     /// each starting on its nearest loaded spool, and Print stays off until every part has one.
     func testMultiColourModelKeepsOneSpoolRowPerPartOnTheMacPrintSheet() throws {

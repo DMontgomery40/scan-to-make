@@ -384,7 +384,19 @@ private struct ProjectPrintSheet: View {
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 // The last card keeps the same gap above the Print button as the cards keep between them.
                 .contentMargins(.bottom, 16, for: .scrollContent)
-                .safeAreaBar(edge: .bottom) { printButton }
+                .safeAreaBar(edge: .bottom) {
+                    VStack(spacing: 10) {
+                        // Beside Print, never under the scroll. Its text stops growing before it could cover the sheet.
+                        if !loadingNotes.isEmpty {
+                            SpoolLoadingNotes(loadingNotes)
+                                .padding(14)
+                                .glassEffect(.regular.tint(.orange.opacity(0.12)), in: .rect(cornerRadius: 20))
+                                .padding(.horizontal, 20)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        }
+                        printButton
+                    }
+                }
                 #if DEBUG
                 .onChange(of: pauses.count) { old, new in if old == 0 && new > 1 { withAnimation { scroll.scrollTo("pauses", anchor: .bottom) } } }
                 #endif
@@ -668,8 +680,13 @@ private struct ProjectPrintSheet: View {
     /// The mapping choices as a task key, so editing a spool re-slices the estimate with it.
     private var mappingSignature: String { mappingSlots.keys.sorted().map { "\($0):\(mappingSlots[$0] ?? -1)" }.joined(separator: ",") }
 
-    /// The chosen spools come from more than one of the MCP's feeds (it refuses the mix).
+    /// The chosen spools come from more than one of the MCP's feeds, and this print can't take the mix.
     private var mixedFeedSources: Bool { mapping?.mixesFeeds(slots: mappingSlots) ?? false }
+
+    /// How to load the chosen spools that need it by hand, in the companion's words.
+    private var loadingNotes: [SpoolLoadingNote] {
+        published ? mapping?.loadingNotes(slots: mappingSlots) ?? [] : [chosen?.loadingNote].compactMap { $0 }
+    }
 
     /// The chosen spools in filament order, when every colour has one: what Print sends.
     private var chosenSpoolPerColour: [PrinterFilament]? { mapping?.spools(slots: mappingSlots) }

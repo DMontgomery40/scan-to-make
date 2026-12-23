@@ -18,6 +18,7 @@ import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintLive
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintStrength
+import com.scantomake.counterpart.api.loadedByHand
 import com.scantomake.counterpart.api.makeDefaultPrinter
 import com.scantomake.counterpart.api.printerPrintRoute
 import com.scantomake.counterpart.api.choosePrinterMcp
@@ -508,6 +509,36 @@ class CompanionClientTests {
         // A computer or printer software that doesn't list them sends neither: nothing is blocked, nothing is wrong.
         menu("omitted").let { assertEquals(2, it.filaments.size); assertTrue(it.unavailable.isEmpty()); assertNull(it.problem) }
         mapping("omitted").let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(2, it.spools(it.proposedSlots)!!.size) }
+    }
+
+    /** One print can use spools from different feeds only when the computer says so; how to load one by hand is said, never sent. */
+    @Test fun twoFeedsPrintTogetherOnlyWhenTheComputerSaysSoAndTheLoadingNoteStaysHere() = runBlocking {
+        val replies = parseObject(contractFixture("mixed-feeds.json").readText())!!
+        val colours = replies.getValue("colours").jsonObject
+        var reply: JsonObject = colours
+        val c = client(FakeTransport { _, _ -> json(200, reply) })
+        val identity = setOf("slot", "colour", "material", "name", "filamentId", "destinationId")
+        for ((answer, allowed) in listOf(colours to true, JsonObject(colours - "mixedFeeds") to false, JsonObject(colours + ("mixedFeeds" to JsonPrimitive(false))) to false)) {
+            reply = answer
+            val mapping = c.colourMapping(id)
+            assertEquals(mapOf(1 to 0, 2 to 254), mapping.proposedSlots)
+            assertEquals(!allowed, mapping.mixesFeeds(mapping.proposedSlots))
+            assertEquals(false, mapping.mixesFeeds(mapOf(1 to 0, 2 to 1)))
+            assertEquals(false, mapping.mixesFeeds(mapOf(1 to 254, 2 to 254)))
+            fun loaded(vararg slots: Pair<Int, Int>) = mapping.chosen(mapOf(*slots)).loadedByHand().map { it.title to it.manualFeedNote }
+            val external = "External · Red PLA Basic" to "Load this spool by hand before you print."
+            assertEquals(listOf(external), loaded(1 to 0, 2 to 254))
+            assertEquals("before every part has a spool", listOf(external), loaded(1 to 254))
+            assertEquals("one spool to load, said once", listOf(external), loaded(1 to 254, 2 to 254))
+            assertEquals("not for a spool that is only loaded", emptyList<Any>(), loaded(1 to 0, 2 to 1))
+            val sent = PrintChoice(spools = mapping.spools(mapping.proposedSlots), modelVersion = "v1").body.getValue("filaments").jsonArray
+            for (spool in sent) assertEquals(identity, spool.jsonObject.keys)
+        }
+        reply = replies.getValue("spools").jsonObject
+        val external = c.filaments(id).filaments.last()
+        assertEquals(listOf(external), listOf(external).loadedByHand())
+        assertTrue(listOf(external.copy(manualFeedNote = " "), null).loadedByHand().isEmpty())
+        assertEquals(identity, PrintChoice(PrintColour.Tray(external)).body.getValue("filament").jsonObject.keys)
     }
 
     /** A printer can feel a spool and know nothing else about it: the row says only what was sent. A choice says it all. */

@@ -2596,6 +2596,31 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(printable(app, true))
     }
 
+    /// The companion says one print here can use both feeds, and how to load the spool that is loaded by hand: the sheet
+    /// allows the mix and says it beside Print, only while that spool is chosen.
+    func testAnExternalSpoolPrintsBesideTheOthersAndSaysHowToLoadItWithProjectsPresent() {
+        for set in ["spools-external", "spools-external-colors"] {
+            let app = launch(set: set, screen: "print-one")
+            let note = app.descendants(matching: .any)["spool-loading-1"].firstMatch
+            XCTAssertTrue(printable(app, true), set)
+            XCTAssertFalse(note.exists, "\(set): the suggested spools need nothing by hand")
+            if set.hasSuffix("-colors") {
+                let letters = app.buttons["Spool for letters"]
+                XCTAssertTrue(scroll(app, to: letters), set)
+                letters.tap()
+            }
+            let external = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "External")).firstMatch
+            XCTAssertTrue(external.waitForExistence(timeout: 5), set)
+            if !set.hasSuffix("-colors") { XCTAssertTrue(scroll(app, to: external), set) }
+            external.tap()
+            XCTAssertTrue(note.waitForExistence(timeout: 5), set)
+            XCTAssertEqual(note.label, "External · Sunflower Yellow PLA Basic. Load this spool by hand before you print.", set)
+            XCTAssertTrue(note.isHittable, "\(set): on screen wherever the sheet is scrolled")
+            XCTAssertTrue(printable(app, true), set)
+            app.terminate()
+        }
+    }
+
     func testPrintTogetherCreatesPlateWithProjectsPresent() {
         let app = launch(set: "plate-together", screen: "print-one")
         let together = app.buttons["print-together"]

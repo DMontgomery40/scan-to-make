@@ -357,6 +357,8 @@ export interface Filament {
   feed?: string;
   suggested?: boolean;
   suggestion?: string;
+  /** What to do by hand to load it, in the companion's words. Display only: never sent back. */
+  manualFeedNote?: string;
 }
 /**
  * A loaded spool this print can't use, and why in the server's words (#912): shown, never a choice or a suggestion.
@@ -390,6 +392,8 @@ export interface ColourMapping extends SpoolLimits {
   }[];
   trays: Filament[];
   modelVersion?: string;
+  /** One print here can use spools from different feeds. An older companion doesn't say, and it can't. */
+  mixedFeeds?: boolean;
 }
 export interface Estimate {
   destinationId: string;

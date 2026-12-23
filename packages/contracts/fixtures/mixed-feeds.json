@@ -1,0 +1,87 @@
+{
+  "spools": {
+    "filaments": [
+      {
+        "slot": 0,
+        "colour": "#1A1A1A",
+        "material": "PLA",
+        "name": "Black PLA Basic",
+        "filamentId": "GFA00",
+        "destinationId": "p1s",
+        "label": "A1",
+        "feed": "ams",
+        "suggested": true,
+        "suggestion": "Black PLA is feeding the printer now."
+      },
+      {
+        "slot": 254,
+        "colour": "#C12E1F",
+        "material": "PLA",
+        "name": "Red PLA Basic",
+        "filamentId": "GFA00",
+        "destinationId": "p1s",
+        "label": "External",
+        "feed": "external",
+        "manualFeedNote": "Load this spool by hand before you print."
+      }
+    ]
+  },
+  "colours": {
+    "filaments": [
+      {
+        "index": 1,
+        "name": "Base",
+        "colour": "#1A1A1A",
+        "material": "PLA",
+        "slot": 0,
+        "distance": 0,
+        "verdict": "same-colour"
+      },
+      {
+        "index": 2,
+        "name": "Letters",
+        "colour": "#FF0000",
+        "material": "PLA",
+        "slot": 254,
+        "distance": 0.1,
+        "verdict": "closest",
+        "note": "#FF0000 isn’t loaded. Closest loaded: External Red PLA Basic."
+      }
+    ],
+    "trays": [
+      {
+        "slot": 0,
+        "colour": "#1A1A1A",
+        "material": "PLA",
+        "name": "Black PLA Basic",
+        "filamentId": "GFA00",
+        "destinationId": "p1s",
+        "label": "A1",
+        "feed": "ams"
+      },
+      {
+        "slot": 1,
+        "colour": "#FFFFFF",
+        "material": "PLA",
+        "name": "White PLA Basic",
+        "filamentId": "GFA00",
+        "destinationId": "p1s",
+        "label": "A2",
+        "feed": "ams"
+      },
+      {
+        "slot": 254,
+        "colour": "#C12E1F",
+        "material": "PLA",
+        "name": "Red PLA Basic",
+        "filamentId": "GFA00",
+        "destinationId": "p1s",
+        "label": "External",
+        "feed": "external",
+        "manualFeedNote": "Load this spool by hand before you print."
+      }
+    ],
+    "modelVersion": "fixture-sign-v1",
+    "mixedFeeds": true
+  }
+}

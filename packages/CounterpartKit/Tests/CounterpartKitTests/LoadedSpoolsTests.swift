@@ -172,7 +172,69 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertThrowsError(try map.check(for: "p1s"))
     }
 
+    /// The companion's replies for a printer whose external spool is loaded by hand, shared with Mac, Android and Linux.
+    private func mixedFeeds(_ reply: String) throws -> [String: Any] {
+        let all = try JSONSerialization.jsonObject(with: Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/mixed-feeds.json")))
+        return try XCTUnwrap((all as? [String: Any])?[reply] as? [String: Any])
+    }
+
+    func testTwoFeedsPrintTogetherOnlyWhenTheCompanionSaysSo() async throws {
+        let reply = try mixedFeeds("colours")
+        let both = try await client(reply).0.colourMapping(id)
+        XCTAssertEqual(both.suggestedSlots, [1: 0, 2: 254])
+        XCTAssertFalse(both.mixesFeeds(slots: both.suggestedSlots))
+        XCTAssertTrue(both.ready(slots: both.suggestedSlots))
+        XCTAssertEqual(both.spools(slots: both.suggestedSlots)?.map(\.slot), [0, 254])
+        XCTAssertFalse(both.ready(slots: [1: 0]), "every part still needs a spool")
+        var refused = reply; refused["problem"] = "No loaded spool suits the letters."
+        let held = try await client(refused).0.colourMapping(id)
+        XCTAssertFalse(held.ready(slots: held.suggestedSlots), "and the companion's refusal still holds it")
+
+        // An older companion doesn't say. A note about loading by hand says nothing about mixing.
+        var silent = reply; silent["mixedFeeds"] = nil
+        for older in [silent, reply.merging(["mixedFeeds": false]) { $1 }] {
+            let one = try await client(older).0.colourMapping(id)
+            XCTAssertTrue(one.mixesFeeds(slots: one.suggestedSlots))
+            XCTAssertFalse(one.ready(slots: one.suggestedSlots))
+            XCTAssertTrue(one.ready(slots: [1: 0, 2: 1]))
+            XCTAssertTrue(one.ready(slots: [1: 254, 2: 254]))
+            XCTAssertEqual(one.loadingNotes(slots: one.suggestedSlots).map(\.slot), [254])
+        }
+    }
+
+    func testTheLoadingNoteFollowsTheChosenSpoolAndIsNeverSent() async throws {
+        let said = "Load this spool by hand before you print."
+        let external = SpoolLoadingNote(slot: 254, spool: "External · Red PLA Basic", note: said)
+        let map = try await client(mixedFeeds("colours")).0.colourMapping(id)
+        XCTAssertEqual(map.loadingNotes(slots: map.suggestedSlots), [external])
+        XCTAssertNotNil(map.note(map.filaments[1], slots: map.suggestedSlots), "beside the printer MCP's own note, not instead of it")
+        XCTAssertEqual(map.loadingNotes(slots: [1: 254]), [external], "chosen by the person, before every part has a spool")
+        XCTAssertEqual(map.loadingNotes(slots: [1: 254, 2: 254]), [external], "one spool to load, said once")
+        XCTAssertEqual(map.loadingNotes(slots: [1: 0, 2: 1]), [], "not for a spool that is only loaded")
+
+        let list = try await client(mixedFeeds("spools")).0.filaments(id)
+        XCTAssertNil(list.filaments[0].loadingNote)
+        let chosen = list.filaments[1]
+        XCTAssertEqual(chosen.loadingNote, external)
+        XCTAssertEqual(Set(chosen.jsonObject.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"], "Print sends what the spool is")
+        // The same spool with other words, or none, is still the same spool.
+        var quiet = chosen; quiet.manualFeedNote = " "
+        XCTAssertNil(quiet.loadingNote)
+        XCTAssertEqual(LoadedSpools.slot(keeping: chosen, in: [quiet], suggested: nil), 254)
+    }
+
     #if canImport(AppKit)
+    @MainActor func testEveryLoadingNoteTakesUpRoom() {
+        func height(_ notes: [SpoolLoadingNote]) -> CGFloat {
+            NSHostingView(rootView: SpoolLoadingNotes(notes).frame(width: 320)).fittingSize.height
+        }
+        let short = SpoolLoadingNote(slot: 254, spool: "External", note: "Load it by hand.")
+        let long = SpoolLoadingNote(slot: 255, spool: "External 2", note: String(repeating: "Feed this spool by hand until it reaches the nozzle. ", count: 4))
+        XCTAssertGreaterThan(height([short]), 20)
+        XCTAssertGreaterThan(height([long]), height([short]) + 20, "a long one wraps, never cut off")
+        XCTAssertGreaterThan(height([short, long]), height([long]) + 20)
+    }
+
     @MainActor func testEveryBlockedSpoolAndItsReasonTakesUpRoom() async throws {
         func height(_ spools: [UnavailableSpool], _ problem: String? = nil) -> CGFloat {
             NSHostingView(rootView: UnavailableSpools(spools, problem: problem).frame(width: 320)).fittingSize.height

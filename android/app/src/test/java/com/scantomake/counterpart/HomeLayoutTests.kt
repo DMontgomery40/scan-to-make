@@ -1683,6 +1683,67 @@ class HomeLayoutTests {
         compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
     }
 
+    private val mixedFeeds by lazy { parseObject(contractFixture("mixed-feeds.json").readText())!! }
+    private val FEED_REFUSAL = "One print feeds from one source: put every colour on AMS spools, or every colour on the external spool."
+    /** Print on a printer whose external spool is loaded by hand; the slices' bodies, as they are asked for. */
+    private fun mixedFeedSheet(spools: JsonObject? = null, colours: JsonObject? = null): List<JsonObject> {
+        val slices = java.util.Collections.synchronizedList(mutableListOf<JsonObject>())
+        multiColourSheet(model = if (colours != null) "current/parts.3mf" else "current/part.stl") { id -> FakeTransport { request, _ -> when {
+            request.url.endsWith("/$id/colour-mapping") -> json(200, colours ?: mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+            request.url.endsWith("/$id/filaments") -> json(200, spools!!)
+            request.url.endsWith("/$id/estimate") -> { slices.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject)
+                json(200, JsonObject(printerSelection("print", "estimate") + ("destinationId" to JsonPrimitive("p1s")))) }
+            else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
+        } } }
+        return slices
+    }
+    private fun printButton() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction())
+    /** On screen without scrolling, just above Print. */
+    private fun loadingNoteIsBesidePrint() {
+        compose.onNodeWithTag("spool-loading-254").assertIsDisplayed().assertTextEquals("External · Red PLA Basic", "Load this spool by hand before you print.")
+        assertTrue(compose.onNodeWithTag("spool-loading-254").fetchSemanticsNode().boundsInRoot.bottom <= printButton().fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    /** The computer says one print here can use both feeds: the sheet doesn't refuse it, and says how to load the external spool. */
+    @Test fun spoolsFromTwoFeedsPrintTogetherWhenTheComputerSaysSo() {
+        val slices = mixedFeedSheet(colours = mixedFeeds.getValue("colours").jsonObject)
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        assertEquals(listOf(0, 254), slices.last().getValue("filaments").jsonArray.map { it.jsonObject.slot })
+        compose.waitUntil(10_000) { runCatching { printButton().assertIsEnabled() }.isSuccess }
+        compose.onNodeWithText(FEED_REFUSAL).assertDoesNotExist()
+        loadingNoteIsBesidePrint()
+        compose.onNodeWithText("#FF0000 isn’t loaded. Closest loaded: External Red PLA Basic.").assertExists()
+    }
+
+    /** A computer that doesn't say so keeps today's rule, and another spool lifts it. */
+    @Test fun spoolsFromTwoFeedsAreStillRefusedWhenTheComputerDoesntSay() {
+        val slices = mixedFeedSheet(colours = JsonObject(mixedFeeds.getValue("colours").jsonObject - "mixedFeeds"))
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(FEED_REFUSAL)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        printButton().assertIsNotEnabled()
+        assertTrue(slices.isEmpty())
+        loadingNoteIsBesidePrint()
+        compose.onNodeWithContentDescription("Spool for Letters, External · Red PLA Basic").performScrollTo().performClick()
+        compose.onNodeWithText("A2 · White PLA Basic").performClick()
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        assertEquals(listOf(0, 1), slices.last().getValue("filaments").jsonArray.map { it.jsonObject.slot })
+        compose.onNodeWithText(FEED_REFUSAL).assertDoesNotExist()
+        compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
+    }
+
+    /** One spool for the whole model: its loading note comes and goes with the choice. */
+    @Test fun theChosenSpoolSaysHowToLoadItBesidePrint() {
+        val slices = mixedFeedSheet(spools = mixedFeeds.getValue("spools").jsonObject)
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
+        compose.onNodeWithText("Red PLA Basic").performScrollTo().performClick()
+        loadingNoteIsBesidePrint()
+        compose.waitUntil(10_000) { slices.last().getValue("filament").jsonObject.slot == 254 }
+        assertEquals(null, slices.last().getValue("filament").jsonObject["manualFeedNote"])
+        compose.onNodeWithText("Black PLA Basic").performScrollTo().performClick()
+        compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
+    }
+
     @Test fun colourMappingThatFailsHoldsPrintAndSaysWhy() {
         var transport: FakeTransport? = null
         multiColourSheet { id -> FakeTransport { request, _ -> when {

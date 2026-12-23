@@ -422,7 +422,9 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                            /** Where the spool sits, in the printer MCP's own words. */
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
-                           val feed: String? = null, val suggestion: String? = null) {
+                           val feed: String? = null, val suggestion: String? = null,
+                           /** What to do by hand to load it, in the computer's words. Display only. */
+                           val manualFeedNote: String? = null) {
     val isExternal: Boolean get() = feed == "external"
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
@@ -468,16 +470,21 @@ data class ModelColourFilament(val index: Int, val name: String? = null, val col
 data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(), val trays: List<PrinterFilament> = emptyList(),
                          val modelVersion: String? = null,
                          /** Loaded spools no part can use now (#912), and the computer's words when none suits the model. */
-                         val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null) {
+                         val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null,
+                         /** One print here can use spools from different feeds. An older computer doesn't say, and it can't. */
+                         val mixedFeeds: Boolean? = null) {
     /** The MCP's proposal per part (part index → slot): where the sheet starts. */
     val proposedSlots: Map<Int, Int> get() = filaments.mapNotNull { f -> f.slot?.let { f.index to it } }.toMap()
+    /** Each part's spool, in the model's order; null for a part without one. */
+    fun chosen(slots: Map<Int, Int>): List<PrinterFilament?> = filaments.map { f -> trays.firstOrNull { it.slot == slots[f.index] } }
     /** The chosen spool for every part, in the model's order; null until every part has one. */
     fun spools(slots: Map<Int, Int>): List<PrinterFilament>? {
-        val chosen = filaments.map { f -> trays.firstOrNull { it.slot == slots[f.index] } }
+        val chosen = chosen(slots)
         return if (filaments.isNotEmpty() && chosen.all { it != null }) chosen.filterNotNull() else null
     }
-    /** The chosen spools come from more than one of the MCP's feeds: one print feeds from one. */
-    fun mixesFeeds(slots: Map<Int, Int>): Boolean = slots.values.mapNotNull { slot -> trays.firstOrNull { it.slot == slot }?.feed }.toSet().size > 1
+    /** The chosen spools come from more than one of the MCP's feeds, and this print can't take that: one print feeds from
+     *  one, unless the computer says otherwise ([mixedFeeds]). */
+    fun mixesFeeds(slots: Map<Int, Int>): Boolean = mixedFeeds != true && slots.values.mapNotNull { slot -> trays.firstOrNull { it.slot == slot }?.feed }.toSet().size > 1
     /** What the person should know about a part's spool: the MCP's note while its proposal stands. */
     fun note(part: ModelColourFilament, slots: Map<Int, Int>): String? {
         if (slots[part.index] == part.slot && part.note != null) return part.note
@@ -485,6 +492,9 @@ data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(),
         return if (part.material != null && !tray.material.equals(part.material, ignoreCase = true)) "Prints in ${tray.material}, not ${part.material}." else null
     }
 }
+
+/** The chosen spools that are loaded by hand, once each: the print sheet says how beside Print. */
+fun List<PrinterFilament?>.loadedByHand(): List<PrinterFilament> = filterNotNull().filter { !it.manualFeedNote.isNullOrBlank() }.distinctBy { it.slot }
 
 /** `POST /v1/objects/<id>/estimate`. */
 @Serializable

@@ -38,18 +38,21 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
     public let suggestion: String?
     /// Where the spool sits and which spools feed one print together, in the printer MCP's own words.
     public let label: String?, feed: String?
+    /// What to do by hand to load it, in the companion's words.
+    public let manualFeedNote: String?
     public var id: Int { slot }
     public var external: Bool { feed == "external" }
     /// "<label> · <name>", both the printer MCP's (its name already says the material); from an older companion, material and name.
     public var title: String { label.map { "\($0) · \(name)" } ?? "\(material) \(name)" }
     public init(slot: Int, colour: String, material: String, name: String, filamentId: String, destinationId: String, suggested: Bool? = nil,
-                label: String? = nil, feed: String? = nil) {
+                label: String? = nil, feed: String? = nil, manualFeedNote: String? = nil) {
         self.slot = slot; self.colour = colour; self.material = material; self.name = name
         self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.suggestion = nil; self.label = label; self.feed = feed
+        self.manualFeedNote = manualFeedNote
     }
-    // label and feed are display: Print sends a tray back with only the identity the companion checks.
+    // label, feed and manualFeedNote are display: Print sends a tray back with only the identity the companion checks.
     private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId }
-    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion }
+    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion, manualFeedNote }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         slot = try values.decode(Int.self, forKey: .slot)
@@ -63,6 +66,7 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
         suggestion = try? display?.decodeIfPresent(String.self, forKey: .suggestion)
         label = try? display?.decodeIfPresent(String.self, forKey: .label)
         feed = try? display?.decodeIfPresent(String.self, forKey: .feed)
+        manualFeedNote = try? display?.decodeIfPresent(String.self, forKey: .manualFeedNote)
     }
     private enum SuggestedKey: String, CodingKey { case suggested }
 }
@@ -108,19 +112,21 @@ public struct ColourMapping: Decodable, Sendable, Equatable, SpoolMapping {
     public let problem: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
+    public let mixedFeeds: Bool
     public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
-                unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+                unavailable: [UnavailableSpool] = [], problem: String? = nil, mixedFeeds: Bool = false) {
         let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
         self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
-        self.unavailable = loaded.unavailable; self.problem = loaded.problem
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.mixedFeeds = mixedFeeds
     }
-    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem }
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, mixedFeeds }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
                       modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
-                      problem: values.decodeIfPresent(String.self, forKey: .problem))
+                      problem: values.decodeIfPresent(String.self, forKey: .problem),
+                      mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false)
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {

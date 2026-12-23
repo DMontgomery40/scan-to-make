@@ -334,6 +334,10 @@ private struct ProjectPrintSheet: View {
         !published && (loaded.stuck != nil || chosen == nil && (!filaments.isEmpty || loaded.hasBlocked || printer?.capabilities?.filaments == "ams"))
     }
     private var spoolNote: String? { chosen?.suggestion ?? (estimateState == .done ? estimate?.spoolNote : nil) }
+    /// How to load the chosen spools that need it by hand, in the companion's words.
+    private var loadingNotes: [SpoolLoadingNote] {
+        published ? mapping?.loadingNotes(slots: mappingSlots) ?? [] : [chosen?.loadingNote].compactMap { $0 }
+    }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
     private var words: ObjectWords { object.words }
     private var uncertain: Bool { object.printNeedsCheck }
@@ -416,6 +420,8 @@ private struct ProjectPrintSheet: View {
             if let problem = model.problem, problem.id == object.id {
                 Label(problem.text, systemImage: "exclamationmark.circle.fill").foregroundStyle(.red)
             }
+            // Beside Print, never in the list of parts: that one scrolls.
+            if !loadingNotes.isEmpty { SpoolLoadingNotes(loadingNotes) }
             HStack {
                 Spacer()
                 if model.working.contains(object.id) { ProgressView().controlSize(.small) }
@@ -615,7 +621,7 @@ private struct ProjectPrintSheet: View {
         mapping?.trays.first { $0.slot == mappingSlots[filament.index] }
     }
 
-    /// The chosen spools come from more than one of the MCP's feeds (it refuses the mix).
+    /// The chosen spools come from more than one of the MCP's feeds, and this print can't take the mix.
     private var mixedFeedSources: Bool { mapping?.mixesFeeds(slots: mappingSlots) ?? false }
 
     /// The chosen spools in filament order, when every colour has one: what Print sends.

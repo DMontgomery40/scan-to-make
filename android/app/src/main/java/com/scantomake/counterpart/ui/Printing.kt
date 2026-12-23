@@ -69,6 +69,7 @@ import com.scantomake.counterpart.api.Format
 import com.scantomake.counterpart.api.Iso
 import com.scantomake.counterpart.api.PrintChoice
 import com.scantomake.counterpart.api.ColourMapping
+import com.scantomake.counterpart.api.loadedByHand
 import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintPauses
@@ -183,7 +184,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val singleSpool = colour.takeUnless { published || mapping != null }
     val estimateChoice = PrintChoice(singleSpool, selectedQuality, selectedStrength, copies = selectedCopies,
         pauseBeforeLayers = estimatePauses ?: emptyList(), spools = partSpools, modelVersion = mapping?.modelVersion)
-    // A multi-colour model slices only with a spool for every part, from one feed.
+    val loadedByHand = (mapping?.chosen(mappingSlots) ?: listOf((singleSpool as? PrintColour.Tray)?.filament)).loadedByHand()
+    // A multi-colour model slices only with a spool for every part, from one feed unless the computer says they can mix.
     // Spools that can't be used never fall back to printing without a choice.
     val spoolNeeded = !published && mapping == null && colour == null && (!filaments.isNullOrEmpty() || destination?.capabilities?.filaments == "ams" ||
         unavailable.isNotEmpty())
@@ -468,6 +470,13 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             problem?.let { Text(it, color = Palette.failed) }
             printerProblem?.let { Text(it, color = Palette.failed) }
             sliceRefusal?.let { Text(it, color = Palette.failed) }
+        }
+        // Beside Print, never under the scroll: what to load by hand is read before anything is sent.
+        loadedByHand.forEach { spool ->
+            Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp).testTag("spool-loading-${spool.slot}").semantics(mergeDescendants = true) {}) {
+                Text(spool.title, color = Palette.needsYou, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(spool.manualFeedNote.orEmpty(), color = Palette.needsYou, fontSize = 14.sp)
+            }
         }
         PrimaryButton(if (working) "Sending to the printer…" else "Print", Modifier.fillMaxWidth().padding(16.dp),
             enabled = readyToSlice && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&

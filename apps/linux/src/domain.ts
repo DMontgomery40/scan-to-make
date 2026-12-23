@@ -526,6 +526,8 @@ export function offeredChoices(
     pauseBeforeLayers: offers("layerPauses") ? c.pauseBeforeLayers : [],
   };
 }
+/** A spool as the companion takes it back: it refuses a field it doesn't know, and the loading note is only for the sheet. */
+const sentSpool = ({ manualFeedNote: _note, ...spool }: Filament): Filament => spool;
 /** `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. */
 export function estimateRequest(id: string, c: PrintChoices) {
   return {
@@ -535,9 +537,9 @@ export function estimateRequest(id: string, c: PrintChoices) {
     strength: c.strength,
     ...(c.copies !== undefined ? { copies: c.copies } : {}),
     ...(c.spools?.length
-      ? { filaments: c.spools, filamentsModelVersion: c.modelVersion }
+      ? { filaments: c.spools.map(sentSpool), filamentsModelVersion: c.modelVersion }
       : c.filament
-        ? { filament: c.filament }
+        ? { filament: sentSpool(c.filament) }
         : c.material
           ? { colour: { material: c.material } }
           : {}),
@@ -719,23 +721,33 @@ export function proposedSlots(mapping: Mapping): Record<number, number> {
     ),
   );
 }
+/** Each part's spool, in the model's order; undefined for a part without one. */
+export function partSpools(mapping: Mapping, slots: Record<number, number>) {
+  return mapping.filaments.map((f) => mapping.trays.find((t) => t.slot === slots[f.index]));
+}
+/** The chosen spools that are loaded by hand, once each: the print sheet says how beside Print. */
+export function loadedByHand(chosen: (import("./types").Filament | undefined)[]) {
+  return [...new Set(chosen)].filter((f) => f !== undefined).filter((f) => f.manualFeedNote?.trim());
+}
 /** The chosen spool for every part, in the model's order; undefined until every part has one. */
 export function chosenSpools(
   mapping: Mapping,
   slots: Record<number, number>,
 ): import("./types").Filament[] | undefined {
-  const spools = mapping.filaments.map((f) =>
-    mapping.trays.find((t) => t.slot === slots[f.index]),
-  );
+  const spools = partSpools(mapping, slots);
   return mapping.filaments.length && spools.every((t) => t)
     ? (spools as import("./types").Filament[])
     : undefined;
 }
-/** The chosen spools come from more than one of the MCP's feeds: one print feeds from one. */
+/**
+ * The chosen spools come from more than one of the MCP's feeds, and this print can't take that: one print feeds from
+ * one, unless the companion says otherwise (`mixedFeeds`).
+ */
 export function mixesFeeds(
   mapping: Mapping,
   slots: Record<number, number>,
 ): boolean {
+  if (mapping.mixedFeeds === true) return false;
   const feeds = new Set(
     Object.values(slots).flatMap((slot) => {
       const feed = mapping.trays.find((t) => t.slot === slot)?.feed;

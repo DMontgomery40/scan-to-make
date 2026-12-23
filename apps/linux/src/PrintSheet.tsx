@@ -7,8 +7,10 @@ import {
   isMonitoring, printerStatus, printDestination,
   resolvedPrinter,
   chosenSpools,
+  loadedByHand,
   mixesFeeds,
   partNote,
+  partSpools,
   proposedSlots,
   spoolTitle,
   unavailableTitle,
@@ -347,7 +349,7 @@ function ProjectPrint({
     // The server sends a `problem` only when no choice here can lift it (#912).
     !(mapping || published ? mappingLimits : feedLimits)?.problem &&
     (published || !!mapping || (loadedFor === source && (selectedSpool != null || (nothingListed && caps?.filaments !== "ams")))) &&
-    // A multi-colour model prints only with a spool for every part, from one feed.
+    // A multi-colour model prints only with a spool for every part, from one feed unless the companion says they can mix.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
       (Number.isInteger(copies) && copies >= 1 && copies <= 64));
@@ -653,6 +655,12 @@ function ProjectPrint({
           the printer. I checked: it isn’t already printing this.
         </label>
       )}
+      {/* Beside Print: what to load by hand is read before anything is sent. */}
+      {loadedByHand(mapping ? partSpools(mapping, mappingSlots) : [selectedSpool]).map((f) => (
+        <p className="notice spool-loading" key={f.slot}>
+          <strong>{spoolTitle(f)}</strong>{"\n"}{f.manualFeedNote}
+        </p>
+      ))}
       <div className="dialog-actions">
         <button onClick={onClose}>Cancel</button>
         <Action
