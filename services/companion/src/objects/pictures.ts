@@ -95,10 +95,17 @@ export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, Pic
     const parts = drawableParts(current.parts).filter(part => plate === undefined || part.plate === undefined || part.plate === plate)
       .map(part => ({mesh: part.mesh, ...(hex(part.colour) ? {colour: hex(part.colour)} : {})}));
     if (parts.length) specs.part = {model, zUp: true, parts};
-    if (!published && (!threeMF || parts.length) && scan && /\.usdz$/i.test(scan) && current.seats?.length) {
-      // A copy's Together is the part in the scan's place (#691): the scan (its turntable, its loose bits) isn't drawn
-      // over it. A fit's Together is the part with the scanned object in each seat.
-      specs.together = object.kind === 'copy' ? {...specs.part} : {...specs.part, object: scan, seats: current.seats.map(seat => seatMatrix(seat))};
+    if (!published && scan && /\.usdz$/i.test(scan) && current.seats?.length) {
+      if (plates.length > 1) {
+        // A fit's seats are measured against its own merged mesh. The printable parts may be far apart on different plates.
+        const mesh = current.mergedMesh;
+        if (object.kind !== 'copy' && current.plateFile && threeMF && mesh && mesh === model.replace(/\.3mf$/i, '.stl')
+            && /^(current|versions\/[a-f0-9-]+)\/model\.stl$/i.test(mesh))
+          specs.together = {model: mesh, zUp: true, object: scan, seats: current.seats.map(seat => seatMatrix(seat))};
+      } else if (!threeMF || parts.length) {
+        // A copy takes the scan's place. A fit shows the scanned object in each seat.
+        specs.together = object.kind === 'copy' ? {...specs.part} : {...specs.part, object: scan, seats: current.seats.map(seat => seatMatrix(seat))};
+      }
     }
   }
   if (scan && object.kind !== 'published') specs.scan = /\.stl$/i.test(scan) ? {model: scan, zUp: true} : {model: scan};
