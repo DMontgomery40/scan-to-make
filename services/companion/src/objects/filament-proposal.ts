@@ -15,6 +15,7 @@ export const ProposalTraySchema = z.object({
   material: z.string().min(1).max(128),
   filamentId: z.string().max(128),
   feed: z.string().min(1).max(32),
+  manualFeedNote: z.string().trim().min(1).max(1024).optional(),
   sliceable: z.boolean(),
   nozzle: filamentNozzleSchema.optional(),
   profile: z.string().startsWith('/').max(4096).optional(),
@@ -40,6 +41,7 @@ export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | '
   chosen?: {index: number; slot: number; colour: string; material: string; filamentId: string};
 };
 export const FilamentProposalSchema = z.object({
+  mixedFeeds: z.boolean().optional(),
   sliceDiameter: nozzleDiameterSchema.optional(),
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),

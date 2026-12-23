@@ -646,6 +646,50 @@ for (const slot of [254, 255, 128]) {
   });
 }
 
+test('the sheet keeps the printer’s feed compatibility and load note, and dispatch keeps the model’s spool identities', async t => {
+  const f = await setup(t, {reports: [status('RUNNING', 10)]});
+  await multipart(f, {bytes: twoPart3mf(), filaments: [{colour:'#A56837'}, {colour:'#84C4E3'}]});
+  const identities = [
+    {index:1, slot:28, colour:'#A56837', material:'PC', filamentId:'GFC00'},
+    {index:2, slot:248, colour:'#84C4E3', material:'TPU', filamentId:'GFU06'},
+  ];
+  const manualFeedNote = 'Load this spool into its hotend before printing.';
+  const trays = identities.map(({index, ...identity}) => ({...identity, label:'Tray ' + index, name:identity.material,
+    ...(index === 2 ? {feed:'external', manualFeedNote} : {feed:'ams'}), profile:'/p/' + index + '.json', sliceable:true}));
+  const mapping = identities.map(({index, slot}) => ({index, slot}));
+  f.deps.print.services.runner.proposeFilaments = async () => ({contract:'counterpart/1', trays, mixedFeeds:true,
+    proposal:mapping.map(row => ({...row,verdict:'same-colour'})), mapping, problems:[]});
+  const sheet = await f.service.colourMapping(f.object.id);
+  assert.equal(sheet.mixedFeeds, true);
+  assert.deepEqual(sheet.trays.map(t => [t.feed,t.manualFeedNote]), [['ams',undefined], ['external',manualFeedNote]]);
+  await f.service.print(f.object.id, {filaments:sheet.trays, filamentsModelVersion:sheet.modelVersion});
+  await f.approve();
+  await f.service.settled(f.object.id);
+  assert.deepEqual(f.runs[0].options.expectedSpools, identities);
+  assert.deepEqual(f.runs[0].selection.amsMapping, [28,248]);
+});
+
+test('the single-spool picker keeps a load note on its own tray and sends only the selected identity', async t => {
+  const f = await setup(t, {reports: [status('RUNNING', 10)]});
+  const runner = f.deps.print.services.runner;
+  const propose = runner.proposeFilaments.bind(runner);
+  const manualFeedNote = 'Feed this spool first.';
+  runner.proposeFilaments = async input => {
+    const answer = await propose(input);
+    for (const tray of answer.trays) if (tray.slot === 254) tray.manualFeedNote = manualFeedNote;
+    return answer;
+  };
+  const menu = await f.service.filamentMenu(f.object.id);
+  const filament = menu.filaments.find(tray => tray.slot === 254);
+  assert.equal(filament.manualFeedNote, manualFeedNote);
+  assert.ok(menu.filaments.some(tray => tray.slot !== 254 && !tray.manualFeedNote));
+  await f.service.print(f.object.id, {filament});
+  await f.approve();
+  await f.service.settled(f.object.id);
+  const {slot,colour,material,filamentId} = filament;
+  assert.deepEqual(f.runs[0].options.expectedSpools, [{index:1,slot,colour,material,filamentId}]);
+});
+
 test('a single STL rechecks the selected hotend even when the spool and profile stay the same', async t => {
   const f = await setup(t, {reports:[status('RUNNING',10)]});
   const runner = f.deps.print.services.runner;

@@ -339,7 +339,7 @@ export interface ColourMappingFilament extends ModelFilament {
   /** The MCP's verdict on its proposal (`same-colour`, `closest`, `no-colour`, `none`) and what the person should know, in its words. */
   verdict?: 'same-colour' | 'closest' | 'no-colour' | 'none'; note?: string;
 }
-export interface ColourMapping extends BlockedSpools {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string}
+export interface ColourMapping extends BlockedSpools {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string; mixedFeeds?: boolean}
 /**
  * Print's question for a design made in several colours before Counterpart kept each colour as its own part
  * (`#legacyColourDesign`): its model is the merged STL, so it would print in one colour.
@@ -357,8 +357,8 @@ const BAMBU_TO_STATUS: Record<string, string> = {idle: 'IDLE', preparing: 'PREPA
 export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, ConfirmationValue>} | {action: 'decline' | 'cancel'; content?: never};
 /** A loaded spool. `label` ("A2", "External") and `name` ("Sunflower Yellow PLA Basic") are the printer MCP's words for it. */
 export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
-  /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
-  feed?: string; suggested?: boolean; suggestion?: string}
+  /** The physical source. The printer's proposal says when different sources can feed the same print. */
+  feed?: string; manualFeedNote?: string; suggested?: boolean; suggestion?: string}
 /** A loaded spool the printer MCP won't print from now, and its `reason`. Shown beside the choices, never one of them. */
 export type UnavailableFilament = UnavailableTray & {destinationId: string};
 interface BlockedSpools {
@@ -1602,6 +1602,7 @@ export class ObjectService {
     // The MCP's own colour, unchanged: the sheet sends it back as the spool's identity.
     return {slot: tray.slot, colour: tray.colour, material: tray.material, filamentId: tray.filamentId,
       destinationId, name: tray.name, label: tray.label, feed: tray.feed, ...(tray.profile ? {profile: tray.profile} : {}),
+      ...(tray.manualFeedNote ? {manualFeedNote: tray.manualFeedNote} : {}),
       ...(tray.nozzle ? {nozzle:tray.nozzle} : {})};
   }
 
@@ -1635,6 +1636,7 @@ export class ObjectService {
       }),
       // The MCP lists only spools it can use for this model: for an unsliced one, those it can slice with.
       trays: proposal.trays.map(tray => { const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId); return choice; }),
+      ...(proposal.mixedFeeds ? {mixedFeeds:true} : {}),
       modelVersion: version,
       ...ObjectService.#blocked(proposal, destinationId, blocking),
     };
@@ -2366,7 +2368,7 @@ export class ObjectService {
     verifyPrinter();
     const {selected, overrides, sliced, multipart, single} = recipe;
     // Slicing and confirmation can take minutes: re-read the spools at dispatch, so a spool
-    // swapped in between can't silently take the mapping (the MCPs check material, not colour).
+    // swapped in between can't silently take the mapping.
     const checkSpools = single?.recheck ?? multipart?.recheck;
     const recheckTrays = destinationId || checkSpools ? async () => {
       verifyPrinter();
@@ -2469,8 +2471,11 @@ export class ObjectService {
     // The MCP verifies the chosen spool before dispatch and at confirmation. Keep the verified
     // colour, even if a later inventory update arrives while the app waits for acceptance.
     const sentSpools = single?.tray ? spools([spool(single.tray)]) : multipart?.spools;
+    // Bind the same identities through the printer service's own preflight, including after any confirmation.
+    const expectedSpools = single?.tray ? [chosenIdentity(single.tray)] : multipart?.identities;
     // Print Again slices again; the printer MCP reuses its own identical slice (PRD §8.0 item 8).
     const work = runner.runBundle(bundles, manifest.id, {print: true, signal: controller.signal, onProgress,
+      ...(expectedSpools?.length ? {expectedSpools} : {}),
       presliced: {bytes: shown.bytes, extension: shown.extension, ...(shown.slicerWarning ? {slicerWarning: shown.slicerWarning} : {})}, expectedSha256: options.sliceSha256!,
       ...(recheckTrays ? {beforePrint:recheckTrays} : {}), ...(Object.keys(sliced).length ? {slicer: sliced} : {}), ...(ask ? {ask} : {})})
       .then(async outcome => this.#dispatched(id, manifest.id, printDestination?.id ?? destinationId, (outcome as {result?: {dispatch?: {jobName?: string; taskId?: string; fileBase?: string}}} | undefined)?.result?.dispatch, sentSpools),

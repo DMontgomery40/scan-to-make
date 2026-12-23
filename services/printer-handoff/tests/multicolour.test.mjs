@@ -78,11 +78,17 @@ test('a multi-colour run slices with one profile and colour per filament and pri
   const runner = new PrinterHandoffRunner(
     {backend: 'bambu-printer-mcp', process: {command: '/unused'}, selection: {model: 'p1s', printerType: 'bambu', amsSlots: [2]}},
     {session});
-  await runner.run({
+  const expectedSpools = [
+    {index: 1, slot: 0, colour: '#000000', material: 'PETG', filamentId: 'GFG00'},
+    {index: 2, slot: 1, colour: '#FEC600', material: 'PLA', filamentId: 'GFA00'},
+  ];
+  const run = () => runner.run({
     stlPath: path,
+    expectedSpools,
     selection: {useAms: true, amsMapping: [0, 1], autoMatchAms: false},
     slicer: {loadFilaments: '/p/petg.json;/p/pla.json', filamentColours: '#000000;#FEC600'},
   });
+  await run();
   const slice = calls.find(x => x.name === 'slice_stl');
   assert.equal(slice.args.load_filaments, '/p/petg.json;/p/pla.json');
   assert.equal(slice.args.filament_colours, '#000000;#FEC600');
@@ -91,6 +97,12 @@ test('a multi-colour run slices with one profile and colour per filament and pri
   assert.deepEqual(print.args.ams_mapping, [0, 1]);
   assert.equal(print.args.ams_slots, undefined, 'a saved single spool must not override the mapping');
   assert.equal(print.args.auto_match_ams, false);
+  assert.ok(!('expected_spools' in print.args), 'older printer services still take their usual arguments');
+  properties.expected_spools = {type: 'array'};
+  calls.length = 0;
+  await run();
+  assert.deepEqual(calls.find(x => x.name === 'print_3mf').args.expected_spools, expectedSpools);
+  assert.ok(!('expected_spools' in calls.find(x => x.name === 'slice_stl').args));
 });
 
 test('Print Together is opt-in, preserves every group and rejects incomplete or stale layout receipts', async () => {

@@ -42,6 +42,7 @@ const trayChoice = z.strictObject({
   slot: z.number().int().min(0).max(4095), colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/),
   material: z.string().min(1).max(128), name: z.string().max(256), filamentId: z.string().max(128),
   destinationId: z.string().min(1).max(256), label: z.string().max(64).optional(), feed: z.string().max(32).optional(),
+  manualFeedNote: z.string().max(1024).optional(),
   suggested: z.boolean().optional(), suggestion: z.string().max(1024).optional(),
 });
 // The preview and dispatch accept exactly the same choices, including their slot range.

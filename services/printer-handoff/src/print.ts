@@ -29,6 +29,8 @@ export interface PrintRunInput {
   onProgress?: (update: PrintProgress) => Promise<void>;
   /** Persist a non-replayable intent before sending the print tool call. */
   beforePrint?: () => Promise<void>;
+  /** Spools verified by the proposal, indexed by project filament, for the printer's final live check. */
+  expectedSpools?: {index: number; slot: number; colour: string; material: string; filamentId: string}[];
   /** Save backend scratch outputs while the MCP is alive; dispatch uses the returned durable paths. */
   persistOutput?: (output: {slicedPath: string; orientedStlPath: string}) => Promise<{slicedPath: string; orientedStlPath: string}>;
   stlPath: string;
@@ -207,7 +209,7 @@ function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlic
 }
 
 type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
-    presliced?: PrintRunInput['presliced']; expectedSha256?: string};
+    presliced?: PrintRunInput['presliced']; expectedSha256?: string; expectedSpools?: PrintRunInput['expectedSpools']};
 
 export class PrinterHandoffRunner {
   static readonly #runningBundles = new Set<string>();
@@ -703,6 +705,8 @@ export class PrinterHandoffRunner {
         use_ams: selection.useAms,
         ams_slots: selection.amsSlots,
         ams_mapping: selection.amsMapping,
+        ...(Object.hasOwn(session.getTool('print_3mf').inputSchema.properties ?? {}, 'expected_spools')
+          ? {expected_spools: input.expectedSpools} : {}),
         auto_match_ams: selection.autoMatchAms,
         bed_leveling: printOptions.bedLeveling,
         flow_calibration: printOptions.flowCalibration,
@@ -762,6 +766,7 @@ export class PrinterHandoffRunner {
       // Once the tool has replied, parsing or reporting progress can still throw.
       const result = await this.#use((session, shared) => this.#run(session, shared, {stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
         ...(options.ask ? {ask: options.ask} : {}),
+        ...(options.expectedSpools ? {expectedSpools: options.expectedSpools} : {}),
         ...(options.presliced ? {presliced: options.presliced} : {}), ...(options.expectedSha256 !== undefined ? {expectedSha256: options.expectedSha256} : {}),
         persistOutput: async output => {
           // MCP backends may delete scratch files on close. Save both artifacts
