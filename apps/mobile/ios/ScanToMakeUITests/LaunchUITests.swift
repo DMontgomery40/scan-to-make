@@ -2452,10 +2452,14 @@ final class LayoutParityUITests: XCTestCase {
     }
 
     /// The printer's own row, which reads as one line with its Default mark. It can be above the screen, where a list has
-    /// no row yet, so this scrolls back up to it.
+    /// no row yet, so this drags the list back down by the words under the control. (A swipe on the whole iPad window left
+    /// the list in the sheet where it was.)
     private func rowSaysDefault(_ app: XCUIApplication, _ name: String) -> Bool {
         let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND identifier != %@", name, "Default printer", "default-printer")).firstMatch
-        for _ in 0..<3 where !row.waitForExistence(timeout: 2) { app.swipeDown() }
+        for _ in 0..<3 where !row.waitForExistence(timeout: 2) {
+            let words = app.staticTexts["default-printer-words"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+            words.press(forDuration: 0.1, thenDragTo: words.withOffset(CGVector(dx: 0, dy: 200)))
+        }
         return row.waitForExistence(timeout: 5)
     }
 
