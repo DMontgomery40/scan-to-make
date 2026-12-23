@@ -100,11 +100,15 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertNil(empty.nothingToChoose, "nothing loaded is a different thing to say")
     }
 
-    func testAProblemHoldsUnresolvedPartsUntilThePersonChooses() async throws {
+    func testAProblemHoldsThePrintWhateverIsChosenUntilTheSpoolsAreReadAgain() async throws {
         let map = try await mapping([spool(0), spool(1)], [blocked(6)], problem: "No loaded spool suits the letters.")
         XCTAssertEqual(map.problem, "No loaded spool suits the letters.")
         XCTAssertFalse(map.ready(slots: map.suggestedSlots))
-        XCTAssertTrue(map.ready(slots: [1: 0, 2: 1]), "their explicit choice")
+        XCTAssertFalse(map.ready(slots: [1: 0, 2: 1]), "the companion refuses it whatever is chosen")
+        XCTAssertEqual(map.stuck, "No loaded spool suits the letters.")
+        let again = try await mapping([spool(0), spool(1)], [blocked(6)])
+        XCTAssertTrue(again.ready(slots: again.slots(keeping: map, chosen: [1: 0, 2: 1])), "read again without the problem")
+        XCTAssertNil(again.stuck)
         let whole = try await mapping([spool(0)], problem: "No loaded spool suits this model.", parts: false)
         XCTAssertFalse(whole.ready(slots: [:]))
         XCTAssertEqual(whole.stuck, "No loaded spool suits this model.")

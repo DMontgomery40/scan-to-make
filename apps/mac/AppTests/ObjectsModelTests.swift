@@ -1962,13 +1962,15 @@ private func project(_ item: [String: Any]) throws -> Project {
         try await checkPreviewAndPrint(result: parts, multi: true, destination: "h3c")
     }
 
-    /// All blocked, or a part whose suggested spool is blocked: the sheet asks for no preview, and Print does nothing.
+    /// All blocked, a part whose suggested spool is blocked, or a mapping the companion refuses: the sheet asks for no preview, and Print does nothing.
     func testNothingIsPreviewedOrPrintedWhileASpoolIsUnresolved() async throws {
         let rows: [String: Any] = ["modelVersion": "v1", "filaments": [["index": 1, "slot": 0], ["index": 2, "slot": 6]]]
         let cases: [(String, [String: Any], Bool)] = [
             ("one color, all blocked", docks(free: 0, key: "filaments").merging(["problem": "No loaded spool can print this now."]) { $1 }, false),
             ("parts, all blocked", docks(free: 0, key: "trays").merging(rows) { $1 }, true),
             ("parts, one blocked", docks(free: 4, key: "trays").merging(rows) { $1 }, true),
+            ("parts, each with a spool, refused", docks(free: 4, key: "trays").merging(["modelVersion": "v1", "problem": "No loaded spool suits the letters.",
+                "filaments": [["index": 1, "slot": 0], ["index": 2, "slot": 2]]]) { $1 }, true),
             ("no named parts, all blocked", docks(free: 0, key: "trays").merging(["filaments": [[String: Any]]()]) { $1 }, true)]
         // Every sheet at once, so they share the one wait below.
         var sheets: [(name: String, companion: FakeObjects, model: ObjectsModel, window: NSPanel, source: OneRequestSocket)] = []

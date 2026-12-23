@@ -339,7 +339,7 @@ final class ObjectsClientTests: XCTestCase {
             XCTAssertEqual(mapping.unavailable, loaded.unavailable)
             XCTAssertEqual(mapping.suggestedSlots, [1: 0], "never a blocked spool")
             XCTAssertFalse(mapping.ready(slots: mapping.suggestedSlots))
-            XCTAssertTrue(mapping.ready(slots: [1: 0, 2: 0]))
+            XCTAssertEqual(mapping.ready(slots: [1: 0, 2: 0]), older, "with a problem, no choice makes it ready")
             withExtendedLifetime((list, map)) {}
         }
     }

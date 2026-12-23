@@ -54,7 +54,7 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
     /// The choices: never a spool that `unavailable` lists.
     public let filaments: [Spool]
     public let unavailable: [UnavailableSpool]
-    /// The companion's words when none of them suits the model.
+    /// The companion's words when no choice among them would let the model print.
     public let problem: String?
 
     public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil) {
@@ -162,15 +162,17 @@ public extension SpoolMapping {
         Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
     }
 
-    /// Whether these choices can be previewed and printed. Every part needs an available spool. A model that doesn't
-    /// name its parts leaves the match to the companion, unless it says none suits or every loaded spool is blocked.
+    /// Whether these choices can be previewed and printed. The companion sends a `problem` when no choice here would lift
+    /// it, and refuses the preview and the print. Otherwise every part needs an available spool; a model that doesn't
+    /// name its parts leaves the match to the companion, unless every loaded spool is blocked.
     func ready(slots: [Int: Int]) -> Bool {
-        guard !filaments.isEmpty else { return problem == nil && (!trays.isEmpty || unavailable.isEmpty) }
+        guard problem == nil else { return false }
+        guard !filaments.isEmpty else { return !trays.isEmpty || unavailable.isEmpty }
         return spools(slots: slots) != nil && !mixesFeeds(slots: slots)
     }
 
-    /// Why this can't be previewed when no choice here would change it: nothing to choose from, or no parts to choose for.
-    var stuck: String? { report.nothingToChoose ?? (filaments.isEmpty ? problem : nil) }
+    /// Why this can't be previewed when no choice here would change it: the companion's reason, or nothing to choose from.
+    var stuck: String? { problem ?? report.nothingToChoose }
 
     /// Refuses a mapping that isn't this printer's, or names one slot twice.
     func check(for printer: String?) throws(SpoolReportError) {
