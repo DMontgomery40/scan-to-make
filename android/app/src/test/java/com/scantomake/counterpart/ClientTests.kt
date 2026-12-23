@@ -506,6 +506,33 @@ class CompanionClientTests {
         client(fake).colourMapping(id).let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(1, it.spools(it.proposedSlots)!!.size) }
     }
 
+    /** A printer can feel a spool and know nothing else about it: the row says only what was sent. A choice says it all. */
+    @Test fun aBlockedSpoolMayLackWhatThePrinterDoesntKnowButAChoiceMayNot() = runBlocking {
+        val whole = mapOf("slot" to 0, "label" to "Dock 1", "colour" to "#141414", "name" to "Black PLA Basic", "material" to "PLA", "filamentId" to "GFA00", "destinationId" to "h3c", "feed" to "ams")
+        val least = mapOf("slot" to 4, "label" to "Dock 5", "feed" to "ams", "destinationId" to "h3c", "reason" to "The printer can’t tell what this spool is.")
+        var reply: Map<String, Any?> = emptyMap()
+        val c = client(FakeTransport { _, _ -> json(200, reply) })
+        suspend fun menu(filament: Map<String, Any?>, blocked: Map<String, Any?>) = run { reply = mapOf("filaments" to listOf(filament), "unavailable" to listOf(blocked)); c.filaments(id) }
+        suspend fun mapping(tray: Map<String, Any?>, blocked: Map<String, Any?>) = run {
+            reply = mapOf("filaments" to listOf(mapOf("index" to 1, "slot" to 0)), "trays" to listOf(tray), "unavailable" to listOf(blocked), "modelVersion" to "v1"); c.colourMapping(id) }
+
+        val unknown = mapOf("name" to null, "material" to null, "colour" to null, "filamentId" to null)
+        for (row in listOf(least, least + unknown)) for (spool in listOf(menu(whole, row).unavailable.single(), mapping(whole, row).unavailable.single())) {
+            assertEquals("Dock 5", spool.title)
+            assertEquals("The printer can’t tell what this spool is.", spool.reason)
+            assertEquals(listOf(null, null, null, null), listOf(spool.name, spool.material, spool.colour, spool.filamentId))
+        }
+        // Whatever part it does know is shown.
+        assertEquals("Dock 5 · PLA", menu(whole, least + ("material" to "PLA")).unavailable.single().title)
+
+        suspend fun refused(what: String, read: suspend () -> Any) = try { read(); throw AssertionError("$what was read") } catch (_: kotlinx.serialization.SerializationException) {}
+        for (key in least.keys) { refused("a blocked spool without $key") { menu(whole, least - key) }; refused("a blocked spool without $key") { mapping(whole, least - key) } }
+        for (key in listOf("slot", "colour", "name", "material", "filamentId", "destinationId")) {
+            refused("a choice without $key") { menu(whole - key, least) }; refused("a choice without $key") { mapping(whole - key, least) }
+            refused("a choice with no $key") { menu(whole + (key to null), least) }
+        }
+    }
+
     /** #913: the default is saved by the computer, and its answer is the printer list (the same shape `GET` sends). */
     @Test fun makingAPrinterTheDefaultSendsNothingButItsIdAndReadsTheSavedList() = runBlocking {
         var reply = """{"defaultDestinationId":"mcp-0a1b","destinations":[{"id":"current","name":"P1S"},{"id":"mcp-0a1b","name":"H3C"}]}"""
@@ -522,19 +549,26 @@ class CompanionClientTests {
         suspend fun refused(): CompanionException = try { c.makeDefaultPrinter("mcp-0a1b"); throw AssertionError("not refused") } catch (e: CompanionException) { e }
         // A reply that isn't a printer list is an error, never "no printers".
         for (bad in listOf("{}", """{"ok":true}""", """{"defaultDestinationId":"mcp-0a1b","destinations":"none"}""")) { reply = bad; assertEquals(bad, "invalid-response", refused().code) }
-        // Only a computer that has the route is asked: a 404 is the printer, not an old computer.
-        status = 404
-        reply = """{"error":{"code":"not-found","message":"Not found"}}"""
-        assertEquals("That printer is no longer on your computer. Choose another printer.", refused().message)
-        reply = """{"error":{"code":"not-found","message":"x","sentence":"That printer was removed on your computer."}}"""
-        assertEquals("That printer was removed on your computer.", refused().message)
+        // A printer that has gone and a choice that couldn't be saved are both 409, in the computer's own words.
         status = 409
-        reply = """{"error":{"code":"invalid-state","message":"x","sentence":"The computer couldn’t save its settings."}}"""
-        assertEquals("The computer couldn’t save its settings.", refused().message)
+        for (words in listOf("That printer is no longer available. Choose another printer.", "Couldn’t save the default printer. Try again.")) {
+            reply = """{"error":{"code":"invalid-state","message":"$words","sentence":"$words"}}"""
+            refused().let { assertEquals(words, it.message); assertEquals("invalid-state", it.code) }
+        }
 
         val calls = fake.calls.size
         try { c.makeDefaultPrinter("../bad"); fail("Invalid printer escaped validation") } catch (e: CompanionException) { assertEquals("invalid-request", e.code) }
         assertEquals(calls, fake.calls.size)
+
+        // It takes printing and settings together: a pairing with only one of them never sends it.
+        val silent = FakeTransport { _, _ -> fail("no request"); json(200, emptyMap<String, Any>()) }
+        for (one in listOf("printer-handoff:use", "projects:write")) {
+            val limited = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read", one)))
+            try { client(silent, limited).makeDefaultPrinter("mcp-0a1b"); fail(one) } catch (e: CompanionException) { assertEquals(one, "scope-denied", e.code) }
+        }
+        val both = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read", "printer-handoff:use", "projects:write")))
+        status = 200; reply = """{"defaultDestinationId":"mcp-0a1b","destinations":[{"id":"mcp-0a1b","name":"H3C"}]}"""
+        assertEquals("mcp-0a1b", client(fake, both).makeDefaultPrinter("mcp-0a1b").defaultDestinationId)
     }
 
     @Test fun printNamesThePrinterItsPreviewWasSlicedForOnlyWhenAsked() = runBlocking {

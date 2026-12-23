@@ -140,6 +140,7 @@ class CompanionClient(
                     if (POST_SETTINGS_ACTION.matches(path)) return "projects:write"
                     if (POST_MCP_UPDATE.matches(path)) return "projects:write"
                     if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
+                    // The default printer needs printing too (`printer-handoff:use`): [makeDefaultPrinter] checks it before sending.
                     if (POST_PRINTER_MCP.matches(path) || POST_DEFAULT_PRINTER.matches(path)) return "projects:write"
                     // Add printer (the computer also checks printing, `printer-handoff:use`; every phone pairing has both).
                     if (POST_PRINTER_SETUP.matches(path)) return "projects:write"
@@ -167,9 +168,6 @@ class CompanionClient(
                 reply.status == 404 && path.startsWith("/v1/objects/") && path.endsWith("/filaments") -> CompanionException("not-set-up", "Update Counterpart on your computer to choose a filament here.")
                 reply.status == 404 && path.endsWith("/camera.jpg") && code == "not-found" && message?.contains("camera") == true ->
                     CompanionException("no-camera", "This printer has no camera Counterpart can use.")
-                // Sent only to a computer that has the route (`defaultPrinter`): the printer is what's missing.
-                reply.status == 404 && POST_DEFAULT_PRINTER.matches(path) ->
-                    CompanionException("not-found", error?.get("sentence").str?.takeIf { it.isNotBlank() } ?: "That printer is no longer on your computer. Choose another printer.")
                 reply.status == 404 && (newer || code == "method-not-allowed") -> CompanionException.unsupported
                 reply.status == 405 -> CompanionException.unsupported
                 // The computer's own sentence, whatever the status, when it says it's written for the person (Nov 6).
@@ -188,7 +186,8 @@ class CompanionClient(
         }
     }
 
-    private fun record(scope: String): PairingRecord {
+    /** The pairing, when it allows [scope]; a request that needs a second one asks for it here before it is sent. */
+    internal fun record(scope: String): PairingRecord {
         val record = try { pairing.store.read() } catch (_: Exception) { throw CompanionException.transport("pairing-required") }
         if (record == null || record.requestBaseURL == null || record.isExpired()) throw CompanionException.transport("pairing-required")
         if (!record.has(scope)) throw CompanionException.transport("scope-denied")

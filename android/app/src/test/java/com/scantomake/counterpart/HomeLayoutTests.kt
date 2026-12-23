@@ -2405,13 +2405,14 @@ class HomeLayoutTests {
     /** The printer was removed on the computer meanwhile: its card goes, and the reason is still said. */
     @Test fun aDefaultForAPrinterThatWasRemovedSaysSoWithProjectsPresent() {
         val computer = DefaultPrinterComputer()
-        computer.refusal = { computer.printers = computer.printers.take(1); json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found"))) }
+        val words = "That printer is no longer available. Choose another printer."
+        computer.refusal = { computer.printers = computer.printers.take(1); json(409, mapOf("error" to mapOf("code" to "invalid-state", "message" to words, "sentence" to words))) }
         computer.connect()
         state.projects.value = listOf(project("a", "Existing project", "ready"))
         compose.setContent { WithApp { PrintersScreen(back = {}) } }
         compose.onNodeWithTag("make-default-h3c").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("printer-card-h3c").fetchSemanticsNodes().isEmpty() }
-        compose.onNodeWithText("That printer is no longer on your computer. Choose another printer.").assertExists()
+        compose.onNodeWithText(words).assertExists()
         waitForDefault("p1s")
     }
 
@@ -2535,12 +2536,13 @@ class HomeLayoutTests {
     // MARK: Loaded spools that can't be used (#912). David, Dec 23: "it only listed 4 slots of ams for the h3c"
 
     /** A printer with nine docks: [open] can print, [blocked] are loaded but can't, each with its reason. */
-    private inner class NineDocks(var open: List<Int>, var blocked: List<Int> = emptyList(), var problem: String? = null, val suggested: Int? = null, val parts: Boolean = false) {
+    private inner class NineDocks(var open: List<Int>, var blocked: List<Int> = emptyList(), var problem: String? = null, val suggested: Int? = null, val parts: Boolean = false,
+                                 /** Blocked docks whose spool the printer only feels: no name, material, colour or id. */ val unknown: Set<Int> = emptySet()) {
         fun reason(slot: Int) = "Dock ${slot + 1} hasn’t been checked."
-        fun title(slot: Int) = "Dock ${slot + 1} · Spool ${slot + 1}"
+        fun title(slot: Int) = if (slot in unknown) "Dock ${slot + 1}" else "Dock ${slot + 1} · Spool ${slot + 1}"
         private fun spool(slot: Int, on: String) = mapOf("slot" to slot, "colour" to "#1414${slot}4", "material" to "PLA", "name" to "Spool ${slot + 1}", "filamentId" to "GFA0$slot",
             "destinationId" to on, "label" to "Dock ${slot + 1}", "feed" to "ams")
-        private fun siblings(on: String) = (if (blocked.isEmpty()) emptyMap() else mapOf("unavailable" to blocked.map { spool(it, on) + ("reason" to reason(it)) })) +
+        private fun siblings(on: String) = (if (blocked.isEmpty()) emptyMap() else mapOf("unavailable" to blocked.map { spool(it, on) - (if (it in unknown) setOf("colour", "material", "name", "filamentId") else emptySet()) + ("reason" to reason(it)) })) +
             (problem?.let { mapOf("problem" to it) } ?: emptyMap())
         var answers = true
         /** The printer the project is on; the P1S always has one spool, ready. */
@@ -2640,6 +2642,27 @@ class HomeLayoutTests {
         assertEquals("6", docks.estimates.last()["filament"]!!.jsonObject["slot"].toString())
         blockedRows().assertCountEquals(0)
         compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
+    }
+
+    /** A spool the printer only feels, for one colour and for several: its dock and reason, and no colour, name or material made up. */
+    @Test fun aSpoolThePrinterKnowsNothingAboutShowsOnlyItsDockAndReasonWithProjectsPresent() {
+        val docks = NineDocks(open = listOf(0), blocked = listOf(4, 5), unknown = setOf(5)).openPrint()
+        waitForText("Choose a spool to see the preview.")
+        onlyItsDockAndReason(docks)
+        printIsHeld(docks)
+    }
+    @Test fun aPartsSpoolThePrinterKnowsNothingAboutShowsOnlyItsDockAndReasonWithProjectsPresent() {
+        val docks = NineDocks(open = emptyList(), blocked = listOf(4, 5), parts = true, unknown = setOf(5)).openPrint()
+        waitForText(com.scantomake.counterpart.ui.NO_USABLE_SPOOL)
+        onlyItsDockAndReason(docks)
+        printIsHeld(docks)
+    }
+    private fun onlyItsDockAndReason(docks: NineDocks) {
+        for (slot in listOf(4, 5)) isBlocked(docks, slot)
+        val words = compose.onNodeWithTag("unavailable-spool-5").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].map { it.text }
+        assertEquals(listOf("Dock 6", docks.reason(5)), words)
+        compose.onAllNodesWithTag("unavailable-colour-4", useUnmergedTree = true).assertCountEquals(1)
+        compose.onAllNodesWithTag("unavailable-colour-5", useUnmergedTree = true).assertCountEquals(0)
     }
 
     /** The chosen spool is blocked when the spools are read again, and nothing blocked follows to another printer. */

@@ -58,10 +58,12 @@ suspend fun CompanionClient.choosePrinterMcp(destinationId: String, backend: Str
 
 /**
  * The printer projects without one of their own print on (`/healthz` `defaultPrinter`). The reply is the printer list as
- * `GET /v1/objects/printers` sends it, with the default the computer saved.
+ * `GET /v1/objects/printers` sends it, with the default the computer saved. The computer needs both printing and settings
+ * for it, and answers 409 with its own sentence when the printer has gone or the choice couldn't be saved.
  */
 suspend fun CompanionClient.makeDefaultPrinter(destinationId: String): PrinterCatalog {
     printerId(destinationId)
+    record("printer-handoff:use")
     val reply = request("POST", "/v1/objects/printers/$destinationId/default", JsonObject(emptyMap()), timeoutMs = 35_000)
     // Every field of a catalog has a fallback: a reply that isn't one must not read as "no printers".
     return reply.takeIf { "destinations" in it && "defaultDestinationId" in it }
