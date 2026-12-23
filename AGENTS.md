@@ -10,7 +10,6 @@ Counterpart is the front-end companion app (iPhone, iPad, Mac, Android, Linux) f
 
 ## Hard boundaries
 
-- **No agent/user memories:** Do not write rules or instructions to agent memory files (`~/.claude/projects/*/memory/`, `~/.codex/memories/`, `~/.claude/rules/`, etc.).
 - **Physical printer safety:** Never start a physical print autonomously, and never stop, pause, or resume a real printer outside Counterpart's UI. On Bambu printers, let the printer handle its own bed check — do not ask for bed clearance or inspect the bed on camera.
 - **No AI attribution:** Never add model `Co-Authored-By` trailers, "Generated with" footers, or agent session links to commits, PRs, or releases here or in the MCP repos.
 - **Don't disrupt the Mac desktop:** Keep background work out of David's active window and cursor (no popping open Terminal windows or foreground-activating apps).

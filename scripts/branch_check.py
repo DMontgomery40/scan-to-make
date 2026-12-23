@@ -142,6 +142,8 @@ def main():
         else:
             problems.append('the boundary check flagged this diff or could not run (above): move that code to the MCPs (PRD §8.0), '
                             'or pass --boundary-reviewed "<why it belongs in the app>".')
+    import doc_budget
+    problems += doc_budget.check(b['ref'])
     print()
     for w in warnings:
         print('warning: ' + w)
