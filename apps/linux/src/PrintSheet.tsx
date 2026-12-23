@@ -1,9 +1,9 @@
 import { PlatePlanner, planPlate, type PlatePlan } from "./PlatePlanner";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { call } from "./bridge";
+import { call, listFilaments } from "./bridge";
 import {
   canSelectPlate,
-  plateEligible,
+  plateEligible, polymerFamily,
   isMonitoring, printerStatus, printDestination,
   resolvedPrinter,
   chosenSpools,
@@ -26,11 +26,12 @@ import {
   designerSettingsWords,
   DRAFT_PRINT_NOTE,
 } from "./domain";
-import { Action, Modal } from "./ui";
-import type { ColourMapping, Estimate, Filament, Printer, Project, SpoolLimits } from "./types";
+import { Action, Modal, SpoolRack, Swatch, spoolGroups } from "./ui";
+import type { ColourMapping, Estimate, Filament, Printer, Project, SpareFilament, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
+  createdPlate?: boolean;
   printers: Printer[];
   defaultDestinationId?: string;
   /** The companion's capabilities (`status.get`): one without `defaultPrinter` refuses `expectedDestinationId`. */
@@ -43,7 +44,7 @@ export function PrintSheet(props: PrintProps) {
   const [made, setMade] = useState<Project>();
   const project = made ? props.projects?.find(p => p.id === made.id) ?? made : props.project;
   // A created plate has its own settings, inventory and preview.
-  return <ProjectPrint key={project.id} {...props} project={project} created={!!made}
+  return <ProjectPrint key={project.id} {...props} project={project} created={!!made || !!props.createdPlate}
     onCreated={plate => { props.apply(plate); setMade(plate); }} />;
 }
 
@@ -56,23 +57,61 @@ function SpoolNotes({ problem, unavailable = [], readAgain }: SpoolLimits & { re
       {!!unavailable.length && (
         <>
           <p>Loaded, but not usable for this print:</p>
-          <ul>
-            {unavailable.map((f) => (
-              <li key={f.slot}>
-                {f.colour && <span className="swatch" style={{ backgroundColor: f.colour }} />}
-                <span>{unavailableTitle(f)}<small>{f.reason}</small></span>
-              </li>
-            ))}
-          </ul>
+          {spoolGroups([], unavailable).map(({ label, rows }) => (
+            <div key={label}>
+              {rows[0].feed === "external" && <strong>{label}</strong>}
+              <ul>
+                {rows.map(
+                  (f) =>
+                    "reason" in f && (
+                      <li key={f.slot}>
+                        {f.colour && <Swatch colour={f.colour} opacity={f.opacity} />}
+                        <span>
+                          {unavailableTitle(f)}
+                          <small>{f.reason}</small>
+                        </span>
+                      </li>
+                    ),
+                )}
+              </ul>
+            </div>
+          ))}
         </>
       )}
-      <button type="button" onClick={readAgain}>Read Again</button>
+      <button type="button" onClick={readAgain}>
+        Read Again
+      </button>
     </div>
   );
 }
-const unavailableOptions = (limits: SpoolLimits | undefined) => limits?.unavailable?.map((f) => (
-  <option key={`unavailable-${f.slot}`} value={f.slot} disabled>{unavailableTitle(f)}</option>
-));
+function spoolOptions(trays: Filament[], limits?: SpoolLimits) {
+  const groups = spoolGroups(trays, limits?.unavailable);
+  return groups.map(({ label, rows }) => {
+    const options = rows.map((f) =>
+      "reason" in f ? (
+        <option key={f.slot} value={f.slot} disabled>
+          {unavailableTitle(f)}
+        </option>
+      ) : (
+        <option key={f.slot} value={f.slot}>
+          {spoolTitle(f)}
+        </option>
+      ),
+    );
+    return groups.length > 1 || rows[0].feed === "external" ? (
+      <optgroup key={label} label={label}>
+        {options}
+      </optgroup>
+    ) : (
+      options
+    );
+  });
+}
+
+export function compatibleProfiles(library: SpareFilament[], feed: unknown, spool?: Filament) {
+  if (feed !== "ams") return library;
+  return spool ? library.filter((s) => polymerFamily(s.material) === polymerFamily(spool.material)) : [];
+}
 
 function ProjectPrint({
   project, projects = [], printers, defaultDestinationId, capabilities, apply, onClose, created, onCreated,
@@ -137,6 +176,9 @@ function ProjectPrint({
   const [mappingProblem, setMappingProblem] = useState("");
   const [mappingLimits, setMappingLimits] = useState<SpoolLimits>();
   const [mappingAttempt, setMappingAttempt] = useState(0);
+  const [library, setLibrary] = useState<SpareFilament[]>([]);
+  const [profiles, setProfiles] = useState<Record<number, string>>({});
+  const [libraryError, setLibraryError] = useState("");
   const [slot, setSlot] = useState("");
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
@@ -167,6 +209,18 @@ function ProjectPrint({
     setMaterial("");
     setChecked(false);
   }, [destination, frozen, frozenModel, project.updatedAtMs, canPrepare]);
+  const canUseProfiles = canRead && !plate?.sliced && caps?.customFilaments === true;
+  useLayoutEffect(() => {
+    let live = true;
+    setProfiles({});
+    setLibrary([]);
+    setLibraryError("");
+    if (canUseProfiles) void listFilaments().then(
+      r => { if (live) setLibrary(r.spools ?? []); },
+      () => { if (live) setLibraryError("Couldn’t read the Filament Library. Reopen Print to try again."); },
+    );
+    return () => {live = false;};
+  }, [source, canUseProfiles, mappingAttempt, feedAttempt]);
   // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a
   // failure (the companion's own words) with Try Again, so a timeout or a since-updated MCP never strands the sheet.
   useLayoutEffect(() => {
@@ -267,6 +321,25 @@ function ProjectPrint({
   }
   const offers = (choice: string) => !plate?.sliced && caps?.[choice] === true;
   const selectedSpool = filaments.find((f) => f.destinationId === destination && String(f.slot) === slot);
+  const profileFor = (index: number, spool?: Filament) =>
+    canUseProfiles ? compatibleProfiles(library, caps?.filaments, spool).find(s => s.id === profiles[index]) : undefined;
+  const selectedProfile = profileFor(0,selectedSpool);
+  const profilePicker = (index: number, spool?: Filament, name?: string) => {
+    if (!canUseProfiles || !library.length || (caps?.filaments === "ams" && !spool)) return null;
+    const available = compatibleProfiles(library,caps?.filaments,spool);
+    const profile = profileFor(index,spool);
+    return <label className="field">
+      <span>Filament Library {profile && <Swatch colour={profile.colour} opacity={profile.opacity} />}</span>
+      <select aria-label={name ? "Profile for " + name : "Filament Library profile"} value={profile?.id ?? ""}
+        onChange={e=>{ const id = e.target.value; setProfiles(old=>({...old,[index]:id})); }}>
+        <option value="">Use printer profile</option>
+        {available.map(s=><option key={s.id} value={s.id}>{[s.name,s.material,s.colour].filter(Boolean).join(" · ")}</option>)}
+      </select>
+      {!available.length && <small>No compatible profiles for this spool.</small>}
+    </label>;
+  };
+  const mapped = mapping && chosenSpools(mapping, mappingSlots);
+  const profileIds = mapping?.filaments.map((part,i) => profileFor(part.index,mapped?.[i])?.id ?? null);
   const choices = offeredChoices(
     {
       destinationId: destination,
@@ -274,8 +347,10 @@ function ProjectPrint({
       strength,
       copies,
       ...(mapping
-        ? { spools: chosenSpools(mapping, mappingSlots), modelVersion: mapping.modelVersion }
-        : published ? {} : { filament: selectedSpool, material: material || undefined }),
+        ? { spools: mapped, modelVersion: mapping.modelVersion,
+            libraryFilamentIds: profileIds?.some(Boolean) ? profileIds : undefined }
+        : published ? {} : { filament: selectedSpool, material: selectedProfile ? undefined : material || undefined,
+            libraryFilamentId: selectedProfile?.id }),
       pauseBeforeLayers,
     },
     {
@@ -292,7 +367,7 @@ function ProjectPrint({
   const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
   const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
   const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
-    (nothingListed && caps?.filaments === "single"
+    (!selectedProfile && nothingListed && caps?.filaments === "single"
       ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
   const ensureCurrent = async () => {
     const { object } = await call<{ object: Project }>("objects.get", {
@@ -353,6 +428,7 @@ function ProjectPrint({
       (Number.isInteger(copies) && copies >= 1 && copies <= 64));
   useLayoutEffect(() => {
     setEstimate(undefined);
+    setError("");
     setEstimating(false);
     sequence.current++;
     if (!ready) return;
@@ -529,32 +605,34 @@ function ProjectPrint({
               onChange={(e) => setCopies(Number(e.target.value))}
             />
           </label>
+          {libraryError && <small className="error">{libraryError}</small>}
+          {mapping && <SpoolRack showReasons={false} filaments={mapping.trays} unavailable={mappingLimits?.unavailable} />}
           {mapping && (
             <fieldset className="field part-colours">
               <legend>Colours</legend>
               {mapping.filaments.map((part) => (
-                <label className="field" key={part.index}>
+                <div key={part.index}>
+                <label className="field">
                   <span>
-                    <span className="swatch" style={{ backgroundColor: part.colour ?? "#808080" }} />{" "}
+                    <Swatch colour={part.colour ?? "#808080"} />{" "}
                     {part.name ?? `Part ${part.index}`}
                   </span>
                   <select
                     aria-label={`Spool for ${part.name ?? `part ${part.index}`}`}
                     value={mappingSlots[part.index] ?? ""}
-                    onChange={(e) =>
-                      setMappingSlots((s) => ({ ...s, [part.index]: Number(e.target.value) }))
-                    }
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setProfiles(old => ({...old,[part.index]:""}));
+                      setMappingSlots(old => ({ ...old, [part.index]: next }));
+                    }}
                   >
                     {mappingSlots[part.index] === undefined && <option value="">Choose a spool</option>}
-                    {mapping.trays.map((t) => (
-                      <option key={t.slot} value={t.slot}>
-                        {spoolTitle(t)}
-                      </option>
-                    ))}
-                    {unavailableOptions(mappingLimits)}
+                    {spoolOptions(mapping.trays, mappingLimits)}
                   </select>
-                  {partNote(mapping, part, mappingSlots) && <small>{partNote(mapping, part, mappingSlots)}</small>}
                 </label>
+                  {profilePicker(part.index, mapping.trays.find(f=>f.slot===mappingSlots[part.index]), part.name ?? "part " + part.index)}
+                  {partNote(mapping, part, mappingSlots) && <small>{partNote(mapping, part, mappingSlots)}</small>}
+                </div>
               ))}
               {mixesFeeds(mapping, mappingSlots) && (
                 <p className="hint">One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.</p>
@@ -563,25 +641,22 @@ function ProjectPrint({
           )}
           {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
+          <SpoolRack showReasons={false} filaments={filaments} unavailable={feedLimits?.unavailable} />
           {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
-            <select value={slot} onChange={(e) => setSlot(e.target.value)}>
+            <select value={slot} onChange={(e) => {setSlot(e.target.value); setProfiles({});}}>
               <option value="">Choose a spool</option>
-              {filaments.map((f) => (
-                <option key={f.slot} value={f.slot}>
-                  {spoolTitle(f)}
-                </option>
-              ))}
-              {unavailableOptions(feedLimits)}
+              {spoolOptions(filaments, feedLimits)}
             </select>
           </label>}
-          {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
+          {selectedSpool && <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />}
+          {profilePicker(0, selectedSpool)}
           {spoolNote && <p className="hint">{spoolNote}</p>}
           <SpoolNotes unavailable={feedLimits?.unavailable} readAgain={() => setFeedAttempt((n) => n + 1)}
             problem={feedProblem || feedLimits?.problem ||
               (noneUsable ? "None of the loaded spools can be used for this print."
                 : nothingListed && caps?.filaments === "ams" ? "No loaded spools were reported." : undefined)} />
-          {caps?.materialChoice === true && nothingListed && !feedProblem && caps.filaments !== "ams" && (
+          {!selectedProfile && caps?.materialChoice === true && nothingListed && !feedProblem && caps.filaments !== "ams" && (
             <label className="field">
               What’s loaded?
               <select

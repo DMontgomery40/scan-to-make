@@ -130,6 +130,8 @@ fn is_read_only_control(method: &str) -> bool {
             | "objects.printers"
             | "objects.filaments"
             | "filaments.list"
+            | "filaments.presets"
+            | "printers.filaments"
             | "objects.colourMapping"
             | "objects.camera"
             | "confirmations.list"
@@ -218,6 +220,7 @@ async fn control(
         if matches!(
             method.as_str(),
             "objects.makePlate" | "filaments.save" | "filaments.remove" | "printers.setDefault"
+                | "filaments.import" | "printers.setSlot"
         ) {
             let refused = !matches!(error, protocol::Failure::Uncertain(_));
             json!({"refused": refused, "message": error.message()})
@@ -1016,12 +1019,14 @@ mod tests {
     }
     #[test]
     fn read_only_control_classification_separates_mutations() {
-        for ro in ["filaments.list", "status.get", "objects.get", "objects.list", "events.wait", "confirmations.list"] {
+        for ro in ["filaments.presets", "printers.filaments", "filaments.list", "status.get", "objects.get", "objects.list", "events.wait", "confirmations.list"] {
             assert!(is_read_only_control(ro), "{ro} should be read-only");
         }
         for rw in [
             "objects.makePlate",
             "filaments.save",
+            "filaments.import",
+            "printers.setSlot",
             "filaments.remove",
             "objects.create",
             "objects.correct",

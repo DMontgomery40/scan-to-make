@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { HostStatus, ModelChoice, Project, PlateLayoutItem, SpareFilament, SpareFilamentDraft } from "./types";
+import type { Filament, SpoolLimits, SlotDeclaration, FilamentCatalog, HostStatus, ModelChoice, Project, PlateLayoutItem, SpareFilament, SpareFilamentDraft } from "./types";
 export const call = <T>(method: string, params: object = {}): Promise<T> =>
   invoke("control", { method, params });
 export function readPrinterSoftware(retry: boolean) {
@@ -60,6 +60,16 @@ export const releaseInputs = (tokens: string[]) =>
   invoke("release_inputs", { tokens });
 
 type Library = { spools: SpareFilament[] };
+export type PrinterFilaments = SpoolLimits & { filaments: Filament[] };
+export const filamentPresets = (
+  options: { destinationId?: string; material?: string; query?: string } = {},
+) => call<FilamentCatalog>("filaments.presets", options);
+export const importFilaments = (options: { destinationId?: string; presetIds?: string[] } = {}) =>
+  call<Library & { imported: number }>("filaments.import", options);
+export const printerFilaments = (destinationId: string) =>
+  call<PrinterFilaments>("printers.filaments", { destinationId });
+export const setPrinterSlot = (input: SlotDeclaration) =>
+  call<{ result: unknown; spools?: PrinterFilaments }>("printers.setSlot", input);
 export const listFilaments = () => call<Library>("filaments.list");
 export const saveFilament = (draft: SpareFilamentDraft) => call<Library>("filaments.save", draft);
 export const removeFilament = (id: string) => call<Library>("filaments.remove", { id });

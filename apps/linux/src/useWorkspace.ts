@@ -5,6 +5,8 @@ import type { Project, PrinterCatalog, RawQuestion } from "./types";
 export function useWorkspace(enabled: boolean) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [catalog, setCatalog] = useState<PrinterCatalog>({ destinations: [] });
+  const [questionsReady, setQuestionsReady] = useState(false);
+  const [jobsReady, setJobsReady] = useState(false);
   const [questions, setQuestions] = useState<RawQuestion[]>([]);
   const [error, setError] = useState("");
   const [connected, setConnected] = useState(false);
@@ -150,7 +152,11 @@ export function useWorkspace(enabled: boolean) {
     [apply, refresh],
   );
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setQuestionsReady(false);
+      setJobsReady(false);
+      return;
+    }
     let live = true;
     void refresh();
     const confirmations = async () => {
@@ -158,9 +164,9 @@ export function useWorkspace(enabled: boolean) {
         const reply = await call<{ items: RawQuestion[] }>(
           "confirmations.list",
         );
-        if (live) setQuestions(reply.items);
+        if (live) { setQuestions(reply.items); setQuestionsReady(true); }
       } catch {
-        /* main status owns connectivity */
+        if (live) setQuestionsReady(false);
       }
     };
     void confirmations();
@@ -170,9 +176,9 @@ export function useWorkspace(enabled: boolean) {
       readingJobs = true;
       try {
         const page = await call<{ items: typeof jobs }>("jobs.active");
-        if (live) setJobs(page.items);
+        if (live) { setJobs(page.items); setJobsReady(true); }
       } catch {
-        if (live) setJobs([]);
+        if (live) { setJobs([]); setJobsReady(false); }
       } finally {
         readingJobs = false;
       }
@@ -265,6 +271,7 @@ export function useWorkspace(enabled: boolean) {
     printers: catalog.destinations,
     defaultDestinationId: catalog.defaultDestinationId,
     questions,
+    activityReady: questionsReady && jobsReady,
     error,
     connected,
     capabilities,
