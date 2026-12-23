@@ -330,6 +330,12 @@ private struct ProjectPrintSheet: View {
                             Label(store.awayLine(projectId), systemImage: "wifi.exclamationmark").font(.subheadline).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("print-away")
                         }
+                        // Above the printers, and scrolled to: a refusal can move the sheet to another printer, and says why.
+                        if let problem {
+                            Label(problem, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("print-problem")
+                        }
                         if createdPlate {
                             Text("Plate created. Choose the spools under Colors and check the preview before printing.")
                                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -367,15 +373,13 @@ private struct ProjectPrintSheet: View {
                         } else {
                             printOptions
                         }
-                        if let problem {
-                            Label(problem, systemImage: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(.red)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
                     }
                     .padding(20)
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
+                    .id("top")
                 }
+                .onChange(of: problem) { _, now in if now != nil { withAnimation { scroll.scrollTo("top", anchor: .top) } } }
                 // The bar belongs to this scroll view: its content insets above it and fades under it.
                 .scrollEdgeEffectStyle(.soft, for: .bottom)
                 // The last card keeps the same gap above the Print button as the cards keep between them.
@@ -406,7 +410,7 @@ private struct ProjectPrintSheet: View {
             #endif
         }
         // `settled` too: this starts again once the spools and mapping have answered.
-        .task(id: "\(estimateKey)|\(settled)") { await refreshEstimate() }
+        .latestTask(id: "\(estimateKey)|\(settled)") { await refreshEstimate() }
         // The printer's MCP can say while the sheet is open that this file prints with its own settings (Nov 5).
         .onChange(of: project?.printsWithOwnSettings == true) { _, own in
             if own && !qualityPicked { quality = .standard }
@@ -414,8 +418,8 @@ private struct ProjectPrintSheet: View {
         }
         // The spool rows belong to this printer, plate and model version; any of them changing reloads them,
         // so a mapping made for another printer, plate or model is never reused.
-        .task(id: mappingLoadKey) { await loadMapping() }
-        .task(id: feedLoadKey) { await loadFilaments() }
+        .latestTask(id: mappingLoadKey) { await loadMapping() }
+        .latestTask(id: feedLoadKey) { await loadFilaments() }
         // "I checked" was about the plate it was ticked for.
         .onChange(of: project?.selectedPlate?.id) { checked = false }
     }
