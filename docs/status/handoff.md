@@ -6,6 +6,16 @@ Updated in place; git history keeps the rest. This is the only handoff: no dated
 
 **What is running and owed this hour is the pinned issue [#610](https://github.com/DMontgomery40/scan-to-make/issues/610), which the lead updates at every wake. Read it first.**
 
+## Update (2026-12-23): beta 10 and both printer MCPs published
+
+- **Released:** [`v2.0-beta.10`](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.10) from clean `main` `19f9cadccfc2` (PR #910, integrating #906, #909, and H3C/Print Together/Filament Library five-layout parity):
+  - **Mac:** `2.0 (202612231911)`, Developer ID notarized (`3df5b0bc-b79c-4e69-8785-a579c8514394`), stapled, Sparkle `appcast.xml` signed and published; installed into `/Applications/Counterpart.app` with `SMAppService` re-registered (`appBuild: 202612231911`, `cad.status: ready`, `filaments.list` live, `H3C` `plateLayout: true, limit: 9`, `P1S` `plateLayout: true`).
+  - **iOS / iPadOS:** TestFlight `2.0 (10)` (ASC build ID `84bd58e7-82d8-49d9-a940-b4ea2b48c102`) uploaded, `VALID`, `usesNonExemptEncryption: false`, `What to Test` saved, `internalBuildState: READY_FOR_BETA_TESTING` (`Counterpart Team`); `externalBuildState: READY_FOR_BETA_SUBMISSION` (ASC API key returned 403 on adding to `Counterpart Public Beta` / submitting beta review, so external group submission needs one click in App Store Connect). Also installed directly onto David's paired iPhone (`Davica3`, build `202612231927`) preserving user data and pairing.
+  - **Android:** `Counterpart-android.apk` (`versionName 2.0`, `versionCode 6`, 242 unit tests + 0 lint errors on `agents-173`, signed via `ReleaseKey.app` cert SHA-256 `15e9d0b6004a834e58129a4b615ee29e5a96c2c3225768cbe1a97aa56862c649`).
+  - **Linux:** `Counterpart-linux-amd64.deb` and `Counterpart-linux-x86_64.AppImage` built and verified on `agents-136`.
+  - **Printer MCPs:** [`bambu-printer-mcp` `v1.1.125`](https://github.com/DMontgomery40/bambu-printer-mcp/releases/tag/v1.1.125) (with `.mcpb` release asset) and [`mcp-3D-printer-server` `v1.2.99`](https://github.com/DMontgomery40/mcp-3D-printer-server/releases/tag/v1.2.99) published on npm with Sigstore provenance, fresh `npx` stdio startup verified, live GitHub Pages `/project/changelog` verified, and automatically updated inside David's Mac companion (`1.1.125` and `1.2.99`).
+- **Evidence limits:** Physical H3C firmware `01.01.03.00` verification covered a 12-layer two-colour 0.4 mm Standard PLA print (`FINISH`, zero errors) and a single-spool translucent teal PETG start on dock 5. Mixed nozzle diameters, High Flow slicing, nine-dock mixed plates, and internal-storage fallback were validated with Bambu Studio `2.9.2.65` slices and simulated printer reports. Android and Linux packages passed automated checks without on-device runs. Item 3 of #907 (starting with >=20 photos when remaining upload fails) remains open (`Refs #907`).
+
 ## December 12 verification
 
 - TestFlight 2.0 (8) is already available in both tester groups. No password is needed to finish that release. On December 12 the build was valid, in external beta testing and present in both groups’ lists. [Distribution](../distribution.md) records the check.

@@ -5,6 +5,13 @@ install the companion, its independent cleanup workers, or the printer MCPs.
 The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, and
 `com.scantomake.widgets`; the Mac remains `com.scantomake.mac`, team `X7F5F9LR24`.
 
+## Distribution verified December 23, 2026
+
+- [Beta 10](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.10) from clean `main` `19f9cadccfc2` carries Mac `2.0 (202612231911)` (Developer ID notarized, stapled, signed Sparkle feed), Android `2.0` (`versionCode 6`, signed with cert SHA-256 `15e9d0b6004a834e58129a4b615ee29e5a96c2c3225768cbe1a97aa56862c649`), and Linux x86_64 `.deb` and `.AppImage`. Archives are stored in `/Volumes/Spillover/counterpart-release-archives/mac-2.0-202612231911-beta10.xcarchive` and `ios-2.0-10-testflight.xcarchive`.
+- App Store Connect lists Counterpart 3D `2.0 (10)` (build ID `84bd58e7-82d8-49d9-a940-b4ea2b48c102`) as `VALID`, `usesNonExemptEncryption: false`, `autoNotifyEnabled: true`, `What to Test` saved, `internalBuildState: READY_FOR_BETA_TESTING` (`Counterpart Team`), and `externalBuildState: READY_FOR_BETA_SUBMISSION` (external `Counterpart Public Beta` group assignment requires an App Manager / Admin account in App Store Connect).
+- Matching printer MCPs published on npm: `bambu-printer-mcp` `1.1.125` (with `bambu-printer-mcp.mcpb` on GitHub Release `v1.1.125`) and `mcp-3d-printer-server` `1.2.99` (GitHub Release `v1.2.99`).
+- Website (`counterpart.dtmont.com`) updated with `changelog.html`, `v2.0-beta.10` download links on `index.html` and `beta.html`, and the signed `appcast.xml`.
+
 ## Distribution verified December 12, 2026
 
 - App Store Connect lists Counterpart 3D 2.0 (8) as valid and in external beta testing. Both Counterpart Team and Counterpart Public Beta include it. The public group has the [TestFlight link](https://testflight.apple.com/join/S4tExVzp) enabled, and the build has automatic notifications enabled. Check the group’s build relationship before requesting any action from the account owner.

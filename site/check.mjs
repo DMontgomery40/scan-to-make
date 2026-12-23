@@ -11,10 +11,10 @@ const failures = [];
 const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
 // Every public download page must offer the same complete, current release.
 const releases = 'https://github.com/DMontgomery40/scan-to-make/releases/';
-const currentTag = 'v2.0-beta.8';
+const currentTag = 'v2.0-beta.10';
 const RELEASE_LINKS = new Set([
   releases + 'tag/' + currentTag,
-  ...['Counterpart-202611170622.zip', 'Counterpart-android.apk', 'Counterpart-linux-amd64.deb', 'Counterpart-linux-x86_64.AppImage']
+  ...['Counterpart-202612231911.zip', 'Counterpart-android.apk', 'Counterpart-linux-amd64.deb', 'Counterpart-linux-x86_64.AppImage']
     .map(name => releases + 'download/' + currentTag + '/' + name),
 ]);
 const fail = message => failures.push(message);
