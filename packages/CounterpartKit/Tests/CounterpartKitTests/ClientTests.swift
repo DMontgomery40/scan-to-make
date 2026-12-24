@@ -715,6 +715,24 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(Set(PrintChoice(colour: nil, designId: design).body.keys), ["checked"], "never without its slice")
     }
 
+    /// The answered check goes back with `checked`, as the sheet showed it. Nothing without that answer, and no key where the
+    /// Mac named none: an older one refuses it.
+    func testPrintReturnsTheAnsweredCheckOnlyWithItsAnswer() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11", check = String(repeating: "1", count: 64), slice = String(repeating: "a", count: 64)
+        for (checked, named) in [(true, check), (true, nil), (false, check), (false, nil)] as [(Bool, String?)] {
+            let fake = FakeTransport { _, _ in
+                // The reply already names the next send's check: the one that was answered is what was sent.
+                json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "failed", "photos": [], "printCheckId": String(repeating: "2", count: 64)] as [String: Any]])
+            }
+            _ = try await client(fake).print(id, choice: PrintChoice(colour: nil, checked: checked, sliceSha256: slice, printCheckId: named), overrideDefaults: true,
+                                             expectedPlate: "\(slice):0", expectedDestinationId: "p1s")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(fake.calls.last?.request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["checked"] as? Bool, checked)
+            XCTAssertEqual(body["printCheckId"] as? String, checked ? named : nil)
+            XCTAssertEqual(body.keys.contains("printCheckId"), checked && named != nil)
+        }
+    }
+
     func testSingleSpoolProposalAndSelectionAreDistinctInPreviewAndPrint() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }

@@ -127,7 +127,7 @@ struct ProjectDetail: View {
                     } else { Image(systemName: "cube").font(.largeTitle).foregroundStyle(.secondary) }
                 })
                 scanLineage
-                if (object.plates?.count ?? 0) > 1 {
+                if object.showsPlates(viewing: chosenDesign) {
                     ProjectPlatesView(project: object, busy: blocked, thumbnail: { plate in
                         if let url = plate.thumbnail.flatMap(object.projectFile) {
                             FillImage(url: url, version: object.updatedAtMs)

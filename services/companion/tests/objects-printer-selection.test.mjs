@@ -94,7 +94,7 @@ test('selected printer dispatches through its own runner and confirmation relay;
   assert.deepEqual(finished.print.destination, printing.print.destination);
   assert.equal((await store.get(object.id)).printerDestinationId, 'second');
   await service.selectPrinter(object.id, 'current');
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   await until(async () => (await service.get(object.id)).printConfirmation);
   await service.answerPrintConfirmation(object.id, (await service.get(object.id)).printConfirmation.id, {action: 'accept', content: {confirmed: true}});
   await service.settled(object.id);
@@ -117,7 +117,7 @@ test('phone and Mac confirmation answers use the selected destination and reject
   assert.equal(answers[0].destination, 'second');
   assert.deepEqual(answers[0].answer.content, {confirmed: true});
 
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   await until(async () => (await service.get(object.id)).printConfirmation);
   const next = (await service.get(object.id)).printConfirmation;
   const scopes = [], routes = createObjectRoutes(service);
@@ -232,9 +232,9 @@ test('a fixed feed verifies a required material and supplies the profile for pre
   assert.equal(calls.at(-1).selection.material, 'PLA');
   assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/pla.ini'});
   fixedFeeds.push({id:'ext', material:'PETG', source:'spoolman'});
-  await assert.rejects(service.print(object.id, {checked:true, colour:{material:'PETG'}}), /No matching slicing profile/);
+  await assert.rejects(service.print(object.id, {checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId, colour:{material:'PETG'}}), /No matching slicing profile/);
   fixedFeeds[0].profile = '/profiles/petg.ini';
-  await service.print(object.id, {checked:true, colour:{material:'petg'}});
+  await service.print(object.id, {checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId, colour:{material:'petg'}});
   await answer();
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/petg.ini'});

@@ -98,14 +98,25 @@ data class PrintReadKey(val destinationId: String?, val plateId: String?, val me
 /**
  * Which design a print sheet is on, as a count of the times it became another one: two designs can be the same plate of
  * the same file, so nothing else tells them apart. A design the computer names only later (it records it with the first
- * print or answer) is the one already here: nothing is read again for its name, and what was chosen stays.
+ * print or answer) is the one already here: nothing is read again for its name, and what was chosen stays. One it stops
+ * naming is still the last one it named: a slice of any other isn't this sheet's.
  */
 class PrintDesign {
-    private var known: String? = null
+    /** The last design the computer named here; null until it names one. */
+    var known: String? = null
+        private set
+    private var file: String? = null
+    private var chosenFile: String? = null
     private var changes = 0
 
-    fun changes(designId: String?): Int {
-        if (designId != null && designId != known) { if (known != null) changes++; known = designId }
+    /** The person chose a plate of [model] in this sheet. Another file than the known design's has a design of its own, perhaps not named yet. */
+    fun chose(model: String?) { chosenFile = model }
+
+    fun changes(designId: String?, model: String?): Int {
+        if (designId != null) {
+            if (designId != known) { if (known != null) changes++; known = designId }
+            file = model
+        } else if (known != null && model != file && model == chosenFile) { changes++; known = null }
         return changes
     }
 }

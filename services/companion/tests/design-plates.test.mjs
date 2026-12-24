@@ -646,6 +646,20 @@ test('a duplicate’s first declared colours are another design, and the designe
   assert.deepEqual(statuses(await f.shown()), ['not-printed', 'not-printed']);
 });
 
+test('a capped first STL from before page IDs keeps its answer when remade', async t => {
+  const a = {parameters: {phone_g: 240}, receipt: run()};
+  const f = await setup(t, [{...a, limit: LIMIT}, {...a, parameters: {phone_g: 410}}]);
+  const id = f.object.id;
+  assert.equal(f.object.current.model, 'current/model.stl');
+  assert.equal(f.object.versions?.length ?? 0, 0);
+  await f.store.update(id, o => ({...o, versionsV1: true, pageDesign: undefined}));
+  const shown = await f.shown();
+  assert.ok(shown.current.designId);
+  await f.service.setStatus(id, 'works');
+  const changed = await f.correct('For the heavier phone');
+  assert.deepEqual(changed.versions.map(v => [v.id, v.outcome]), [[shown.current.designId, 'works'], [changed.pageDesign.id, undefined]]);
+});
+
 test('an answer to the very first capped pass keeps its design even after the colours change', async t => {
   const a = {...platedDesign(['stand', 'pads'], NAMES), receipt: run()};
   const f = await setup(t, [{...a, limit: LIMIT}, {...a, colours: RED}]);

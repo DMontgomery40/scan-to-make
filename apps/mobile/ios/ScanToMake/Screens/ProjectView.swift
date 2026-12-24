@@ -321,8 +321,8 @@ struct ProjectView: View {
                     printAction(object, words, stacked: true).padding(.horizontal, 20)
                 }
 
-                if (object.plates?.count ?? 0) > 1 {
-                    ProjectPlatesView(project: object, busy: working || away || earlierShown, thumbnail: { plate in
+                if object.showsPlates(viewing: chosenDesign) {
+                    ProjectPlatesView(project: object, busy: working || away, thumbnail: { plate in
                         ProjectImage(project: object, path: plate.thumbnail, maxPixelSize: 400, contentMode: .fit)
                     }, select: { plate in
                         act { try await store.mac.client.selectPlate(object.id, fileIndex: plate.fileIndex, plateIndex: plate.plateIndex) }

@@ -111,7 +111,7 @@ export const parameters = {
     sizes: SizesAnswerSchema.shape.sizes.optional(), measured: SizesAnswerSchema.shape.measured}),
   'objects.answerReconstruction': z.strictObject({id: z.uuid(), reviewId: z.uuid(), answer: ReconstructionAnswerSchema}),
   'objects.print': z.strictObject({...printChoices, expectedDestinationId: z.string().min(1).max(256).optional(), expectedPlate: z.string().regex(/^[0-9a-f]{64}:[0-9]+$/).optional(),
-    checked: z.boolean().optional(), designId: z.string().min(1).max(128).optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
+    checked: z.boolean().optional(), printCheckId: z.string().regex(/^[0-9a-f]{64}$/).optional(), designId: z.string().min(1).max(128).optional(), sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.estimate': z.strictObject({...printChoices, destinationId: z.string().min(1).max(256).optional()}).refine(oneColour, 'Choose one colour.'),
   'objects.pausePrint': z.strictObject({id: z.uuid()}),
   'objects.resumePrint': z.strictObject({id: z.uuid()}),

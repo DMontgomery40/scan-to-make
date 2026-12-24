@@ -406,6 +406,9 @@ public struct PrintChoice: Equatable, Sendable {
     public var strength: PrintStrength
     /// The previous print may have reached the printer, and you said it isn't printing this.
     public var checked: Bool
+    /// The check you answered (`PrinterCheck.id`), as the sheet showed it: sent only with `checked`, and only when the Mac
+    /// named one, because an older Mac refuses the key.
+    public var printCheckId: String?
     /// How many on the plate (`slice_stl` `repetitions`), only when you chose a number: nil leaves the printer
     /// profile's own count (KAN-214 #230).
     public var copies: Int?
@@ -423,7 +426,8 @@ public struct PrintChoice: Equatable, Sendable {
     public var designId: String?
     public init(colour: PrintColour?, quality: PrintQuality = .standard, strength: PrintStrength = .standard, checked: Bool = false, copies: Int? = nil,
                 pauseBeforeLayers: [Int] = [], filaments: [PrinterFilament] = [], filamentsModelVersion: String? = nil, sliceSha256: String? = nil,
-                designId: String? = nil) {
+                designId: String? = nil, printCheckId: String? = nil) {
+        self.printCheckId = printCheckId
         self.colour = colour; self.quality = quality; self.strength = strength; self.checked = checked; self.copies = copies.map { max(1, $0) }
         self.pauseBeforeLayers = Array(Array(Set(pauseBeforeLayers.filter { $0 >= 2 })).sorted().prefix(Self.maxPauses))
         self.filaments = filaments; self.filamentsModelVersion = filamentsModelVersion; self.sliceSha256 = sliceSha256; self.designId = designId
@@ -438,6 +442,7 @@ public struct PrintChoice: Equatable, Sendable {
     /// chosen tray goes as `filament`, so a plain print is the body every companion accepts.
     public var body: [String: Any] {
         var json: [String: Any] = ["checked": checked]
+        if checked, let printCheckId { json["printCheckId"] = printCheckId }
         if !filaments.isEmpty {
             json["filaments"] = filaments.map(\.jsonObject)
             if let filamentsModelVersion { json["filamentsModelVersion"] = filamentsModelVersion }

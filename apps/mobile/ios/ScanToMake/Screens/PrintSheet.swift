@@ -293,7 +293,11 @@ private struct ProjectPrintSheet: View {
     @State private var shownPrinter: String?
     @Environment(\.horizontalSizeClass) private var widthClass
     private var wide: Bool { widthClass == .regular }
-    @State private var checked = false
+    /// The check "I checked" was ticked for. It counts only while it is the one Print asks for (`printerCheck`).
+    @State private var approved: PrinterCheck?
+    /// The design this sheet is on, also while the Mac leaves its name out.
+    @State private var sheetDesign = PrintSheetDesign()
+    private var design: String? { sheetDesign.id(project) }
     @State private var choosingPlate = false
     @State private var busy: String?
     @State private var problem: String?
@@ -439,10 +443,9 @@ private struct ProjectPrintSheet: View {
         // so a mapping made for another printer, plate or model is never reused.
         .latestTask(id: mappingRequest) { await loadMapping(for: mappingRequest) }
         .latestTask(id: feed) { await loadFilaments(for: feed) }
-        // "I checked" was about the plate it was ticked for.
-        .onChange(of: project?.selectedPlate?.id) { checked = false }
-        // And about the design it was ticked for, which can be the same plate of the same file.
-        .onChange(of: project?.current?.designId) { was, now in if Project.sameDesign(was, now) == false { checked = false } }
+        .onChange(of: project?.current?.designId, initial: true) { sheetDesign.see(project) }
+        // "I checked" was about one send, plate and design. Another one asks again, also when the first comes back.
+        .onChange(of: printerCheck) { approved = nil }
     }
 
     /// Another plate, chosen in the sheet: the companion selects it, and the estimate, pictures and colours follow it.
@@ -488,7 +491,7 @@ private struct ProjectPrintSheet: View {
         if !offersCopies, project?.settings?.printDefaults?.copies != nil {
             Text("This printer uses one copy.").font(.caption).foregroundStyle(.secondary)
         }
-        if uncertain { uncertainCard }
+        if let printerCheck { uncertainCard(printerCheck) }
     }
 
     private var printers: some View {
@@ -969,21 +972,20 @@ private struct ProjectPrintSheet: View {
         return parts.joined(separator: " · ")
     }
 
-    /// The last print may still be running. A Done project (the Mac's confirmed) prints again without the check.
-    private var uncertain: Bool {
-        guard let project, project.printNeedsCheck else { return false }
-        return project.state != .confirmed
-    }
+    /// The last print may still be running: what Print asks to be checked first, on a Done project too. Nil when nothing.
+    private var printerCheck: PrinterCheck? { project?.printerCheck(design: design) }
     /// Copies on a Mac that takes them, for a printer whose MCP really makes them (KAN-214 PR 8b).
     private var offersCopies: Bool { store.macCapabilities.contains("printCopies") && printer?.offersCopies == true }
 
-
-    private var uncertainCard: some View {
+    /// The tick is for the check drawn here, whatever the Mac says by the time it is tapped.
+    private func uncertainCard(_ check: PrinterCheck) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Check the previous print", systemImage: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(.orange)
             Text(project?.uncertainPrintWords ?? "")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Toggle("I checked; it isn't printing this model", isOn: $checked)
+            Toggle("I checked; it isn't printing this model", isOn: Binding(get: { approved == check }, set: { approved = $0 ? check : nil }))
+                .disabled(busy == "print")
+                .accessibilityIdentifier("print-checked")
         }
         .padding(16)
         .glassEffect(.regular.tint(.orange.opacity(0.12)), in: .rect(cornerRadius: 24))
@@ -1022,7 +1024,7 @@ private struct ProjectPrintSheet: View {
         guard busy == nil, settled, !choosingPlate, !store.away, canPrepare else { return false }
         // Only the file shown above prints.
         if shownSlice == nil { return false }
-        if uncertain && !checked { return false }
+        if let printerCheck, approved != printerCheck { return false }
         if !mappingReady { return false }
         // An AMS printer prints the spool you can see chosen here, never whatever the Mac last had set.
         if !published && (loaded.stuck != nil || filamentKind == "ams" && chosen == nil) { return false }
@@ -1108,7 +1110,7 @@ private struct ProjectPrintSheet: View {
     /// What the spool rows are for: this printer, plate and design. The mapping reloads when any of them changes, or on Read Again.
     private var mappingSource: PartSpoolsRequest.Source {
         .init(canPrepare: canPrepare, published: published, plate: project?.selectedPlate?.id, destination: destinationId,
-              version: project?.mediaVersion ?? 0, design: project?.current?.designId)
+              version: project?.mediaVersion ?? 0, design: design)
     }
     private var mappingLoadKey: PartSpoolsRequest { .init(source: mappingSource, retry: mappingRetry) }
 
@@ -1149,7 +1151,7 @@ private struct ProjectPrintSheet: View {
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown. The design too:
     /// another one can be the very same plate of the same file. The chosen spools are part of it, so changing one drops the
     /// old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(project?.current?.designId ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
@@ -1191,11 +1193,12 @@ private struct ProjectPrintSheet: View {
                 slice.fail(key, "The preview was for another printer. Check the selected printer and try again.")
                 return
             }
-            guard Project.sameDesign(next.designId, project?.current?.designId) != false else {
-                // Another design is on the page by now. Reading the project starts the preview again for that one.
+            guard sheetDesign.accepts(next.designId, for: project) else {
+                // Another design is on the page by now. Reading the project starts the preview again for that one, once the
+                // Mac names it; until then this sheet stays on its own.
                 await store.reload(projectId)
                 guard !Task.isCancelled, request == estimateLoadKey else { return }
-                slice.fail(key, "The preview was incomplete or didn’t match the slice. Try creating it again.")
+                slice.fail(key, PrintSheetDesign.changed)
                 return
             }
             slice.finish(key, next)
@@ -1217,14 +1220,16 @@ private struct ProjectPrintSheet: View {
 
     private func print() async {
         guard canPrint else { return }
+        // The check on screen when Print was pressed (`canPrint`: it is ticked). Only this one is ever sent.
+        let check = printerCheck
         busy = "print"; problem = nil
         defer { busy = nil }
         // Whether this Mac checks the previewed printer before it prints: asked again when it hasn't said yet.
         let previewed = estimateKey, seen = shownSlice, design = estimate?.designId
         if !store.capabilitiesLoaded { await store.loadCapabilities() }
         // The printer and design the preview on screen was made for, taken with its slice: Print never goes to another (#913),
-        // and never sends another design's identical file.
-        guard previewed == estimateKey, let hash = shownSlice, hash == seen, estimate?.designId == design,
+        // and never sends another design's identical file. Nor after another send came into doubt, or this one was settled.
+        guard check == printerCheck, previewed == estimateKey, let hash = shownSlice, hash == seen, estimate?.designId == design,
               let printerId = estimate?.destinationId else { return }
         let colour = printColour
         // A multi-part model prints from the spool chosen for each colour, bound to the model version
@@ -1233,11 +1238,11 @@ private struct ProjectPrintSheet: View {
         let choice = PrintChoice(colour: published ? nil : colour,
                                  quality: !slicedOriginal && printer?.offersQuality == true ? quality : .standard,
                                  strength: !slicedOriginal && printer?.offersStrength == true ? strength : .standard,
-                                 checked: uncertain && checked, copies: slicedOriginal ? 1 : offersCopies ? copies : (project?.settings?.printDefaults?.copies != nil ? 1 : nil),
+                                 checked: check != nil, copies: slicedOriginal ? 1 : offersCopies ? copies : (project?.settings?.printDefaults?.copies != nil ? 1 : nil),
                                  pauseBeforeLayers: offersPauses ? pauses : [],
                                  filaments: perColour ?? [],
                                  filamentsModelVersion: perColour != nil ? mapping?.modelVersion : nil,
-                                 sliceSha256: hash, designId: design)
+                                 sliceSha256: hash, designId: design, printCheckId: check?.id)
         do {
             let ticket = store.startRequest()
             store.replace(try await store.mac.client.print(projectId, choice: choice, overrideDefaults: true, expectedPlate: project?.selectedPlate?.id,
@@ -1257,6 +1262,8 @@ private struct ProjectPrintSheet: View {
     /// sheet shows the printer Print would use and previews it before anything can be sent.
     private func followTheMac() async {
         busy = "check"
+        // One tick is for one Print: one that failed may still have reached the printer.
+        approved = nil
         if let failure = await store.reload(projectId), failure.isUnreachable { return }
         await store.loadPrinters()
     }

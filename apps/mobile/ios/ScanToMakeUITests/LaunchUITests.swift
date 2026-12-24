@@ -888,6 +888,38 @@ final class LayoutParityUITests: XCTestCase {
         offers3DAndAR("the printed earlier design, touched.stl")
     }
 
+    /// Astra's review: an earlier design on the stage leaves no Plates section, whose progress and Print are the page's own
+    /// design's. And a Done project whose last send the Mac still names asks for the printer check like any other.
+    func testAnEarlierDesignHidesThePlatesAndADoneProjectStillAsksForTheNamedCheck() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "plates-earlier", "-CounterpartScreen", "ready"]
+        app.launch()
+        let plate = app.buttons["select-plate-0-0"], printPlate = app.buttons["print-plate-0-0"], progress = app.staticTexts["1 of 6 printed"]
+        XCTAssertTrue(plate.waitForExistence(timeout: 20))
+        XCTAssertTrue(printPlate.exists && progress.exists)
+        let earlier = app.buttons["design-50000000-0000-4000-8000-000000000001"]
+        scrollProjectPage(app, until: earlier)
+        earlier.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "viewing-earlier-design").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(plate.exists || printPlate.exists || progress.exists, "those plates are another design's")
+        let newest = app.buttons["Show the newest"]
+        scrollProjectPage(app, until: newest)
+        newest.tap()
+        XCTAssertTrue(plate.waitForExistence(timeout: 5))
+
+        app.buttons["print"].tap()
+        let send = app.buttons["print-now"], check = app.switches["print-checked"]
+        XCTAssertTrue(check.waitForExistence(timeout: 10), "Done, and the last send may still be printing")
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send)
+        XCTAssertNotEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed, "Print waits for the check, also with its preview shown")
+        let sheet = app.scrollViews.containing(.switch, identifier: "print-checked").firstMatch
+        for _ in 0..<8 where !check.isHittable { sheet.swipeUp() }
+        // The switch itself, at the end of its row.
+        check.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 10), .completed)
+    }
+
     /// Review of #770: the same multi-part design when the Mac lists no merged mesh beside its 3MF (none was written, or an
     /// older Mac that doesn't say) is its picture alone, as before #769: no Explore in 3D, no AR chip, no line or Try Again
     /// for a model that can't come.

@@ -58,6 +58,8 @@ data class Project(
     val messages: List<Message>? = null,
     val pendingPhotos: List<String>? = null,
     val plates: List<ProjectPlate>? = null,
+    /** The send in doubt that Print asks about, on any state of the project. Print sends back the one the person checked. An older computer doesn't name it. */
+    val printCheckId: String? = null,
     /** A rebuild waiting on the person: which part is the object, or how big it is. */
     val reconstructionReview: ReconstructionReview? = null,
     val raw: JsonObject = JsonObject(emptyMap()),
@@ -87,7 +89,7 @@ data class Project(
      *  ("Check print result") and never locks the others (David, Nov 6: "i can see them but i can't click on them"). */
     val canSelectPlate: Boolean get() = !plates.isNullOrEmpty() && state != State.Printing && state != State.TouchingUp
     /** Print asks "I checked the printer" first: the last send, or the chosen plate's, may have reached it (the companion's rule). */
-    val printNeedsCheck: Boolean get() = print?.uncertain == true || selectedPlate?.uncertain == true
+    val printNeedsCheck: Boolean get() = printCheckId != null || print?.uncertain == true || selectedPlate?.uncertain == true
     /** Terminal reports take precedence over stale progress while the project transition arrives. */
     val printEnded: Boolean get() = print?.live?.state in setOf("finished", "failed", "cancelled") ||
         print?.monitor?.phase == "ended" || state in setOf(State.Printed, State.Confirmed, State.Failed) ||
@@ -109,6 +111,7 @@ data class Project(
                 status = o.opt("status"), title = o.opt("title"), kind = o.opt("kind"), ask = o.opt("ask"), settings = o.opt("settings"),
                 outcome = o.opt("outcome"), archived = o.opt("archived"), credit = o["credit"].obj, files = o["files"].obj,
                 pendingFollowup = o.opt("pendingFollowup"), messages = o.opt("messages"), pendingPhotos = o.opt("pendingPhotos"), plates = o.opt("plates"),
+                printCheckId = o.opt("printCheckId"),
                 reconstructionReview = o.opt("reconstructionReview"), raw = o,
             )
         }
@@ -439,6 +442,9 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                             *  that is how the computer knows the step was on the sheet. */
                            val manualFeedNote: String? = null) {
     val isExternal: Boolean get() = feed == "external"
+    /** The very spool [other] was when it was chosen, in its place: not only the same slot. What is said about it (a suggestion, how to load it) can change. */
+    fun isSameSpool(other: PrinterFilament): Boolean = identity == other.identity
+    private val identity: PrinterFilament get() = copy(suggested = null, suggestion = null, manualFeedNote = null)
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
     /** The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic") once it sends a label. */
@@ -490,6 +496,10 @@ data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(),
                          val mixedFeeds: Boolean? = null) {
     /** The MCP's proposal per part (part index → slot): where the sheet starts. */
     val proposedSlots: Map<Int, Int> get() = filaments.mapNotNull { f -> f.slot?.let { f.index to it } }.toMap()
+    /** The proposal as the spools themselves; none for a part whose proposed spool isn't one to choose. */
+    val proposedSpools: Map<Int, PrinterFilament> get() = proposedSlots.mapNotNull { (part, slot) -> trays.firstOrNull { it.slot == slot }?.let { part to it } }.toMap()
+    /** The slots of the spools chosen per part that are still loaded; a part whose spool was replaced has none until another is chosen. */
+    fun slots(chosen: Map<Int, PrinterFilament>): Map<Int, Int> = chosen.filterValues { spool -> trays.any(spool::isSameSpool) }.mapValues { it.value.slot }
     /** Each part's spool, in the model's order; null for a part without one. */
     fun chosen(slots: Map<Int, Int>): List<PrinterFilament?> = filaments.map { f -> trays.firstOrNull { it.slot == slots[f.index] } }
     /** The chosen spool for every part, in the model's order; null until every part has one. */
@@ -557,14 +567,17 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
                        /** A multi-colour model: one spool per part, in the model's order, and the model version they were chosen for. */
                        val spools: List<PrinterFilament>? = null, val modelVersion: String? = null,
                        /** The estimate's own `designId`, never the project's: another design can slice to the very same file. */
-                       val designId: String? = null) {
+                       val designId: String? = null,
+                       /** The send the person [checked] (`Project.printCheckId` as the sheet showed it); null from a computer that doesn't name it. */
+                       val printCheckId: String? = null) {
     /** The estimate of these exact choices (no `checked`, no slice yet): it slices the file Print then sends. */
     fun estimateBody(destinationId: String?): JsonObject =
-        JsonObject(body - "checked" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
+        JsonObject(body - "checked" - "printCheckId" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
 
     val body: JsonObject get() {
         val json = LinkedHashMap<String, JsonElement>()
         json["checked"] = JsonPrimitive(checked)
+        if (checked) printCheckId?.let { json["printCheckId"] = JsonPrimitive(it) }
         if (spools != null) {
             json["filaments"] = kotlinx.serialization.json.JsonArray(spools.map { it.toJson() })
             modelVersion?.let { json["filamentsModelVersion"] = JsonPrimitive(it) }

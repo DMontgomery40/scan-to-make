@@ -236,6 +236,8 @@ export interface Project {
   pictureStates?: { part?: "drawing" | "failed"; scan?: "drawing" | "failed"; together?: "drawing" | "failed"; photo?: "drawing" | "failed" };
   files?: { original: string[]; current?: string; receipts?: PlateFile[] };
   plates?: Plate[];
+  /** The send in doubt that Print asks about, on any state of the project. Print sends back the one the person checked. An older companion doesn't name it. */
+  printCheckId?: string;
   ask?: Ask;
   reconstructionReview?: ReconstructionReview;
   question?: { closeup: string };

@@ -639,7 +639,9 @@ enum Fixtures {
             }
             return [project]
         }
-        if set == "plates" {
+        // `plates-earlier`: the same plates as a design marked Done, with an earlier design kept beside it, and a last send
+        // the Mac still names for "I checked the printer".
+        if set == "plates" || set == "plates-earlier" {
             let now = now.timeIntervalSince1970 * 1000
             let sha = String(repeating: "ab", count: 32)
             let plates: [[String: Any]] = (0..<6).map { i in
@@ -648,6 +650,18 @@ enum Fixtures {
                     "status": i == 0 ? "printed" : "not-printed", "thumbnail": "renders/plate-\(i + 1).png"]
                 if i == 0 { plate["completedAtMs"] = now - 60_000 }
                 return plate
+            }
+            if set == "plates-earlier" {
+                let designs = [("50000000-0000-4000-8000-000000000001", "cd"), ("50000000-0000-4000-8000-000000000002", "ab")]
+                return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "confirmed",
+                    "title": "Six-plate design", "kind": "fit", "photos": [], "messages": [], "passes": [],
+                    "settings": ["status": "works"], "outcome": "works", "printCheckId": String(repeating: "1", count: 64),
+                    "current": ["designId": designs[1].0, "model": "current/model.3mf", "renders": []],
+                    "versions": designs.enumerated().map { i, design in
+                        ["id": design.0, "sealedAtMs": now - 110_000 + Double(i) * 10_000, "modelSha256": String(repeating: design.1, count: 32),
+                         "printedAtMs": now - 60_000, "outcome": "works",
+                         "result": ["model": "versions/\(design.0)/model.3mf", "renders": []]] as [String: Any]
+                    }, "plates": plates]]
             }
             return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "ready",
                 "title": "Six-plate UI fixture", "kind": "published", "photos": [], "messages": [], "passes": [],

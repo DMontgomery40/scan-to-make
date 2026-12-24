@@ -154,10 +154,13 @@ public struct PrintSettings: Sendable, Equatable {
     /// That same estimate's design (`PrintEstimate.designId`), never the project's: sent only with its slice, and only when
     /// the estimate named one, because an older companion refuses the key.
     public var designId: String?
+    /// The printer check the person answered (`PrinterCheck.id`), as the sheet showed it. Not one of `params`: a print sends
+    /// it only with `checked`, and only when the companion named one, because an older companion refuses the key.
+    public var printCheckId: String?
     public init(quality: Quality = .standard, strength: Strength = .standard, colour: Colour? = nil, copies: Int? = nil, pauseBeforeLayers: [Int] = [], sliceSha256: String? = nil,
-                designId: String? = nil) {
+                designId: String? = nil, printCheckId: String? = nil) {
         self.quality = quality; self.strength = strength; self.colour = colour; self.copies = copies; self.pauseBeforeLayers = pauseBeforeLayers
-        self.sliceSha256 = sliceSha256; self.designId = designId
+        self.sliceSha256 = sliceSha256; self.designId = designId; self.printCheckId = printCheckId
     }
     /// The `objects.print` fields: standard values are left out.
     public var params: [String: JSONValue] {
@@ -425,7 +428,10 @@ public extension ControlClient {
         // As the settings send does: Standard is a choice too, never the saved default in disguise.
         params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue)
         params["id"] = .string(id)
-        if checked { params["checked"] = .bool(true) }
+        if checked {
+            params["checked"] = .bool(true)
+            if let check = settings.printCheckId { params["printCheckId"] = .string(check) }
+        }
         params["filaments"] = .array(filaments.map(Self.value))
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
         if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
@@ -448,7 +454,10 @@ public extension ControlClient {
         if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if overrideDefaults { params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue) }
         params["id"] = .string(id)
-        if checked { params["checked"] = .bool(true) }
+        if checked {
+            params["checked"] = .bool(true)
+            if let check = settings.printCheckId { params["printCheckId"] = .string(check) }
+        }
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }

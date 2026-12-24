@@ -204,6 +204,7 @@
         }
       ],
       "failure": "The printer stopped.",
+      "printCheckId": "9de0db75fd15bfd5a1a28da0ba44f980a65c8700b2e24bc6d692987adf4e7bd8",
       "print": {
         "bundleId": "new",
         "uncertain": true

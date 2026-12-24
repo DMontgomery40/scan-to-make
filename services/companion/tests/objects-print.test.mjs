@@ -104,7 +104,7 @@ function assertUncertainPlate(object) {
 async function checkedRetry(f) {
   await assert.rejects(f.service.print(f.object.id), InvalidStateError);
   const before = f.runs.length;
-  await f.service.print(f.object.id, {checked: true});
+  await f.service.print(f.object.id, {checked: true, printCheckId: publicObject(await f.service.get(f.object.id)).printCheckId});
   await approve(f.service, f.object.id);
   await f.service.settled(f.object.id);
   assert.equal(f.runs.length, before + 1);
@@ -374,8 +374,21 @@ test('a print that may have reached the printer is never sent again until the us
   assert.match(failed.failure, /may have started/);
   await assert.rejects(service.print(object.id), InvalidStateError);
   assert.equal(runs.length, 1);
-  await service.print(object.id, {checked: true});
-  await service.settled(object.id);
+  const first = publicObject(failed).printCheckId;
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(publicObject(await service.get(object.id)).printCheckId, first);
+  await assert.rejects(service.print(object.id, {checked: true}), /last send changed/);
+  await assert.rejects(service.print(object.id, {checked: false, printCheckId: first}), /may already be printing/);
+  const sheet = {checked: true, printCheckId: first};
+  await service.print(object.id, sheet);
+  const retry = await service.settled(object.id);
+  assert.notEqual(retry.print.printId, failed.print.printId);
+  assert.notEqual(publicObject(retry).printCheckId, first);
+  // The other sheet saw the same state but never checked the second attempt.
+  await assert.rejects(service.print(object.id, sheet), /last send changed/);
+  await service.setStatus(object.id, 'not-printed');
+  assert.equal(publicObject(await service.get(object.id)).printCheckId, undefined);
+  await assert.rejects(service.print(object.id, sheet), /last send changed/);
   assert.equal(runs.length, 2);
 });
 
@@ -402,7 +415,7 @@ test('answers are bound to the current question and preserve explicit false valu
   await service.settled(object.id);
   assert.deepEqual(answers[0].result.content, {confirmed: false});
   // The fixture accepted it (a false checkbox is the MCP's to judge) and reports nothing back: printing again needs the check.
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   const next = await until(async () => (await service.get(object.id)).printConfirmation);
   assert.notEqual(next.id, question.id);
   await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action: 'accept', content: {confirmed: true}}), InvalidStateError);
@@ -779,7 +792,7 @@ test('printing a checkpoint kept by a capped correction records it against its o
   assert.equal(design.outcome, undefined, 'the printed checkpoint has not been answered');
   assert.equal(sent.outcome, undefined, 'a new design is not Done because an earlier one worked');
   // Printing the same checkpoint again names the same design: nothing is sealed twice.
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   await approve(service, object.id);
   const again = await service.settled(object.id);
   assert.equal(again.versions.length, 2);
@@ -838,7 +851,7 @@ test('the print records the spool the MCP verified, including a default the MCP 
   const sent = await service.settled(object.id);
   assert.deepEqual(sent.print.spools, [{colour:'#5B6579', material:'PLA', name:'Blue Gray PLA Basic'}], 'an AMS slot records that tray, as the MCP reported it');
   await store.update(object.id, o => ({...o, state:'ready'}));
-  const auto = await service.print(object.id, {colour:{auto:true}, checked:true});
+  const auto = await service.print(object.id, {colour:{auto:true}, checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   assert.deepEqual(auto.print.spools, sent.print.spools, 'until this print is sent, the part keeps the colour it was printed in');
   await approve(service, object.id);
   const done = await service.settled(object.id);
@@ -860,7 +873,7 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
   {
     const {service, object, store} = await setup({inventory:{trays}, runnerFails:'The printer refused the job.'});
     await store.update(object.id, sentBefore);
-    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
     const after = await service.settled(object.id);
     assert.deepEqual(after.print.spools, previous, 'refused: still the colour it was printed in');
   }
@@ -868,7 +881,7 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
   {
     const {service, object, store} = await setup({inventory:{trays}, timeoutMs:50});
     await store.update(object.id, sentBefore);
-    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
     const after = await service.settled(object.id);
     assert.match(after.failure ?? '', /timed out|not sent|Not printed|declined/i);
     assert.deepEqual(after.print.spools, previous, 'timed out: still the colour it was printed in');
@@ -877,7 +890,7 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
   {
     const {service, object, store} = await setup({inventory:{trays}});
     await store.update(object.id, sentBefore);
-    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
     const question = await until(async () => (await service.get(object.id)).printConfirmation);
     await service.answerPrintConfirmation(object.id, question.id, {action:'decline'});
     const after = await service.settled(object.id);
@@ -888,7 +901,7 @@ test("a print that never goes out leaves the part's colour alone; a spool swappe
     const live = trays.map(tray => ({...tray}));
     const {service, object, store, answers} = await setup({inventory:{trays:live}});
     await store.update(object.id, sentBefore);
-    await service.print(object.id, {colour:{amsSlot:2}, checked:true});
+    await service.print(object.id, {colour:{amsSlot:2}, checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
     const question = await until(async () => (await service.get(object.id)).printConfirmation);
     live[1].tray_color = 'FFFFFFFF'; live[1].spool_name = 'Jade White PLA Basic';
     await assert.rejects(service.answerPrintConfirmation(object.id, question.id, {action:'accept', content:{confirmed:true}}), /chosen spool changed/);

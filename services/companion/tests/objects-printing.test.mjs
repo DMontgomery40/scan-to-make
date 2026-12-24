@@ -872,7 +872,9 @@ test('a send that may have reached the printer is still checked for after the sa
     if (switched) await f.service.selectPlate(f.object.id, 0, 0);
     assert.deepEqual(plateStates(await f.shown()), [[true, 'unknown'], [false, 'not-printed']]);
     await assert.rejects(f.service.print(f.object.id), /The printer may already be printing this/);
-    await f.send({checked: true});
+    const {printCheckId} = await f.shown();
+    assert.match(printCheckId, /^[0-9a-f]{64}$/);
+    await f.send({checked: true, printCheckId});
   }
 });
 
@@ -2741,7 +2743,9 @@ test('a send that may have reached the printer is checked for once, on any desig
   await f.service.selectPlate(f.object.id, 0, 0);
   assert.deepEqual(plateStates(await f.shown()), [[true, 'unknown'], [false, 'printed']]);
   await assert.rejects(f.service.print(f.object.id), /The printer may already be printing this/);
-  await f.finish({checked: true});
+  const {printCheckId} = await f.shown();
+  assert.match(printCheckId, /^[0-9a-f]{64}$/);
+  await f.finish({checked: true, printCheckId});
   assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'printed']]);
   // Back on the design that send was of: the printer has been checked since.
   await f.correct();
@@ -2774,6 +2778,11 @@ test('a design kept before its page was recorded prints, and is said to work, as
   const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED}, {...model, colours: PLAIN, limit: LIMIT}]);
   const forget = () => f.store.update(f.object.id, o => ({...o, pageDesign: undefined}));
   await f.correct(); await f.correct(); await forget();
+  const displayed = await f.shown();
+  const estimated = await f.service.estimate(f.object.id);
+  assert.equal(displayed.current.designId, displayed.versions[0].id);
+  assert.equal(estimated.designId, displayed.current.designId);
+  assert.equal(publicObject((await f.service.list()).find(o => o.id === f.object.id)).current.designId, displayed.current.designId);
   await f.finish();
   const printed = await f.service.get(f.object.id);
   assert.deepEqual([printed.versions.length, printed.print.versionId, printed.pageDesign.id], [2, printed.versions[0].id, printed.versions[0].id]);

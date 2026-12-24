@@ -38,7 +38,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     /// Why a print sheet waits for "I checked the printer": the last print of this project may have reached it.
     public var uncertainPrintWords: String {
-        if print?.uncertain != true, let plate = selectedPlate {
+        if print?.uncertain != true, let plate = selectedPlate, plate.uncertain == true {
             return "Counterpart couldn’t tell whether \(plate.name) reached the printer when it was last sent. Check the printer before printing it again."
         }
         let printer = print?.destination?.name ?? "the printer"
@@ -191,6 +191,9 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var credit: JSONValue?
     public var files: JSONValue?
     public var plates: [ProjectPlate]?
+    /// Names the send that may have reached the printer, while Print asks "I checked the printer". It goes back with that
+    /// answer, so the answer never counts for another send. Absent from an older Mac, which refuses the key.
+    public var printCheckId: String?
     public var publishedSelection: PublishedSelection?
     public struct PublishedSelection: Codable, Equatable, Sendable { public var fileIndex: Int; public var plateIndex: Int; public var sliced: Bool }
     public var completion: Completion?
@@ -216,7 +219,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, createdAtMs, updatedAtMs, instructions, state, scan, photos, capture, captureDepth, progress, passes, current, question
-        case failure, canRetryCleanup, print, printerDestinationId, printConfirmation, status, title, kind, ask, directory, settings, outcome, archived, picture, pictures, pictureStates, scanFiles, scanFrom, inherited, versions, prints, historyRestored, credit, files, plates, publishedSelection, completion, pendingFollowup, pendingMessageId, messages, requestPhotos, pendingPhotos, reconstructionReview
+        case failure, canRetryCleanup, print, printerDestinationId, printConfirmation, status, title, kind, ask, directory, settings, outcome, archived, picture, pictures, pictureStates, scanFiles, scanFrom, inherited, versions, prints, historyRestored, credit, files, plates, printCheckId, publishedSelection, completion, pendingFollowup, pendingMessageId, messages, requestPhotos, pendingPhotos, reconstructionReview
     }
 
     /// One odd object never drops out of the list: missing lists are empty, and an optional that doesn't
@@ -244,6 +247,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         historyRestored = optional(String.self, .historyRestored)
         files = optional(JSONValue.self, .files)
         plates = optional([ProjectPlate].self, .plates)
+        printCheckId = optional(String.self, .printCheckId)
         publishedSelection = optional(PublishedSelection.self, .publishedSelection)
         instructions = optional(String.self, .instructions)
         scan = optional(String.self, .scan)

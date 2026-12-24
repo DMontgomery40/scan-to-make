@@ -1425,11 +1425,15 @@ test("the project page with other projects present: designs under the stage, an 
     ["Retry saved request (objects.correct)", (h) => buttonTag(h, "Retry saved request")],
     ["a queued change's retry", (h) => buttonTag(h, "I checked the conversation; retry")],
     ["the open question", (h) => fieldsetTag(h, "ask-wait")],
-    ["the plates", (h) => fieldsetTag(h, "plates-wait")],
   ];
   for (const [name, tag] of paths) {
     assert.equal(disabled(tag(viewing)), true, `${name} waits while an earlier design is on the stage`);
     assert.equal(disabled(tag(live)), false, `${name} works with the newest on the stage`);
+  }
+  // The page's plates, their controls and how many printed are about the page's own design, never another one's.
+  for (const words of [/data-testid="plates"/, /0 of 1 plates printed/, /Mark selected plate printed/]) {
+    assert.match(live, words);
+    assert.doesNotMatch(viewing, words);
   }
   // The question's own controls sit inside the waiting card.
   const ask = viewing.slice(viewing.indexOf('data-testid="ask-wait"'));
@@ -3159,4 +3163,139 @@ test("Print sends back the design its preview was sliced from, as it came", asyn
       assert.equal(print.designId,slicedAs);
       assert.equal("designId" in print,slicedAs !== undefined);
     });
+});
+
+test("a design the companion stops naming is still the sheet's: a slice of another one, byte for byte the same, is never printed", async () => {
+  let slicedAs = "one";
+  await designSheet("one",() => slicedAs,async ({page,sent,become}) => {
+    await waitForSlice();
+    await become(undefined);
+    assert.ok(!desktopButton(page,"Print on H3C").disabled,"no other design was named");
+    slicedAs = "two";
+    await press(page,"Slice again");
+    assert.equal(methodsOf(sent).filter(m => m === "objects.estimate").length,2);
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.match(page.textContent!,/The model changed\. Reopen Print and review it\./);
+    slicedAs = "one";
+    await press(page,"Slice again");
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![0],"objects.print");
+    assert.equal(sent.at(-1)![1].designId,"one");
+    assert.equal(methodsOf(sent).filter(m => m === "objects.print").length,1);
+  });
+});
+
+test("a plate of another file chosen in the sheet prints that file's design, named only by its slice", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const plate = (file: number, selected: boolean) => ({id:`${file ? "b" : "a"}`.repeat(64) + ":1",fileIndex:file,plateIndex:1,name:`Part ${file + 1}`,
+    fileName:`${file}.3mf`,selected,sliced:false,status:"not-printed"});
+  const on = (file: number) => ({...stl,kind:"published",plates:[plate(0,file === 0),plate(1,file === 1)],
+    current:{model:`original/${file}.3mf`,renders:[],...(file ? {} : {designId:"one"})}}) as Project;
+  let now = on(0);
+  const prints: Record<string, unknown>[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.selectPlate") now = on(params.fileIndex as number);
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice(now.plates![0].selected ? "one" : "two");
+    if (method === "objects.print") prints.push(params);
+    return {object:now};
+  }, async (page,show) => {
+    const sheet = (project: Project) => createElement(PrintSheet,{project,printers:[amsPrinter],apply(){},onClose(){}});
+    await show(sheet(now));
+    await waitForSlice();
+    const before = now;
+    await chooseOption(page,"select",plate(1,true).id);
+    // The page may draw once more before it hears of the choice: that is no return to the first file's design.
+    await show(sheet(before));
+    await show(sheet(now));
+    await waitForSlice();
+    assert.doesNotMatch(page.textContent!,/changed on another device|The model changed/);
+    await press(page,"Print on H3C");
+    assert.equal(prints.length,1);
+    assert.equal(prints[0].designId,"two");
+    assert.equal(prints[0].expectedPlate,plate(1,true).id);
+  });
+});
+
+// "I checked the printer" answers for one send, the one the companion names (`printCheckId`), whatever the project's state.
+const checkId = (letter: string) => letter.repeat(64);
+const checkBox = (page: HTMLElement) => page.querySelector<HTMLInputElement>('label.notice input[type="checkbox"]');
+const tickCheck = (page: HTMLElement) => act(async () => { const box = checkBox(page)!; box.checked = !box.checked; box.click(); });
+async function checkSheet(
+  first: Partial<Project>,
+  exercise: (sheet: {page: HTMLElement; sent: [string, Record<string, unknown>][]; become: (next: Partial<Project>) => Promise<void>;
+    beforeRead: (hold: () => Promise<unknown>) => void; refreshed: (next: Partial<Project>) => void}) => Promise<void>,
+) {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let now = {...stl,...first} as Project;
+  let hold: () => Promise<unknown> = async () => {};
+  const sent: [string, Record<string, unknown>][] = [];
+  await withDesktop(async (method,params) => {
+    if (method === "objects.get") { await hold(); return {object:now}; }
+    sent.push([method,params]);
+    if (method === "objects.filaments") return {filaments:spools(0,1).map(f => ({...f,suggested:true}))};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice();
+    return {object:now};
+  }, async (page,show) => {
+    const sheet = () => createElement(PrintSheet,{project:now,printers:[amsPrinter],apply(){},onClose(){}});
+    await show(sheet());
+    await waitForSlice();
+    await exercise({page,sent,become: async next => { now = {...stl,...next} as Project; await show(sheet()); },
+      beforeRead: next => { hold = next; }, refreshed: next => { now = {...stl,...next} as Project; }});
+  });
+}
+
+test("a named send in doubt is checked before Print in every state, and the tick is for that send alone", async () => {
+  for (const state of ["ready","confirmed","printed","failed"])
+    await checkSheet({state,printCheckId:checkId("a")},async ({page,sent,become}) => {
+      assert.ok(desktopButton(page,"Print on H3C").disabled,`${state} waits for the check`);
+      await tickCheck(page);
+      assert.ok(!desktopButton(page,"Print on H3C").disabled);
+      // Another send, then the first again: neither was checked.
+      for (const next of ["b","a"]) {
+        await become({state,printCheckId:checkId(next)});
+        assert.equal(checkBox(page)!.checked,false);
+        assert.ok(desktopButton(page,"Print on H3C").disabled);
+      }
+      await tickCheck(page);
+      await press(page,"Print on H3C");
+      const [method,print] = sent.at(-1)!;
+      assert.equal(method,"objects.print");
+      assert.equal(print.checked,true);
+      assert.equal(print.printCheckId,checkId("a"));
+      assert.ok(sent.every(([m,params]) => m === "objects.print" || !("printCheckId" in params)));
+    });
+  assert.ok(!plateEligible({...stl,printCheckId:checkId("a")} as Project),"Print Together never takes a project with a send in doubt");
+});
+
+test("Print sends the check that was on screen when it was pressed, never one read afterwards", async () => {
+  await checkSheet({state:"confirmed",printCheckId:checkId("a")},async ({page,sent,beforeRead,refreshed}) => {
+    await tickCheck(page);
+    const reading = pendingReply();
+    beforeRead(() => reading.promise);
+    await press(page,"Print on H3C");
+    refreshed({state:"confirmed",printCheckId:checkId("b")});
+    await act(async () => { reading.resolve({}); });
+    const prints = sent.filter(([m]) => m === "objects.print");
+    assert.equal(prints.length,1);
+    assert.equal(prints[0][1].checked,true);
+    assert.equal(prints[0][1].printCheckId,checkId("a"));
+  });
+});
+
+test("a companion that names no send is told only that it was checked, and nothing when there is no doubt", async () => {
+  await checkSheet({print:{uncertain:true}},async ({page,sent}) => {
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    await tickCheck(page);
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![1].checked,true);
+    assert.ok(!("printCheckId" in sent.at(-1)![1]));
+  });
+  await checkSheet({},async ({page,sent}) => {
+    assert.equal(checkBox(page),null);
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![0],"objects.print");
+    assert.ok(!("checked" in sent.at(-1)![1]) && !("printCheckId" in sent.at(-1)![1]));
+  });
 });

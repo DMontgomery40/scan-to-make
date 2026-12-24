@@ -639,9 +639,9 @@ export function ProjectPage({
               ))}
             </div>
           )}
-          {p.plates && p.plates.length > 0 && (
-            <fieldset className="waits" disabled={waits} title={waitNewest} data-testid="plates-wait">
-            <section className="plates">
+          {/* The page's own plates and what they printed: another design on the stage has neither. */}
+          {!earlier && p.plates && p.plates.length > 0 && (
+            <section className="plates" data-testid="plates">
               <h3>
                 {p.plates.filter((x) => x.status === "printed").length} of{" "}
                 {p.plates.length} plates printed
@@ -704,7 +704,6 @@ export function ProjectPage({
                 </Action>
               )}
             </section>
-            </fieldset>
           )}
           <footer className="project-bar">
             <button

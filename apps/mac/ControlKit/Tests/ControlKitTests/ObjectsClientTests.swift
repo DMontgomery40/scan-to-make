@@ -322,6 +322,31 @@ final class ObjectsClientTests: XCTestCase {
         }
     }
 
+    /// Both forms of Print return the answered check with `checked`, and only then. An older companion names none and refuses
+    /// the key.
+    func testEveryPrintReturnsTheAnsweredCheckOnlyWithItsAnswer() async throws {
+        let spool = try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
+            ["slot": 0, "colour": "#000000", "material": "PLA", "name": "Black", "filamentId": "GFA00", "destinationId": "h3c"]))
+        let check = String(repeating: "1", count: 64)
+        for (checked, named) in [(true, check), (true, nil), (false, check)] as [(Bool, String?)] {
+            let settings = PrintSettings(printCheckId: named)
+            XCTAssertNil(settings.params["printCheckId"], "an estimate has no check to answer")
+            for filaments in [[spool], []] {
+                let server = try UnixFixture { request in
+                    let params = request["params"] as! [String: Any]
+                    XCTAssertEqual(params["checked"] as? Bool, checked ? true : nil)
+                    XCTAssertEqual(params["printCheckId"] as? String, checked ? named : nil)
+                    XCTAssertEqual(params.keys.contains("printCheckId"), checked && named != nil)
+                    return [try objectReply(request)]
+                }
+                let client = try ControlClient(socketPath: server.path)
+                if filaments.isEmpty { _ = try await client.printObject(id, checked: checked, settings: settings, overrideDefaults: true) }
+                else { _ = try await client.printObject(id, checked: checked, settings: settings, filaments: filaments) }
+                withExtendedLifetime(server) {}
+            }
+        }
+    }
+
     func testTheSettingsEventSaysWhenTheDefaultPrinterChanged() throws {
         func event(_ type: String, _ data: String) throws -> CounterpartEvent {
             try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":4,"id":"e4","at":"2026-12-23T10:00:00Z","type":"\#(type)","title":"Settings changed","body":"","notify":"none","data":\#(data)}"#.utf8))

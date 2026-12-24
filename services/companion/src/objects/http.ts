@@ -1,3 +1,4 @@
+import {printCheckId} from './print-check.js';
 import {CadSetupRefused} from '../cad-settings.js';
 import {galleryParts, keptFile, projectPlates, recordedDesign, sealedParts, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
@@ -136,7 +137,7 @@ async function json<T>(request: IncomingMessage, limit = MAX_JSON): Promise<T> {
   try { return JSON.parse(bytes.toString('utf8')) as T; } catch { throw new HttpFailure(400, 'invalid-request'); }
 }
 
-export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current'> & {current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
+export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current'> & {current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; printCheckId?: string; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
 
 // Earlier generic failures asserted a capture mistake without evidence. Correct the displayed
 // advice for those retained attempts too, leaving their original stored records intact.
@@ -192,7 +193,8 @@ export function publicObject(stored: StmObject): PublicObject {
   if (shown.versions?.some(version => version.result.parts))
     shown.versions = shown.versions.map(version => version.result.parts
       ? {...version, result: {...version.result, parts: sealedParts(object, version, plates ?? [])}} : version);
-  return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
+  const check = printCheckId(object);
+  return {...shown, ...(check ? {printCheckId: check} : {}), ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),

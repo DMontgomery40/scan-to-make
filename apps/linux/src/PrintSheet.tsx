@@ -16,6 +16,7 @@ import {
   unavailableTitle,
   designChanged,
   duration,
+  otherDesign,
   estimateRequest,
   freezePlate,
   offeredChoices,
@@ -85,10 +86,12 @@ function ProjectPrint({
   // the sheet stale, and the companion checks it again at dispatch.
   const [frozen, setFrozen] = useState(() => freezePlate(project));
   const [frozenModel, setFrozenModel] = useState(() => project.current?.model);
+  const moved = freezePlate(project) !== frozen || project.current?.model !== frozenModel;
   // And its design, which can be the same plate of the same file. A design the companion names only later is the one the
-  // sheet opened on: nothing is read or sliced again for its name, so the choices made here stay.
+  // sheet opened on: nothing is read or sliced again for its name, so the choices made here stay. One it stops naming is
+  // still this one: a slice of any other isn't this sheet's.
   const frozenDesign = useRef(project.current?.designId);
-  frozenDesign.current ??= project.current?.designId;
+  if (!moved) frozenDesign.current ??= project.current?.designId;
   const [choosingPlate, setChoosingPlate] = useState(false);
   const [checked, setChecked] = useState(false);
   const choosePlate = async (id: string) => {
@@ -102,6 +105,8 @@ function ProjectPrint({
         fileIndex: next.fileIndex,
         plateIndex: next.plateIndex,
       });
+      // Another file has a design of its own, which the companion may not have named yet.
+      if (object.current?.model !== frozenModel) frozenDesign.current = object.current?.designId;
       setFrozen(freezePlate(object));
       setFrozenModel(object.current?.model);
       apply(object);
@@ -161,8 +166,7 @@ function ProjectPrint({
   // A 3MF keeps its own filament assignments even when it has no editable colour mapping.
   const published = frozenModel?.toLowerCase().endsWith(".3mf") === true;
   const plate = project.plates?.find((p) => p.id === frozen);
-  const stale =
-    freezePlate(project) !== frozen || project.current?.model !== frozenModel || designChanged(project, frozenDesign.current);
+  const stale = moved || designChanged(project, frozenDesign.current);
   const canRead = canPrepare && !changing && !choosingPlate && !stale;
   // Invalidate both pending reads before painting the next selection, even if the same
   // model path was overwritten or the old destination comes back after a disconnect.
@@ -173,7 +177,8 @@ function ProjectPrint({
     setError("");
     setMaterial("");
     setChecked(false);
-  }, [destination, frozen, frozenModel, project.updatedAtMs, canPrepare]);
+    // "I checked" is about the send on screen when it was ticked: any other starts unticked.
+  }, [destination, frozen, frozenModel, project.updatedAtMs, project.printCheckId, canPrepare]);
   // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a
   // failure (the companion's own words) with Try Again, so a timeout or a since-updated MCP never strands the sheet.
   useLayoutEffect(() => {
@@ -295,7 +300,7 @@ function ProjectPrint({
   const key = JSON.stringify([source, choices]);
   const currentKey = useRef(key);
   currentKey.current = key;
-  const wrongDesign = designChanged(project, estimate?.designId);
+  const wrongDesign = designChanged(project, estimate?.designId) || otherDesign(frozenDesign.current, estimate?.designId);
   const shown = wrongDesign ? undefined : shownSlice(estimate);
   const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
   const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
@@ -307,7 +312,8 @@ function ProjectPrint({
       id: project.id,
     });
     guardPlate(object, frozen);
-    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current) || designChanged(object, estimatedDesign))
+    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current) ||
+        designChanged(object, estimatedDesign) || otherDesign(frozenDesign.current, estimatedDesign))
       throw new Error("The model changed. Reopen Print and review it.");
     if (object.state === "printing")
       throw new Error(
@@ -323,6 +329,8 @@ function ProjectPrint({
     setError("");
     const ticket = ++sequence.current;
     const submittedKey = key;
+    // Slicing again replaces the last preview, also when this one can't be shown.
+    setEstimate(undefined);
     setEstimating(true);
     try {
       await ensureCurrent();
@@ -680,15 +688,14 @@ function ProjectPrint({
           }
           onError={setError}
           run={async () => {
+            // Everything as it is on screen at this press, the checked send too: what is read next never replaces it.
+            const request = shown && printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
+              capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined, estimate?.designId, project.printCheckId);
             await ensureCurrent(estimate?.designId);
             if (offers("layerPauses")) parseLayers(pauses, estimate?.layers);
-            if (!shown || currentKey.current !== key)
+            if (!request || currentKey.current !== key)
               throw new Error("Open Print to see what will print.");
-            const result = await call<{ object: Project }>(
-              "objects.print",
-              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
-                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined, estimate?.designId),
-            );
+            const result = await call<{ object: Project }>("objects.print", request);
             apply(result.object);
             onClose();
           }}

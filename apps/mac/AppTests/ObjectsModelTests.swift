@@ -1963,6 +1963,36 @@ private func project(_ item: [String: Any]) throws -> Project {
         let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
                                     "material": "PLA", "colour": "#1A1A1A", "suggested": true]
         try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "two")
+        // Nor when the project comes back without its design's name: the open sheet stays on the one it knew.
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "two", losesName: true)
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "one", losesName: true)
+    }
+
+    /// A Done project whose last send the companion still names: Print does nothing until that is answered. Settled at the
+    /// printer, the same click prints, and no answer is made up for it.
+    func testMacPrintWaitsForTheNamedCheckOnADoneProject() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, check: String(repeating: "1", count: 64))
+    }
+
+    /// One answered check goes with its own Print, by the id the sheet showed, whatever the project names by then.
+    func testTheAnsweredCheckIsSentAsItWasShown() async throws {
+        let shown = String(repeating: "1", count: 64), next = String(repeating: "2", count: 64)
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.setCapabilities(.init(printSettings: true, defaultPrinter: true))
+        await companion.set([item("clip", "confirmed", ["printCheckId": next])])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        XCTAssertEqual(model.objects.first?.printCheckId, next)
+        let send = try OneRequestSocket(reply: ["object": item("clip", "printing")])
+        await companion.spoolReplies(inventory: "", preview: "", send: send.path)
+        let sent = await model.print("clip", checked: true, settings: PrintSettings(printCheckId: shown), filament: nil)
+        XCTAssertTrue(sent)
+        let parameters = try XCTUnwrap(send.request?["params"] as? [String: Any])
+        XCTAssertEqual(parameters["checked"] as? Bool, true)
+        XCTAssertEqual(parameters["printCheckId"] as? String, shown)
     }
 
     func testMacPrintWaitsForLateSettingsAndIgnoresPriorPrinterInventoryFailure() async throws {
@@ -2103,13 +2133,19 @@ private func project(_ item: [String: Any]) throws -> Project {
 
     private func checkPreviewAndPrint(result: [String: Any], multi: Bool, delayed: Bool = false,
                                       destination: String = "p1s", expectedSlots: [Int] = [2, 0],
-                                      design: String? = nil, estimated: String? = nil) async throws {
+                                      design: String? = nil, estimated: String? = nil, losesName: Bool = false, check: String? = nil) async throws {
         let companion = FakeObjects()
         // `design` is the page's (`current.designId`), `estimated` the preview's; an older companion says neither.
         let refused = design != nil && estimated != nil && design != estimated
         var current: [String: Any] = ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": [] as [String]]
         current["designId"] = design
-        await companion.set([item("clip", "ready", ["printerDestinationId": delayed ? "prior" : destination, "current": current]), item("other", "ready")])
+        let state = check == nil ? "ready" : "confirmed"
+        func page(_ current: [String: Any], check: String? = nil) -> [[String: Any]] {
+            var fields: [String: Any] = ["printerDestinationId": delayed ? "prior" : destination, "current": current]
+            fields["printCheckId"] = check
+            return [item("clip", state, fields), item("other", "ready")]
+        }
+        await companion.set(page(current, check: check))
         await companion.enableDiscovery()
         var capabilities = PrinterCapabilities(filaments: "ams")
         if destination == "h3c" { capabilities.plateLayout = true; capabilities.plateFilamentLimit = 9 }
@@ -2123,6 +2159,12 @@ private func project(_ item: [String: Any]) throws -> Project {
         let model = ObjectsModel(companion:companion, now: { clock })
         await model.refresh()
         let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        if losesName {
+            await companion.set(page(current.filter { $0.key != "designId" }))
+            await model.refresh()
+            XCTAssertEqual(clip.current?.designId, design)
+            XCTAssertNil(model.objects.first { $0.id == clip.id }?.current?.designId)
+        }
         let source = try OneRequestSocket(reply: result)
         let digest = String(repeating:"a", count:64)
         let pictures: [String: Any] = ["sha256":digest, "views":try previewViews()]
@@ -2168,8 +2210,8 @@ private func project(_ item: [String: Any]) throws -> Project {
             if await companion.previewReady { break }
             try await Task.sleep(for:.milliseconds(50))
         }
-        let estimated = await companion.previewReady
-        XCTAssertTrue(estimated)
+        let asked = await companion.previewReady
+        XCTAssertTrue(asked)
         if delayed {
             await companion.finishInventory()
             try await Task.sleep(for: .milliseconds(100))
@@ -2211,11 +2253,24 @@ private func project(_ item: [String: Any]) throws -> Project {
         // Time for a preview that should have been refused to be shown.
         if refused { try await Task.sleep(for: .milliseconds(300)); host.layoutSubtreeIfNeeded() }
         // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
-        let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
-        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
-            window.sendEvent(event)
-            await Task.yield()
+        func pressPrint() async throws {
+            let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
+            for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
+                window.sendEvent(event)
+                await Task.yield()
+            }
+        }
+        try await pressPrint()
+        if check != nil {
+            try await Task.sleep(for: .milliseconds(200))
+            let sends = await companion.sends
+            XCTAssertEqual(sends, 0, "nothing is sent before the check is answered")
+            await companion.set(page(current))
+            await model.refresh()
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+            try await pressPrint()
         }
         if refused {
             try await Task.sleep(for: .milliseconds(200))
@@ -2253,6 +2308,8 @@ private func project(_ item: [String: Any]) throws -> Project {
             XCTAssertNil(parameters["colour"])
             XCTAssertEqual(parameters["designId"] as? String, socket === sent ? estimated : nil)
             if socket === sent {
+                XCTAssertNil(parameters["checked"])
+                XCTAssertNil(parameters["printCheckId"])
                 XCTAssertEqual(parameters["sliceSha256"] as? String, digest)
                 // #913: the previewed printer, for a companion that checks it. `delayed` runs against one that doesn't.
                 XCTAssertEqual(parameters["expectedDestinationId"] as? String, delayed ? nil : destination)

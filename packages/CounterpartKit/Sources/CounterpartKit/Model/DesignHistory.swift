@@ -110,7 +110,8 @@ extension Project {
         view.plates = sealedPlates(version)
         if view.selectedPlate == nil { view.publishedSelection = nil }
         view.prints = history.attempts(version)
-        view.print = nil
+        // What may have reached the printer is the project's own last send, never this design's.
+        view.print = nil; view.printCheckId = nil
         if let attempt = history.attempts(version).last {
             view.print = Print(bundleId: attempt.bundleId, destination: attempt.destination)
             view.print?.monitor = attempt.monitor; view.print?.spools = attempt.spools

@@ -304,6 +304,11 @@ final class ProjectWordsTests: XCTestCase {
         // Done prints another with no uncertain-print check.
         let doneUncertain = ready(["state": "confirmed", "settings": ["status": "works"], "print": ["bundleId": "b", "uncertain": true]])
         XCTAssertEqual(ProjectWords(doneUncertain).actions, [.print, .correct])
+        // Until the Mac names the send it still asks about: Done stays Done, and Print asks first.
+        let doneNamed = ready(["state": "confirmed", "settings": ["status": "works"], "printCheckId": String(repeating: "1", count: 64)])
+        XCTAssertEqual(ProjectWords(doneNamed).phase, .confirmed)
+        XCTAssertEqual(ProjectWords(doneNamed).actions, [.printChecked, .correct])
+        XCTAssertEqual(ProjectWords(doneNamed).page.printWords, "Print Another")
         // Archive is apart from the status: a Done project archived stays Done, and Unarchive knows what was under it.
         let archivedDone = ready(["state": "confirmed", "settings": ["status": "archived"], "outcome": "works", "archived": true])
         XCTAssertTrue(archivedDone.isArchived)

@@ -244,6 +244,11 @@ final class ObjectWordsTests: XCTestCase {
                                "print": ["bundleId": "b1", "uncertain": true]]).words
         XCTAssertEqual(uncertain.actions, [.printChecked, .correct])
         XCTAssertEqual(ready(["print": ["bundleId": "b1"]]).words.actions, [.print, .correct])
+        // The companion names the send it still asks about, on a Done project too.
+        let check = String(repeating: "1", count: 64)
+        for state in ["ready", "confirmed"] {
+            XCTAssertEqual(ready(["state": state, "printCheckId": check]).words.actions, [.printChecked, .correct], state)
+        }
     }
 
     func testBusyStatesKeepThePageUpToDate() {

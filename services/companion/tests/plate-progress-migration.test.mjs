@@ -191,6 +191,41 @@ test('a kept file’s rows stay the file’s until a pass makes a design of it',
   assert.deepEqual(progressOf(old, 'v1', A).plateProgress, {[`${A}:0:v1`]: rows[`${A}:0`], [`${A}:1:v1`]: rows[`${A}:1`]});
 });
 
+// The printer said it finished after the camera check saw nothing coming out: its word alone is no print (`printedOut`).
+const flagged = (printId, extra) => { const item = print(printId, 'v1', 'done', extra); return {...item, monitor: {...item.monitor, checkSent: true, checkMessage: 'Nothing is coming out of the nozzle.'}}; };
+const ENDED = Date.parse('2026-12-23T12:00:00.000Z');
+
+test('a finish the camera check spoke against prints no plate, as the last print or an earlier one', () => {
+  const page = {pageDesign: {id: 'v1', model: MODEL}}, seen = object => projectPlates(object).map(plate => [plate.status, plate.completedAtMs]);
+  const none = ['not-printed', undefined];
+  const real = {...flagged('p1'), monitor: {...flagged('p1').monitor, checkSent: undefined}};
+  for (const state of ['printed', 'confirmed', 'failed', 'sent', 'ready']) {
+    assert.deepEqual(seen(project({...page, state, print: flagged('p1'), prints: [attempt(flagged('p1'))]})), [['unknown', undefined], none], state);
+    assert.deepEqual(seen(project({...page, state, print: real, prints: [attempt(real)]})), [['printed', ENDED], none], `${state}, nothing against it`);
+  }
+  assert.deepEqual(seen(project({...page, prints: [attempt(flagged('p1'))]})), [none, none], 'only in the attempts');
+  assert.deepEqual(seen(project({...page, prints: [attempt(real)]})), [['printed', ENDED], none]);
+  // The one before it did print, and stays when it did.
+  assert.deepEqual(seen(project({...page, prints: [attempt(print('p0', 'v1', 'done')), attempt(flagged('p1'))]})), [['printed', ENDED], none]);
+  const again = project({...page, state: 'printed', print: flagged('p1'), prints: [attempt(print('p0', 'v1', 'done')), attempt(flagged('p1'))], plateProgress: {[`${A}:0:v1`]: {status: 'printed', printId: 'p0', completedAtMs: 1}}});
+  assert.deepEqual(seen(again), [['unknown', 1], none]);
+  assert.equal(plateNeedsPrinterCheck(again), false, 'it ended: nothing is in doubt on the printer');
+});
+
+test('a plate an older build saved as printed on that finish alone is no longer, and an answer about it stands', () => {
+  const page = {pageDesign: {id: 'v1', model: MODEL}}, prints = [attempt(print('p0', 'v1', 'done')), attempt(flagged('p1'))];
+  const row = completedAtMs => ({[`${A}:0:v1`]: {status: 'printed', printId: 'p1', completedAtMs}});
+  for (const last of [{}, {state: 'printed', print: flagged('p1')}]) {
+    const seen = plateProgress => { const [{status, completedAtMs}] = projectPlates(project({...page, ...last, prints, plateProgress})); return [status, completedAtMs]; };
+    assert.deepEqual(seen(row(ENDED)), ['unknown', undefined], 'its date was that finish');
+    assert.deepEqual(seen(row(1)), ['unknown', 1], 'its date was an earlier print');
+    for (const status of ['printed', 'not-printed']) assert.equal(seen({[`${A}:0:v1`]: said(status, 'p1')})[0], status);
+  }
+  const old = project({...page, state: 'printed', print: flagged('p1'), prints});
+  const answered = {...old, plateProgress: acknowledgePlate(old, 'printed')};
+  assert.deepEqual([statuses(answered), statuses(selectingPlate(answered, 0, 1))], [['printed', 'not-printed'], ['printed', 'not-printed']]);
+});
+
 // The same through the service, as an updated companion opens a project an older one saved.
 const COLOURS = [{name: 'stand', colour: '#111111', material: 'PETG'}, {name: 'pads', colour: '#FFD200', material: 'PLA'}];
 const RED = [{...COLOURS[0], colour: '#FF0000'}, COLOURS[1]];
@@ -216,6 +251,8 @@ async function upgraded(t, designs, seed) {
   f.statuses = async () => publicObject(await f.get()).plates.map(plate => plate.status);
   f.select = plate => f.service.selectPlate(id, 0, plate);
   f.say = status => f.service.setStatus(id, status);
+  /** Project history's answer, which names the design. */
+  f.history = async (status, version) => f.service.setProjectSettings(id, {versionId: (version ?? (await f.get()).versions.at(-1)).id, status});
   f.correct = async () => { await f.service.correct(id, 'Change it'); await f.service.settled(id); };
   f.reopen = async () => { await f.service.close(); f.service = open(); };
   return f;
@@ -270,4 +307,79 @@ test('an updated companion still asks about a send in doubt after a recolour', a
   await f.say('not-printed');
   assert.deepEqual([plateNeedsPrinterCheck(await f.get()), await f.statuses()], [false, ['not-printed', 'not-printed']]);
   assert.ok(!Object.values((await f.get()).plateProgress).some(row => row.uncertain));
+});
+
+const uncertainSend = (o, plateIndex, extra) => ({...print('p2', o.versions[0].id), plate: {sha256: FILE, plateIndex}, uncertain: true, ...extra});
+/** The second plate's send may have reached the printer, and it is still the last print. */
+const inDoubtNow = o => ({state: 'failed', failure: 'Check the printer.', print: uncertainSend(o, 1)});
+const checks = async f => { const object = await f.get(); return [plateNeedsPrinterCheck(object), inDoubt(object)]; };
+
+test('It works from the project’s history is the design’s, never the chosen plate’s that hasn’t printed', async t => {
+  for (const answer of ['works', 'needs-changes']) for (const [label, change, status, doubtful] of [
+    ['not printed', () => ({}), 'not-printed', false],
+    ['its send in doubt', inDoubtNow, 'unknown', true],
+    ['its send in doubt, kept on its row alone', o => ({plateProgress: {...o.plateProgress, [`${FILE}:1:${o.versions[0].id}`]: doubt('p2')}}), 'unknown', true],
+    ['printed before, its reprint in doubt', o => ({...inDoubtNow(o), plateProgress: {...o.plateProgress, [`${FILE}:1:${o.versions[0].id}`]: said('printed', 'p0')}}), 'unknown', true]]) {
+    const on = `${answer}: ${label}`, f = await upgraded(t, [design], () => ({}));
+    await f.say('printed'); await f.select(1);
+    await f.update(o => ({...o, ...change(o)}));
+    const before = await f.get();
+    await f.history(answer);
+    const after = await f.get();
+    assert.equal(after.versions[0].outcome, answer, on);
+    assert.equal(after.versions[0].printedAtMs, before.versions[0].printedAtMs, on);
+    assert.deepEqual([await f.statuses(), await checks(f)], [['printed', status], [doubtful, [false, doubtful]]], on);
+    // The page is still about the second plate: neither Done, nor rid of what its send still asks.
+    assert.deepEqual([after.state, after.outcome, after.failure, after.print, after.plateProgress], [before.state, before.outcome, before.failure, before.print, before.plateProgress], on);
+    // What is said of that plate is.
+    await f.reopen(); await f.say('printed');
+    assert.deepEqual([await f.statuses(), await checks(f)], [['printed', 'printed'], [false, [false, false]]], `${on}: said of the plate`);
+  }
+});
+
+test('It works from the history leaves a send in doubt of the plate that isn’t chosen, and marks no other', async t => {
+  const f = await upgraded(t, [design], o => ({plateProgress: {[`${FILE}:0:${o.versions[0].id}`]: doubt()}}));
+  await f.select(1); await f.history('works');
+  assert.deepEqual([await f.statuses(), (await checks(f))[1]], [['unknown', 'not-printed'], [true, false]]);
+  assert.equal((await f.get()).versions[0].outcome, 'works');
+});
+
+test('It works from the history is still the chosen plate’s when it is the one that printed, or the only one sent', async t => {
+  const printed = o => ({state: 'printed', print: {...print('p1', o.versions[0].id, 'done'), plate: {sha256: FILE, plateIndex: 1}}});
+  for (const [label, change] of [['printed', printed], ['the only one sent', inDoubtNow], ['none sent', () => ({})]]) {
+    const f = await upgraded(t, [design], () => ({}));
+    await f.select(1); await f.update(o => ({...o, ...change(o)})); await f.history('works');
+    const after = await f.get();
+    assert.deepEqual([after.state, after.outcome, after.versions[0].outcome], ['confirmed', 'works', 'works'], label);
+    assert.deepEqual([await f.statuses(), await checks(f)], [['not-printed', 'printed'], [false, [false, false]]], label);
+  }
+});
+
+test('what is said of a changed design never settles a send in doubt of the design before it', async t => {
+  const changed = {...platedDesign(['stand', 'pads'], {mark: 'taller'}), colours: COLOURS};
+  // Of plates of its own, or in one piece. An older print names no plate: it was its design's first.
+  for (const [kind, next] of [['plates', changed], ['one piece', {}]]) for (const plate of [1, 0]) for (const answer of ['printed', 'works', 'not-printed']) {
+    const on = `${kind}, plate ${plate + 1}, ${answer}`, f = await upgraded(t, [design, next, {...design, limit: {kind: 'absolute', value: 3_600_000}}], () => ({}));
+    if (plate) await f.select(1);
+    await f.update(o => ({...o, ...inDoubtNow(o), print: uncertainSend(o, plate, plate ? {} : {plate: undefined})}));
+    await f.correct();
+    assert.notEqual((await f.get()).pageDesign.id, (await f.get()).versions[0].id, on);
+    await f.say(answer); await f.reopen();
+    if (kind === 'plates') assert.equal((await f.statuses())[0], answer === 'not-printed' ? answer : 'printed', on);
+    await f.correct();
+    assert.equal((await f.get()).pageDesign.id, (await f.get()).versions[0].id, `${on}: back at the first`);
+    await f.select(plate);
+    assert.deepEqual(await checks(f), [true, [plate === 0, plate === 1]], on);
+    // Said of that very plate, it is settled.
+    await f.say('not-printed');
+    assert.deepEqual([await checks(f), await f.statuses()], [[false, [false, false]], ['not-printed', 'not-printed']], `${on}: said of it`);
+  }
+});
+
+test('what is said of the same plate in other colours still settles its send', async t => {
+  const f = await upgraded(t, [design, {...design, colours: RED}, design], () => ({}));
+  await f.select(1); await f.update(o => ({...o, ...inDoubtNow(o)})); await f.correct();
+  assert.deepEqual(await checks(f), [true, [false, true]]);
+  await f.say('printed'); await f.correct(); await f.reopen();
+  assert.deepEqual(await checks(f), [false, [false, false]]);
 });

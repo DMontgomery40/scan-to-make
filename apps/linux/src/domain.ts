@@ -57,10 +57,13 @@ export function guardPlate(project: Project, frozen: string | undefined) {
   if (project.kind === "published" && !frozen)
     throw new Error("Choose a plate before printing.");
 }
+/** Two different designs. One the companion doesn't name is no other. */
+export function otherDesign(a: string | undefined, b: string | undefined) {
+  return a !== undefined && b !== undefined && a !== b;
+}
 /** Whether the page shows another design than `design`. One the companion doesn't name, now or then, is no change. */
 export function designChanged(project: Project, design: string | undefined) {
-  const shown = project.current?.designId;
-  return design !== undefined && shown !== undefined && shown !== design;
+  return otherDesign(project.current?.designId, design);
 }
 /**
  * Whether Home lists the starters (PRD §5.11). They follow the view, never the project count: on the Mac and iPad
@@ -378,7 +381,7 @@ export const plateStatusText = (plate: Pick<Plate, "status" | "completedAtMs">) 
   })[plate.status] ?? (plate.completedAtMs === undefined ? "Not printed" : "Printed");
 /** Print asks "I checked the printer" first: the last send, or the chosen plate's, may have reached it (the companion's rule). */
 export const printNeedsCheck = (p: Project) =>
-  !!p.print?.uncertain || p.plates?.find((x) => x.selected)?.uncertain === true;
+  p.printCheckId !== undefined || !!p.print?.uncertain || p.plates?.find((x) => x.selected)?.uncertain === true;
 export const duration = (seconds?: number) =>
   seconds === undefined
     ? "Time unavailable"
@@ -573,12 +576,14 @@ export function printRequest(
   expectedDestinationId?: string,
   /** That same estimate's design, never the project's: another design can slice to the very same file. */
   designId?: string,
+  /** The send the person checked, as the sheet showed it; none from a companion that doesn't name it. */
+  printCheckId?: string,
 ) {
   const { destinationId: _destination, ...choices } = estimateRequest(id, c);
   return {
     ...choices,
     ...(expectedPlate ? { expectedPlate } : {}),
-    ...(checked ? { checked: true } : {}),
+    ...(checked ? { checked: true, ...(printCheckId !== undefined ? { printCheckId } : {}) } : {}),
     ...(expectedDestinationId ? { expectedDestinationId } : {}),
     ...(designId ? { designId } : {}),
     sliceSha256,

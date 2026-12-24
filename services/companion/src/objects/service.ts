@@ -1,6 +1,7 @@
+import {printCheckId} from './print-check.js';
 import {bindPreview, MAX_SHOWN_RECIPES, previewIdentifiesPrinter} from './preview-printers.js';
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
-import {acknowledgePlate, keptFile, lastPrintOf, plateChecked, plateNeedsPrinterCheck, progressOf, projectPlates, recordedDesign, retainedPlateProgress, selectedPlateIdentity, selectingPlate, selectionAfterPass} from './plates.js';
+import {acknowledgePlate, answersAnotherPlate, answersLastPrint, keptFile, lastPrintOf, plateChecked, progressOf, projectPlates, recordedDesign, retainedPlateProgress, selectedPlateIdentity, selectingPlate, selectionAfterPass} from './plates.js';
 import {WorkerLifetime} from '../worker-group.js';
 import {arrangePlate, checkPlateEdit, plateSource, type PlateItem} from './plate.js';
 import {copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
@@ -325,7 +326,7 @@ export interface ObjectServiceDeps {
 }
 
 /** What the print sheet sends with Print (PRD §8.5). */
-export interface PrintOptions extends PrintSettings {expectedDestinationId?: string; expectedPlate?: string; checked?: boolean; filament?: FilamentChoice;
+export interface PrintOptions extends PrintSettings {expectedDestinationId?: string; expectedPlate?: string; checked?: boolean; printCheckId?: string; filament?: FilamentChoice;
   /** The print sheet's estimate (`sliceSha256`): Print sends exactly that sliced file, the one its preview showed. */
   sliceSha256?: string;
   /** Echoed from the displayed estimate, including for a single spool on a single plate. */
@@ -1138,6 +1139,8 @@ export class ObjectService {
       else await this.#onPage(object, page.id);
       object = await this.get(id);
     }
+    // The page's status is the chosen plate's. History's answer names the design, so it can be about another plate of it.
+    const ofPage = onPage && !(versionId && answersAnotherPlate(object));
     let answered: StmObject | undefined;
     if (target && status !== 'archived') {
       // "Not printed" takes back a hand-set Printed as well as the answer (review finding 4); a print the monitor saw end
@@ -1145,7 +1148,7 @@ export class ObjectService {
       const {printedAtMs: _printed, ...taken} = target;
       // A design on several plates: what is said of one leaves another that printed its date and the answer it was given
       // (choosing a plate takes that answer off the project, so one still there is about this plate).
-      const otherPrinted = onPage && projectPlates(object).some(plate => !plate.selected && plate.completedAtMs !== undefined);
+      const otherPrinted = ofPage && projectPlates(object).some(plate => !plate.selected && plate.completedAtMs !== undefined);
       const rest = otherPrinted ? target : taken;
       // An answer to “Did it fit?” can arrive days later. Only a print without
       // a recorded completion needs a manual date. Future attempts stay visible.
@@ -1155,7 +1158,7 @@ export class ObjectService {
         ...(markPrinted ? {printedAtMs: Date.now()} : {})};
       if (version.outcome === undefined) delete version.outcome;
       answered = await this.#deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id === version.id ? version : v)}));
-      if (!onPage) {
+      if (!ofPage) {
         await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
         return this.#changed(answered);
       }
@@ -1189,8 +1192,9 @@ export class ObjectService {
         rest.pendingFollowup = undefined; rest.pendingMessageId = undefined;
       }
       if (status !== 'works' && rest.completion) rest.completion = {...rest.completion, undone: true};
-      // A person saying it printed (or works, or that nothing started) settles a print Counterpart couldn't follow.
-      const settled = o.print?.uncertain ? {print: {...o.print, uncertain: undefined}} : {};
+      // A person saying it printed (or works, or that nothing started) settles a print Counterpart couldn't follow, if it
+      // was of this plate.
+      const settled = o.print?.uncertain && answersLastPrint(o) ? {print: {...o.print, uncertain: undefined}} : {};
       switch (status) {
         // Hide from Home: the project keeps its status (Done stays Done) and gets it back when unhidden.
         // Printed or Works records a print: it closes any open question (#638).
@@ -1422,11 +1426,31 @@ export class ObjectService {
     return listed && !listed.startsWith('Printer at ') ? listed : UNNAMED_PRINTER;
   }
 
+  // A library upgraded before page IDs can already have versionsV1. Derive the
+  // displayed ID from the same revision lookup as Estimate, including a first
+  // stopped pass with no saved versions. Store snapshots are immutable and
+  // replaced on write, so a gallery poll need not re-read every stopped model.
+  readonly #legacyPages = new WeakMap<StmObject, string>();
+  async #withPage(stored: StmObject): Promise<StmObject> {
+    const current = stored.current;
+    if (!current || recordedDesign(stored) || stored.kind === 'published' ||
+        (!stored.versions?.length && (!lastDesignPass(stored.passes)?.status || keptFile(stored)))) return stored;
+    let id = this.#legacyPages.get(stored);
+    if (!id) {
+      const bytes = await readModelFile(join(this.dir(stored.id), current.model)).catch(() => undefined);
+      id = bytes && (await this.#revision(stored, bytes))?.id;
+      if (!id) return stored;
+      if (Object.isFrozen(stored)) this.#legacyPages.set(stored, id);
+    }
+    return {...stored, pageDesign: {id, model: current.model}};
+  }
+
   async #read(stored: StmObject, inspect = true): Promise<StmObject> {
     // A printed project's question is closed (#638), also one stored open before that rule: the service and every client agree.
     const scanned = inspect || stored.scan || stored.scanFiles ? await this.#scanFiles(stored) : stored;
     let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
+    object = await this.#withPage(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
     const statusOf = (report: Pick<PrintReport, 'state' | 'job' | 'observedAt'>) => {
@@ -2496,7 +2520,8 @@ export class ObjectService {
 
   /** Records which design is on the page, with what was said of its plates and, once kept, its copy. */
   async #onPage(object: StmObject, revision: string, kept?: DesignVersion): Promise<void> {
-    if (recordedDesign(object) === revision && !kept) return;
+    // A legacy page may have been identified for display only.
+    if (recordedDesign(object) === revision && !kept && recordedDesign(await this.#deps.store.get(object.id)) === revision) return;
     const file = await readModelFile(join(this.dir(object.id), object.current!.model)).catch(() => undefined);
     const sha256 = file && createHash('sha256').update(file).digest('hex');
     await this.#deps.store.update(object.id, o => {
@@ -2542,7 +2567,13 @@ export class ObjectService {
     if (object.ask?.status === 'open' && object.ask.type === 'choice') throw new InvalidStateError('Choose the model’s file and plate before printing.');
     this.#publishedSettings(object, options);
     if (object.state === 'touching-up' || object.state === 'printing') throw new InvalidStateError('Wait until the current step finishes.');
-    if (plateNeedsPrinterCheck(object) && !options.checked) throw new InvalidStateError("The printer may already be printing this. Check the printer, then print again if it isn't.");
+    const verifyCheck = (current: StmObject) => {
+      const check = printCheckId(current);
+      if (check && !options.checked) throw new InvalidStateError("The printer may already be printing this. Check the printer, then print again if it isn't.");
+      if (check !== options.printCheckId)
+        throw new InvalidStateError('The last send changed. Open Print again and check the printer before retrying.');
+    };
+    verifyCheck(object);
     const configured = this.#deps.print;
     if (!configured || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
     const destination = catalog?.destinations.find(item => item.id === destinationId);
@@ -2615,8 +2646,11 @@ export class ObjectService {
     try { release = this.#deps.printGate?.hold(gated) ?? release; }
     catch (error) { throw error instanceof PrinterUpdatingError ? new InvalidStateError(error.message) : error; }
     // The part keeps the colour it was last printed in until this print is known to have been sent (PRD §5.4).
-    const started = await this.#deps.store.update(id, o => ({...o, plateProgress: plateChecked(retainedPlateProgress(o), plate), state: 'printing', progress: 'Connecting to your printer service…',
-      print: {...print, ...(o.print?.spools?.length ? {spools: o.print.spools} : {})}, printConfirmation: undefined, failure: undefined}))
+    const started = await this.#deps.store.update(id, o => {
+      verifyCheck(o);
+      return {...o, plateProgress: plateChecked(retainedPlateProgress(o), plate), state: 'printing', progress: 'Connecting to your printer service…',
+        print: {...print, ...(o.print?.spools?.length ? {spools: o.print.spools} : {})}, printConfirmation: undefined, failure: undefined};
+    })
       .catch(error => { release(); throw error; });
     // Only this print's questions: other prints share the relay.
     const unsubscribe = relay.subscribe(pending => {

@@ -1,4 +1,5 @@
 import {basename} from 'node:path';
+import {printedOut} from '../events/words.js';
 import {failedPass} from './pass-end.js';
 import type {StmObject} from './store.js';
 import {sameFilaments} from './versions.js';
@@ -109,9 +110,21 @@ function moveProgress(rows: Record<string, PlateProgress>, id: string, revision:
   else if (!answered && row.completedAtMs !== undefined) rows[to] = {...own, completedAtMs: row.completedAtMs};
 }
 
+type Ended = Pick<NonNullable<StmObject['print']>, 'monitor'>;
+const endedAt = ({monitor}: Ended) => monitor?.endedAt ? Date.parse(monitor.endedAt) : NaN;
+/** Older builds saved a plate as printed on the printer's word alone, whatever the camera check had said (`printedOut`).
+ *  What a person said of it stands, and so does an earlier print's date. */
+function withoutFalseFinish(row: PlateProgress, prints: StmObject['prints']): PlateProgress {
+  if (row.status !== 'printed' || row.acknowledgedAtMs !== undefined || !row.printId) return row;
+  const print = prints?.find(item => item.printId === row.printId);
+  if (print?.monitor?.endState !== 'done' || printedOut(print)) return row;
+  const {completedAtMs, ...rest} = row;
+  return {...rest, status: 'unknown', ...(completedAtMs !== undefined && completedAtMs !== endedAt(print) ? {completedAtMs} : {})};
+}
+
 /** Save one result per plate of a kept file or a design, never one per attempt. The in-flight print owns its identity. */
 export function retainedPlateProgress(object: StmObject): Record<string, PlateProgress> {
-  const saved = {...object.plateProgress};
+  const saved = Object.fromEntries(Object.entries(object.plateProgress ?? {}).map(([id, row]) => [id, withoutFalseFinish(row, object.prints)]));
   if (!keptFile(object)) for (const [id, row] of Object.entries(saved)) {
     const design = byFile(id) ? rowDesign(object, id, row) : undefined;
     if (design) moveProgress(saved, id, design);
@@ -125,7 +138,7 @@ export function retainedPlateProgress(object: StmObject): Record<string, PlatePr
   // The answer stands over that print's own report, but it never releases a send still in doubt.
   if (previous?.acknowledgedAtMs !== undefined && previous.printId === print.printId) return {...saved, [id]: {...previous, ...uncertain}};
   const end = print.monitor?.endState;
-  const status: PlateProgress['status'] = end === 'done' ? 'printed'
+  const status: PlateProgress['status'] = end === 'done' ? (printedOut(print) ? 'printed' : 'unknown')
     : end === 'cancelled' ? 'cancelled'
     : end === 'failed' || end === 'not-started' || end === 'replaced' ? 'failed'
     : end === 'sent' || object.state === 'sent' ? 'sent'
@@ -133,7 +146,7 @@ export function retainedPlateProgress(object: StmObject): Record<string, PlatePr
     // A start Counterpart couldn't confirm (such as a timed-out printer report) is unknown, never "failed": it may be printing.
     : print.uncertain ? 'unknown'
     : object.state === 'failed' ? 'failed' : 'unknown';
-  const ended = print.monitor?.endedAt ? Date.parse(print.monitor.endedAt) : object.updatedAtMs;
+  const ended = endedAt(print);
   const completedAtMs = previous?.completedAtMs ?? (status === 'printed' ? (Number.isFinite(ended) ? ended : object.updatedAtMs) : undefined);
   saved[id] = {status, ...(print.printId ? {printId: print.printId} : {}), ...(completedAtMs !== undefined ? {completedAtMs} : {}), ...uncertain};
   return saved;
@@ -179,12 +192,12 @@ function plateRow(object: StmObject, progress: Record<string, PlateProgress>, pl
 }
 function printedBefore(object: StmObject, plate: PlateIdentity, revision: string): PlateProgress | undefined {
   const done = object.prints?.filter(print => {
-    if (print.versionId !== revision || print.monitor?.endState !== 'done') return false;
+    if (print.versionId !== revision || !printedOut(print)) return false;
     const of = designPlate(object, print);
     return of && key(of) === key(plate);
   }).at(-1);
   if (!done) return undefined;
-  const ended = done.monitor?.endedAt ? Date.parse(done.monitor.endedAt) : NaN;
+  const ended = endedAt(done);
   return {status: 'printed', ...(done.printId ? {printId: done.printId} : {}), completedAtMs: Number.isFinite(ended) ? ended : done.startedAtMs};
 }
 
@@ -286,6 +299,27 @@ export function acknowledgePlate(object: StmObject, status: 'printed' | 'not-pri
     ...(object.print?.printId && printedPlate(object)?.id === id ? {printId: object.print.printId} : {}),
     ...(status === 'printed' ? {completedAtMs: plateRow(object, progress, plate)?.completedAtMs ?? now} : {})};
   return saved;
+}
+
+/**
+ * Project history answers a design, not one of its plates. With a plate of it already printed or sent, that says nothing of
+ * the chosen one when it hasn't printed, or was sent again and may still be printing.
+ */
+export function answersAnotherPlate(object: StmObject): boolean {
+  const plates = projectPlates(object), chosen = plates.find(plate => plate.selected);
+  return !!chosen && (chosen.completedAtMs === undefined || !!chosen.uncertain)
+    && plates.some(plate => plate.completedAtMs !== undefined || (plate !== chosen && (plate.uncertain || plate.status === 'sent')));
+}
+
+/**
+ * Whether what a person says of the project settles its last send: not one of another plate, or of a design before this
+ * one. That send stays in doubt until its own plate is answered for, or the printer is checked.
+ */
+export function answersLastPrint(object: StmObject): boolean {
+  const chosen = selectedPlateIdentity(object), printed = printedPlate(object)?.plate;
+  if (printed) return !!chosen && key(chosen) === key(printed);
+  // An older print names no plate. Once another file is on the page, only the row kept for it still says it had one.
+  return !Object.values(object.plateProgress ?? {}).some(row => row.uncertain && row.printId === object.print?.printId);
 }
 
 /** A plate whose last send may have reached the printer: printing it again needs the person to check the printer first. */

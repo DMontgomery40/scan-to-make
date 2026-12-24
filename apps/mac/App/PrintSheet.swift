@@ -304,7 +304,10 @@ private struct ProjectPrintSheet: View {
     @State private var copies = 1
     /// The person changed Copies; until then the printer profile's own count applies.
     @State private var copiesPicked = false
-    @State private var checked = false
+    /// The check "I checked the printer" was ticked for. It counts only while it is the one Print asks for (`printerCheck`).
+    @State private var approved: PrinterCheck?
+    /// The design this sheet is on, also while the companion leaves its name out.
+    @State private var sheetDesign: PrintSheetDesign
     /// "Pause before layer" rows (the slicer's Add pause), e.g. to drop in magnets. Empty: no pause.
     @State private var pauses: [Int] = []
     @State private var estimate: PrintEstimate?
@@ -322,6 +325,7 @@ private struct ProjectPrintSheet: View {
         self.createdPlate = createdPlate
         self.startPlate = startPlate
         _model = ObservedObject(wrappedValue: model)
+        _sheetDesign = State(initialValue: PrintSheetDesign(opened))
         let saved = opened.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
         let previous = opened.print?.destinationId ?? opened.print?.destination?.id
         let resolved = model.printerCatalog?.resolved(saved)?.id
@@ -354,7 +358,8 @@ private struct ProjectPrintSheet: View {
     }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
     private var words: ObjectWords { object.words }
-    private var uncertain: Bool { object.printNeedsCheck }
+    /// What Print asks to be checked first; nil when nothing.
+    private var printerCheck: PrinterCheck? { object.printerCheck(design: sheetDesign.id(object)) }
     private var chosen: PrinterFilament? { filaments.first { $0.slot == slot } }
     /// The current model's file version (a correction rewrites the same file), or the project's when it can't be read.
     private var modelVersion: Double { object.modelURL.map { FileVersion.of($0, else: object.updatedAtMs) } ?? object.updatedAtMs }
@@ -362,7 +367,7 @@ private struct ProjectPrintSheet: View {
     private var inventoryRequest: PrintInventoryRequest {
         .init(source: .init(project: object.id, destination: model.printDestination(for: object)?.id,
                             plate: object.selectedPlate?.id, file: object.modelURL, version: modelVersion, published: published,
-                            filamentMode: printer?.capabilities?.filaments, design: object.current?.designId),
+                            filamentMode: printer?.capabilities?.filaments, design: sheetDesign.id(object)),
               retry: inventoryRetry)
     }
 
@@ -419,11 +424,14 @@ private struct ProjectPrintSheet: View {
             } else {
                 printOptions
             }
-            if canPrepare && uncertain {
+            if canPrepare, let check = printerCheck {
                 // Why Print waits (Nov 2–3 review: the toggle blocked Print and nothing said why).
                 Label { Text(object.uncertainPrintWords).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
-                Toggle("I checked the printer: it isn’t already printing this.", isOn: $checked)
+                // The tick is for the check drawn here, whatever the companion says by the time it is clicked.
+                Toggle("I checked the printer: it isn’t already printing this.", isOn: Binding(get: { approved == check }, set: { approved = $0 ? check : nil }))
+                    .disabled(model.working.contains(object.id))
+                    .accessibilityIdentifier("print-checked")
             }
             // Bambu Studio's own warning on this slice, word for word (KAN-224). Print stays on: the run asks
             // "Print anyway" with the same words before the printer is asked anything.
@@ -452,10 +460,9 @@ private struct ProjectPrintSheet: View {
         .tint(.filament)
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
         .latestTask(id: inventory) { await loadFilaments(inventory) }
-        // "I checked the printer" was about the plate it was ticked for.
-        .onChange(of: object.selectedPlate?.id) { checked = false }
-        // And about the design it was ticked for, which can be the same plate of the same file.
-        .onChange(of: object.current?.designId) { was, now in if Project.sameDesign(was, now) == false { checked = false } }
+        .onChange(of: object.current?.designId, initial: true) { sheetDesign.see(object) }
+        // "I checked the printer" was about one send, plate and design. Another one asks again, also when the first comes back.
+        .onChange(of: printerCheck) { approved = nil }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
         .onChange(of: object.printsWithOwnSettings) { _, own in
             if own && !qualityPicked { quality = .standard }
@@ -861,7 +868,7 @@ private struct ProjectPrintSheet: View {
     }
 
     private var canPrint: Bool {
-        canPrepare && settled && !needsSpool && shownSlice != nil && !model.working.contains(object.id) && (!uncertain || checked) && !refused && mappingReady
+        canPrepare && settled && !needsSpool && shownSlice != nil && !model.working.contains(object.id) && (printerCheck == nil || approved == printerCheck) && !refused && mappingReady
             && (words.actions.contains(.print) || words.actions.contains(.printChecked))
             && (settingsServed || chosen != nil || (filamentState == .done && filaments.isEmpty))
             && !(offersPauses && (layerCount.map { count in pauses.contains { $0 > count } } ?? false))
@@ -882,23 +889,26 @@ private struct ProjectPrintSheet: View {
         // The estimate's own design, with its slice: the same file can be another design's too.
         let design = estimate?.designId
         let source = request.inventory.source
-        let confirmed = uncertain && checked
+        // The check on screen when Print was clicked (`canPrint`: it is ticked). Only this one is ever sent.
+        let check = printerCheck
         let filament = published ? nil : chosen
         Task {
-            guard canPrint, request == previewRequest, shownSlice == hash, estimate?.designId == design else { return }
+            guard canPrint, check == printerCheck, request == previewRequest, shownSlice == hash, estimate?.designId == design else { return }
             var settings = request.settings
             settings.sliceSha256 = hash
             settings.designId = design
+            settings.printCheckId = check?.id
             let sent: Bool
             if !request.filaments.isEmpty {
-                sent = await model.print(source.project, checked: confirmed, settings: settings,
+                sent = await model.print(source.project, checked: check != nil, settings: settings,
                                          filaments: request.filaments, modelVersion: request.mappingVersion, expectedPlate: source.plate,
                                          expectedDestinationId: previewed)
             } else {
-                sent = await model.print(source.project, checked: confirmed, settings: settings, filament: filament, expectedPlate: source.plate,
+                sent = await model.print(source.project, checked: check != nil, settings: settings, filament: filament, expectedPlate: source.plate,
                                          expectedDestinationId: previewed)
             }
-            if sent { dismiss() }
+            // One tick is for one Print: one that failed may still have reached the printer.
+            if sent { dismiss() } else { approved = nil }
         }
     }
 
@@ -956,12 +966,12 @@ private struct ProjectPrintSheet: View {
                 estimateState = .failed("The preview was for another printer. Check the selected printer and try again.")
                 return
             }
-            guard Project.sameDesign(result.designId, request.inventory.source.design) != false else {
-                // Another design is on the page by now. Reading the project starts the preview again for that one; in a task of
-                // its own, because that new preview cancels this one.
+            guard sheetDesign.accepts(result.designId, for: object) else {
+                // Another design is on the page by now. Reading the project starts the preview again for that one, once the
+                // companion names it; in a task of its own, because that new preview cancels this one.
                 _ = await Task { await model.refresh() }.value
                 guard !Task.isCancelled, request == previewRequest else { return }
-                estimateState = .failed(Self.mismatched)
+                estimateState = .failed(PrintSheetDesign.changed)
                 return
             }
             if let preview = result.preview, !PlatePreviewCache.canDisplay(preview, for: result.sliceSha256) {
