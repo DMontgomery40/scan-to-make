@@ -1501,7 +1501,7 @@ export class ObjectService {
       // A starter waiting only for Downloads access goes on by itself once macOS allows it (Codex on #372). A starter
       // project made before its kit rule gets the designer's kit when the starter is added again: cache, then
       // Downloads, then one worker pass.
-      if (existing && this.#staleKit(existing, starter)) return this.#refetchStarter(existing.id, starter);
+      if (existing && await this.#staleKit(existing, starter)) return this.#refetchStarter(existing.id, starter);
       if (existing) return await this.#resumeDownloads(existing) ?? this.get(existing.id);
       const store = this.#deps.store;
       const created = await this.#newProject(starter.instructions, 'published');
@@ -4659,7 +4659,7 @@ export class ObjectService {
     if (!link) return {status: 'needs_file'};
     // A starter's files already kept on this computer are never downloaded again: the worker gets only what's missing.
     const starter = object.starterId ? this.#starter(object.starterId) : undefined;
-    const kept = starter ? await this.#starterDownloads(starter, await this.#modelFiles(this.#starterCacheDir(starter), 1)) : [];
+    const kept = starter ? await this.#keptStarterFiles(starter) : [];
     const keptNote = kept.length ? `Already on this computer, so don't download these again: ${kept.map(file => basename(file.path)).join(', ')}. Download only the other file${starter!.files - kept.length === 1 ? '' : 's'}.` : undefined;
     const request = [object.instructions?.trim(), note?.trim(), keptNote].filter(Boolean).join('\n\n');
     const run = this.#deps.runPublished ?? (input => defaultRunPublished(input));
@@ -4777,37 +4777,66 @@ export class ObjectService {
     return {files: files.map(file => file.path), ...(pins.length ? {republished: true as const} : {})};
   }
 
+  /** Cached files still valid for `starter`: when the catalog pins hashes, only matching pins are reused so obsolete fragments never enter kit assembly. */
+  async #keptStarterFiles(starter: StarterProject) {
+    const kept = await this.#starterDownloads(starter, await this.#modelFiles(this.#starterCacheDir(starter), 1));
+    return starter.sha256?.length ? kept.filter(file => starter.sha256!.includes(file.sha256)) : kept;
+  }
+
   /**
    * A starter's files on hand to make up its kit with `extra`: what its cache keeps, and, when the catalog pins its files,
    * any pinned one in ~/Downloads however long it has been there (its sha256 proves what it is). Codex on #369.
    */
   async #starterFiles(starter: StarterProject, extra: string[]) {
-    const kept = await this.#modelFiles(this.#starterCacheDir(starter), 1);
+    const kept = (await this.#keptStarterFiles(starter)).map(file => file.path);
     const pinned = starter.sha256?.length ? (await this.#starterDownloads(starter, await this.#modelFiles(this.#downloads(), 0)))
       .filter(file => starter.sha256!.includes(file.sha256)).map(file => file.path) : [];
     return this.#starterDownloads(starter, [...kept, ...pinned, ...extra]);
   }
   #starter(id: string) { return (this.#deps.starter ?? bundledStarter)(id); }
-  /** Whether a starter project's kept files aren't its kit: a file that isn't a 3MF, too few files, or too few plates. */
-  #staleKit(object: StmObject, starter: StarterProject): boolean {
+  /** Whether a starter project's kept files aren't its current kit: non-3MF, too few files/plates, partial pin match, or an obsolete republished kit. */
+  async #staleKit(object: StmObject, starter: StarterProject): Promise<boolean> {
     const receipts = object.files?.receipts;
     if (!receipts?.length || !['ready', 'failed', 'printed', 'confirmed'].includes(object.state) || object.print?.uncertain) return false;
     const plates = receipts.reduce((sum, receipt) => sum + receipt.plates.length, 0);
     // Plates the printer MCP hasn't listed yet are unknown, not missing (Codex on #372): only listed plates are counted.
     const unlisted = receipts.some(receipt => receipt.platesListed === false);
-    return receipts.some(receipt => extname(receipt.name).toLowerCase() !== '.3mf') || receipts.length < starter.files || (!unlisted && plates < (starter.plates ?? 0));
+    if (receipts.some(receipt => extname(receipt.name).toLowerCase() !== '.3mf')
+      || receipts.length < starter.files
+      || (!unlisted && plates < (starter.plates ?? 0))) return true;
+    const pins = starter.sha256 ?? [];
+    if (!pins.length) return false;
+    if (pins.every(sha256 => receipts.some(receipt => receipt.sha256 === sha256))) return false;
+    if (receipts.some(receipt => pins.includes(receipt.sha256))) return true;
+    // Zero matching pins: valid only if recorded in kit.json as a republished kit for the current catalog pins.
+    const root = this.#starterCacheDir(starter);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}).catch(() => undefined);
+    if (kit?.republished !== true || !Array.isArray(kit.catalog) || !Array.isArray(kit.sha256)) return true;
+    const recordedCatalog = kit.catalog.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
+    const recordedKit = kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
+    if ([...recordedCatalog].sort().join() !== [...pins].sort().join()) return true;
+    return !recordedKit.length || !recordedKit.every(sha256 => receipts.some(receipt => receipt.sha256 === sha256));
   }
-  /** The designer's kit replaces a starter project's wrong files; the project, its title, credit and messages stay. */
+  /** The designer's kit replaces a starter project's wrong files; the project, its id and messages stay. */
   #refetchStarter(id: string, starter: StarterProject): Promise<StmObject> {
     // Inside the project's gate, with its state read again there: a print, a correction or a pass that started since
     // the tap is never overwritten (Codex on #372).
     return this.#gate(id, async () => {
       const before = await this.#deps.store.get(id);
-      if (this.#running.has(id) || !this.#staleKit(before, starter)) return this.get(id);
+      if (this.#running.has(id) || !(await this.#staleKit(before, starter))) return this.get(id);
       console.error(`starter ${before.starterId}: project ${id} holds ${(before.files?.receipts ?? []).map(receipt => `${receipt.name} (${receipt.plates.length} plates)`).join(', ')}, not the designer’s kit; getting the kit`);
-      await this.#deps.store.update(id, o => ({...o, state: 'new', current: undefined, pageDesign: undefined, files: undefined, publishedSelection: undefined, ask: undefined, question: undefined,
+      const credit = {url: starter.url, designer: starter.designer, site: starter.site, title: starter.title, licence: starter.licence};
+      await this.#deps.store.update(id, o => ({...o, state: 'new', title: starter.title, instructions: starter.instructions, credit,
+        current: undefined, pageDesign: undefined, files: undefined, publishedSelection: undefined, ask: undefined, question: undefined,
         failure: undefined, progress: undefined, print: undefined, printConfirmation: undefined}));
-      return this.#start(id);
+      try { return await this.#start(id); }
+      catch (error) {
+        console.error(`starter ${starter.id}: no download pass for project ${id}: ${this.#publicText(error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 400)}`);
+        const ask = {id: randomUUID(), type: 'file' as const, kind: 'file' as const, question: starterFileQuestion(starter),
+          url: starter.url, modelName: starter.title, site: starter.site, accepts: ['3mf' as const],
+          answers: ['file' as const], status: 'open' as const, askedAtMs: Date.now()};
+        return this.#emitChanged(await this.#deps.store.update(id, o => ({...o, state: 'needs-closeup', ask})));
+      }
     });
   }
   #downloads() { return this.#deps.downloads ?? join(homedir(), 'Downloads'); }
@@ -4854,9 +4883,20 @@ export class ObjectService {
   /** The kit a starter's project accepted, as kept in its cache (kit.json names each file by sha256), when all of it is there. */
   async #cachedKit(starter: StarterProject): Promise<string[] | undefined> {
     const root = this.#starterCacheDir(starter);
-    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown}, () => undefined);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}).catch(() => undefined);
     const wanted = Array.isArray(kit?.sha256) ? kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) : [];
     if (!wanted.length) return undefined;
+    const pins = starter.sha256 ?? [];
+    if (pins.length) {
+      if (kit?.republished === true) {
+        const recordedCatalog = Array.isArray(kit.catalog)
+          ? kit.catalog.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
+          : undefined;
+        if (!recordedCatalog || [...recordedCatalog].sort().join() !== [...pins].sort().join()) return undefined;
+      } else if (!pins.every(sha256 => wanted.includes(sha256))) {
+        return undefined;
+      }
+    }
     const files = await this.#starterDownloads(starter, await this.#modelFiles(root, 1));
     const found = wanted.map(sha256 => files.find(file => file.sha256 === sha256));
     return found.every(Boolean) ? found.map(file => file!.path) : undefined;
@@ -4901,12 +4941,17 @@ export class ObjectService {
       }
     }
     if (kit?.sha256.length) {
-      const recorded = await readFile(join(root, 'kit.json'), 'utf8').then(text => (JSON.parse(text) as {sha256?: string[]}).sha256 ?? [], () => [] as string[]);
-      if ([...recorded].sort().join() === [...kit.sha256].sort().join()) return;
+      const prior = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: string[]; republished?: boolean; catalog?: string[]}).catch(() => undefined);
+      const recorded = prior?.sha256 ?? [];
+      const catalogPins = starter.sha256?.length ? [...starter.sha256] : undefined;
+      const sameKit = [...recorded].sort().join() === [...kit.sha256].sort().join()
+        && Boolean(prior?.republished) === Boolean(kit.republished)
+        && [...(prior?.catalog ?? [])].sort().join() === [...(catalogPins ?? [])].sort().join();
+      if (sameKit) return;
       // Logged once, when the kit is first recorded: later taps use it without a pass.
       if (kit.republished) console.error(`starter ${starter.id}: the designer’s files differ from the catalog’s pinned sha256 (republished?); kept as its kit: ${kit.sha256.join(', ')} (catalog: ${(starter.sha256 ?? []).join(', ')})`);
       const temporary = join(root, `.kit-${randomUUID()}`);
-      try { await mkdir(root, {recursive: true, mode: 0o700}); await writeFile(temporary, JSON.stringify({sha256: kit.sha256, ...(kit.republished ? {republished: true} : {})}), {mode: 0o600}); await rename(temporary, join(root, 'kit.json')); }
+      try { await mkdir(root, {recursive: true, mode: 0o700}); await writeFile(temporary, JSON.stringify({sha256: kit.sha256, ...(kit.republished ? {republished: true} : {}), ...(catalogPins ? {catalog: catalogPins} : {})}), {mode: 0o600}); await rename(temporary, join(root, 'kit.json')); }
       catch (error) { await rm(temporary, {force: true}); console.error(`starter ${starter.id}: couldn’t record its kit: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }
@@ -4968,7 +5013,7 @@ export class ObjectService {
     const current = {model: first.path, renders: firstPlate?.thumbnail ? [firstPlate.thumbnail] : [], ...(summary ? {summary} : {})};
     const published = {original: originals, current: current.model, receipts};
     const credit = {...(first.credit ?? info.credit), ...(first.designer ? {designer: first.designer} : {}), ...(first.licence ? {licence: first.licence} : {})};
-    // A starter keeps all its files and plates (the rig's six plates; the caliper and its depth gauge), each printed
+    // A starter keeps all its files and plates (the rig's six plates; the caliper's 150 mm and 220 mm plates), each printed
     // from the plate picker, so it is ready without a question. Any other published model asks which to print.
     const ask = options.length > 1 && !object.starterId ? {id: randomUUID(), type: 'choice' as const, kind: 'choice' as const, question: 'Which file and plate would you like to print?', options,
       multiple: false, answers: ['choice' as const], status: 'open' as const, askedAtMs: now} : undefined;

@@ -8,7 +8,7 @@ const failures = [];
 // Outside links and images: fonts, the printer MCP servers' docs sites (Counterpart's printing backend), their npm and
 // GitHub pages, and the two starter projects (their MakerWorld pages and the scan rig's preview image, which the apps load
 // from the same address).
-const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths#profileId-232006)$)/;
+const PUBLIC = /^https:\/\/(fonts\.(googleapis|gstatic)\.com(\/|$)|dmontgomery40\.github\.io\/(bambu-printer-mcp|mcp-3D-printer-server)\/|www\.npmjs\.com\/package\/(bambu-printer-mcp|mcp-3d-printer-server)$|github\.com\/DMontgomery40\/(bambu-printer-mcp|mcp-3D-printer-server|scan-to-make)(\/issues(\/new\/choose)?)?$|makerworld\.com\/en\/models\/(1531561|198362-vernier-caliper-ruler-two-lengths)$)/;
 // Every public download page must offer the same complete, current release.
 const releases = 'https://github.com/DMontgomery40/scan-to-make/releases/';
 const currentTag = 'v2.0-beta.10';

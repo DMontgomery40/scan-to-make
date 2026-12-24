@@ -70,7 +70,7 @@ test('a starter gets the designer’s own files and is ready to print, with ever
  assert.equal(asked.length,2,'one download pass per starter');
  const caliperAsk=asked[0];
  assert.equal(caliperAsk.link.url,'https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths');
- assert.match(caliperAsk.request,/150 mm/);assert.match(caliperAsk.request,/DEPTH GAUGE/);
+ assert.match(caliperAsk.request,/150 mm/);assert.match(caliperAsk.request,/220 mm/);
  assert.match(asked[1].request,/six plates/);
  await assert.rejects(service.addStarter('../caliper-card'),/starter/i);
 });
@@ -386,7 +386,7 @@ test('a starter’s own download in Downloads is used with no worker run: by its
 test('the bundled catalog pins each starter’s published files, read from the real downloads',async()=>{
  const rigEntry=CATALOG.find(item=>item.id==='scan-platform'),caliperEntry=CATALOG.find(item=>item.id==='long-vernier-caliper');
  assert.deepEqual(rigEntry.sha256,['483a2e4b6ea8487a2f9331e6d27ecd2d1eed2161391624c2daae2c9f684f8219']);assert.equal(rigEntry.files,1);assert.equal(rigEntry.plates,6);
- assert.deepEqual(caliperEntry.sha256,['f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e','95554a2bf390fd6cdfa5fa1c27087945799e633dfdbebb38091befa7864c58aa']);
+ assert.deepEqual(caliperEntry.sha256,['f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e','e08c4d77bc6bafd708e3fee653c7880732384f955622c2d7fbd93ce1f88af7bf']);assert.equal(caliperEntry.files,2);assert.equal(caliperEntry.plates,2);
 });
 test('a starter never takes a download that isn’t the designer’s, nor half a kit',async t=>{
  for(const [label,names] of [['another designer',[['caliper.3mf','Somebody else’s caliper']]],
@@ -507,4 +507,58 @@ test('concurrent starter taps return one project; a deleted starter can be added
  await service.settled(a.id);
  await service.delete(a.id);
  const fresh=await service.addStarter('scan-platform');assert.notEqual(fresh.id,a.id);assert.equal(fresh.print,undefined);
+});
+test('updating a starter’s pinned sha256 invalidates stale caches, refreshes obsolete projects, and excludes obsolete cache fragments',async t=>{
+ const CALIPER_220=model('Vernier Caliper Ruler 220mm COLOR',['Plate 1']);
+ const base=CATALOG.find(item=>item.id==='long-vernier-caliper');
+ const oldEntry={...base,title:'Vernier caliper with depth gauge',instructions:'Old 150 mm + DEPTH GAUGE instructions.',sha256:[sha(COLOR),sha(GAUGE)]};
+ const newEntry={...base,sha256:[sha(COLOR),sha(CALIPER_220)]};
+ let activeEntry=oldEntry;
+ let which='old';
+ const {service,asked,root}=await setup(t,async(_input,r)=>which==='old'?caliper(r):downloaded(r,[['Vernier+Caliper+Ruler+220mm+COLOR-02.3mf',CALIPER_220]]),{starter:id=>id==='long-vernier-caliper'?activeEntry:pinnedCatalog(id)});
+ const first=await service.settled((await service.addStarter('long-vernier-caliper')).id);
+ assert.equal(first.state,'ready');assert.equal(asked.length,1);
+ // Switch catalog to the updated 150 mm + 220 mm pins: tapping the starter refreshes the existing project in place,
+ // updates its title and instructions, reuses the cached 150 mm caliper, and never keeps the obsolete depth gauge.
+ activeEntry=newEntry;which='new';
+ const refreshed=await service.settled((await service.addStarter('long-vernier-caliper')).id);
+ assert.equal(refreshed.id,first.id,'refreshes the existing starter project in place');
+ assert.equal(refreshed.state,'ready');assert.equal(refreshed.title,'Vernier caliper');
+ assert.equal(asked.length,2,'stale project and cached kit invalidated after catalog pins changed');
+ assert.match(asked[1].request,/220 mm/,'refreshed instructions sent to worker');
+ assert.match(asked[1].request,/Already on this computer.*150mm/,'matching 150 mm pin still reused from cache');
+ assert.doesNotMatch(asked[1].request,/DEPTH GAUGE/,'obsolete depth gauge excluded from keptNote');
+ assert.deepEqual(refreshed.files.receipts.map(r=>r.sha256).sort(),[sha(COLOR),sha(CALIPER_220)].sort());
+ assert.equal(publicObject(refreshed).plates.length,2);
+
+ // Legacy republished kit.json without `catalog` is invalidated, and obsolete cache files never leak into a newly republished kit.
+ await service.delete(refreshed.id);
+ const cacheDir=join(root,'starters','makerworld-198362');
+ await writeFile(join(cacheDir,'kit.json'),JSON.stringify({sha256:[sha(COLOR),sha(GAUGE)],republished:true}));
+ const REP_150=model('Vernier Caliper Ruler 150mm COLOR v2',['Plate 1']);
+ const REP_220=model('Vernier Caliper Ruler 220mm COLOR v2',['Plate 1']);
+ const repEntry={...base,sha256:['c'.repeat(64),'d'.repeat(64)]};
+ const repService=await setup(t,async(_input,r)=>downloaded(r,[['Vernier+Caliper+Ruler+150mm+v2.3mf',REP_150],['Vernier+Caliper+Ruler+220mm+v2.3mf',REP_220]]),{
+  starterCache:join(root,'starters'),starter:id=>id==='long-vernier-caliper'?repEntry:pinnedCatalog(id),
+ });
+ const republished=await repService.service.settled((await repService.service.addStarter('long-vernier-caliper')).id);
+ assert.equal(republished.state,'ready');assert.equal(repService.asked.length,1,'legacy republished kit.json without catalog was invalidated');
+ assert.equal(republished.files.receipts.length,2,'obsolete cache files excluded from newly republished kit');
+ assert.deepEqual(republished.files.receipts.map(r=>r.sha256).sort(),[sha(REP_150),sha(REP_220)].sort());
+
+ // Tapping again while the current republished project exists reopens it without refetching; if the catalog later
+ // changes pins again, even a zero-matching-pin republished project migrates cleanly (and falls back to a file Ask if AI is off).
+ const reopened=await repService.service.addStarter('long-vernier-caliper');
+ assert.equal(reopened.id,republished.id);assert.equal(repService.asked.length,1,'current republished project stays valid');
+ const offCatalog=id=>id==='long-vernier-caliper'?{...base,sha256:['e'.repeat(64),'f'.repeat(64)]}:pinnedCatalog(id);
+ const migratedOff=new ObjectService({store:repService.store,stlInfo:async()=>[1,2,3],claudePath:'/unused',handoff:{backend:'bambu-printer-mcp',process:{command:'/unused'}},
+  printGate:{updating:()=>false,hold:()=>()=>{}},runPublished:async()=>{throw Error('worker should not run when AI is off');},runTouchup:async()=>{throw Error('unused');},titleFor:async()=>'Generated',
+  downloads:join(root,'Downloads'),starterCache:join(root,'starters'),starter:offCatalog,
+  modelAccess:{projectWorker:()=>{throw new Error('AI is off. Choose a provider in AI Settings.');}},
+  print:{services:{runner:{backend:'bambu-printer-mcp',modelPlates:mcpPlates,runBundle:async()=>{throw Error('unused');}}}}});
+ t.after(()=>migratedOff.close());
+ const {value:manual}=await logged(()=>migratedOff.addStarter('long-vernier-caliper'));
+ assert.equal(manual.id,republished.id,'migrates zero-matching-pin republished project in place');
+ assert.equal(manual.state,'needs-closeup','AI-off refresh falls back to manual file Ask instead of sticking in new');
+ assert.equal(manual.ask?.type,'file');assert.deepEqual(manual.ask?.accepts,['3mf']);
 });

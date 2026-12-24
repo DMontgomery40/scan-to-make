@@ -7,7 +7,7 @@ export const STARTER_ASSETS = fileURLToPath(new URL('../../../../packages/Counte
 export interface StarterProject {
   id: string; title: string; summary: string; instructions: string; designer: string; site: string;
   url: string; licence: string; source: 'makerworld';
-  /** How many distinct designer files make the project ready: the caliper and its depth gauge are two. */
+  /** How many distinct designer files make the project ready: the 150 mm and 220 mm calipers are two. */
   files: number;
   /** How many plates the kit has in all, when the catalog says (the rig's full kit is six), so part of it never counts. */
   plates?: number;

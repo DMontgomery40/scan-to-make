@@ -5,7 +5,7 @@ printer settings, access credentials or print activity are included.
 
 The 3D scan platform is by Kass 3D:
 https://makerworld.com/en/models/1531561
-The long vernier caliper and depth gauge are by 3D Print Masters Hub:
+The two-length vernier caliper (150 mm and 220 mm) is by 3D Print Masters Hub:
 https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths
 Both model files carry MakerWorld's Standard Digital File License. Their geometry
 is not redistributed here. Users import the original files from the designer's
