@@ -5,7 +5,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
 import {mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
@@ -17,25 +16,17 @@ import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {designPlates} from '../dist/touchup/code-engine.js';
 import {mcpPlates} from './support/shown-print.mjs';
-import {codePasses, platedDesign} from './support/plated-design.mjs';
+import {codePasses, onPlates, platedDesign} from './support/plated-design.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const NAMES = {plateNames: ['Stand', 'Pads']};
-const {unzipSync, zipSync} = createRequire(new URL('../../printer-handoff/package.json', import.meta.url))('fflate');
-/** The same 3MF with these plate numbers (from 1), as a project keeps them once its other plates are gone. */
-function renumbered(bytes, numbers) {
-  const files = unzipSync(bytes), name = 'Metadata/model_settings.config';
-  let n = 0;
-  files[name] = Buffer.from(Buffer.from(files[name]).toString('utf8').replace(/key="plater_id" value="\d+"/g, () => `key="plater_id" value="${numbers[n++]}"`));
-  return Buffer.from(zipSync(files, {mtime: new Date('2026-01-01T00:00:00Z')}));
-}
 /** A service whose passes leave `designs`, in order, with a printer MCP that lists plates and meshes parts. */
-async function setup(t, designs, {start = true} = {}) {
+async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing = () => {}} = {}) {
   const root = await tempDir('design-plates-');
   const meshed = [];
   const modelParts = async ({modelPath, outputDir}) => {
-    meshed.push(modelPath);
+    meshing(); meshed.push(modelPath);
     const {plates} = await mcpPlates({modelPath}), folder = join(outputDir, 'meshes');
     await mkdir(folder);
     const parts = [];
@@ -51,7 +42,7 @@ async function setup(t, designs, {start = true} = {}) {
   const open = () => {
     const service = new ObjectService({store: new ObjectStore(join(root, 'objects')), runTouchup: codePasses(join(root, `passes-${services.length}`), designs), stlInfo: async () => [1, 2, 3], claudePath: '/unused',
       handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async () => {}},
-      print: {services: {store: undefined, relay: new InMemoryElicitationRelay({timeoutMs: 1000}), runner: {backend: 'bambu-printer-mcp', modelPlates: mcpPlates, modelParts, runBundle: async () => { throw new Error('unused'); }}}}});
+      print: {services: {store: undefined, relay: new InMemoryElicitationRelay({timeoutMs: 1000}), runner: {backend: 'bambu-printer-mcp', modelPlates, modelParts, runBundle: async () => { throw new Error('unused'); }}}}});
     services.push(service);
     return service;
   };
@@ -141,6 +132,16 @@ test('the plates are the inspected file’s own, and only when the receipt says 
   assert.equal(designPlates({plates: [row(0)]}, {...file, plates: [plate(0, 'Plate 1')]}), undefined, 'one plate has nothing to choose');
 });
 
+test('a plate left on its own keeps the number its file gives it, once the receipt says the same', () => {
+  const plate = (index, extra = {}) => ({index, name: 'Pads', objects: ['pads'], sliced: false, ...extra});
+  const file = (...plates) => ({sha256: 'f'.repeat(64), plates}), said = (index, name = 'Pads', extra = {}) => ({plate_count: 1, plates: [{index, name}], ...extra});
+  assert.deepEqual(designPlates(said(2), file(plate(2))), file(plate(2)));
+  assert.equal(designPlates(said(0), file(plate(0))), undefined, 'the first is what prints with nothing chosen');
+  for (const [project, of] of [[said(0), file(plate(2))], [said(2, 'Stand'), file(plate(2))], [said(2, 'Pads', {plate_count: 3}), file(plate(2))],
+    [said(2), file(plate(2, {sliced: true}))], [said(2), file(plate(0), plate(2))], [{plates: []}, file(plate(2))]])
+    assert.throws(() => designPlates(project, of), /not the ones in its file/, JSON.stringify([project, of.plates]));
+});
+
 test('a file that changes after its plates were checked fails the pass and leaves the design as it was', async t => {
   t.mock.method(console, 'error', () => {});
   const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'taller'}), other = platedDesign(['stand', 'pads'], {mark: 'swapped in'});
@@ -203,8 +204,7 @@ test('part meshes sharing a name on different plates keep their own colours', as
 
 // Clients draw the parts whose `plate` is the entry's place in the list. A file's own plate numbers can have gaps.
 test('a design whose plates are its file’s third and fourth shows each its own parts, now and once sealed', async t => {
-  const made = platedDesign(['stand','pads'], NAMES), ids = [2,3];
-  const two = {bytes:renumbered(made.bytes, [3,4]), project:{...made.project, plates:made.project.plates.map((plate, i) => ({...plate, index:ids[i]}))}};
+  const ids = [2,3], two = onPlates(platedDesign(['stand','pads'], NAMES), ids);
   const f = await setup(t, [two, platedDesign(['one piece'])]);
   const stored = await f.service.get(f.object.id);
   assert.deepEqual(stored.current.parts.map(part => part.plate), ids, 'the record keeps the file’s numbers');
@@ -228,6 +228,58 @@ test('a design whose plates are its file’s third and fourth shows each its own
   assert.ok(!('plates' in later));
   assert.deepEqual(later.versions[0].result.parts.map(part => [part.name, part.plate]), [['stand',0], ['pads',1]], 'by the plates sealed with it');
   assert.deepEqual((await f.service.get(f.object.id)).versions[0].result.parts.map(part => part.plate), ids);
+});
+
+test('an edit that leaves only the file’s third plate prints that one, and offers no choice of plates', async t => {
+  const three = platedDesign(['stand','clip','pads'], {plateNames:['Stand','Clip','Pads']});
+  const lone = onPlates(platedDesign(['pads'], {plateNames:['Pads']}), [2]);
+  const f = await setup(t, [three, lone, platedDesign(['one piece'])]);
+  await f.service.selectPlate(f.object.id, 0, 1);
+  const stored = await f.correct('Only keep the pads'), shown = publicObject(stored);
+  assert.deepEqual(stored.publishedSelection, {fileIndex:0, plateIndex:2, sliced:false}, 'what slices is the file’s own number');
+  assert.deepEqual(stored.current.plateFile, {sha256:sha256(lone.bytes), plates:[{index:2, name:'Pads', objects:['pads'], sliced:false}]});
+  assert.ok(!('plates' in shown), 'one plate is no choice, whatever its number');
+  assert.ok(!('plateFile' in shown.current));
+  const parts = [1,2].map(n => ({id:`${n}/1`, name:`pad ${n}`, plate:2, mesh:`current/parts/part-${n}.stl`}));
+  assert.deepEqual(publicObject({...stored, current:{...stored.current, parts}}).current.parts, parts, 'its parts are drawn as they are');
+  assert.deepEqual(shown.versions.map(version => version.result.plateFile?.plates.length), [3, undefined], 'nor for the sealed design');
+  assert.deepEqual((await f.service.get(f.object.id)).current, stored.current, 'the record is untouched');
+
+  const copy = await f.service.duplicate(f.object.id);
+  assert.equal(copy.publishedSelection.plateIndex, 2);
+  await f.printed(sha256(lone.bytes), 2);
+  const later = await f.correct('Make it one piece');
+  assert.equal(later.publishedSelection, undefined);
+  assert.equal(publicObject(later).versions[1].result.plateFile, undefined);
+  assert.deepEqual(later.prints.at(-1).plate, {sha256:sha256(lone.bytes), plateIndex:2});
+});
+
+test('sealed designs of one 3MF each keep the colours they were declared in when their parts come later', async t => {
+  t.mock.method(console, 'error', () => {});
+  const same = platedDesign(['stand','pads'], {...NAMES, settings:false}), other = platedDesign(['case','strap'], {settings:false});
+  const swatches = (stand, pads) => [{name:'stand', material:'PLA', ...(stand ? {colour:stand} : {})}, {name:'pads', material:'TPU', ...(pads ? {colour:pads} : {})}];
+  const between = [{name:'case', colour:'#0000FF'}, {name:'strap', colour:'#00FFFF'}];
+  for (const [name, first, last, listsAgain = true] of [
+    ['both declared', ['#111111','#FFD200'], ['#FF0000','#00FF00']],
+    ['one left undeclared first', ['#111111',undefined], ['#FF0000','#00FF00']],
+    ['none declared first', undefined, ['#FF0000','#00FF00']],
+    ['none declared last', ['#111111','#FFD200'], undefined],
+    ['none declared last, and no plate list either', ['#111111','#FFD200'], undefined, false]]) {
+    // A design with nothing declared doesn't ask for its plates, so there it is the meshes that fail the first time.
+    let listing = false, meshes = !!first;
+    const f = await setup(t, [{...same, ...(first ? {colours:swatches(...first)} : {})}, {...other, colours:between}, {...same, ...(last ? {colours:swatches(...last)} : {})}],
+      {modelPlates:async input => { if (!listing) throw new Error('offline'); return mcpPlates(input); }, meshing:() => { if (!meshes) throw new Error('offline'); }});
+    assert.deepEqual([f.object.partsChecked.outcome, f.object.versions[0].result.parts], ['retry', undefined], name);
+    listing = meshes = true; await f.correct(); listing = listsAgain;
+    const {current, versions} = await f.correct();
+    const colours = parts => parts?.map(part => part.colour);
+    assert.equal(versions.length, 3, name); assert.equal(versions[0].modelSha256, versions[2].modelSha256);
+    assert.deepEqual(colours(current.parts), last ?? [undefined,undefined], `${name}: now`);
+    assert.deepEqual(colours(versions[2].result.parts), last ?? [undefined,undefined], `${name}: the newest`);
+    assert.deepEqual(colours(versions[0].result.parts), listsAgain ? first ?? [undefined,undefined] : undefined, `${name}: the first, never in a guessed colour`);
+    assert.deepEqual(colours(versions[1].result.parts), ['#0000FF','#00FFFF'], `${name}: the one between`);
+    for (const part of versions.flatMap(version => version.result.parts ?? [])) assert.ok(existsSync(join(f.store.dir(f.object.id), part.mesh)), `${name}: ${part.mesh}`);
+  }
 });
 
 test('a verified receipt for the same bytes fills in the earlier design’s plates only on a matching file', async t => {

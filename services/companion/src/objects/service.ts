@@ -621,8 +621,13 @@ function designFilaments<T extends {name?: string}>(declared: T[], {plates, proj
 /** #874 P2-3: a part mesh the printer MCP writes is read only up to these sizes (all of a design's parts or none). */
 const MiB = 1024 * 1024, PART_MESH_LIMIT = 64 * MiB, PART_MESHES_LIMIT = 256 * MiB;
 type ModelParts = NonNullable<NonNullable<StmObject['current']>['parts']>;
+type DeclaredFilaments = NonNullable<StmObject['current']>['filaments'];
 /** A design's parts, made and checked, in a folder beside `current/parts` until they land. */
-interface BuiltParts {folder: string; sha256: string; parts: ModelParts; bytes: number}
+interface BuiltParts {folder: string; sha256: string; parts: ModelParts; bytes: number;
+  /** The same parts in the colours another design of these bytes was declared in. Undefined when its plates couldn't be read. */
+  declaredIn(declared: DeclaredFilaments): ModelParts | undefined}
+/** A design sealed before its 3MF, with this SHA-256, was meshed. */
+const awaitsParts = (version: NonNullable<StmObject['versions']>[number], sha256: string) => version.modelSha256 === sha256 && !version.result.parts;
 /** What a part-mesh job learned about a model (the project's `partsChecked`, without the path). */
 type PartsCheck = Omit<NonNullable<StmObject['partsChecked']>, 'model'>;
 /** A part-mesh job that failed on what the MCP gave it: the model was still checked. */
@@ -3176,31 +3181,38 @@ export class ObjectService {
       }
       // The colours come from the plates, as the print sheet's do. The meshes alone can't show a filament that prints only
       // walls. An MCP that can't list them leaves the meshes' own numbers; a failed answer is asked for again, never guessed.
-      const plates = declared?.length && object.current?.model === model
+      // An earlier design of these bytes still waiting for its parts needs them for its own colours, but never holds up this one.
+      const earlier = object.versions?.some(version => awaitsParts(version, sha256) && version.result.filaments?.length);
+      let unread = false;
+      const plates = (declared?.length || earlier) && object.current?.model === model
         ? await this.#plateFilaments(object, bytes, undefined, {runner, ...(stop ? {signal: stop} : {})}).catch(error => {
           if (error instanceof McpUpdateNeeded) return undefined;
-          throw new PartsFailure(error, checked('retry'));
+          if (declared?.length) throw new PartsFailure(error, checked('retry'));
+          unread = true;
+          return undefined;
         }) : undefined;
       stop?.throwIfAborted();
-      const {lookup} = plates ? designFilaments(declared!, plates)
-        : declaredFilaments(declared ?? [], listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
+      const coloured = (filaments: DeclaredFilaments = []): ModelParts => {
+        const {lookup} = plates ? designFilaments(filaments, plates)
+          : declaredFilaments(filaments, listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
+        return listed.parts.map((part, index) => {
+          const colour = lookup(part.name, part.filament)?.colour ?? part.colour;
+          return {id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
+            ...(part.painted ? {painted: true} : {}), mesh: join('current', 'parts', `part-${index + 1}.stl`)};
+        });
+      };
+      const parts = coloured(declared);
       await mkdir(folder, {mode: 0o700});
-      const parts: NonNullable<NonNullable<StmObject['current']>['parts']> = [];
       for (const [index, part] of listed.parts.entries()) {
         stop?.throwIfAborted();
         // Snapshot through one bounded, no-follow handle, then validate those exact bytes in our private folder.
         const mesh = await readModelFile(part.stlPath);
         if (mesh.length !== sizes[index]) throw new Error('a part changed size while it was being copied');
-        const name = `part-${index + 1}.stl`;
-        const target = join(folder, name);
+        const target = join(folder, basename(parts[index]!.mesh));
         await writeFile(target, mesh, {mode: 0o600, flag: 'wx'});
         if (!await isValidStl(target)) throw new Error(`the mesh of part ${part.name ?? part.id} isn’t a complete STL`);
-        const said = lookup(part.name, part.filament);
-        const colour = said?.colour ?? part.colour;
-        parts.push({id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
-          ...(part.painted ? {painted: true} : {}), mesh: join('current', 'parts', name)});
       }
-      return {built: {folder, sha256, parts, bytes: total}, check: checked('parts')};
+      return {built: {folder, sha256, parts, bytes: total, declaredIn: filaments => unread && filaments?.length ? undefined : coloured(filaments)}, check: checked('parts')};
     } catch (error) {
       await rm(folder, {recursive: true, force: true});
       if (stop?.aborted || error instanceof PartsFailure) throw error;
@@ -3339,17 +3351,19 @@ export class ObjectService {
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current']}});
       return;
     }
-    // A sealed design of the same bytes, sealed before its parts came, gets its own copy of them, made before the swap.
+    // A sealed design of the same bytes, sealed before its parts came, gets its own copy of them, made before the swap, in
+    // the colours it was declared in: the project can have come back to these bytes with others since.
     const versions: Record<string, ModelParts> = {};
     for (const version of object.versions ?? []) {
-      if (version.modelSha256 !== built.sha256 || version.result.parts) continue;
+      const parts = awaitsParts(version, built.sha256) ? built.declaredIn(version.result.filaments) : undefined;
+      if (!parts) continue;
       const folder = join(dir, 'versions', version.id, 'parts'), temp = `${folder}.sealing`;
       await rm(temp, {recursive: true, force: true});
       await mkdir(temp, {recursive: true});
-      for (const part of built.parts) await copyFile(join(built.folder, basename(part.mesh)), join(temp, basename(part.mesh)));
+      for (const part of parts) await copyFile(join(built.folder, basename(part.mesh)), join(temp, basename(part.mesh)));
       await rm(folder, {recursive: true, force: true});
       await rename(temp, folder);
-      versions[version.id] = built.parts.map(part => ({...part, mesh: join('versions', version.id, 'parts', basename(part.mesh))}));
+      versions[version.id] = parts.map(part => ({...part, mesh: join('versions', version.id, 'parts', basename(part.mesh))}));
     }
     // Then the swap and the record, back to back; the old folder goes after.
     const old = join(dir, 'current', `.parts-old-${randomUUID()}`);

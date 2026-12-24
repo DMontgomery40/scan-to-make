@@ -229,9 +229,10 @@ export interface StmObject {
     arrangedPlate?: true;
     /**
      * A design laid out on more than one plate: the plates of this `model`, as the design engine's receipt gave them and
-     * its file confirmed, with that file's SHA-256. `publishedSelection` (file 0) is the one that prints. Absent for one
-     * plate, and for a design from an MCP that didn't say: those print as they always have. A designer's kept file has
-     * its plates in `files.receipts` instead, which a design never changes.
+     * its file confirmed, with that file's SHA-256. `publishedSelection` (file 0) is the one that prints. One plate is
+     * kept only when its number isn't the first (an edit removed the others), and never sent to clients: it is no choice.
+     * Absent for a first plate on its own, and for a design from an MCP that didn't say: those print as they always have.
+     * A designer's kept file has its plates in `files.receipts` instead, which a design never changes.
      */
     plateFile?: import('../touchup/code-engine.js').DesignPlates;
     /**

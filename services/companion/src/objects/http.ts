@@ -151,6 +151,15 @@ export function projectSettingsView(object: StmObject) {
   return {status: projectStatus(object), archived: !!object.archived, ...(object.printerDestinationId ? {printerDestinationId: object.printerDestinationId} : {}), ...object.preferences};
 }
 
+type Result = NonNullable<StmObject['current']>;
+const severalPlates = (result: Result | undefined) => (result?.plateFile?.plates.length ?? 0) > 1;
+/** A design's only plate is no choice, whatever its number: clients draw a picker for any plates they are given. */
+function withoutLonePlate(result: Result): Result {
+  if (!result.plateFile || severalPlates(result)) return result;
+  const {plateFile: _plateFile, ...rest} = result;
+  return rest;
+}
+
 export function publicObject(stored: StmObject): PublicObject {
   // What the person typed, and the fit choice as fields: never the brief a client once appended to the request.
   const {typed, fit} = fitRequest(stored);
@@ -172,7 +181,9 @@ export function publicObject(stored: StmObject): PublicObject {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;
   }
-  const plates = keptFile(object) || object.current?.plateFile ? projectPlates(object) : undefined;
+  const plates = keptFile(object) || severalPlates(object.current) ? projectPlates(object) : undefined;
+  if (shown.current) shown.current = withoutLonePlate(shown.current);
+  if (shown.versions) shown.versions = shown.versions.map(version => ({...version, result: withoutLonePlate(version.result)}));
   if (plates && shown.current) {
     const parts = galleryParts(object, plates);
     if (parts !== shown.current.parts) shown.current = {...shown.current, parts};

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {prepareTouchupPass} from '../../dist/touchup/inputs.js';
 import {runTouchupWorker} from '../../dist/touchup/runner.js';
 
-const {zipSync, strToU8} = createRequire(new URL('../../../printer-handoff/package.json', import.meta.url))('fflate');
+const {unzipSync, zipSync, strToU8} = createRequire(new URL('../../../printer-handoff/package.json', import.meta.url))('fflate');
 const STL = 'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n';
 
 /**
@@ -26,6 +26,14 @@ export function platedDesign(names = ['stand', 'pads'], {mark = '', plateNames =
     ...(settings ? {'Metadata/project_settings.config': strToU8(JSON.stringify({filament_colour: names.map(() => '')}))} : {})}, {mtime: new Date('2026-01-01T00:00:00Z')}));
   return {bytes, project: {base: null, changes: [], plate_count: names.length, plates: names.map((name, index) => ({index, name: plateNames[index] ?? `Plate ${index + 1}`, build_items: [index],
     parts: [{object_id: index + 1, build_object_id: index + 10, name, filament: extruders[index]}], filaments: [{index: extruders[index], name}]}))}};
+}
+
+/** The same design on the plates with these file indices (from 0), as an edit leaves it once the others are gone. Name its plates. */
+export function onPlates({bytes, project}, indices) {
+  const files = unzipSync(bytes), name = 'Metadata/model_settings.config';
+  let n = 0;
+  files[name] = strToU8(Buffer.from(files[name]).toString('utf8').replace(/key="plater_id" value="\d+"/g, () => `key="plater_id" value="${indices[n++] + 1}"`));
+  return {bytes: Buffer.from(zipSync(files, {mtime: new Date('2026-01-01T00:00:00Z')})), project: {...project, plates: project.plates.map((plate, i) => ({...plate, index: indices[i]}))}};
 }
 
 /** `runTouchup` for a service: each pass is a code pass over the run that left the next of `designs`, read by the real runner. */

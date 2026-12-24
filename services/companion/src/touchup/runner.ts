@@ -58,7 +58,7 @@ export interface TouchupResult {
   model?: string;
   /** A request in several colours: the printer MCP's multi-part 3MF (counterpart_make_3mf), each part on its filament. */
   parts?: string;
-  /** The plates of `parts`, when the design has more than one: as its cad/1 receipt says, checked against its bytes. */
+  /** The plates of `parts`, unless it is only a first plate: as its cad/1 receipt says, checked against its bytes. */
   plateFile?: DesignPlates;
   /** The colour (and material, when named) the worker declares for each of `parts`' filaments, in order. */
   partColours?: {name?: string; colour?: string; material?: string}[];

@@ -16,7 +16,7 @@ import {createControlDispatcher} from '../dist/local-control-services.js';
 import {showing, showingRunner, shownSlice} from './support/shown-print.mjs';
 import {createHash} from 'node:crypto';
 import {blockedRow, blockedSpoolProposals, dockSpools} from './support/mcp-filaments.mjs';
-import {codePasses, platedDesign} from './support/plated-design.mjs';
+import {codePasses, onPlates, platedDesign} from './support/plated-design.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid m\n' + ' '.repeat(40));
@@ -436,6 +436,31 @@ test('each plate of a design slices, maps, prints and is recorded as itself', as
   const {plates} = publicObject(await new ObjectStore(join(f.root, 'objects')).get(f.object.id));
   assert.equal(plates[0].status, 'printed'); assert.ok(plates[0].completedAtMs, 'the first plate stays printed while the second prints, on disk too');
   assert.equal(plates[1].selected, true); assert.match(plates[1].status, /^(preparing|printing)$/); assert.equal(plates[1].completedAtMs, undefined);
+});
+
+// Live approval review, Dec 24: the edit's meshes showed, but Print asked for plate 1, which its file no longer has.
+test('a design edited down to its file’s third plate offers that plate’s spools, and Estimate and Print use the ones chosen', async t => {
+  const three = platedDesign(['stand','clip','pads'], {plateNames:['Stand','Clip','Pads'], settings:false, extruders:[1,1,2]});
+  const lone = onPlates(platedDesign(['pads'], {plateNames:['Pads'], settings:false, extruders:[2]}), [2]);
+  const f = await plated(t, [three, lone]);
+  await f.service.selectPlate(f.object.id, 0, 2);
+  const before = await f.service.colourMapping(f.object.id);
+  await f.correct();
+  const {filaments, trays, modelVersion} = await f.service.colourMapping(f.object.id);
+  assert.deepEqual(filaments.map(x => [x.index, x.name, x.colour, x.material, x.slot]), [[2, 'pads', '#FFD200', 'PLA', 1]]);
+  await f.service.estimate(f.object.id);
+  assert.deepEqual([f.runs.at(-1).estimate.selection.plateIndex, f.runs.at(-1).estimate.selection.amsMapping], [2, [-1, 1]]);
+
+  const spool = trays.find(tray => tray.slot === 0), chosen = {filaments:[spool], filamentsModelVersion:modelVersion};
+  assert.notEqual(spool.slot, filaments[0].slot, 'not the one proposed');
+  await assert.rejects(f.service.estimate(f.object.id, {...chosen, filamentsModelVersion:before.modelVersion}), /The model changed since you chose its spools/);
+  await f.service.estimate(f.object.id, chosen);
+  assert.deepEqual([f.runs.at(-1).estimate.selection.plateIndex, f.runs.at(-1).estimate.selection.amsMapping], [2, [-1, 0]]);
+  const run = await f.finish(chosen);
+  assert.deepEqual([run.selection.plateIndex, run.selection.amsMapping], [2, [-1, 0]]);
+  const printed = await f.service.get(f.object.id);
+  assert.deepEqual(printed.print.plate, {sha256:createHash('sha256').update(lone.bytes).digest('hex'), plateIndex:2});
+  assert.deepEqual(printed.print.spools.map(item => item.index), [2]);
 });
 
 // Review of d6a1d16c: both MCPs write and read a 3MF with no filament settings. Its plates then say only which filaments

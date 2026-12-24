@@ -214,19 +214,20 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
 /** A designed 3MF's plates, as printed: good only for the file whose bytes have this SHA-256. */
 export interface DesignPlates {sha256: string; plates: ModelFileInfo['plates']}
 /**
- * The plates of a design's 3MF, when its cad/1 receipt (`three_mf_project.plates`) says it has more than one to choose.
+ * The plates of a design's 3MF, as its cad/1 receipt (`three_mf_project.plates`) says, when it isn't only a first plate.
  * What a person reads and picks is the inspected file's own index, name and objects, bound to its bytes, never the
  * receipt's. The MCP writes its receipt by reading that same file, so the two always agree on every plate's index and name:
  * when they don't, the receipt is of another file, and this throws rather than offer a plate under a name nobody can
- * vouch for. Undefined for one plate, which needs no choosing, and for an MCP that doesn't say.
+ * vouch for. An edit can leave one plate that keeps a later number, and that number is what slices, so it is kept too.
+ * Undefined for a first plate on its own, which prints with nothing chosen, and for an MCP that doesn't say.
  */
 export function designPlates(project: unknown, file: Pick<ModelFileInfo, 'sha256' | 'plates'>): DesignPlates | undefined {
   const said = project && typeof project === 'object' ? project as {plates?: unknown; plate_count?: unknown} : {};
   if (said.plates === undefined || said.plates === null) return undefined;
   const rows = Array.isArray(said.plates) ? said.plates.map(row => row && typeof row === 'object' ? row as Record<string, unknown> : {}) : [];
-  if (rows.length === 1 && file.plates.length < 2) return undefined;
+  if (rows.length === 1 && file.plates.length < 2 && !file.plates[0]?.index) return undefined;
   const named = new Map<unknown, unknown>(rows.map(row => [row.index, row.name]));
-  if (rows.length < 2 || named.size !== rows.length || file.plates.length !== rows.length || (said.plate_count !== undefined && said.plate_count !== rows.length)
+  if (!rows.length || named.size !== rows.length || file.plates.length !== rows.length || (said.plate_count !== undefined && said.plate_count !== rows.length)
       || !file.plates.every(plate => named.get(plate.index) === plate.name && !plate.sliced))
     throw new Error('The plates it reports are not the ones in its file.');
   return {sha256: file.sha256, plates: file.plates};
