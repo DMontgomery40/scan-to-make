@@ -392,6 +392,7 @@ data class PrinterDestination(
         val plateLayout: Boolean? = null,
         /** How many spools one arranged plate can use, as the MCP reports it; absent means no limit is reported. */
         val plateFilamentLimit: Int? = null,
+        val filamentPresets: Boolean? = null, val customFilaments: Boolean? = null,
     ) {
         @Serializable data class Update(val message: String = "", val latestVersion: String? = null)
         @Serializable data class Server(val name: String, val version: String)
@@ -440,7 +441,9 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                            val feed: String? = null, val suggestion: String? = null,
                            /** What to do by hand to load it, in the computer's words. Shown, and sent back exactly with this spool:
                             *  that is how the computer knows the step was on the sheet. */
-                           val manualFeedNote: String? = null) {
+                           val manualFeedNote: String? = null,
+                           val opacity: FilamentOpacity? = null) {
+    val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     val isExternal: Boolean get() = feed == "external"
     /** The very spool [other] was when it was chosen, in its place: not only the same slot. What is said about it (a suggestion, how to load it) can change. */
     fun isSameSpool(other: PrinterFilament): Boolean = identity == other.identity
@@ -460,7 +463,10 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
     /** The spool as Estimate and Print send it; no `manualFeedNote` key when it has none, which an older computer refuses. */
     fun toJson(): JsonObject = JsonObject(mapOf("slot" to JsonPrimitive(slot), "colour" to JsonPrimitive(colour), "material" to JsonPrimitive(material),
         "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)) +
-        listOfNotNull(manualFeedNote?.let { "manualFeedNote" to JsonPrimitive(it) }))
+        listOfNotNull(
+            opacity?.let { "opacity" to JsonPrimitive(it.wire) },
+            manualFeedNote?.let { "manualFeedNote" to JsonPrimitive(it) },
+        ))
 }
 
 /**
@@ -472,7 +478,10 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
  */
 @Serializable
 data class UnavailableSpool(val slot: Int, val label: String, val feed: String, val destinationId: String, val reason: String,
-                            val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null) {
+                            val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null,
+                            val opacity: FilamentOpacity? = null) {
+    val isExternal get() = feed == "external"
+    val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     /** "Dock 5 · Black PLA Basic", as a choosable spool reads; "Dock 5" when that is all the printer knows. */
     val title: String get() = listOfNotNull(label, listOf(name, material).firstOrNull { !it.isNullOrBlank() }).joinToString(" · ")
 }
@@ -569,7 +578,8 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
                        /** The estimate's own `designId`, never the project's: another design can slice to the very same file. */
                        val designId: String? = null,
                        /** The send the person [checked] (`Project.printCheckId` as the sheet showed it); null from a computer that doesn't name it. */
-                       val printCheckId: String? = null) {
+                       val printCheckId: String? = null,
+                       val libraryFilamentId: String? = null, val libraryFilamentIds: List<String?>? = null) {
     /** The estimate of these exact choices (no `checked`, no slice yet): it slices the file Print then sends. */
     fun estimateBody(destinationId: String?): JsonObject =
         JsonObject(body - "checked" - "printCheckId" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
@@ -587,6 +597,10 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
             PrintColour.External -> json["colour"] = JsonObject(mapOf("external" to JsonPrimitive(true)))
             is PrintColour.Material -> json["colour"] = JsonObject(mapOf("material" to JsonPrimitive(colour.material)))
             null -> {}
+        }
+        libraryFilamentId?.let { json["libraryFilamentId"] = JsonPrimitive(it) }
+        libraryFilamentIds?.takeIf { ids -> ids.any { it != null } }?.let { ids ->
+            json["libraryFilamentIds"] = kotlinx.serialization.json.JsonArray(ids.map { JsonPrimitive(it) })
         }
         if (quality != PrintQuality.Standard) json["quality"] = JsonPrimitive(quality.wire)
         if (strength != PrintStrength.Standard) json["strength"] = JsonPrimitive(strength.wire)

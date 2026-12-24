@@ -10,6 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -111,6 +114,26 @@ fun PrintersScreen(back: () -> Unit) {
             else if (list.isEmpty()) Text(if ("printerAdd" in capabilities) "No printers are set up on your computer yet." else "No printers are set up on your computer yet. Add one in Counterpart on your computer (bambu-printer-mcp or mcp-3D-printer-server).", color = Palette.secondary)
             if ("printerAdd" in capabilities) PrimaryButton("Add a Printer", Modifier.fillMaxWidth().testTag("add-printer")) { adding = true }
             val severalPrinters = (list?.size ?: 0) > 1
+            if ("defaultPrinter" in capabilities && !list.isNullOrEmpty()) {
+                var expanded by remember { mutableStateOf(false) }
+                Box(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card)
+                        .testTag("default-printer-menu").clickable(enabled = savingDefault == null) { expanded = true }
+                        .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Default printer", fontWeight = FontWeight.SemiBold)
+                            Text(list.find { it.id == defaultId }?.name ?: "Choose a printer", color = Palette.secondary)
+                        }
+                        Icon(CIcons.Chevron, null)
+                    }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        list.filterNot { it.isMonitoring }.forEach { printer ->
+                            DropdownMenuItem(text = { Text("${printer.name} · ${printer.stateWords}") },
+                                enabled = printer.id != defaultId, onClick = { expanded = false; makeDefault(printer.id) })
+                        }
+                    }
+                }
+            }
             if (severalPrinters && capabilitiesLoaded && "defaultPrinter" !in capabilities)
                 Text("Update Counterpart on your computer to change the default printer here.", color = Palette.needsYou, fontSize = 13.sp)
             // Its card shows why; a printer that has left the list says so here.
@@ -164,6 +187,15 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
     val app = Counterpart.instance
     val state = AppState.of(context)
     val scope = rememberCoroutineScope()
+    var news by remember { mutableStateOf(false) }
+    var together by remember { mutableStateOf<com.scantomake.counterpart.api.PlatePlan?>(null) }
+    val catalog by state.catalog.collectAsState()
+    val projects by state.projects.collectAsState()
+    val sending by state.sending.collectAsState()
+    val caps by state.capabilities.collectAsState()
+    val plan = com.scantomake.counterpart.api.PlatePlan.fromHome(caps, catalog, projects, sending)
+    if (ReleaseActions(state, plan, openPrinters, automatic = false, together = together,
+            setTogether = { together = it }, manual = news, dismiss = { news = false })) return
     val status by state.status.collectAsState()
     val macName by state.macName.collectAsState()
     var name by remember { mutableStateOf(app.prefs.getString(Counterpart.DEVICE_NAME_KEY, null) ?: app.pairingStore.deviceName()) }
@@ -288,6 +320,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             Text("A ZIP of this app's version, the connection to your computer, recent errors and the scans on this phone, without their pictures. Tokens, codes, addresses and e-mail addresses are removed. Send it with your report; the computer's own Export Diagnostics has the rest.",
                 color = Palette.secondary, fontSize = 12.sp)
             SectionTitle("About")
+            SecondaryButton("What's New", Modifier.fillMaxWidth()) { news = true }
             Text("Counterpart for Android 0.1.0 · open source · github.com/DMontgomery40/scan-to-make", color = Palette.secondary, fontSize = 13.sp)
         }
     }

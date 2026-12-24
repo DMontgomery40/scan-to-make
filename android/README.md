@@ -19,13 +19,21 @@ in sliced originals. Printers includes the MCP-reported connection choices, sele
 and updates through the companion's existing updater. Update events show completion or failure; an uncertain
 update request is never automatically resent. Pairing, status and error wording also supports a Linux computer;
 Linux desktop integration and all Android × Mac/Linux acceptance remain open.
-Settings → Printers has the Filament Library (`/v1/filaments`, `/healthz` `filamentLibrary`): spare spools to list,
-search, add, edit and remove, refreshed on `settings.changed`; a save whose reply was lost is read back, never resent.
-The print sheet offers Print Together (`POST /v1/objects/plate`, `makePlate` and the printer's `plateLayout`) from a
-finished STL project: 2–64 projects, a spool each or one shared, the printer's `plateFilamentLimit` said before Create
-Plate, and the new plate opened in its own sheet; a lost reply is never resent. A project's offline printer stays
-chosen and says so, with no spool, colour or estimate reads until it reconnects or another printer is chosen; every
-read is applied only for the printer, plate and model it was asked for, so a late reply from a printer just left can't
+
+Settings → Printers includes the Filament Library. Import user presets from the slicer or start with a user preset,
+a system preset, or material defaults supplied by the companion. Edit temperatures, flow, cooling, retraction,
+drying and opacity. Changes from other clients refresh after editing. A lost save reply requires a reload.
+Printers also shows loaded docks and external feeds separately. For non-RFID spools, use the printer's AMS and
+tray IDs or choose an external feed. Printers supporting custom profiles can use saved settings for estimates
+and prints. Live AMS spools only offer profiles from a compatible polymer family.
+
+Print Together opens from Home with two finished STL projects or from a finished project's print sheet when the
+companion advertises `makePlate` and a printer supports `plateLayout`. Choose the printer and 2–64 projects,
+then share spools as needed to fit the printer's `plateFilamentLimit`. Creating the plate opens a print preview.
+Settings → About reopens What's New, which appears automatically on an idle Home after an upgrade.
+
+A project's offline printer stays selected. Spool, color and estimate requests wait until the printer reconnects
+or you choose another one. Each reply applies only to the printer, plate and model requested, so a late reply can't
 replace the chosen printer's spools. Spool labels (an H3C's dock, nozzle and flow) are shown whole and re-slice when
 they change. Unit and Robolectric coverage only; not yet run against a real H3C.
 Finished prints stop camera refreshes and hide Pause/Resume/Stop and remaining-time claims; a retained camera

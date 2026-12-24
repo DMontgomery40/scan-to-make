@@ -35,6 +35,16 @@ data class PlatePlan(
                 model.lowercase().endsWith(".stl") && !model.startsWith("/") && model.split("/").none { it.isEmpty() || it == "." || it == ".." }
         }
 
+        /** Home has no anchor project. Prefer the default only if it can prepare this plate now. */
+        fun fromHome(capabilities: Set<String>, catalog: PrinterCatalog?, projects: List<Project>, busy: Set<String>): PlatePlan? {
+            if ("makePlate" !in capabilities || catalog == null) return null
+            val printers = catalog.destinations.filter { it.capabilities?.plateLayout == true && !it.isMonitoring }
+            val printer = catalog.resolved(null)?.takeIf { it.offersPlateLayout }
+                ?: printers.firstOrNull { it.offersPlateLayout } ?: printers.firstOrNull() ?: return null
+            val eligible = projects.filter { it.id !in busy && !it.isArchived && canUse(it) }
+            return if (eligible.size < 2) null else PlatePlan("", printer, eligible, emptyList(), emptyMap())
+        }
+
         /** The plan Print Together opens with: [starting] picked, every other usable project not [busy] offered. */
         fun start(starting: Project, printer: PrinterDestination, library: List<Project>, busy: Set<String> = emptySet()) = PlatePlan(
             id = starting.id, printer = printer,
@@ -82,7 +92,7 @@ data class PlatePlan(
         return if (!shared && groups.values.toSet().size > limit) limit else null
     }
 
-    val canCreate: Boolean get() = items.size >= 2 && exceededSpoolLimit == null
+    val canCreate: Boolean get() = printer.offersPlateLayout && items.size >= 2 && exceededSpoolLimit == null
 
     /** The request body: the printer and every picked project with its colour group. */
     fun body(): JsonObject = JsonObject(mapOf("destinationId" to JsonPrimitive(printer.id), "items" to JsonArray(items.map { it.toJson() })))

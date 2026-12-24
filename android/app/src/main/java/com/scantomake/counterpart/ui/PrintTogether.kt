@@ -28,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,7 +70,11 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
     val client = Counterpart.instance.companion
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
-    var plan by remember(start.id) { mutableStateOf(start) }
+    val catalog by state.catalog.collectAsState()
+    val printers = catalog?.destinations.orEmpty().filter { it.capabilities?.plateLayout == true && !it.isMonitoring }
+    var picks by remember(start.id) { mutableStateOf(start) }
+    val active = printers.find { it.id == picks.printer.id }
+    val plan = picks.copy(printer = active ?: picks.printer)
     var search by remember { mutableStateOf("") }
     var creating by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -78,7 +83,7 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
     val locked = creating || checkLibrary
 
     fun create() {
-        if (locked || !plan.canCreate) return
+        if (locked || active == null || !plan.canCreate) return
         // The picks as they are now: a project that changed or went busy since Print Together opened is not sent.
         val latest = state.projects.value
         val stale = items.any { item ->
@@ -115,7 +120,24 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Give each model its own spot on one plate for ${plan.printer.name}. The original projects stay unchanged.", color = Palette.secondary)
-            Segmented(listOf("A spool per project", "One shared spool"), if (plan.shared) 1 else 0, enabled = !locked) { plan = plan.sharing(it == 1) }
+            if (plan.id.isEmpty() || printers.size > 1 || active == null) {
+                var choosing by remember { mutableStateOf(false) }
+                Box {
+                    SecondaryButton("Printer · ${plan.printer.name}", Modifier.fillMaxWidth(), enabled = !locked) { choosing = true }
+                    DropdownMenu(choosing, onDismissRequest = { choosing = false }) {
+                        printers.forEach { printer ->
+                            DropdownMenuItem(text = { Text("${printer.name} · ${printer.stateWords}") },
+                                enabled = printer.offersPlateLayout, onClick = {
+                                    picks = plan.copy(printer = printer)
+                                    choosing = false
+                                    problem = null
+                                })
+                        }
+                    }
+                }
+            }
+            if (active?.offersPlateLayout != true) Text("Choose an available printer or reconnect this one.", color = Palette.needsYou)
+            Segmented(listOf("A spool per project", "One shared spool"), if (plan.shared) 1 else 0, enabled = !locked) { picks = plan.sharing(it == 1) }
             if (plan.projects.size > 1) {
                 OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth().testTag("plate-search"),
                     label = { Text("Find a project") }, singleLine = true, leadingIcon = { Icon(CIcons.Search, null) }, enabled = !locked)
@@ -125,16 +147,16 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
                         filtered.forEachIndexed { index, project ->
                             if (index > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
                             PlateProjectRow(project, plan, items, enabled = !locked,
-                                toggle = { plan = plan.toggle(project.id) },
-                                colour = { other -> plan = plan.useColour(project.id, other) })
+                                toggle = { picks = plan.toggle(project.id) },
+                                colour = { other -> picks = plan.useColour(project.id, other) })
                         }
-                        if (filtered.size == 1) Text("No other matching projects.", Modifier.padding(12.dp), color = Palette.secondary)
+                        if (filtered.none { it.id != plan.id }) Text("No other matching projects.", Modifier.padding(12.dp), color = Palette.secondary)
                     }
                 }
                 val colours = plan.colourCount
-                Text("${items.size} selected · $colours ${if (colours == 1) "colour" else "colours"}", Modifier.testTag("plate-summary"), fontWeight = FontWeight.SemiBold)
+                Text("${items.size} selected · $colours ${if (colours == 1) "color" else "colors"}", Modifier.testTag("plate-summary"), fontWeight = FontWeight.SemiBold)
                 Text(if (plan.shared) "Choose one spool for the whole plate in the preview."
-                    else "Use the same colour number to share a spool. Choose the spools in the preview.", color = Palette.secondary, fontSize = 13.sp)
+                    else "Use the same color number to share a spool. Choose the spools in the preview.", color = Palette.secondary, fontSize = 13.sp)
             } else GlassCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("Add another STL project", fontWeight = FontWeight.SemiBold)
@@ -142,14 +164,14 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
                 }
             }
             val limit = plan.exceededSpoolLimit
-            if (limit != null) Text("⚠ This printer supports up to $limit colours on one plate. Share a spool or choose fewer projects.",
+            if (limit != null) Text("⚠ This printer supports up to $limit colors on one plate. Share a spool or choose fewer projects.",
                 Modifier.testTag("plate-spool-limit"), color = Palette.needsYou)
             else problem?.let { Text("⚠ $it", Modifier.testTag("plate-problem"), color = Palette.needsYou) }
         }
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             SecondaryButton(if (checkLibrary) "Close" else "Cancel", Modifier.weight(1f), enabled = !creating) { done(null) }
             PrimaryButton(if (creating) "Creating plate…" else "Create Plate", Modifier.weight(1f).testTag("create-plate"),
-                enabled = plan.canCreate && !locked) { create() }
+                enabled = active != null && plan.canCreate && !locked) { create() }
             if (creating) CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp)
         }
     }
@@ -171,9 +193,9 @@ private fun PlateProjectRow(project: Project, plan: PlatePlan, items: List<Plate
         if (!plan.shared && item != null) {
             var open by remember(project.id) { mutableStateOf(false) }
             Box {
-                Text("Colour ${item.filament}", Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.card)
+                Text("Color ${item.filament}", Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.card)
                     .clickable(enabled = enabled, role = Role.Button) { open = true }
-                    .semantics { contentDescription = "Colour for $title"; stateDescription = "Colour ${item.filament}" }
+                    .semantics { contentDescription = "Color for $title"; stateDescription = "Color ${item.filament}" }
                     .testTag("plate-colour-${project.id}").padding(horizontal = 10.dp, vertical = 8.dp), color = Palette.filament, fontSize = 14.sp)
                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
                     DropdownMenuItem(text = { Text("Use its own spool") }, onClick = { open = false; colour(null) })
