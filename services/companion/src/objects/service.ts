@@ -39,6 +39,10 @@ import type {DesignEngine} from '../touchup/invocation.js';
 import {readDesignChecks, verifyStoredDesignChecks} from './design-checks.js';
 import {codeStanding, copyDesign, declaredMaterial, isCodeDesign, redeclared, rejudged, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
 
+const hasDesignChecks = (object: StmObject) =>
+  !!object.current?.designChecks || !!object.versions?.some(v => !!v.result?.designChecks);
+const CURRENT_ENTRIES = ['renders', 'model.stl', 'model.3mf', 'design', 'design.f3d', 'parameters.json'] as const;
+
 type SavedDesign = NonNullable<NonNullable<StmObject['current']>['design']>;
 const absoluteDesign = (dir: string, design: CodeDesign): CodeDesign => ({script: join(dir, design.script), parameters: join(dir, design.parameters),
   ...(design.inputs ? {inputs: join(dir, design.inputs)} : {}), ...(design.step ? {step: join(dir, design.step)} : {}), ...(design.result ? {result: join(dir, design.result)} : {})});
@@ -1014,7 +1018,7 @@ export class ObjectService {
       return archived ? {...rest, archived: true} : rest;
     });
     await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['archived']}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   /** Save future-work defaults through the same gate as the project's other mutations. */
@@ -1071,7 +1075,7 @@ export class ObjectService {
           ...(patch.printerDestinationId !== undefined ? {printerDestinationId: destination ?? undefined} : {}), preferences, ...(moved ? forgetOwnSettings(o) : {})};
       });
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys}});
-      return this.#changed(this.#settingsForPrinter(updated, this.#destinationId(updated)));
+      return this.#emitChanged(this.#settingsForPrinter(updated, this.#destinationId(updated)));
     });
   }
 
@@ -1104,7 +1108,7 @@ export class ObjectService {
         const born = await this.#deps.store.update(created.id, o => ({...o, title, state:'ready', current, pageDesign:{id:version.id, model:current.model}, versions:[version]}));
         await this.#emit({id:randomUUID(), type:'project.updated', projectId:born.id, data:{keys:['created']}});
         void this.#queueParts(born.id, current.model, filaments);
-        return this.#changed(born);
+        return this.#emitChanged(born);
       } catch (error) { await this.#deps.store.remove(created.id); throw error; }
     } finally { release?.(); }
   }
@@ -1171,7 +1175,7 @@ export class ObjectService {
         const born = sealed ? await this.#deps.store.update(result.id, o => ({...o, pageDesign: {id: sealed.id, model: current.model}, versions: [sealed]}), {keepUpdatedAt: true}) : result;
         await this.#emit({id: randomUUID(), type: 'project.updated', projectId: born.id, data: {keys: ['created']}});
         if (isMultipart(born) && !born.current!.parts) this.#queueParts(born.id, born.current!.model, born.current!.filaments);
-        return this.#changed(born);
+        return this.#emitChanged(born);
       } catch (error) { await this.#deps.store.remove(duplicate.id); throw error; }
     });
   }
@@ -1203,7 +1207,7 @@ export class ObjectService {
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
       void this.#gate(seeded.id, () => this.#bringScan(seeded.id)).catch(() => undefined);
-      return this.#changed(seeded);
+      return this.#emitChanged(seeded);
     });
   }
 
@@ -1337,7 +1341,7 @@ export class ObjectService {
       answered = await this.#deps.store.update(id, o => ({...o, versions: o.versions?.map(v => v.id === version.id ? version : v)}));
       if (!ofPage) {
         await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
-        return this.#changed(answered);
+        return this.#emitChanged(answered);
       }
     }
     // Already there (the state itself, not just the label: a sent project marked printed is a real change).
@@ -1352,7 +1356,7 @@ export class ObjectService {
       // and answer with the project as it now is (review finding 4), never the copy read before the write.
       if (!answered) return object;
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['versions']}});
-      return this.#changed(answered);
+      return this.#emitChanged(answered);
     }
     if (object.state === 'touching-up' || object.state === 'printing') throw new InvalidStateError('Wait until the current step finishes.');
     if ((status === 'works' || status === 'printed') && !object.current) throw new InvalidStateError("There's no model yet, so it can't be marked printed.");
@@ -1383,7 +1387,7 @@ export class ObjectService {
       }
     });
     await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['status']}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
 
@@ -1392,7 +1396,7 @@ export class ObjectService {
     return this.#gate(id, async () => {
       const updated = await this.#deps.store.update(id, object => ({...object, title}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['title']}});
-      return this.#changed(updated);
+      return this.#emitChanged(updated);
     });
   }
 
@@ -1424,7 +1428,7 @@ export class ObjectService {
           const ask = {id: randomUUID(), type: 'file' as const, kind: 'file' as const, question: starterFileQuestion(starter),
             url: starter.url, modelName: starter.title, site: starter.site, accepts: ['3mf' as const],
             answers: ['file' as const], status: 'open' as const, askedAtMs: Date.now()};
-          return this.#changed(await store.update(created.id, o => ({...o, state: 'needs-closeup', ask})));
+          return this.#emitChanged(await store.update(created.id, o => ({...o, state: 'needs-closeup', ask})));
         }
       } catch (error) { await store.remove(created.id); throw error; }
     });
@@ -1459,7 +1463,7 @@ export class ObjectService {
     const chosen = this.#resolveNewDestination(destinationId);
     // How the size is settled belongs to a fit with words; anything else has none to keep.
     const created = await this.#newProject(instructions, link ? 'published' : kind, !link && kind === 'fit' && instructions?.trim() ? fit : undefined, chosen);
-    return this.#changed(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
+    return this.#emitChanged(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
   }
   async list(options?: {incremental: boolean}) {
     const stored = await this.#deps.store.list({snapshots:true});
@@ -1668,7 +1672,7 @@ export class ObjectService {
     let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     object = await this.#withPage(object);
-    object = await this.#verifiedDesignChecks(object);
+    if (hasDesignChecks(object)) object = await this.#verifiedDesignChecks(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
     const statusOf = (report: Pick<PrintReport, 'state' | 'job' | 'observedAt'>) => {
@@ -2129,7 +2133,7 @@ export class ObjectService {
           ? {colourPrinterKey: undefined, historicalFeed: undefined, preferences: {...o.preferences, printDefaults: defaults}}
           : colour ? {colourPrinterKey: owner} : {}), ...(moved ? forgetOwnSettings(o) : {})};
       });
-      return this.#changed(this.#settingsForPrinter(updated, chosen));
+      return this.#emitChanged(this.#settingsForPrinter(updated, chosen));
     });
   }
 
@@ -2140,7 +2144,7 @@ export class ObjectService {
       if (object.state !== 'new') throw new InvalidStateError('The description cannot change after work starts. Send a correction instead.');
       if (patch.kind !== undefined && object.kind === 'published')
         throw new InvalidStateError('A published model project can’t become a copy or a new design. Start a new project instead.');
-      return this.#changed(await this.#deps.store.update(id, current => {
+      return this.#emitChanged(await this.#deps.store.update(id, current => {
         const next = {...current,
           ...(patch.instructions !== undefined ? {instructions: patch.instructions.trim() || undefined} : {}),
           ...(patch.kind !== undefined ? {kind: patch.kind} : {}),
@@ -2192,7 +2196,7 @@ export class ObjectService {
     requireCaptureSender(object, sender);
     if (object.state !== 'new') throw new InvalidStateError('The scan can only be added before the touch-up starts.');
     await this.#deps.store.addFile(id, 'scan', name, bytes);
-    return this.#changed(await this.#deps.store.update(id, o => ({...o, scan: name, ...(options.preview ? {scanSource: 'phone-preview' as const} : {})})));
+    return this.#emitChanged(await this.#deps.store.update(id, o => ({...o, scan: name, ...(options.preview ? {scanSource: 'phone-preview' as const} : {})})));
   }
 
   /**
@@ -2219,7 +2223,7 @@ export class ObjectService {
         if (object.scan || await this.#captureArriving(object)) throw new InvalidStateError(NOT_THIS_SCAN);
         await this.#dropCapture(id);
       }
-      return this.#changed(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), ...(sender ? {deviceId: sender} : {}), atMs: this.#now()}})));
+      return this.#emitChanged(await this.#deps.store.update(id, o => ({...o, captureDeclared: {source: 'object-capture' as const, images: manifest.images, ...(run ? {run} : {}), ...(sender ? {deviceId: sender} : {}), atMs: this.#now()}})));
     });
   }
 
@@ -2243,7 +2247,7 @@ export class ObjectService {
       if (declared.run ? declared.run !== named.run : JSON.stringify(declared.images) !== JSON.stringify(named.images)) {
         throw new InvalidStateError(NOT_THIS_SCAN);
       }
-      return this.#changed(await this.#dropCapture(id));
+      return this.#emitChanged(await this.#dropCapture(id));
     });
   }
 
@@ -2287,7 +2291,7 @@ export class ObjectService {
       }
       if (object.captureCompletion) await this.#deps.store.update(id, o => ({...o, captureCompletion: undefined}));
       await this.#deps.store.addFile(id, 'capture', name, bytes);
-      return this.#changed(await this.#deps.store.update(id, o => {
+      return this.#emitChanged(await this.#deps.store.update(id, o => {
         const capture = o.capture ?? [];
         return {...o, capture: capture.includes(name) ? capture : [...capture, name], captureCompletion: undefined,
           ...(o.captureDeclared ? {captureDeclared: {...o.captureDeclared, atMs: this.#now()}} : {})};
@@ -2310,7 +2314,7 @@ export class ObjectService {
       const stored = Buffer.from(JSON.stringify(camera, null, 2) + '\n', 'utf8');
       await writeCaptureCamera(this.dir(id), camera);
       // Review R5: the camera file is the scan still arriving, so it renews the lease as a frame does.
-      return this.#changed(await this.#deps.store.update(id, o => ({...o,
+      return this.#emitChanged(await this.#deps.store.update(id, o => ({...o,
         captureCamera: {sha256: captureCameraDigest(stored), frameCount: camera.frames.length},
         captureCompletion: undefined,
         ...(o.captureDeclared ? {captureDeclared: {...o.captureDeclared, atMs: this.#now()}} : {})})));
@@ -2327,7 +2331,7 @@ export class ObjectService {
       if (!takesScan(object) || object.scan) throw new InvalidStateError('Depth can only be added before reconstruction starts.');
       if (object.captureCompletion) await this.#deps.store.update(id, o => ({...o, captureCompletion: undefined}));
       await this.#deps.store.addFile(id, 'capture', name, bytes);
-      return this.#changed(await this.#deps.store.update(id, o => ({...o,
+      return this.#emitChanged(await this.#deps.store.update(id, o => ({...o,
         captureDepth: o.captureDepth?.includes(name) ? o.captureDepth : [...(o.captureDepth ?? []), name],
         captureCompletion: undefined,
         ...(o.captureDeclared ? {captureDeclared: {...o.captureDeclared, atMs: this.#now()}} : {}),
@@ -2339,7 +2343,7 @@ export class ObjectService {
   async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
     await this.get(id);
     await this.#deps.store.addFile(id, 'photos', name, bytes);
-    return this.#changed(await this.#deps.store.update(id, o => {
+    return this.#emitChanged(await this.#deps.store.update(id, o => {
       if (o.photos.includes(name)) return o;
       // With no model after an initial failure, added evidence is for Try Again.
       // Preserve the sender's message ownership even if its upload arrives after failure.
@@ -2450,7 +2454,7 @@ export class ObjectService {
     const cached = starter ? await this.#cachedKit(starter) : undefined;
     if (starter && cached) {
       console.error(`starter ${starter.id}: project ${id} uses the designer’s files already on this computer (cache), no download: ${cached.map(file => basename(file)).join(', ')}`);
-      return this.#changed(await this.#keepPublished(id, cached, {...(object.credit ? {credit: object.credit} : {})}));
+      return this.#emitChanged(await this.#keepPublished(id, cached, {...(object.credit ? {credit: object.credit} : {})}));
     }
     // A published model whose Downloads macOS won't let the companion read: one sentence, never a silent new download.
     if (object.kind === 'published' && waiting && await folderAccess(this.#downloads()) === 'denied') return this.#downloadsDenied(id);
@@ -2459,7 +2463,7 @@ export class ObjectService {
       const found = await this.#starterOnDisk(starter);
       if (found) {
         console.error(`starter ${starter.id}: project ${id} uses the designer’s files already on this computer (${found.from}), no download: ${found.files.map(file => basename(file)).join(', ')}`);
-        return this.#changed(await this.#keepPublished(id, found.files, {...(object.credit ? {credit: object.credit} : {})}));
+        return this.#emitChanged(await this.#keepPublished(id, found.files, {...(object.credit ? {credit: object.credit} : {})}));
       }
     }
     if (object.state === 'needs-closeup') return this.#pass(object, {});
@@ -2693,7 +2697,7 @@ export class ObjectService {
       // An uncertain send stays on its own plate (plateProgress keeps it "unknown"); the others stay choosable.
       if (!Number.isSafeInteger(fileIndex) || !Number.isSafeInteger(plateIndex) || !projectPlates(object).some(p => p.fileIndex === fileIndex && p.plateIndex === plateIndex))
         throw new InvalidStateError('Choose a plate in this model.');
-      const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
+      const updated = await this.#emitChanged(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
       // #691: another file's parts are its own, made after the choice is saved (#874 P1-1); another plate of the same
       // file keeps them (each part names its plate).
       if (updated.current?.model !== object.current?.model) this.#queueSelectedParts(updated);
@@ -3035,7 +3039,7 @@ export class ObjectService {
           ({...o, failure: `Couldn't start making it again: ${error instanceof Error ? error.message : String(error)}`}))));
       });
     this.#running.set(id, work);
-    return this.#changed(started);
+    return this.#emitChanged(started);
   }
 
   /** Route each type of model to the MCP. It owns selection, mapping, profiles and refusal text. */
@@ -3273,7 +3277,7 @@ export class ObjectService {
     await this.#resumeParts(objects);
     for (let object of objects) {
       // A printer's question lives only as long as the process that asked it: none survives a restart.
-      if (object.printConfirmation) object = this.#changed(await this.#deps.store.update(object.id, o => ({...o, printConfirmation: undefined})));
+      if (object.printConfirmation) object = await this.#emitChanged(await this.#deps.store.update(object.id, o => ({...o, printConfirmation: undefined})));
       if (object.state !== 'printing' || !object.print) continue;
       const monitor = object.print.monitor;
       const destinationId = object.print.destinationId ?? object.print.destination?.id;
@@ -3435,7 +3439,7 @@ export class ObjectService {
     }
     if (notOurs) throw new InvalidStateError(`The printer isn't printing ${projectTitle(object)} any more, so nothing was sent.`);
     const line = {pause: 'Pause sent.', resume: 'Resume sent.', cancel: 'Stop sent.'}[action];
-    return this.#changed(await this.#deps.store.update(id, o => ({...o, printConfirmation: undefined,
+    return this.#emitChanged(await this.#deps.store.update(id, o => ({...o, printConfirmation: undefined,
       ...(o.print ? {print: {...o.print, events: [...(o.print.events ?? []), {atMs: Date.now(), message: line}].slice(-20)}} : {})})));
   }
 
@@ -4186,7 +4190,7 @@ export class ObjectService {
       }
       clearTimeout(confirmation.timer);
       this.#confirmations.delete(id);
-      return this.#changed(await this.#deps.store.update(id, o => o.printConfirmation?.id === confirmationId
+      return this.#emitChanged(await this.#deps.store.update(id, o => o.printConfirmation?.id === confirmationId
         ? {...o, printConfirmation: undefined} : o));
     });
   }
@@ -4468,7 +4472,7 @@ export class ObjectService {
       const message = this.#publicText(result.reason);
       const updated = await store.update(id, o => ({...o, state: 'failed', failure: message, progress: undefined, ...(credit ? {credit} : {}), passes: endPass(o, 'failed', message)}));
       await this.#emit({id: randomUUID(), type: 'pass.failed', projectId: id, detail: {reason: message}});
-      return this.#changed(updated);
+      return this.#emitChanged(updated);
     }
     if (result.status === 'needs_file') {
       const object = await store.get(id);
@@ -4484,7 +4488,7 @@ export class ObjectService {
           : `Counterpart couldn’t download the designer’s files from ${site}.${seen ? ` ${seen}` : ''} Try again.`;
         const updated = await store.update(id, o => ({...o, state: 'failed', failure: message, progress: undefined, ask: undefined, passes: endPass(o, 'failed', message)}));
         await this.#emit({id: randomUUID(), type: 'pass.failed', projectId: id, detail: {reason: message}});
-        return this.#changed(updated);
+        return this.#emitChanged(updated);
       }
       const site = result.model?.site ?? object.credit?.site ?? publishedLink(object.instructions)?.site;
       const url = result.model?.url ?? object.credit?.url ?? publishedLink(object.instructions)?.url;
@@ -4498,7 +4502,7 @@ export class ObjectService {
       const updated = await store.update(id, o => ({...o, state: 'needs-closeup', progress: undefined, ask, question: undefined, kind: 'published' as const,
         ...(!o.title && result.model ? {title: result.model.title} : {}), ...(credit ? {credit} : {}), passes: endPass(o, 'needs_file', result.summary)}));
       await this.#emit({id: randomUUID(), type: 'pass.ask', projectId: id, data: {askId: ask.id}, detail: {question: ask.question}});
-      return this.#changed(updated);
+      return this.#emitChanged(updated);
     }
     const summary = [result.summary, result.profile ? `Profile: ${result.profile}.` : undefined].filter(Boolean).join(' ');
     // A starter's worker may have downloaded only what was missing (Codex on #369): its kept part comes with it.
@@ -4606,7 +4610,7 @@ export class ObjectService {
     const updated = await store.update(id, o => ({...o, state: 'needs-closeup', progress: undefined, failure: undefined, question: undefined, ask,
       ...(startedAtMs === undefined ? {} : {passes: withPassEnded(o.passes, startedAtMs, {status: 'needs_file'}, now)})}));
     await this.#emit({id: randomUUID(), type: 'pass.ask', projectId: id, data: {askId: ask.id}, detail: {question: ask.question}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
   #starterCacheDir(starter: StarterProject) {
     return join(this.#deps.starterCache ?? join(dirname(this.#deps.store.root), 'starters'), starterModelId(starter));
@@ -4761,7 +4765,7 @@ export class ObjectService {
       await this.#cacheStarter(starter, files.map(file => file.path), kit ? {sha256: files.filter(file => kit.files.includes(file.path)).map(file => file.sha256), ...(kit.republished ? {republished: true} : {})} : undefined);
     }
     await this.#emit({id: randomUUID(), type: ask ? 'pass.ask' : 'pass.ready', projectId: id, ...(ask ? {data: {askId: ask.id}, detail: {question: ask.question}} : {})});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   /**
@@ -4785,7 +4789,7 @@ export class ObjectService {
         const updated = await this.#deps.store.update(id, o => selectingPlate(o, fileIndex!, plateIndex!));
         if (file.path !== object.current?.model) this.#queueSelectedParts(updated);
         await this.#emit({id: randomUUID(), type: 'pass.ready', projectId: id});
-        return this.#changed(updated);
+        return this.#emitChanged(updated);
       }
       const labels = choices.map(choice => ask.options!.find(option => option.id === choice)!.label);
       const answered = await this.#deps.store.update(id, o => ({...o, ask: {...o.ask!, status: 'answered' as const, choices}}));
@@ -4988,7 +4992,7 @@ export class ObjectService {
       passes: withPassEnded(o.passes, startedAtMs, {status: 'needs_closeup'}, now,
         pass => ({question, activity: this.#activity(pass.activity, [{atMs: now, kind: 'message', text: question}])}))}));
     await this.#emit({id: randomUUID(), type: 'pass.ask', projectId: id, data: {askId: ask.id}, detail: {question}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   /** A running pass's time left, recomputed at every read so it counts down (and never shows an expired estimate). */
@@ -5056,7 +5060,7 @@ export class ObjectService {
       return {...o, state: idle, progress: undefined, failure: undefined, failedPass: undefined, passes};
     });
     await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['state', 'passes']}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   async #finish(id: string, startedAtMs: number, result: TouchupResult & {passDir: string; engine?: DesignEngine; note?: string}, kind: PassKind = 'copy'): Promise<StmObject> {
@@ -5079,6 +5083,33 @@ export class ObjectService {
     // #788: this pass's result was a draft (the code engine's last valid run, with no run it let the worker make final).
     const passDraft: NonNullable<StmObject['current']>['draft'] = result.model && result.draft
       ? (result.draft.reasons?.length ? {reasons: result.draft.reasons} : {}) : undefined;
+    let backup: string | undefined;
+    const backedUp: string[] = [];
+    let promoted = false;
+    let published = false;
+    const createdVersions = new Set<string>();
+    const rollbackPromotion = async () => {
+      if (!promoted || published) return;
+      const currentDir = join(dir, 'current');
+      for (const entry of CURRENT_ENTRIES) {
+        await rm(join(currentDir, entry), {recursive: true, force: true}).catch(() => undefined);
+      }
+      if (backup) {
+        await mkdir(currentDir, {recursive: true}).catch(() => undefined);
+        for (const entry of backedUp) {
+          await rename(join(backup, entry), join(currentDir, entry)).catch(() => undefined);
+        }
+        await rm(backup, {recursive: true, force: true}).catch(() => undefined);
+      }
+      for (const vid of createdVersions) {
+        await rm(join(dir, 'versions', vid), {recursive: true, force: true}).catch(() => undefined);
+      }
+    };
+    let updated: StmObject;
+    let state: StmObject['state'];
+    let ask: StmObject['ask'];
+    let changed = false;
+    try {
     if (result.model) {
       // Read once, and checked before anything of the project's is touched: what is kept below is these bytes. A file that
       // is no longer the one whose plates were verified fails the pass, never a design that quietly prints its first plate.
@@ -5114,7 +5145,7 @@ export class ObjectService {
       const [sealedAs, madeAs] = await Promise.all([this.#standing(id, from?.result.design), codeStanding(result.design)]);
       const declaredAnew = redeclared(sealedAs, madeAs), judgedAnew = rejudged(sealedAs, madeAs);
       // Stage every replacement file (including design source and input manifest) before touching current/,
-      // so a failed copy or malformed manifest never overwrites the kept mesh or leaves stale checks on new geometry.
+      // then move previous current/ entries into a sibling backup so any failure before store publication rolls back cleanly.
       const staging = join(dir, `.current-staging-${startedAtMs}-${randomUUID()}`);
       const renders: string[] = [];
       let sizeMm: [number, number, number] | undefined;
@@ -5147,13 +5178,19 @@ export class ObjectService {
           stagedCode = await copyDesign(result.design, join(staging, 'design'), join(currentDir, 'design'));
         }
         await mkdir(currentDir, {recursive: true});
-        await rm(rendersDir, {recursive: true, force: true});
+        backup = join(dir, `.current-backup-${startedAtMs}-${randomUUID()}`);
+        await mkdir(backup, {recursive: true});
+        promoted = true;
+        for (const entry of CURRENT_ENTRIES) {
+          const existingPath = join(currentDir, entry);
+          if (await lstat(existingPath).then(() => true, () => false)) {
+            await rename(existingPath, join(backup, entry));
+            backedUp.push(entry);
+          }
+        }
         await rename(join(staging, 'renders'), rendersDir);
         await rename(stagedModel, join(currentDir, 'model.stl'));
         if (stagedThreeMF) await rename(stagedThreeMF, threeMF);
-        else await rm(threeMF, {force: true});
-        // A new model replaces the design source: a code design's folder only describes the model it made.
-        await rm(join(currentDir, 'design'), {recursive: true, force: true});
         if (stagedFusionF3d) {
           await rename(join(staging, 'design.f3d'), join(currentDir, 'design.f3d'));
           if (stagedFusionParams) await rename(join(staging, 'parameters.json'), join(currentDir, 'parameters.json'));
@@ -5210,8 +5247,8 @@ export class ObjectService {
       made = again ?? designId(id, startedAtMs, madeSha256);
       if (result.status === 'unchanged' && page?.version && page.version.modelSha256 !== madeSha256) reexportSha256 = madeSha256;
     }
-    const ask = result.status === 'needs_closeup' ? await this.#ask(id, result) : undefined;
-    const state: StmObject['state'] = result.status === 'needs_closeup' ? 'needs-closeup'
+    ask = result.status === 'needs_closeup' ? await this.#ask(id, result) : undefined;
+    state = result.status === 'needs_closeup' ? 'needs-closeup'
       : current && (result.status === 'done' || result.status === 'unchanged') ? 'ready' : 'failed';
     // The worker's own verdict on continuing (runner.ts: only a limit or an exit without a final answer may), carried
     // by the endings that can continue; an answer or a question never does.
@@ -5229,8 +5266,8 @@ export class ObjectService {
     const pass = beforeSeal.passes.find(p => p.startedAtMs === startedAtMs);
     const finished = result.status === 'done' || result.status === 'unchanged';
     const version = !made || !finished ? undefined : beforeSeal.versions?.find(v => v.id === made)
-      ?? await sealVersion(beforeSeal, dir, current!, {id: made, startedAtMs, endedAtMs: now, ...(pass?.note ? {note: pass.note} : {})});
-    const changed = !!version && !beforeSeal.versions?.some(v => v.id === version.id);
+      ?? await sealVersion(beforeSeal, dir, current!, {id: made, startedAtMs, endedAtMs: now, ...(pass?.note ? {note: pass.note} : {}), created: createdVersions});
+    changed = !!version && !beforeSeal.versions?.some(v => v.id === version.id);
     // #788: a design sealed before (an unchanged pass, or a done pass whose model bytes match it and that declares and
     // judges it as before, which sealVersion returns as it was) stays the same design. A draft says this pass's reasons.
     const existing = version && !changed ? beforeSeal.versions?.find(v => v.id === version.id) : undefined;
@@ -5263,7 +5300,7 @@ export class ObjectService {
       const outcome = o.versions?.find(v => v.id === made)?.outcome;
       return outcome && (!chosen || chosen.completedAtMs !== undefined) ? {...rest, outcome} : rest;
     };
-    const updated = await store.update(id, before => { const o = onPage(before); return {...o,
+    updated = await store.update(id, before => { const o = onPage(before); return {...o,
       state: state === 'ready' && o.outcome === 'works' ? 'confirmed' : state, progress: undefined,
       ...(changed || syncedResult || learned ? {versions: updateHistory(o)} : {}),
       ...(!o.title && result.title ? {title: result.title} : {}),
@@ -5281,6 +5318,12 @@ export class ObjectService {
         ...(result.sessionId ? {sessionId: result.sessionId} : {}), ...(result.sessionCwd ? {sessionCwd: result.sessionCwd} : {}), checkpoints: result.checkpoints,
         ...(result.resume ? {resume: result.resume} : {}),
         ...(result.stats.costUsd !== undefined ? {costUsd: result.stats.costUsd} : {}), dir: result.passDir}))}; });
+    published = true;
+    if (backup) await rm(backup, {recursive: true, force: true}).catch(() => undefined);
+    } catch (error) {
+      await rollbackPromotion();
+      throw error;
+    }
     // #691, #874 P1-1: each part's own mesh and colour, made after the project is ready (a one-colour model clears them).
     // A pass that left the mesh alone keeps the parts it had when the printer service can't make them again.
     if (result.model && updated.current) this.#queueParts(id, updated.current.model, result.parts ? updated.current.filaments : undefined, sameShape && !!updated.current.parts);
@@ -5293,7 +5336,7 @@ export class ObjectService {
     else if (state === 'needs-closeup') await this.#emit({id: randomUUID(), type: 'pass.ask', projectId: id, ...(ask ? {data: {askId: ask.id}} : {}),
       detail: {question: ask?.question ?? `Can you take a close-up of ${result.closeup ?? 'a part of the object'}?`}});
     else await this.#emit({id: randomUUID(), type: 'pass.failed', projectId: id, detail: {reason: updated.failure ?? 'The touch-up stopped without a model.'}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   /** The structured Ask: one question, the picture it is about (copied into asks/), and the answers allowed. */
@@ -5353,7 +5396,7 @@ export class ObjectService {
         ...(result ? {seconds: result.stats.seconds, toolCalls: result.stats.toolCalls, ...(result.stats.costUsd !== undefined ? {costUsd: result.stats.costUsd} : {})} : {}),
         ...(result?.passDir ? {dir: result.passDir} : {})}))}));
     await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['current', 'passes']}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   /** The companion's nonsense check on a worker's seats (docs/protocols/seats.md), in words for the pass's activity. */
@@ -5392,7 +5435,7 @@ export class ObjectService {
       passes: withPassEnded(o.passes, startedAtMs, p => closed ? {status: 'interrupted', resumable: p.resumable === true} : {status: 'failed', resumable: false}, now,
         p => ({activity: this.#activity(p.activity, [{atMs: now, kind: 'message', text: message}])}))}));
     await this.#emit({id: randomUUID(), type: 'pass.failed', projectId: id, detail: {reason: message}});
-    return this.#changed(updated);
+    return this.#emitChanged(updated);
   }
 
   #activity(previous: TouchupActivity[] = [], entries: TouchupActivity[]): TouchupActivity[] {
@@ -5475,6 +5518,12 @@ export class ObjectService {
     const same = (object.current ? listed(object.current) === object.current : true) && (object.versions ?? []).every(v => listed(v.result) === v.result);
     if (same) return object;
     return this.#deps.store.update(object.id, apply, {keepUpdatedAt: true}).catch(() => apply(object));
+  }
+
+  async #emitChanged(object: StmObject): Promise<StmObject> {
+    const clean = hasDesignChecks(object) ? await this.#verifiedDesignChecks(object) : object;
+    this.#changed(clean);
+    return clean;
   }
 
   #changed(object: StmObject): StmObject {

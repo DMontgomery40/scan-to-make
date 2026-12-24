@@ -58,6 +58,32 @@ test('a symlinked input manifest cannot escape or overwrite outside the project 
   await assert.rejects(readFile(join(root, 'versions', version.id, 'design', 'part.inputs.json')), {code:'ENOENT'});
 });
 
+test('a symlinked current/design directory cannot seal files outside the project', async t => {
+  const root = await tempDir('sealed-symlink-dir-');
+  const outside = await tempDir('sealed-outside-dir-');
+  t.after(() => Promise.all([rm(root, {recursive:true, force:true}), rm(outside, {recursive:true, force:true})]));
+  await mkdir(join(root, 'current'), {recursive:true});
+  await mkdir(join(outside, 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(outside, 'part.py'), 'pass');
+  await writeFile(join(outside, 'part.parameters.json'), '{}');
+  await writeFile(join(outside, 'inputs', 'scan.stl'), STL(2));
+  const sentinel = JSON.stringify({scan: join(root, 'current', 'design', 'inputs', 'scan.stl')});
+  await writeFile(join(outside, 'part.inputs.json'), sentinel);
+  await symlink(outside, join(root, 'current', 'design'));
+  const current = {
+    model: 'current/model.stl', renders: [], engine: 'code',
+    design: {script: 'current/design/part.py', parameters: 'current/design/part.parameters.json', inputs: 'current/design/part.inputs.json'},
+    designChecks: {id: 'b'.repeat(64), scope: 'part', conditions: [], findings: [{name: 'Fit', status: 'checked', detail: 'Clear.'}], limitations: []},
+  };
+  const version = await sealVersion({id:'project'}, root, current, {id:'sym-dir', endedAtMs:11});
+  assert.equal(version.result.design.script, undefined);
+  assert.equal(version.result.design.parameters, undefined);
+  assert.equal(version.result.design.inputs, undefined);
+  assert.equal(version.result.designChecks, undefined);
+  assert.equal(await readFile(join(outside, 'part.inputs.json'), 'utf8'), sentinel);
+});
+
 async function setup(t) {
   const root = await tempDir('objects-versions-'); const store = new ObjectStore(join(root, 'objects'));
   let round = 0; let question = false;

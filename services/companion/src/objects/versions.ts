@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
-import {basename, dirname, join, relative, resolve} from 'node:path';
+import {copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
+import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import type {StmObject} from './store.js';
 import {printedOut} from '../events/words.js';
 
@@ -48,10 +48,35 @@ export function sameFilaments(a: Filaments, b: Filaments, byIndex = false): bool
     && (said(entry.name) === names[i] || (byIndex && !names.includes(said(entry.name)))));
 }
 
-const regularFile = async (file: string) => lstat(file).then(s => s.isFile() && !s.isSymbolicLink(), () => false);
-const regularDir = async (file: string) => lstat(file).then(s => s.isDirectory() && !s.isSymbolicLink(), () => false);
-const exists = regularFile;
-const inside = (root: string, file: string) => { const path = relative(resolve(root), resolve(file)); return path !== '..' && !path.startsWith('../') && !path.startsWith('/'); };
+const exists = (file: string) => lstat(file).then(s => s.isFile() && !s.isSymbolicLink(), () => false);
+const inside = (root: string, file: string) => { const path = relative(resolve(root), resolve(file)); return path !== '..' && !path.startsWith('../') && !path.startsWith('/') && !isAbsolute(path); };
+async function noSymlinkSegments(root: string, target: string): Promise<boolean> {
+  const rel = relative(resolve(root), resolve(target));
+  if (!rel || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return false;
+  let current = resolve(root);
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    const info = await lstat(current).catch(() => undefined);
+    if (!info || info.isSymbolicLink()) return false;
+  }
+  return true;
+}
+async function containedReal(root: string, target: string): Promise<boolean> {
+  const realRoot = await realpath(root).catch(() => undefined);
+  const realTarget = await realpath(target).catch(() => undefined);
+  if (!realRoot || !realTarget) return false;
+  return realTarget === realRoot || realTarget.startsWith(realRoot + sep);
+}
+const regularFile = async (root: string, file: string) => {
+  if (!inside(root, file) || !await noSymlinkSegments(root, file)) return false;
+  const info = await lstat(file).catch(() => undefined);
+  return !!info && info.isFile() && !info.isSymbolicLink() && await containedReal(root, file);
+};
+const regularDir = async (root: string, folder: string) => {
+  if (!inside(root, folder) || !await noSymlinkSegments(root, folder)) return false;
+  const info = await lstat(folder).catch(() => undefined);
+  return !!info && info.isDirectory() && !info.isSymbolicLink() && await containedReal(root, folder);
+};
 
 /**
  * A design's id from what it is, not from when it was copied (#602 review, finding 2): the project, the pass that made it
@@ -66,18 +91,18 @@ export function designId(projectId: string, source: string | number, modelSha256
  * manifest must neither strand a printable design nor leave it pointing at a later edit. */
 async function sealInputs(dir: string, path: string, temp: string, prefix: string): Promise<boolean> {
   const sourceManifest = join(dir, path);
-  if (!inside(dir, sourceManifest) || !await regularFile(sourceManifest)) return false;
+  if (!await regularFile(dir, sourceManifest)) return false;
   const listed: unknown = await readFile(sourceManifest, 'utf8').then(text => JSON.parse(text)).catch(() => undefined);
   if (!listed || typeof listed !== 'object' || Array.isArray(listed)) return false;
   const files = Object.entries(listed);
   const source = join(dirname(sourceManifest), 'inputs');
-  if (files.length && !await regularDir(source)) return false;
+  if (files.length && !await regularDir(dir, source)) return false;
   const saved: Record<string, string> = Object.create(null);
   const snapshots = new Set<string>();
   for (const [alias, input] of files) {
     if (typeof input !== 'string' || !input) return false;
     const name = basename(input), local = join(source, name);
-    if (resolve(local) !== resolve(input) || !inside(dir, local) || !await regularFile(local)) return false;
+    if (resolve(local) !== resolve(input) || !await regularFile(dir, local)) return false;
     saved[alias] = join(dir, prefix, 'design', 'inputs', name);
     snapshots.add(name);
   }
@@ -91,7 +116,7 @@ async function sealInputs(dir: string, path: string, temp: string, prefix: strin
   return true;
 }
 
-const isFolder = regularDir;
+const isFolder = (path: string) => lstat(path).then(s => s.isDirectory() && !s.isSymbolicLink(), () => false);
 
 /**
  * Copy a finished result into a sealed folder before publishing its record. No links to mutable current/. The copy is
@@ -111,9 +136,10 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
   if (!reused) await mkdir(temp, {recursive: true});
   const paths = new Map<string, string>();
   const copy = async (path: string, name: string) => {
-    if (!inside(dir, join(dir, path))) throw new Error('A design file must belong to its project.');
-    if (!await exists(join(dir, path))) return undefined;
-    if (!reused) { await mkdir(dirname(join(temp, name)), {recursive: true}); await cp(join(dir, path), join(temp, name)); }
+    const source = join(dir, path);
+    if (!inside(dir, source)) throw new Error('A design file must belong to its project.');
+    if (!await regularFile(dir, source)) return undefined;
+    if (!reused) { await mkdir(dirname(join(temp, name)), {recursive: true}); await copyFile(source, join(temp, name)); }
     const target = join(prefix, name); paths.set(path, target); return target;
   };
   try {
@@ -126,7 +152,7 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
     for (const part of result.parts ?? []) {
       const mesh = await copy(part.mesh, join('parts', basename(part.mesh)));
       // #874 P3: a folder sealed before (reused) is not copied into: a part it lacks is copied now, never listed missing.
-      if (mesh && reused && !await exists(join(dir, mesh))) { await mkdir(dirname(join(dir, mesh)), {recursive: true}); await cp(join(dir, part.mesh), join(dir, mesh)); }
+      if (mesh && reused && !await regularFile(dir, join(dir, mesh))) { await mkdir(dirname(join(dir, mesh)), {recursive: true}); await copyFile(join(dir, part.mesh), join(dir, mesh)); }
       if (mesh) parts.push({...part, mesh});
     }
     const renders: string[] = [];
@@ -138,12 +164,12 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
         if (key === 'inputs') {
           const sourcePath = join(dir, path);
           if (!inside(dir, sourcePath)) throw new Error('A design file must belong to its project.');
-          if (await regularFile(sourcePath)) {
+          if (await regularFile(dir, sourcePath)) {
             const target = join(prefix, 'design', basename(path));
-            if (reused ? await regularFile(join(dir, target)) : await sealInputs(dir, path, temp, prefix)) {
+            if (reused ? await regularFile(dir, join(dir, target)) : await sealInputs(dir, path, temp, prefix)) {
               saved[key] = target;
             }
-          } else if (await regularDir(sourcePath)) {
+          } else if (await regularDir(dir, sourcePath)) {
             // Code input snapshots are directories; copy the full tree, independently.
             if (!reused) await cp(sourcePath, join(temp, 'design', 'inputs'), {recursive: true});
             saved[key] = join(prefix, 'design', 'inputs');
