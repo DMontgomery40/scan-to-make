@@ -57,6 +57,11 @@ export function guardPlate(project: Project, frozen: string | undefined) {
   if (project.kind === "published" && !frozen)
     throw new Error("Choose a plate before printing.");
 }
+/** Whether the page shows another design than `design`. One the companion doesn't name, now or then, is no change. */
+export function designChanged(project: Project, design: string | undefined) {
+  const shown = project.current?.designId;
+  return design !== undefined && shown !== undefined && shown !== design;
+}
 /**
  * Whether Home lists the starters (PRD §5.11). They follow the view, never the project count: on the Mac and iPad
  * they once showed only with no projects or nothing selected, and David asked where they went (Nov 5). The Projects
@@ -566,6 +571,8 @@ export function printRequest(
   checked?: boolean,
   /** The printer that preview was sliced for: the companion refuses the print if the project now goes to another (#913). */
   expectedDestinationId?: string,
+  /** That same estimate's design, never the project's: another design can slice to the very same file. */
+  designId?: string,
 ) {
   const { destinationId: _destination, ...choices } = estimateRequest(id, c);
   return {
@@ -573,6 +580,7 @@ export function printRequest(
     ...(expectedPlate ? { expectedPlate } : {}),
     ...(checked ? { checked: true } : {}),
     ...(expectedDestinationId ? { expectedDestinationId } : {}),
+    ...(designId ? { designId } : {}),
     sliceSha256,
   };
 }

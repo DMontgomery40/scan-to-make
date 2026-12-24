@@ -445,6 +445,12 @@ class CompanionClientTests {
         assertEquals(choice.body - "checked", asked - "destinationId")
         assertEquals(sha, choice.copy(sliceSha256 = sha).body["sliceSha256"].str)
         assertNull(choice.body["sliceSha256"])
+        // The design it was sliced from goes back with that slice, never alone, and the estimate is never asked with one.
+        val named = choice.copy(sliceSha256 = sha, designId = "design-1")
+        assertEquals("design-1", named.body["designId"].str)
+        assertEquals(asked, named.estimateBody("p1s"))
+        assertNull(choice.copy(designId = "design-1").body["designId"])
+        assertNull(choice.copy(sliceSha256 = sha).body["designId"])
         assertNull(PrintChoice(PrintColour.Auto).estimateBody(null)["destinationId"])
         val response = contractFixture("print-estimate-preview.json").readBytes()
         val fake = FakeTransport { _, _ -> HttpReply(200, response) }
@@ -1244,6 +1250,12 @@ class H3cParityClientTests {
         var plan = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer, library)
         library.drop(1).forEach { plan = plan.toggle(it.id) }
         assertEquals(com.scantomake.counterpart.api.PlatePlan.LIMIT, plan.items.size)
+    }
+
+    @Test fun onlyAnotherDesignMovesThePrintSheetOn() {
+        val design = com.scantomake.counterpart.api.PrintDesign()
+        // An older computer names none; named later, or left out of one read, it is the one already here.
+        assertEquals(listOf(0, 0, 0, 0, 0, 1, 1, 2), listOf(null, null, "one", null, "one", "two", "two", "one").map(design::changes))
     }
 
     @Test fun aLateReplyForAnotherPrinterNeverCounts() {

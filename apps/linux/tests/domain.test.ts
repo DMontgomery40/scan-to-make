@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { ar, canLocate, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProjectPage } from "../src/ProjectView";
-import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designThumbnail, inheritedConversation, sealedLine, showingDesign, twoTruthsLine, viewingLine } from "../src/designs";
+import { ProjectPage, ProjectView } from "../src/ProjectView";
+import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designThumbnail, inheritedConversation, pageDesign, sealedLine, showingDesign, twoTruthsLine, viewingLine } from "../src/designs";
 import {
   MAKE_FROM_SCAN, FIT_CHOICE, COPY_CHOICE, USE_EXISTING_SCAN, canMakeFromScan, scanLineage, scansToReuse, scannedLine,
   FIT_SIZE_SOURCES, fitSizeDetail, fitMissing, makeFromScanParams, newFitChoice, newProjectParams,
@@ -143,6 +143,24 @@ test("an earlier design never carries the newest design's plates or plate choice
   assert.deepEqual(newest!.plates, p.plates, "the same file: its plates as they are, with what printed and which is chosen");
   assert.deepEqual(newest!.publishedSelection, p.publishedSelection);
   assert.equal(p.plates!.length, 2, "the project itself is untouched");
+});
+
+test("two designs of the very same file: only the page's own has the plates' progress and choice", () => {
+  const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
+  const p = doc.cases.find((c: { name: string }) => c.name.startsWith("a fit laid out on two plates")).project as Project;
+  const newest = p.versions!.at(-1)!;
+  const again = { ...newest, id: "again", sealedAtMs: newest.sealedAtMs + 1 };
+  const page = { ...p, versions: [...p.versions!, again], current: { ...p.current!, designId: again.id },
+    plates: p.plates!.map((plate, i) => ({ ...plate, selected: i === 0, status: "printed", completedAtMs: 5, uncertain: true })) } as Project;
+  const own = showingDesign(page, again.id), other = showingDesign(page, newest.id);
+  assert.deepEqual(own.plates, page.plates);
+  assert.deepEqual(own.publishedSelection, page.publishedSelection);
+  assert.deepEqual(other.plates!.map((plate) => [plate.id, plate.name, plate.thumbnail]), page.plates!.map((plate) => [plate.id, plate.name, plate.thumbnail]));
+  assert.ok(other.plates!.every((plate) => !plate.selected && plate.status === "not-printed" && !("completedAtMs" in plate) && !("uncertain" in plate)));
+  assert.equal(other.publishedSelection, undefined);
+  assert.equal(other.current?.designId, newest.id);
+  // An older companion doesn't say whose the rows are: they stay with their file.
+  assert.deepEqual(showingDesign({ ...page, current: p.current }, newest.id).plates, page.plates);
 });
 
 test("a finished print asks Did it fit? until it's answered, as the other clients do", () => {
@@ -405,6 +423,11 @@ test("the print sheet's estimate slices exactly what Print sends, and Print send
   assert.deepEqual((estimateRequest("o1", plain) as { colour?: unknown }).colour, { material: "PETG" });
   assert.equal("pauseBeforeLayers" in estimateRequest("o1", plain), false);
   assert.equal("expectedPlate" in printRequest("o1", plain, sha), false);
+  // The design goes back with its slice, and only in Print: the companion's estimate takes no such field.
+  assert.deepEqual(printRequest("o1", choices, sha, "plate-1", false, undefined, "design-1"),
+    { ...same, expectedPlate: "plate-1", designId: "design-1", sliceSha256: sha });
+  assert.equal("designId" in printRequest("o1", plain, sha), false);
+  assert.equal("designId" in same, false);
   // Only an estimate whose pictures are of its own sliced file can be printed.
   const views = [
     { name: "top", label: "From above", png: "iVBORw0KGgo=", width: 400, height: 400 },
@@ -1231,6 +1254,63 @@ test("a design that went to the printer is never called unprinted, and Activity 
   assert.equal(sealedLine(sent, 1793836000000, "UTC"), "This became the Nov 5 design");
   assert.equal(sealedLine(sent, 42), undefined);
   assert.equal(sealedLine({ ...sent, versions: [sent.versions![1]!] }, 1793836000000), undefined, "one design: no mark");
+});
+
+test("the page's design is the one the computer names: an earlier one, or one not kept yet, never just the last", () => {
+  const showing = (designId: string | undefined, more: object = {}) => ({ ...hanger, ...more, current: { ...hanger.current!, designId } }) as Project;
+  const ids = (list: { id: string }[]) => list.map((v) => v.id);
+  // The page went back to the wider rest: the newest is listed and opens, and the wider one is the page itself.
+  const back = showing(widerDesign!.id);
+  assert.equal(pageDesign(back)?.id, widerDesign!.id);
+  assert.deepEqual(ids(designHistory(back).have), [firstDesign!.id]);
+  assert.deepEqual(ids(designHistory(back).earlier), [newestDesign!.id]);
+  assert.equal(earlierOnStage(back, newestDesign!.id)?.id, newestDesign!.id);
+  assert.equal(earlierOnStage(back, widerDesign!.id), undefined);
+  assert.equal(twoTruthsLine(back, "UTC"), versionsDoc.expected.line);
+  // The page's own design was printed, or answered: there is no new one.
+  assert.equal(twoTruthsLine(showing(firstDesign!.id)), undefined);
+  // A pass stopped at its limit: nothing kept is the page's, even with one kept design of the very same file.
+  const capped = showing("not-kept", { versions: [firstDesign!] });
+  assert.equal(pageDesign(capped), undefined);
+  assert.ok(designHistory(capped).showsSections);
+  assert.deepEqual(ids(designHistory(capped).have), [firstDesign!.id]);
+  assert.equal(earlierOnStage(capped, firstDesign!.id)?.id, firstDesign!.id);
+  assert.equal(twoTruthsLine(capped, "UTC"), versionsDoc.expected.line);
+  const unprinted = showing("not-kept", { versions: [newestDesign!], prints: [] });
+  assert.deepEqual(ids(designHistory(unprinted).earlier), [newestDesign!.id]);
+  assert.equal(twoTruthsLine(unprinted), undefined);
+  assert.equal(sealedLine({ ...unprinted, versions: [{ ...newestDesign!, passStartedAtMs: 7 }] }, 7, "UTC"), "This became the Nov 6 design");
+  // Named as the newest, or not named at all (an older companion): as before.
+  for (const p of [showing(newestDesign!.id), hanger]) {
+    assert.equal(pageDesign(p)?.id, newestDesign!.id);
+    assert.deepEqual(ids(designHistory(p).earlier), versionsDoc.expected.earlier);
+    assert.equal(earlierOnStage(p, newestDesign!.id), undefined);
+  }
+  assert.equal(designHistory(showing(newestDesign!.id, { versions: [newestDesign!] })).showsSections, false);
+});
+
+test("a design being looked at that becomes the page's own hands the stage back to the page, and it stays there", async () => {
+  const at = (designId: string, updatedAtMs: number) => ({ ...hanger, updatedAtMs, current: { ...hanger.current!, designId } }) as Project;
+  await withDesktop(() => new Promise(() => {}), async (page, show) => {
+    const view = (p: Project) => createElement(ProjectView, {
+      project: p, printers: [], apply() {}, mutate: async () => ({}), onBack() {},
+      changes: { queue: [], loaded: true, error: "", enqueue: async () => {}, discard: async () => {}, retry: async () => {} } as never,
+      capabilities: { projectSettings: true }, projects: [p], onOpenProject() {},
+    });
+    const looking = () => !!page.querySelector('[data-testid="viewing-earlier-design"]');
+    await show(view(at(newestDesign!.id, 1)));
+    assert.ok(!looking());
+    const row = [...page.querySelectorAll('[data-testid="design-history"] button')].find((b) => b.textContent!.includes("A wider rest."));
+    assert.ok(row);
+    await act(async () => { (row as HTMLButtonElement).click(); });
+    assert.ok(looking());
+    await show(view(at(newestDesign!.id, 2)));
+    assert.ok(looking(), "another read of the same design keeps the one being looked at");
+    await show(view(at(widerDesign!.id, 3)));
+    assert.ok(!looking());
+    await show(view(at(newestDesign!.id, 4)));
+    assert.ok(!looking(), "a later design is not covered by the one looked at before");
+  });
 });
 
 // #613: a project made from another shows what was asked and answered there.
@@ -2962,4 +3042,105 @@ test("the one proposed spool goes back with its loading note, and a reread that 
     await act(async () => { desktopButton(page,`Print on ${readyP1S.name}`).click(); });
     assert.deepEqual(sent.slice(-2).map(([method,spool]) => [method,spool.manualFeedNote]),[["objects.estimate",note],["objects.print",note]]);
   });
+});
+
+// The same plate of the same file can be another design (Forester phone holder, Dec 23): every reply here has the same
+// path, plate, times and slice bytes, so only the design tells them apart.
+const slicedDigest = "d".repeat(64);
+const designSlice = (designId?: string) => ({destinationId:"h3c",sliceSha256:slicedDigest,...(designId ? {designId} : {}),
+  preview:{sha256:slicedDigest,views:[{name:"top",label:"Top",png:"",width:1,height:1}]}});
+const ofDesign = (designId?: string) => ({...stl,current:{...stl.current,...(designId ? {designId} : {})}}) as Project;
+async function designSheet(
+  first: string | undefined, slicedAs: () => string | undefined,
+  exercise: (sheet: {page: HTMLElement; sent: [string, Record<string, unknown>][]; become: (designId?: string, shown?: boolean) => Promise<void>}) => Promise<void>,
+) {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let now = ofDesign(first);
+  const sent: [string, Record<string, unknown>][] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.get") return {object:now};
+    sent.push([method,params]);
+    if (method === "objects.filaments") return {filaments:spools(0,3).map(f => ({...f,suggested:f.slot === 0}))};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice(slicedAs());
+    return {object:now};
+  }, async (page,show) => {
+    const printers = [{...amsPrinter,capabilities:{...amsPrinter.capabilities,quality:true}}];
+    const sheet = () => createElement(PrintSheet,{project:now,printers,apply(){},onClose(){}});
+    await show(sheet());
+    await exercise({page,sent,become: async (designId,shown = true) => { now = ofDesign(designId); if (shown) await show(sheet()); }});
+  });
+}
+const methodsOf = (sent: [string, unknown][]) => sent.map(([method]) => method);
+
+test("another design of the same plate and slice never prints from the last design's preview, and the choices stay", async () => {
+  let slicedAs = "one";
+  await designSheet("one",() => slicedAs,async ({page,sent,become}) => {
+    const quality = [...page.querySelectorAll<HTMLSelectElement>("label.field select")].find(s => s.closest("label")!.textContent!.startsWith("Quality"))!;
+    await act(async () => {
+      quality.querySelector<HTMLOptionElement>('option[value="fine"]')!.selected = true;
+      quality.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+    await waitForSlice();
+    assert.ok(!desktopButton(page,"Print on H3C").disabled);
+    slicedAs = "two";
+    await become("two");
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.match(page.textContent!,/The plate or model changed on another device\./);
+    await waitForSlice();
+    assert.ok(desktopButton(page,"Print on H3C").disabled,"no later answer brings it back");
+    slicedAs = "one";
+    await become("one");
+    await waitForSlice();
+    assert.doesNotMatch(page.textContent!,/changed on another device/);
+    assert.equal(quality.value,"fine");
+    await press(page,"Print on H3C");
+    const [method,print] = sent.at(-1)!;
+    assert.equal(method,"objects.print");
+    assert.equal(print.designId,"one");
+    assert.equal(print.sliceSha256,slicedDigest);
+    assert.equal(print.quality,"fine");
+    assert.equal(sent.filter(([m]) => m === "objects.print").length,1);
+    assert.ok(sent.every(([m,params]) => m !== "objects.estimate" || !("designId" in params)));
+  });
+});
+
+test("a design the sheet hasn't heard of yet stops Print at the last check", async () => {
+  await designSheet("one",() => "one",async ({page,sent,become}) => {
+    await waitForSlice();
+    await become("two",false);
+    await press(page,"Print on H3C");
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+    assert.match(page.textContent!,/The model changed\. Reopen Print and review it\./);
+  });
+});
+
+test("naming the design the sheet already shows reads and slices nothing again, and keeps the chosen spool", async () => {
+  await designSheet(undefined,() => "one",async ({page,sent,become}) => {
+    await pickSpool(spoolSelect(page)!,2);
+    await waitForSlice();
+    const before = methodsOf(sent);
+    await become("one");
+    await waitForSlice();
+    assert.deepEqual(methodsOf(sent),before);
+    assert.equal(spoolSelect(page)!.value,"2");
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![1].designId,"one");
+    // From here it is the sheet's design, so the next one is another.
+    await become("two");
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+  });
+});
+
+test("Print sends back the design its preview was sliced from, as it came", async () => {
+  // The slice names its own design even where the page's is another, or none; an older companion names neither.
+  for (const [shown,slicedAs] of [["one","from-the-slice"],[undefined,"one"],["one",undefined],[undefined,undefined]] as const)
+    await designSheet(shown,() => slicedAs,async ({page,sent}) => {
+      await waitForSlice();
+      await press(page,"Print on H3C");
+      const [method,print] = sent.at(-1)!;
+      assert.equal(method,"objects.print");
+      assert.equal(print.designId,slicedAs);
+      assert.equal("designId" in print,slicedAs !== undefined);
+    });
 });

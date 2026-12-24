@@ -31,7 +31,7 @@ import com.scantomake.counterpart.api.ProjectStatus
 
 /**
  * A project's earlier designs on its page (#616 slice 1; CounterpartKit `DesignHistoryView`): What you have (printed or
- * It works, newest first, each with its own Did it fit?) and Earlier designs (never printed, without the newest). One
+ * It works, newest first, each with its own Did it fit?) and Earlier designs (never printed, without the page's own). One
  * design: nothing, the page is today's page. Read-only: printing or changing an earlier design belongs to slice 2.
  */
 @Composable

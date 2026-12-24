@@ -451,6 +451,33 @@ class HomeLayoutTests {
         compose.onNodeWithText("New one ready · printed", substring = true).assertExists()
     }
 
+    /** The page can show an earlier design, and the newest is then the one that opens. A design being looked at that
+     *  becomes the page's own hands the stage back to the page, and a later one is never covered by it again. */
+    @Test fun theStageFollowsThePagesOwnDesignWithProjectsPresent() {
+        val raw = parseObject(contractFixture("project-versions.json").readText())!!["project"]!!.jsonObject
+        val wider = "10000000-0000-4000-8000-000000000002"
+        val newest = "10000000-0000-4000-8000-000000000003"
+        fun at(designId: String) = JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + ("designId" to JsonPrimitive(designId)))))
+        fun show(designId: String) { compose.runOnUiThread { state.show(requireNotNull(Project.decode(at(designId)))) }; compose.waitForIdle() }
+        answerProject(at(newest))
+        val id = raw["id"]!!.jsonPrimitive.content
+        state.projects.value = listOf(project("other", "Existing project", "ready"), requireNotNull(Project.decode(at(newest))))
+        state.loaded.value = true
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.ProjectScreen(id, back = {}, print = {}, printing = {}, scan = {}) } }
+        compose.onNodeWithTag("design-$wider").performScrollTo().performClick()
+        compose.onNodeWithTag("viewing-earlier-design").assertExists()
+        show(wider)
+        compose.onNodeWithTag("viewing-earlier-design").assertDoesNotExist()
+        compose.onNodeWithTag("print").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("design-$wider").assertDoesNotExist()
+        show(newest)
+        compose.onNodeWithTag("viewing-earlier-design").assertDoesNotExist()
+        show(wider)
+        compose.onNodeWithTag("design-$newest").performScrollTo().performClick()
+        compose.onNodeWithTag("viewing-earlier-design").assertExists()
+        compose.onNodeWithTag("print").performScrollTo().assertIsNotEnabled()
+    }
+
     private val firstDesign = "10000000-0000-4000-8000-000000000001"
 
     /** The shared `project-versions.json` project with [extra] wire fields, on its page with another project present. */
@@ -2873,5 +2900,174 @@ class HomeLayoutTests {
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
+    }
+
+    // MARK: Two designs that are the same plate of the same file (Forester phone holder, Dec 23)
+
+    /** Every reply has the same path, plate, times and slice bytes: only the design tells them apart. */
+    private inner class DesignComputer(var design: String?, var slicedAs: String? = design, val parts: Boolean = false, var extra: String = "") {
+        var beforeSlicing: suspend () -> Unit = {}
+        /** The version of the model its part spools are for: another file, or another design, has another. */
+        var version: String? = null
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT" -> objectReply(card())
+                "/v1/objects/$PROJECT/filaments" -> json(200, printerSelection("spools", "recovered"))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, if (parts) printerSelection("colours", "recovered") + ("modelVersion" to (version ?: "spools-for-$design"))
+                    else mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate" -> { beforeSlicing(); json(200, printerSelection("print", "estimate") + listOfNotNull(slicedAs?.let { "designId" to it })) }
+                "/v1/objects/$PROJECT/print" -> objectReply(stl(PROJECT, "Phone holder", state = "printing"))
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        fun card(): Project {
+            val raw = stl(PROJECT, "Phone holder", ",\"printerDestinationId\":\"$H3C\"$extra", model = if (parts) "current/parts.3mf" else "current/part.stl").raw
+            return requireNotNull(Project.decode(JsonObject(raw + ("current" to JsonObject(raw["current"]!!.jsonObject + listOfNotNull(design?.let { "designId" to JsonPrimitive(it) }))))))
+        }
+        fun openPrint(): DesignComputer {
+            useCompanion(transport)
+            state.projects.value = listOf(card(), stl(T_CLIP, "Cable clip"))
+            state.loaded.value = true
+            state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(printerSelection("defaultPrinter", "saved"))
+            compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+            return this
+        }
+        /** The computer's page shows [next] now, and this phone hears it. */
+        fun become(next: String) { design = next; slicedAs = next; compose.runOnUiThread { state.show(card()) }; compose.waitForIdle() }
+        fun asked(what: String) = transport.paths.count { it.endsWith("/$PROJECT/$what") }
+        fun sent(what: String): List<JsonObject> = synchronized(transport.calls) { transport.calls.filter { it.url.endsWith("/$PROJECT/$what") } }
+            .map { WireJson.parseToJsonElement(String(it.body!!)).jsonObject }
+        fun waitForPreview(count: Int) {
+            compose.waitUntil(10_000) { asked("estimate") == count }
+            compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        }
+        /** The spools scroll sideways inside the page: bring their line on screen first. */
+        fun chooseDock5() {
+            compose.onNodeWithText("What will print").performScrollTo()
+            compose.onNodeWithText("AMS-3H 5").performScrollTo().performClick()
+        }
+        fun print(): JsonObject {
+            compose.onNode(printButton).performClick()
+            compose.waitUntil(5_000) { asked("print") == 1 }
+            return sent("print").single()
+        }
+    }
+    private val printButton = hasText("Print") and androidx.compose.ui.test.hasClickAction()
+
+    @Test fun anotherDesignOfTheSamePlateIsPreviewedAgainAndTheChosenSpoolStaysWithProjectsPresent() {
+        val computer = DesignComputer("one").openPrint()
+        computer.waitForPreview(1)
+        computer.chooseDock5()
+        computer.waitForPreview(2)
+        val held = kotlinx.coroutines.CompletableDeferred<Unit>()
+        computer.beforeSlicing = { held.await() }
+        computer.become("two")
+        compose.onNode(printButton).assertIsNotEnabled()
+        compose.waitUntil(10_000) { computer.asked("estimate") == 3 }
+        compose.onNode(printButton).assertIsNotEnabled()
+        held.complete(Unit)
+        computer.waitForPreview(3)
+        assertEquals("the loaded spools aren't about a design", 1, computer.asked("filaments"))
+        assertEquals(32, computer.sent("estimate").last()["filament"]!!.jsonObject.slot)
+        assertTrue(computer.sent("estimate").none { "designId" in it })
+        val print = computer.print()
+        assertEquals("two", print["designId"]!!.jsonPrimitive.content)
+        assertEquals(printerSelection("print", "estimate")["sliceSha256"], print["sliceSha256"])
+        assertEquals(32, print["filament"]!!.jsonObject.slot)
+    }
+
+    /** The computer refuses part spools chosen for the design before: they are proposed again, with the new design's version. */
+    @Test fun anotherDesignOfTheSameFileAsksForItsPartsSpoolsAgainWithProjectsPresent() {
+        val computer = DesignComputer("one", parts = true).openPrint()
+        computer.waitForPreview(1)
+        assertEquals("spools-for-one", computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content)
+        computer.become("two")
+        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "spools-for-two" }
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        val print = computer.print()
+        assertEquals("spools-for-two", print["filamentsModelVersion"]!!.jsonPrimitive.content)
+        assertEquals("two", print["designId"]!!.jsonPrimitive.content)
+    }
+
+    /** A pass that changed nothing keeps the design, and so the spools picked for its parts; another file or design starts over. */
+    @Test fun aPassThatKeptTheDesignKeepsItsPartsSpoolsWithProjectsPresent() {
+        val computer = DesignComputer("one", parts = true).openPrint()
+        computer.waitForPreview(1)
+        val proposed = computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot }
+        compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").performScrollTo().performClick()
+        compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        computer.waitForPreview(2)
+        val picked = computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot }
+        assertEquals(31, picked.first())
+        computer.extra += ",\"passes\":[{\"startedAtMs\":3,\"endedAtMs\":4,\"status\":\"unchanged\"}]"
+        computer.become("one")
+        compose.waitUntil(10_000) { computer.asked("colour-mapping") == 2 }
+        compose.waitUntil(10_000) { computer.asked("estimate") >= 3 }
+        assertEquals(picked, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
+        // The same design from a file written again: its parts may not be the ones these were picked for.
+        computer.version = "written-again"
+        computer.extra = computer.extra.replace("\"endedAtMs\":4", "\"endedAtMs\":5")
+        computer.become("one")
+        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "written-again" }
+        assertEquals(proposed, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
+        computer.version = null
+        computer.become("two")
+        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "spools-for-two" }
+        assertEquals(proposed, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
+    }
+
+    @Test fun namingTheDesignPrintIsOpenOnReadsNothingAgainWithProjectsPresent() {
+        val computer = DesignComputer(null, slicedAs = "one").openPrint()
+        computer.waitForPreview(1)
+        computer.chooseDock5()
+        computer.waitForPreview(2)
+        val before = computer.transport.paths
+        computer.become("one")
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        assertEquals(before, computer.transport.paths)
+        val print = computer.print()
+        assertEquals("one", print["designId"]!!.jsonPrimitive.content)
+        assertEquals(32, print["filament"]!!.jsonObject.slot)
+    }
+
+    /** The computer sliced a design this phone hasn't heard of: the sheet reads the project, then previews that design. */
+    @Test fun aSliceOfANewerDesignBringsTheProjectUpToDateWithProjectsPresent() {
+        val computer = DesignComputer("one").openPrint()
+        computer.design = "two"
+        computer.slicedAs = "two"
+        computer.waitForPreview(2)
+        assertEquals("two", state.projects.value.first { it.id == PROJECT }.current?.designId)
+        assertEquals("two", computer.print()["designId"]!!.jsonPrimitive.content)
+    }
+
+    /** Print sends the estimate's own design as it came, even where the page's is another; an older computer names neither. */
+    @Test fun printSendsTheDesignItsPreviewNamedWithProjectsPresent() {
+        val computer = DesignComputer("one", slicedAs = "from-the-slice").openPrint()
+        computer.waitForPreview(1)
+        assertEquals("from-the-slice", computer.print()["designId"]!!.jsonPrimitive.content)
+        assertEquals("read once, not over and over", 1, computer.transport.paths.count { it == "GET /v1/objects/$PROJECT" })
+    }
+
+    @Test fun anOlderComputerIsNotSentADesignWithProjectsPresent() {
+        val computer = DesignComputer(null).openPrint()
+        computer.waitForPreview(1)
+        assertNull(computer.print()["designId"])
+    }
+
+    /** "I checked" was about the design it was ticked for. */
+    @Test fun iCheckedStartsOverForAnotherDesignOfTheSamePlateWithProjectsPresent() {
+        val computer = DesignComputer("one", extra = ",\"print\":{\"bundleId\":\"b\",\"uncertain\":true}").openPrint()
+        val box = androidx.compose.ui.test.isToggleable()
+        compose.waitUntil(10_000) { computer.asked("estimate") == 1 }
+        compose.onNode(box).performScrollTo().performClick()
+        computer.waitForPreview(1)
+        computer.become("two")
+        compose.onNode(box).performScrollTo().assertIsOff()
+        compose.waitUntil(10_000) { computer.asked("estimate") == 2 }
+        compose.onNode(printButton).assertIsNotEnabled()
+        compose.onNode(box).performScrollTo().performClick()
+        computer.waitForPreview(2)
+        assertEquals("two", computer.print()["designId"]!!.jsonPrimitive.content)
     }
 }

@@ -71,6 +71,7 @@ import com.scantomake.counterpart.api.PrintChoice
 import com.scantomake.counterpart.api.ColourMapping
 import com.scantomake.counterpart.api.loadedByHand
 import com.scantomake.counterpart.api.PrintColour
+import com.scantomake.counterpart.api.PrintDesign
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintPauses
 import com.scantomake.counterpart.api.PrintStrength
@@ -147,6 +148,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // Why the colours couldn't be read (the companion's own words, such as "Update bambu-printer-mcp…"); Try Again asks again.
     var mappingProblem by remember { mutableStateOf<String?>(null) }
     var mappingAttempt by remember { mutableStateOf(0) }
+    // What `mapping` was read for: its spools stand when a pass that kept the design and its file has them read again.
+    var mappingFrom by remember { mutableStateOf<List<Any?>?>(null) }
     var feedAttempt by remember { mutableStateOf(0) }
     var feedProblem by remember { mutableStateOf<String?>(null) }
     var estimate by remember { mutableStateOf<SliceEstimate?>(null) }
@@ -195,7 +198,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val feedNote = (colour as? PrintColour.Tray)?.filament?.suggestion ?: estimate?.spoolNote?.takeUnless { estimating }
     val readyToSlice = !spoolNeeded && spoolRefusal == null && canPrepare && destinationId != null && !selectingPrinter && printerProblem == null && (published || mapping != null || filaments != null) && estimatePauses != null &&
         mappingLoaded && (mapping == null || (partSpools != null && !mixedFeeds))
-    val shownSlice = estimate?.shownSlice?.takeIf { !estimating }
+    // The estimate on screen: Print takes the slice, its design and its printer from this one object.
+    val sliced = estimate?.takeIf { it.shownSlice != null && !estimating }
     // Every spool's full label (an H3C's dock, nozzle diameter and flow) is part of what is sliced: another dock or flow
     // with the same colour slices again.
     val spoolLabels = (partSpools ?: listOfNotNull((singleSpool as? PrintColour.Tray)?.filament)).joinToString("|") { "${it.slot}:${it.label.orEmpty()}" }
@@ -205,13 +209,16 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val mappingReads = remember { PrintReadGuard() }
     val estimateReads = remember { PrintReadGuard() }
     val plateId = project.selectedPlate?.id
+    // Another design can be the same plate of the same model file: its preview, its parts' spools and "I checked" start
+    // over. The loaded spools, quality, strength, copies and pauses aren't about a design, and stay as chosen.
+    val designChanges = remember { PrintDesign() }.changes(project.current?.designId)
 
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     LaunchedEffect(project.printerDestinationId) { picked = null }
     // An offline printer is read again until it reconnects; its spools are read only then.
     LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
-    // "I checked" was about the plate it was ticked for.
-    LaunchedEffect(project.selectedPlate?.id) { checked = false }
+    // "I checked" was about the plate and the design it was ticked for.
+    LaunchedEffect(plateId, designChanges) { checked = false }
     // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
     LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
@@ -240,28 +247,42 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     }
     // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a failure
     // (the companion's own words, or the connection) with Try Again: a multi-colour model never prints its colours unseen.
-    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, plateId, project.current?.model) {
+    // A redesign can keep the model's path and plate, and the computer refuses spools chosen for the design before it.
+    LaunchedEffect(destinationId, canPrepare, mappingAttempt, selectingPrinter || printerProblem != null, plateId, project.current?.model, project.mediaVersion, designChanges) {
         val read = mappingReads.start(destinationId, plateId, project.mediaVersion)
+        val from = listOf(destinationId, plateId, mappingAttempt, designChanges, project.current?.designId ?: project.mediaVersion)
+        val earlier = mapping.takeIf { mappingFrom == from }
+        val picked = mappingSlots
         mapping = null; mappingSlots = emptyMap(); mappingLoaded = false; mappingProblem = null
         if (!canPrepare || destinationId == null || selectingPrinter || printerProblem != null) { mappingReads.cancel(); return@LaunchedEffect }
         try {
             val loaded = app.companion.colourMapping(id)
             if (!mappingReads.isCurrent(read)) return@LaunchedEffect
             // A published file has no other spool choice: the computer's word that nothing suits it holds Print too.
-            if (loaded.filaments.isNotEmpty() || (published && !loaded.problem.isNullOrBlank())) { mapping = loaded; mappingSlots = loaded.proposedSlots }
+            if (loaded.filaments.isNotEmpty() || (published && !loaded.problem.isNullOrBlank())) {
+                mapping = loaded; mappingFrom = from
+                // Picked for this very version of the model, and still loaded: they stand over the proposal.
+                val same = earlier != null && earlier.modelVersion == loaded.modelVersion
+                mappingSlots = loaded.proposedSlots + if (same) picked.filter { (_, slot) -> loaded.trays.any { it.slot == slot } } else emptyMap()
+            }
             mappingLoaded = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (mappingReads.isCurrent(read)) mappingProblem = e.message }
         catch (_: Exception) { if (mappingReads.isCurrent(read)) mappingProblem = "Couldn’t read this model’s colours. Check the connection, then try again." }
     }
-    LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), spoolLabels, readyToSlice, project.mediaVersion, plateId) {
+    LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), spoolLabels, readyToSlice, project.mediaVersion, plateId, designChanges) {
         val read = estimateReads.start(destinationId, plateId, project.mediaVersion)
         estimate = null; sliceRefusal = null; estimating = readyToSlice
         if (!readyToSlice) { estimateReads.cancel(); return@LaunchedEffect }
         try {
             delay(600) // typing pause layers slices once, after the last keystroke
-            val sliced = app.companion.estimate(id, destinationId, estimateChoice)
-            if (estimateReads.isCurrent(read)) estimate = sliced
+            val answer = app.companion.estimate(id, destinationId, estimateChoice)
+            // Sliced from a design this sheet hasn't heard of: read the project first, so what it says about the design
+            // is about this one too. If that is another design here as well, this read ends and the next one slices it.
+            // Print still sends the estimate's own design, and the computer decides.
+            val design = project.current?.designId
+            if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
+            if (estimateReads.isCurrent(read)) estimate = answer
         }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         // HTTPS exposes slicer refusals as invalid-state; retain the companion's own words.
@@ -480,14 +501,14 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         }
         PrimaryButton(if (working) "Sending to the printer…" else "Print", Modifier.fillMaxWidth().padding(16.dp),
             enabled = readyToSlice && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
-                pauseLayers != null && sliceRefusal == null && shownSlice != null && (!uncertain || checked), icon = CIcons.Printer) {
+                pauseLayers != null && sliceRefusal == null && sliced != null && (!uncertain || checked), icon = CIcons.Printer) {
             working = true; problem = null
             scope.launch {
                 try {
                     state.show(app.companion.print(id, PrintChoice(singleSpool, selectedQuality, selectedStrength, checked, selectedCopies,
-                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion), expectedPlate,
+                        pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = sliced?.shownSlice, spools = partSpools, modelVersion = mapping?.modelVersion, designId = sliced?.designId), expectedPlate,
                         // The printer this preview was sliced for, as the computer named it: if the default moved since, it refuses.
-                        expectedDestinationId = estimate?.destinationId?.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }))
+                        expectedDestinationId = sliced?.destinationId?.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }))
                     printing()
                 } catch (e: CompanionException) {
                     problem = e.message

@@ -95,6 +95,21 @@ data class PlatePlan(
  */
 data class PrintReadKey(val destinationId: String?, val plateId: String?, val mediaVersion: Long, val seq: Int)
 
+/**
+ * Which design a print sheet is on, as a count of the times it became another one: two designs can be the same plate of
+ * the same file, so nothing else tells them apart. A design the computer names only later (it records it with the first
+ * print or answer) is the one already here: nothing is read again for its name, and what was chosen stays.
+ */
+class PrintDesign {
+    private var known: String? = null
+    private var changes = 0
+
+    fun changes(designId: String?): Int {
+        if (designId != null && designId != known) { if (known != null) changes++; known = designId }
+        return changes
+    }
+}
+
 class PrintReadGuard {
     private var seq = 0
     @Volatile var current: PrintReadKey? = null

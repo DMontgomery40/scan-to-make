@@ -79,6 +79,7 @@ import com.scantomake.counterpart.api.AskSizesForm
 import com.scantomake.counterpart.api.CompanionException
 import com.scantomake.counterpart.api.Format
 import com.scantomake.counterpart.api.NoteAttempt
+import com.scantomake.counterpart.api.DesignHistory
 import com.scantomake.counterpart.api.PrintConfirmation
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.MainAction
@@ -220,9 +221,9 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         }
         if (project == null) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Loading…", color = Palette.secondary) }; return@Column }
         val words = state.words(project)
-        val version = project.versions?.firstOrNull { it.id == viewingDesign }
-        // The design asked for went (a new pass, another client): the page shows the newest again.
-        LaunchedEffect(version == null) { if (version == null) viewingDesign = null }
+        val version = remember(project, viewingDesign) { DesignHistory(project).earlierOnStage(viewingDesign) }
+        // The design asked for went, or is the page's own now (a new pass, another client): the page shows its own again.
+        LaunchedEffect(viewingDesign, version == null) { if (version == null) viewingDesign = null }
         val shown = remember(project, version?.id) { project.showingDesign(version?.id) }
         val shownWords = if (version == null) words else ProjectWords(shown)
         /** Free for the project's own actions: idle, and the newest design on the stage. Every send or answer on this

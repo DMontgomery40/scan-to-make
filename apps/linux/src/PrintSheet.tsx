@@ -14,6 +14,7 @@ import {
   proposedSlots,
   spoolTitle,
   unavailableTitle,
+  designChanged,
   duration,
   estimateRequest,
   freezePlate,
@@ -84,6 +85,10 @@ function ProjectPrint({
   // the sheet stale, and the companion checks it again at dispatch.
   const [frozen, setFrozen] = useState(() => freezePlate(project));
   const [frozenModel, setFrozenModel] = useState(() => project.current?.model);
+  // And its design, which can be the same plate of the same file. A design the companion names only later is the one the
+  // sheet opened on: nothing is read or sliced again for its name, so the choices made here stay.
+  const frozenDesign = useRef(project.current?.designId);
+  frozenDesign.current ??= project.current?.designId;
   const [choosingPlate, setChoosingPlate] = useState(false);
   const [checked, setChecked] = useState(false);
   const choosePlate = async (id: string) => {
@@ -157,7 +162,7 @@ function ProjectPrint({
   const published = frozenModel?.toLowerCase().endsWith(".3mf") === true;
   const plate = project.plates?.find((p) => p.id === frozen);
   const stale =
-    freezePlate(project) !== frozen || project.current?.model !== frozenModel;
+    freezePlate(project) !== frozen || project.current?.model !== frozenModel || designChanged(project, frozenDesign.current);
   const canRead = canPrepare && !changing && !choosingPlate && !stale;
   // Invalidate both pending reads before painting the next selection, even if the same
   // model path was overwritten or the old destination comes back after a disconnect.
@@ -301,7 +306,7 @@ function ProjectPrint({
       id: project.id,
     });
     guardPlate(object, frozen);
-    if (object.current?.model !== frozenModel)
+    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current))
       throw new Error("The model changed. Reopen Print and review it.");
     if (object.state === "printing")
       throw new Error(
@@ -681,7 +686,7 @@ function ProjectPrint({
             const result = await call<{ object: Project }>(
               "objects.print",
               printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
-                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined),
+                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined, estimate?.designId),
             );
             apply(result.object);
             onClose();

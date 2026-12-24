@@ -130,6 +130,10 @@ data class Project(
         val estimate: Estimate? = null, val engine: String? = null,
     ) { val currentStage: Stage? get() = stages?.lastOrNull { it.endedAtMs == null } }
     @Serializable data class Result(val model: String, val renders: List<String> = emptyList(), val sizeMm: List<Double>? = null,
+                                    /** The design on the page: one of `versions`, not always the newest, or one not kept there yet (a pass
+                                     *  stopped at its limit). Two designs can be the very same file. Absent from an older companion,
+                                     *  and until the design is recorded. */
+                                    val designId: String? = null,
                                     val summary: String? = null, val changes: List<Change>? = null, val engine: String? = null,
                                     /** This 3MF prints with the settings it carries (a designer's project), as its printer's MCP says. */
                                     val ownSettings: Boolean? = null,
@@ -515,6 +519,8 @@ data class SliceEstimate(val destinationId: String = "", val quality: String = "
                          val layerHeightMm: Double? = null, val wallLoops: Int? = null, val infillPercent: Double? = null,
                          // The sliced file this estimate made, and the printer MCP's pictures of that exact file (Nov 5).
                          val sliceSha256: String? = null, val preview: SlicePreview? = null,
+                         // The design it was sliced from: Print sends it back as it came, with the slice.
+                         val designId: String? = null,
                          // The installed printer MCP can't say whether this 3MF prints with its own settings: update it.
                          val ownSettingsUpdate: String? = null, val spoolNote: String? = null) {
     /** The slice Print may send: only one whose pictures are of that exact file. */
@@ -549,10 +555,12 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
                        val strength: PrintStrength = PrintStrength.Standard, val checked: Boolean = false, val copies: Int? = null,
                        val pauseBeforeLayers: List<Int> = emptyList(), val sliceSha256: String? = null,
                        /** A multi-colour model: one spool per part, in the model's order, and the model version they were chosen for. */
-                       val spools: List<PrinterFilament>? = null, val modelVersion: String? = null) {
+                       val spools: List<PrinterFilament>? = null, val modelVersion: String? = null,
+                       /** The estimate's own `designId`, never the project's: another design can slice to the very same file. */
+                       val designId: String? = null) {
     /** The estimate of these exact choices (no `checked`, no slice yet): it slices the file Print then sends. */
     fun estimateBody(destinationId: String?): JsonObject =
-        JsonObject(body - "checked" - "sliceSha256" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
+        JsonObject(body - "checked" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
 
     val body: JsonObject get() {
         val json = LinkedHashMap<String, JsonElement>()
@@ -575,7 +583,10 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
             require(pauses.size <= 16 && pauses.all { it in 2..100_000 }) { "Choose up to 16 pause layers, starting at layer 2." }
             json["pauseBeforeLayers"] = kotlinx.serialization.json.JsonArray(pauses.map { JsonPrimitive(it) })
         }
-        sliceSha256?.let { json["sliceSha256"] = JsonPrimitive(it) }
+        sliceSha256?.let { sha ->
+            json["sliceSha256"] = JsonPrimitive(sha)
+            designId?.let { json["designId"] = JsonPrimitive(it) }
+        }
         return JsonObject(json)
     }
 }

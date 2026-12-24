@@ -1,8 +1,9 @@
+import { designChanged } from "./domain";
 import type { DesignVersion, Plate, PrintAttempt, Project } from "./types";
 
 /**
  * A project's designs and prints (#616 slice 1), ported from CounterpartKit `DesignHistory` so the words and the rules
- * are the iPhone's and the Mac's. The newest design is the last of `versions`; it is a default, never a stored pointer.
+ * are the iPhone's and the Mac's. The page's design is the one `current.designId` names, else the last of `versions`.
  * `packages/contracts/fixtures/project-versions.json` is read by Kit, the contracts and `domain.test.ts`.
  */
 
@@ -17,6 +18,20 @@ export function designLabel(version: DesignVersion, timeZone?: string): string {
   if (!line) return designDate(version.sealedAtMs, timeZone);
   const end = line.indexOf(". ");
   return end < 0 ? line : line.slice(0, end) + ".";
+}
+
+/**
+ * The page's own design among `versions`: undefined for one not kept there yet, which is never the newest kept one
+ * whatever its file. An older companion doesn't name it, and shows its newest.
+ */
+export function pageDesign(p: Project): DesignVersion | undefined {
+  const id = p.current?.designId;
+  return id === undefined ? p.versions?.at(-1) : p.versions?.find((v) => v.id === id);
+}
+/** Every kept design but the page's own, oldest first. */
+function otherDesigns(p: Project): DesignVersion[] {
+  const page = pageDesign(p)?.id;
+  return (p.versions ?? []).filter((v) => v.id !== page);
 }
 
 export function attempts(p: Project, version: DesignVersion): PrintAttempt[] {
@@ -41,18 +56,15 @@ export function unknownEnds(p: Project, version: DesignVersion): number {
 }
 
 export function designHistory(p: Project, timeZone?: string) {
-  const versions = p.versions ?? [];
-  const latest = versions.at(-1);
-  const newestFirst = [...versions].reverse();
+  const others = otherDesigns(p);
   const printed = (v: DesignVersion) => printedAt(p, v) !== undefined;
   return {
-    latest,
-    /** Every design printed or answered It works, newest first (the newest included: it is printed too). */
-    have: newestFirst.filter((v) => printed(v) || v.outcome === "works"),
-    /** Sealed designs never printed, newest first, without the newest (the page's own stage). */
-    earlier: newestFirst.filter((v) => v.id !== latest?.id && !printed(v) && v.outcome !== "works"),
-    /** A project with one design reads exactly as before: no sections. */
-    showsSections: versions.length > 1,
+    /** Every design printed or answered It works, newest first (the page's own included: it is printed too). */
+    have: [...(p.versions ?? [])].reverse().filter((v) => printed(v) || v.outcome === "works"),
+    /** Sealed designs never printed, newest first, without the one on the page's own stage. */
+    earlier: [...others].reverse().filter((v) => !printed(v) && v.outcome !== "works"),
+    /** A project with one design reads exactly as before: no sections. One kept beside a page not kept yet makes two. */
+    showsSections: others.length > 0,
     printedLine: (v: DesignVersion) => printedLine(p, v, timeZone),
     outcomeLine: (v: DesignVersion) => outcomeLine(p, v),
     label: (v: DesignVersion) => designLabel(v, timeZone),
@@ -82,35 +94,39 @@ export function outcomeLine(p: Project, version: DesignVersion): string {
 
 const RUNNING_OR_WAITING = ["new", "touching-up", "needs-closeup", "printing", "failed", "sent", "confirmed", "printed"];
 /**
- * The one case the list line changes (DESIGN.md §3.1): the newest design is unprinted and unanswered while an earlier
+ * The one case the list line changes (DESIGN.md §3.1): the page's design is unprinted and unanswered while another
  * one was printed. Every other project keeps today's words; Done stays Done. A companion that knows designs writes this
  * line itself (`status.text`); this is only for a project whose companion wrote none.
  */
 export function twoTruthsLine(p: Project, timeZone?: string): string | undefined {
-  const versions = p.versions ?? [];
-  const latest = versions.at(-1);
-  if (!latest || versions.length < 2 || latest.outcome !== undefined || printedAt(p, latest) !== undefined) return undefined;
+  const page = pageDesign(p);
+  if (page && (page.outcome !== undefined || printedAt(p, page) !== undefined)) return undefined;
   if (RUNNING_OR_WAITING.includes(p.state)) return undefined;
-  const earlier = versions.slice(0, -1).map((v) => printedAt(p, v)).filter((at): at is number => at !== undefined);
+  const earlier = otherDesigns(p).map((v) => printedAt(p, v)).filter((at): at is number => at !== undefined);
   return earlier.length ? `New one ready · printed ${designDate(Math.max(...earlier), timeZone)}` : undefined;
 }
 
 /** Activity's mark on the pass that sealed a design: "This became the Nov 4 design" (only with two or more designs). */
 export function sealedLine(p: Project, passStartedAtMs: number, timeZone?: string): string | undefined {
-  if ((p.versions?.length ?? 0) < 2) return undefined;
+  if (!otherDesigns(p).length) return undefined;
   const version = p.versions!.find((v) => v.passStartedAtMs === passStartedAtMs);
   return version ? `This became the ${designDate(version.sealedAtMs, timeZone)} design` : undefined;
 }
 
 /**
- * A sealed design's own plates, by the bytes it was sealed from, never the newest design's: the project's rows for that
+ * A sealed design's own plates, by the bytes it was sealed from, never another design's: the project's rows for that
  * same file, else the plates sealed with the design, else those of the imported original it is. Undefined for one with
- * none. A row made here names and pictures its plate; choosing, printing and progress read the project's own.
+ * none. The project's rows say what printed and which is chosen for the page's design: another design of the very same
+ * file takes only their names and pictures. Choosing, printing and progress read the project's own.
  */
 function sealedPlates(p: Project, version: DesignVersion): Plate[] | undefined {
   const sha = version.modelSha256;
   const listed = p.plates?.filter((plate) => plate.id.startsWith(`${sha}:`));
-  if (listed?.length) return listed;
+  if (listed?.length)
+    return designChanged(p, version.id)
+      ? listed.map(({ id, fileIndex, plateIndex, name, fileName, thumbnail, sliced }) =>
+          ({ id, fileIndex, plateIndex, name, fileName, ...(thumbnail ? { thumbnail } : {}), selected: false, sliced, status: "not-printed" }))
+      : listed;
   const own = version.result.plateFile;
   const receipts = p.files?.receipts ?? [];
   const imported = receipts.findIndex((file) => file.sha256 === sha);
@@ -136,7 +152,7 @@ export function showingDesign(p: Project, id: string | undefined): Project {
   const plates = sealedPlates(p, version);
   return {
     ...p,
-    current: version.result,
+    current: { ...version.result, designId: version.id },
     plates,
     publishedSelection: plates?.some((plate) => plate.selected) ? p.publishedSelection : undefined,
     picture: version.picture,
@@ -201,8 +217,7 @@ export function designAnswer(p: Pick<Project, "id">, versionId: string, status: 
 
 /** What the page says while an earlier design is on the stage and the newest's actions wait. */
 export const NEWEST_WAITS = "Show the newest design to print it, answer for it or ask for changes.";
-/** The earlier design on the stage, if `viewing` names one that is not the newest; else undefined (the newest is shown). */
+/** The other design on the stage, if `viewing` names one that is not the page's own; else undefined (the page's is shown). */
 export function earlierOnStage(p: Project, viewing: string | undefined): DesignVersion | undefined {
-  if (!viewing || viewing === p.versions?.at(-1)?.id) return undefined;
-  return p.versions?.find((v) => v.id === viewing);
+  return viewing ? otherDesigns(p).find((v) => v.id === viewing) : undefined;
 }

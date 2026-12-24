@@ -195,6 +195,11 @@ export interface Project {
   passes: Pass[];
   completion?: { note: string; atMs: number; undone?: boolean };
   current?: {
+    /**
+     * The design on the page: one of `versions`, not always the newest, or one not kept there yet (a pass stopped at its
+     * limit). Two designs can be the very same file. Absent from an older companion, and until the design is recorded.
+     */
+    designId?: string;
     model: string;
     renders: string[];
     /** #769: the merged mesh beside a multi-part design's 3MF, listed by the computer only while the file is there. */
@@ -415,6 +420,8 @@ export interface Estimate {
   copies?: number;
   /** The sliced file this estimate made; Print sends it as `sliceSha256` (packages/contracts PrintEstimateSchema). */
   sliceSha256?: string;
+  /** The design it was sliced from: Print sends it back as it came, with `sliceSha256`. Absent from an older companion. */
+  designId?: string;
   /** The printer MCP's pictures of that exact file's G-code. Absent when the installed MCP can't draw them. */
   preview?: {
     sha256: string;

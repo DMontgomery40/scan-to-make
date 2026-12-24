@@ -32,7 +32,7 @@ import {
   draftReasons,
 } from "./domain";
 import { Picture, Stage } from "./Stage";
-import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, sealedLine, showingDesign, viewingLine } from "./designs";
+import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
 import { Question } from "./Question";
 import { PrintSheet } from "./PrintSheet";
 import { ReconstructionReviewCard } from "./ReconstructionReview";
@@ -458,10 +458,13 @@ function InheritedHistoryView({ project, projects, onOpen }: { project: Project;
     </div>
   );
 }
-/** The project page; which design is on the stage is its own state (#616: undefined is the newest). */
+/** The project page; which design is on the stage is its own state (#616: undefined is the page's own). */
 export function ProjectView(props: Omit<Parameters<typeof ProjectPage>[0], "viewing" | "onView">) {
   const [viewing, setViewing] = useState<string>();
   useEffect(() => setViewing(undefined), [props.project.id]);
+  // The design being looked at became the page's own (a pass went back to it): from here the stage follows the page.
+  const page = pageDesign(props.project)?.id;
+  useEffect(() => setViewing((id) => (id === page ? undefined : id)), [page, viewing]);
   return <ProjectPage {...props} viewing={viewing} onView={setViewing} />;
 }
 export function ProjectPage({
@@ -484,7 +487,7 @@ export function ProjectPage({
   onOpenProject?: (id: string) => void;
   /** New, holding this project's scan: "Make something else from this scan". */
   onMakeFromScan?: (p: Project) => void;
-  /** The earlier design on the stage (#616); undefined is the newest. */
+  /** The other design on the stage (#616); undefined is the page's own. */
   viewing?: string;
   onView: (id: string | undefined) => void;
   /** The companion's capabilities (`status.get`): what it keeps decides what the page offers. */
@@ -569,7 +572,7 @@ export function ProjectPage({
             </div>
           )}
           <DesignHistorySection project={p} viewing={viewing}
-            select={(id) => setViewing(id === p.versions?.at(-1)?.id ? undefined : id)}
+            select={(id) => setViewing(id === pageDesign(p)?.id ? undefined : id)}
             answer={(versionId, status) => mutate("objects.settings.set", designAnswer(p, versionId, status))} />
           <ScanLineageRow project={p} projects={projects} onOpen={onOpenProject} onMake={onMakeFromScan} />
           {fit && !earlier && (
