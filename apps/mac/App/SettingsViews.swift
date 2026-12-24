@@ -995,6 +995,9 @@ struct MacWhatsNewSheet: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    item("cpu.fill", "Engineered for your printer",
+                         "Designs target your printer’s exact bed, nozzles, and Filament Library — factoring in compliant flexural strain, clip and release forces in Newtons, dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics. Pick your target printer right when starting a project.",
+                         place: "New Project, or any project’s header")
                     item("swatchpalette.fill", "Filament Library",
                          "Start from a Bambu Studio or OrcaSlicer preset, edit its temperatures, flow, cooling and retraction, and apply it when printing. Translucent and clear filaments show how they print, and any non-RFID slot can be set from your library.",
                          place: "Settings → Printers → Filament Library")

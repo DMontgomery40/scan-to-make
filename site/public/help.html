@@ -53,6 +53,7 @@
       <li><a href="#pair">Connect a phone</a></li>
       <li><a href="#start">Start a project</a></li>
       <li><a href="#scan">Scanning and sizes</a></li>
+      <li><a href="#engineering">Target printer &amp; engineering</a></li>
       <li><a href="#working">While it works</a></li>
       <li><a href="#print">Printing</a></li>
       <li><a href="#printers">Printers</a></li>
@@ -114,7 +115,7 @@
         <li><strong>Scan it.</strong> See <a href="#scan">Scanning and sizes</a>.</li>
         <li><strong>Paste a link</strong> to a model on MakerWorld, Printables or Thingiverse. Counterpart prints the designer's own file, credits them, and changes only what you ask.</li>
       </ul>
-      <p>On the computer you can also drop photos, STL, 3MF or USDZ files into a new project.</p>
+      <p>On the computer you can also drop photos, STL, 3MF or USDZ files into a new project. If you have more than one printer configured, pick which printer the project is designed for right in the new-project sheet — see <a href="#engineering">Target printer &amp; engineering</a>.</p>
       <div class="shots">
         <figure class="mac"><a class="shot wide" href="made/mic-mount.jpg"><img src="made/mic-mount.jpg" width="960" height="720" loading="lazy" alt="The design Counterpart made: a cap for a monitor arm’s 36 mm round post, with a cradle for a RØDE VideoMic GO II"></a><figcaption>“Attach my RØDE VideoMic GO II to the round post on my monitor arm” — the design Counterpart made.</figcaption></figure>
       </div>
@@ -132,6 +133,28 @@
       <p>Holding the object and turning it in front of the camera isn't ready yet. Walk around it, use a rig, or send photos.</p>
       <h3>Getting the size right</h3>
       <p>Phone scans are good to a few millimetres. For a part that has to fit exactly, measure the size that matters with a caliper and say it in plain words, or put the caliper in a photo. What changed shows where each size came from.</p>
+    </section>
+
+    <section id="engineering" aria-labelledby="engineering-h">
+      <h2 id="engineering-h">Target printer, Filament Library &amp; engineering</h2>
+      <p>Counterpart does not generate a generic mesh and leave printability to luck. Before modelling, it reads your target printer’s real hardware profile, loaded spools, and saved Filament Library so the part’s mechanics, clearances and materials match what your machine can actually make.</p>
+      <h3>Choosing which printer a project is designed for</h3>
+      <ul>
+        <li><strong>One printer configured:</strong> Counterpart targets that printer automatically, using its bed volume, nozzle sizes, enclosure capabilities, and loaded spools.</li>
+        <li><strong>Multiple printers configured:</strong> Use the target-printer picker when starting a project (or before a design pass) to choose which machine you are designing for — whether that is a compact 180 mm A1 mini, an enclosed P1S or X1C, a dual-nozzle H2D, a 9-dock H3C toolchanger, or a Prusa Nextruder, Klipper or OctoPrint printer.</li>
+        <li><strong>Standalone MCP clients:</strong> When driving <code>bambu-printer-mcp</code> or <code>mcp-3D-printer-server</code> directly from another MCP host, a single configured printer is targeted automatically; when no printer model is configured (or when multiple printers are supplied to <code>design_guidance</code> on current MCP releases), MCP elicitation asks which printer to design for.</li>
+      </ul>
+      <h3>How Counterpart uses your Filament Library</h3>
+      <p>Your <strong>Filament Library</strong> holds specialty, engineering and spare spools you keep on hand alongside whatever is loaded in the printer right now. During a design pass, Counterpart passes your library inventory (<code>sparesOnHand</code>) along with loaded trays so the design engine knows when you have PETG, ASA, ABS, Nylon, or specific TPU Shore grades available — and suggests an unloaded library spool when loaded PLA would soften or fail under load.</p>
+      <h3>Engineering &amp; physics checks built into every pass</h3>
+      <ul>
+        <li><strong>Function-driven fits &amp; volumetric checks:</strong> Each mating surface gets a clearance matched to its job (drop-in, slip fit, friction grip, snap-over, or crush ribs) rather than a single guessed offset. When a scan or published envelope is present, Counterpart checks volumetric interference (<code>0.00 mm³</code> target) and minimum gap before finalizing.</li>
+        <li><strong>Compliant-mechanism forces &amp; beam mechanics:</strong> Snap fits, clips and flexures are sized around working vs. hard-stop flexural strain bands, continuous in-plane wall-loop routing instead of weak Z-axis layer bonds, calculated clip-in and one-handed unclip forces in Newtons, positive mechanical retention, and unstrained rest states where possible to minimize creep and stress relaxation.</li>
+        <li><strong>Thermal ceilings &amp; polymer properties:</strong> Glass-transition (T<sub>g</sub>) and heat-deflection (HDT) limits are checked against the part’s environment and duty (flagging PLA softening above ~55 °C and warning when sustained 70 °C sun-baked dashboard loads exceed both PLA and PETG), alongside tensile modulus, elongation at break and Charpy impact toughness.</li>
+        <li><strong>TPU Shore grades &amp; multi-material joints:</strong> Designs distinguish structural Shore 68D TPU from compliant 95A, 90A, 85A and 75A soft elastomers. Compatible polyurethanes can thermally fuse across stepped lap joints, while dissimilar polymers (such as TPU to PLA or PETG) use mechanical dovetail, trapped T-slot, or wrap-around interlocks.</li>
+        <li><strong>H3C multi-shore &amp; optical colour mixing:</strong> On a 9-dock Bambu Lab H3C, Counterpart plans around the in-rack AMS-3H soft-TPU bypass, the dedicated 2.85 mm TPU285 hotend dock for soft elastomers, mixed nozzle sizes and Standard/High Flow docks, and PLA Palette CMYKW optical colour mixing.</li>
+        <li><strong>Printability &amp; post-slice verification:</strong> Layer-step overhang trigonometry, bridge anchorage and support-free orientation are verified against the real slice before the part reaches <a href="#print">What will print</a>.</li>
+      </ul>
     </section>
 
     <section id="working" aria-labelledby="working-h">
@@ -165,6 +188,7 @@
       <p>Counterpart works with Bambu Lab, Prusa, Klipper, OctoPrint, Duet, Repetier and Creality printers, through free printer software it installs from <span class="path">Settings › Printers</span>: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a>.</p>
       <ul>
         <li><span class="path">Settings › Printers</span> lists each printer and offers <strong>Update</strong> when there's a newer version. Updates wait until the printer isn't printing.</li>
+        <li><strong>Filament Library</strong> stores your spare and specialty spools (including custom slicer presets, opacity and temperature ranges) so both the Print sheet and the design pass know what materials you have on hand.</li>
         <li><strong>Connection</strong> chooses how Counterpart reaches the printer, such as your local network or Bambu Cloud.</li>
         <li>On a phone, <strong>Printers</strong> shows each printer, what's loaded and its camera.</li>
       </ul>

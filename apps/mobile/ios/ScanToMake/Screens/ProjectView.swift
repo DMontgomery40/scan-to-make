@@ -99,6 +99,7 @@ struct ProjectView: View {
         }
         .task(id: id) {
             await reload()
+            if store.catalog == nil { await store.loadPrinters() }
             store.refreshStoppedScans()
             captureWarning = store.mac.localScanWarning(id)
             if let object { section = defaultSection(object) }
@@ -228,6 +229,67 @@ struct ProjectView: View {
 
     // MARK: Page
 
+    /// Compact target-printer pill shown when >1 printer is configured, or when the project's saved printer
+    /// is no longer listed and at least 1 replacement printer exists so the user can repair it.
+    @ViewBuilder private func targetPrinterPill(_ object: Project) -> some View {
+        let destinations = store.catalog?.destinations ?? []
+        let savedPrinterId = object.printerDestinationId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let active = store.catalog?.resolved(savedPrinterId?.isEmpty == false ? savedPrinterId : nil)
+        let pill = TargetPrinterSelection.projectPill(
+            savedPrinterId: savedPrinterId,
+            destinationCount: destinations.count,
+            resolvedActiveName: active?.name
+        )
+        if pill.showsPill {
+            let canSwitch = !working && !away && !earlierShown && object.state != .touchingUp && object.state != .printing
+            let label = pill.label
+            if canSwitch {
+                Menu {
+                    ForEach(destinations) { destination in
+                        Button {
+                            guard destination.id != active?.id else { return }
+                            act { try await store.mac.selectPrinter(object.id, destinationId: destination.id) }
+                        } label: {
+                            let title = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
+                            if destination.id == active?.id {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                            .font(.caption2)
+                            .foregroundStyle(pill.isUnavailable ? .orange : .primary)
+                        Text(label).font(.caption.weight(.semibold)).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(pill.isUnavailable ? .orange : .primary)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer, \(label)")
+                .accessibilityHint("Changes the target printer for this project")
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                        .font(.caption2)
+                        .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
+                    Text(label).font(.caption.weight(.semibold)).lineLimit(1)
+                }
+                .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer, \(label)")
+            }
+        }
+    }
+
     private func projectTitle(_ words: ProjectWords) -> some View {
         let editing = barEdge != nil && writing && !typeSize.isAccessibilitySize
         return Button { projectName = words.title; renaming = true } label: {
@@ -303,6 +365,7 @@ struct ProjectView: View {
                                               symbol: Project.DesignDraft.capsule(object, phase: words.phase) == nil ? nil : Project.DesignDraft.symbol)
                         }
                         if !editing {
+                            targetPrinterPill(object)
                             if !typeSize.isAccessibilitySize { Spacer() }
                             Text(Format.when(object.updatedAt)).font(.caption).foregroundStyle(.secondary)
                         }

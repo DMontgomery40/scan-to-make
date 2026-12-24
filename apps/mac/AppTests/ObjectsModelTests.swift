@@ -13,6 +13,8 @@ private actor FakeObjects: ObjectsCompanion {
     private(set) var calls: [String] = []
     /// Each makeFromScan's `fit`, in order.
     private(set) var madeFits: [ProjectFit?] = []
+    /// Target printers forwarded on create / createPublished / makeFromScan, in order.
+    private(set) var createdDestinations: [String?] = []
     private(set) var correctionPhotoNames: [[String]?] = []
     private(set) var messageUploadFlags: [Bool] = []
     private var beforeDuplicateReply: (@Sendable () async -> Void)?
@@ -193,14 +195,16 @@ private actor FakeObjects: ObjectsCompanion {
         await beforeDuplicateReply?()
         return try decode(copied)
     }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project {
         if let actionError { throw actionError }
         madeFits.append(fit)
+        createdDestinations.append(destinationId)
         let source = items.first { $0["id"] as? String == id }!
-        let made: [String: Any] = ["id": "made", "createdAtMs": 9_000_000, "updatedAtMs": 9_000_000, "state": "touching-up", "kind": kind,
+        var made: [String: Any] = ["id": "made", "createdAtMs": 9_000_000, "updatedAtMs": 9_000_000, "state": "touching-up", "kind": kind,
                                    "title": instructions, "instructions": instructions, "photos": [], "passes": [],
                                    "progress": "Bringing over the scan from “\(source["title"] as? String ?? "")”.",
                                    "scanFrom": ["id": id, "title": source["title"] as? String ?? ""]]
+        if let destinationId { made["printerDestinationId"] = destinationId }
         items.append(made)
         calls.append("makeFromScan \(kind)")
         return try decode(made)
@@ -262,10 +266,22 @@ private actor FakeObjects: ObjectsCompanion {
     }
     func start(_ id: String) async throws -> Project { try change(id, "start", ["state": "touching-up"]) }
     /// New Project as the companion takes it: the project, then each file with its kind, recorded in `calls`.
-    func create(instructions: String?, kind: String?) async throws -> Project {
+    func create(instructions: String?, kind: String?, destinationId: String?) async throws -> Project {
+        createdDestinations.append(destinationId)
         let id = "new\(items.count)"
-        items.insert(item(id, "new", kind.map { ["kind": $0] } ?? [:]), at: 0)
+        var fields: [String: Any] = kind.map { ["kind": $0] } ?? [:]
+        if let destinationId { fields["printerDestinationId"] = destinationId }
+        items.insert(item(id, "new", fields), at: 0)
         calls.append("create \(kind ?? "-")")
+        return try decode(items[0])
+    }
+    func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project {
+        createdDestinations.append(destinationId)
+        let id = "pub\(items.count)"
+        var fields: [String: Any] = ["kind": "published"]
+        if let destinationId { fields["printerDestinationId"] = destinationId }
+        items.insert(item(id, "new", fields), at: 0)
+        calls.append("createPublished")
         return try decode(items[0])
     }
     func addFile(_ id: String, kind: String, path: String) async throws -> Project {
@@ -2929,5 +2945,175 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(shows(.picture("pictures/part.png"), nil, nil), .notAvailable("This picture isn’t in the project’s folder.", retry: false))
         XCTAssertEqual(shows(.waiting, nil, nil), .loading("Model: coming from this Mac"), "a 3MF the Mac is drawing")
         XCTAssertEqual(shows(.notAvailable, nil, nil), .notAvailable("This Mac couldn’t draw a picture of this.", retry: false), "one it couldn't draw")
+    }
+
+    func testStartProjectAndMakeFromScanForwardTargetPrinterDestinationId() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("source", "ready", ["title": "Camera", "scan": "scan.usdz"])])
+        await companion.enableDiscovery()
+        await companion.setPrinters([
+            PrinterDestination(id: "p1s", name: "P1S", backend: "bambu-printer-mcp"),
+            PrinterDestination(id: "h3c", name: "H3C", backend: "bambu-printer-mcp"),
+        ])
+        await companion.setCapabilities(.init(objectsCreate: true, structuredPasses: true, publishedModels: true, targetPrinterOnCreate: true))
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+
+        let createProblem = await model.startProject(instructions: "Camera case", files: [], kind: "fit", destinationId: " h3c ")
+        XCTAssertNil(createProblem)
+        let publishedProblem = await model.startProject(instructions: "", files: [], kind: "published", url: "https://example.com/case", destinationId: "p1s")
+        XCTAssertNil(publishedProblem)
+        let scanProblem = await model.makeFromScan("source", kind: "fit", instructions: "Belt case", fit: FitChoice().fit, destinationId: "h3c")
+        XCTAssertNil(scanProblem)
+        let emptyTargetProblem = await model.startProject(instructions: "Bracket", files: [], kind: "fit", destinationId: "   ")
+        XCTAssertNil(emptyTargetProblem)
+        let removedTargetProblem = await model.startProject(instructions: "Adapter", files: [], kind: "fit", destinationId: "removed-printer")
+        XCTAssertNil(removedTargetProblem)
+
+        let destinations = await companion.createdDestinations
+        XCTAssertEqual(destinations, ["h3c", "p1s", "h3c", nil, nil])
+
+        // Older companion without targetPrinterOnCreate: create omits destinationId and falls back to selectPrinter before start;
+        // makeFromScan with an explicit printer returns an update message without calling makeFromScan.
+        let older = FakeObjects()
+        await older.set([item("source", "ready", ["title": "Camera", "scan": "scan.usdz"])])
+        await older.enableDiscovery()
+        await older.setPrinters([
+            PrinterDestination(id: "p1s", name: "P1S", backend: "bambu-printer-mcp"),
+            PrinterDestination(id: "h3c", name: "H3C", backend: "bambu-printer-mcp"),
+        ])
+        await older.setCapabilities(.init(objectsCreate: true, structuredPasses: true, publishedModels: true, targetPrinterOnCreate: false))
+        let olderModel = ObjectsModel(companion: older)
+        await olderModel.refresh()
+
+        let olderCreate = await olderModel.startProject(instructions: "Mount", files: [], kind: "fit", destinationId: "h3c")
+        XCTAssertNil(olderCreate)
+        let olderDestinations = await older.createdDestinations
+        XCTAssertEqual(olderDestinations, [nil])
+        let olderCalls = await older.calls
+        let selectIndex = try XCTUnwrap(olderCalls.firstIndex(of: "selectPrinter:h3c"))
+        let startIndex = try XCTUnwrap(olderCalls.lastIndex(of: "start"))
+        XCTAssertLessThan(selectIndex, startIndex, "selectPrinter must run before start on older companions")
+
+        let olderScanError = await olderModel.makeFromScan("source", kind: "fit", instructions: "Case", fit: FitChoice().fit, destinationId: "h3c")
+        XCTAssertEqual(olderScanError, TargetPrinterSelection.updateForMakeFromScanPrinter)
+        let afterRefusedScan = await older.calls
+        XCTAssertFalse(afterRefusedScan.contains { $0.hasPrefix("makeFromScan") })
+    }
+
+    func testAutoSelectedPlaSpoolClearsAfterRedesignRequiresUnloadedTpu() {
+        let plaSuggested = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                           filamentId: "GFA00", destinationId: "h3c", suggested: true, label: "Dock 1", feed: "ams")
+        let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                  filamentId: "GFA00", destinationId: "h3c", label: "Dock 1", feed: "ams")
+        let tpuSuggested = PrinterFilament(slot: 5, colour: "#7C4F35", material: "TPU", name: "Brown TPU 90A",
+                                           filamentId: "GFU00", destinationId: "h3c", suggested: true, label: "Dock 6", feed: "ams")
+        let notice = "Camera case needs TPU 90A, which isn't loaded."
+
+        // Step 1: initial PLA design auto-selects slot 0 (userPicked == false).
+        let autoSlot = PrintPreviewPresentation.initialSingleSpoolSlot(
+            menu: FilamentMenu(filaments: [plaSuggested]),
+            for: "h3c"
+        )
+        XCTAssertEqual(autoSlot, 0)
+
+        // Step 2: redesign requires unloaded TPU (notice != nil, no suggested) -> clears to nil so Slice to Print stays disabled.
+        let afterRedesign = PrintPreviewPresentation.initialSingleSpoolSlot(
+            menu: FilamentMenu(filaments: [pla], notice: notice),
+            for: "h3c",
+            keeping: plaSuggested,
+            userPicked: false,
+            previousNotice: nil
+        )
+        XCTAssertNil(afterRedesign)
+
+        // Step 3: explicit manual tap under this notice overrides to slot 0 and survives refresh with the same notice.
+        let manualOverride = PrintPreviewPresentation.initialSingleSpoolSlot(
+            menu: FilamentMenu(filaments: [pla], notice: notice),
+            for: "h3c",
+            keeping: pla,
+            userPicked: true,
+            previousNotice: notice
+        )
+        XCTAssertEqual(manualOverride, 0)
+
+        // Step 4: once TPU is loaded and notice clears, suggested TPU is selected automatically.
+        let afterLoadingTpu = PrintPreviewPresentation.initialSingleSpoolSlot(
+            menu: FilamentMenu(filaments: [pla, tpuSuggested]),
+            for: "h3c",
+            keeping: pla,
+            userPicked: true,
+            previousNotice: notice
+        )
+        XCTAssertEqual(afterLoadingTpu, 5)
+
+        // Step 5: if a previously selected spool disappears or changes identity in its slot, require a fresh choice
+        // instead of falling through to a suggested spool.
+        let replacedPla = PrinterFilament(slot: 0, colour: "#FFFFFF", material: "PLA", name: "White PLA Basic",
+                                          filamentId: "GFA01", destinationId: "h3c", suggested: true, label: "Dock 1", feed: "ams")
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: FilamentMenu(filaments: [replacedPla]),
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: nil
+            )
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: FilamentMenu(filaments: [tpuSuggested]),
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: nil
+            )
+        )
+    }
+
+    func testUntouchedMakeFromScanOmitsDestinationAndUnavailableProjectPrinterShowsRepairPill() async throws {
+        // Untouched makeFromScan omits destinationId even when the source scan targeted a non-default printer.
+        let untouchedScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true,
+            isMakeFromScan: true
+        )
+        XCTAssertEqual(untouchedScan.displayedId, "p1s")
+        XCTAssertNil(untouchedScan.createDestinationId)
+
+        // Draft explicitly switched from non-default back to default honors explicit default on older companions too.
+        let draftBackToDefault = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertEqual(draftBackToDefault.displayedId, "p1s")
+        XCTAssertEqual(draftBackToDefault.fallbackSelectPrinterId, "p1s")
+
+        // Project whose saved printer was removed shows "Unavailable printer" even with only 1 replacement printer.
+        let companion = FakeObjects()
+        await companion.set([item("orphan", "ready", ["title": "Stand", "printerDestinationId": "removed-h3c"])])
+        await companion.enableDiscovery()
+        await companion.setPrinters([PrinterDestination(id: "p1s", name: "P1S", backend: "bambu-printer-mcp")])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+
+        let orphan = try XCTUnwrap(model.objects.first { $0.id == "orphan" })
+        let active = model.printer(for: orphan)
+        XCTAssertNil(active)
+        let pill = TargetPrinterSelection.projectPill(
+            savedPrinterId: orphan.printerDestinationId,
+            destinationCount: model.printerCatalog?.destinations.count ?? 0,
+            resolvedActiveName: active?.name
+        )
+        XCTAssertTrue(pill.showsPill)
+        XCTAssertTrue(pill.isUnavailable)
+        XCTAssertEqual(pill.label, "Unavailable printer")
     }
 }

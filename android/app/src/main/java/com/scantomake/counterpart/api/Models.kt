@@ -531,9 +531,9 @@ internal fun compactSpoolCaption(label: String?, material: String?, name: String
     return listOf(shortSlot, body).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
-/** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */
+/** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and any refusal or notice. */
 @Serializable
-data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null)
+data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null, val notice: String? = null)
 
 /** Result of declaring or clearing a non-RFID filament slot (`POST /v1/objects/printers/<id>/slot`). */
 data class SlotUpdateReply(

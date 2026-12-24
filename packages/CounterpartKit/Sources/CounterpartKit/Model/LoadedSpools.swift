@@ -44,6 +44,8 @@ public protocol LoadedSpool: Equatable, Sendable {
     var material: String { get }
     var colour: String { get }
     var feed: String? { get }
+    /// The printer service's proposed spool, when set.
+    var suggested: Bool? { get }
     /// "A2 · Sunflower Yellow PLA Basic", as the sheets name it.
     var title: String { get }
     /// What to do by hand to load it, in the companion's words. Not part of which spool it is (`slot(keeping:in:suggested:)`),
@@ -123,25 +125,29 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
     public let unavailable: [UnavailableSpool]
     /// The companion's words when no choice among them would let the model print.
     public let problem: String?
+    /// Advisory notice from the companion (e.g. the design calls for a material that isn't loaded).
+    public var notice: String?
 
-    public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+    public init(filaments: [Spool] = [], unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil) {
         var listed = Set<String>()
         self.unavailable = unavailable.filter { listed.insert($0.id).inserted }
         self.filaments = filaments.filter { !listed.contains("\($0.destinationId)#\($0.slot)") }
         self.problem = problem.said
+        self.notice = notice.said
     }
 
-    private enum CodingKeys: String, CodingKey { case filaments, unavailable, problem }
+    private enum CodingKeys: String, CodingKey { case filaments, unavailable, problem, notice }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         // An older companion sends the spools alone.
         try self.init(filaments: values.decode([Spool].self, forKey: .filaments),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
-                      problem: values.decodeIfPresent(String.self, forKey: .problem))
+                      problem: values.decodeIfPresent(String.self, forKey: .problem),
+                      notice: values.decodeIfPresent(String.self, forKey: .notice))
     }
 
-    /// Nothing was reported at all: no spool, blocked or not, and no reason.
-    public var isEmpty: Bool { filaments.isEmpty && unavailable.isEmpty && problem == nil }
+    /// Nothing was reported at all: no spool, blocked or not, and no reason or notice.
+    public var isEmpty: Bool { filaments.isEmpty && unavailable.isEmpty && problem == nil && notice == nil }
     /// Something here isn't resolved: a blocked spool, or none that suits. The sheets offer to read the spools again.
     public var hasBlocked: Bool { !unavailable.isEmpty || problem != nil }
     /// Why nothing can be chosen, when spools are loaded; nil when there is a choice, or nothing is loaded.
@@ -164,7 +170,7 @@ public struct SpoolReport<Spool: LoadedSpool & Decodable>: Decodable, Equatable,
         let mine = filaments.filter { $0.destinationId == printer }, blocked = unavailable.filter { $0.destinationId == printer }
         if mine.isEmpty && blocked.isEmpty && !(filaments.isEmpty && unavailable.isEmpty) { throw .otherPrinter }
         guard Set(mine.map(\.slot)).count == mine.count else { throw .changed }
-        return Self(filaments: mine, unavailable: blocked, problem: problem)
+        return Self(filaments: mine, unavailable: blocked, problem: problem, notice: notice)
     }
 
     /// The choice after the spools were read again: the same spool, still available, in the same slot. A replacement in
@@ -194,14 +200,17 @@ public protocol SpoolMapping {
     var trays: [Spool] { get }
     var unavailable: [UnavailableSpool] { get }
     var problem: String? { get }
+    var notice: String? { get }
     var modelVersion: String? { get }
     /// The companion says one print here can use spools from different feeds. An older one doesn't say, and it can't.
     var mixedFeeds: Bool { get }
 }
 
 public extension SpoolMapping {
+    var notice: String? { nil }
+
     /// The same spools as a one-colour model's list.
-    var report: SpoolReport<Spool> { .init(filaments: trays, unavailable: unavailable, problem: problem) }
+    var report: SpoolReport<Spool> { .init(filaments: trays, unavailable: unavailable, problem: problem, notice: notice) }
 
     /// The suggested spool for each filament (filament index → slot): the sheet's starting choices. A suggestion that
     /// isn't among the choices is none.

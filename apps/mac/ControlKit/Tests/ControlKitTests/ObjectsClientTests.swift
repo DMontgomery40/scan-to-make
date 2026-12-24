@@ -924,4 +924,69 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertNil(older.options)
         XCTAssertEqual(older.choices, ["lan", "cloud"])
     }
+
+    func testCreatePublishedAndMakeFromScanForwardOptionalDestinationIdAndOmitEmpty() async throws {
+        let createSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.create")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["instructions"] as? String, "Camera case")
+            XCTAssertEqual(params["kind"] as? String, "fit")
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: createSocket.path).createObject(instructions: "Camera case", kind: "fit", destinationId: " h3c ")
+
+        let createOmitSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.create")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertNil(params["destinationId"])
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: createOmitSocket.path).createObject(instructions: "Camera case", kind: "fit", destinationId: "  ")
+
+        let publishedSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.create")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["kind"] as? String, "published")
+            XCTAssertEqual(params["destinationId"] as? String, "p1s")
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: publishedSocket.path).createPublished(url: "https://example.com/model", instructions: nil, destinationId: "p1s")
+
+        let scanSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.makeFromScan")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: scanSocket.path).makeFromScanObject(id, kind: "fit", instructions: "A case", fit: FitChoice().fit, destinationId: "h3c")
+
+        let scanOmitSocket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.makeFromScan")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertNil(params["destinationId"])
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: scanOmitSocket.path).makeFromScanObject(id, kind: "copy", instructions: "", fit: nil, destinationId: "")
+
+        withExtendedLifetime((createSocket, createOmitSocket, publishedSocket, scanSocket, scanOmitSocket)) {}
+    }
+
+    func testFilamentMenuDecodesOptionalNoticeAndForwardsThroughCounterpartReport() async throws {
+        let tray: [String: Any] = ["slot": 0, "colour": "#141414", "material": "PLA", "name": "Black PLA Basic", "filamentId": "GFA00", "destinationId": "h3c", "label": "Dock 1", "feed": "ams"]
+        let notice = "This design calls for TPU 90A, which isn't loaded."
+        let socket = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.filaments")
+            return [try reply(request, result: ["filaments": [tray], "notice": notice])]
+        }
+        let menu: FilamentMenu = try await ControlClient(socketPath: socket.path).filaments(id)
+        XCTAssertEqual(menu.notice, notice)
+        XCTAssertEqual(try menu.checked(for: "h3c").notice, notice)
+        XCTAssertEqual(menu.counterpartReport.notice, notice)
+        withExtendedLifetime(socket) {}
+
+        let decode = { (text: String) in try JSONDecoder().decode(ControlStatus.Capabilities.self, from: Data(text.utf8)) }
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"targetPrinterOnCreate":true}"#).targetPrinterOnCreate)
+        XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).targetPrinterOnCreate)
+    }
 }

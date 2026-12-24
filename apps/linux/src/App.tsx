@@ -43,7 +43,7 @@ import {
 } from "./domain";
 import { useWorkspace } from "./useWorkspace";
 import { useChangeQueue } from "./useChangeQueue";
-import type { HostStatus, Project } from "./types";
+import type { HostStatus, Printer, Project } from "./types";
 import catalog from "../shared/catalog.json";
 const vernierImage = new URL("../shared/vernier.png", import.meta.url).href;
 export function App() {
@@ -511,6 +511,9 @@ export function App() {
         <NewProject
           seed={seed}
           projects={workspace.projects}
+          printers={workspace.printers}
+          defaultDestinationId={workspace.defaultDestinationId}
+          capabilities={workspace.capabilities}
           onClose={() => { setCreating(false); setSeed(undefined); }}
           onCreated={(p) => {
             workspace.apply(p);
@@ -532,17 +535,29 @@ export function App() {
     </div>
   );
 }
+function printerOptionLabel(printer: Printer) {
+  const model = printer.model?.trim();
+  return model && !printer.name.toLowerCase().includes(model.toLowerCase())
+    ? `${printer.name} (${model})`
+    : printer.name;
+}
 function NewProject({
   onClose,
   onCreated,
   seed: initialSeed,
   projects = [],
+  printers = [],
+  defaultDestinationId,
+  capabilities,
 }: {
   onClose: () => void;
   onCreated: (p: Project) => void;
   /** A project whose scan this one is made from ("Make something else from this scan", design §3.3). */
   seed?: Project;
   projects?: Project[];
+  printers?: Printer[];
+  defaultDestinationId?: string;
+  capabilities?: Record<string, unknown>;
 }) {
   const [seed, setSeed] = useState<Project | undefined>(initialSeed);
   const [instructions, setInstructions] = useState("");
@@ -553,9 +568,40 @@ function NewProject({
   // A fit's exact size, as the iPhone and the Mac ask it: starts on "Use scan", the thing it must fit.
   const [fitChoice, setFitChoice] = useState<FitChoice>(newFitChoice);
   const [url, setUrl] = useState("");
+  // Only an explicit user selection is sent; leaving the picker on default omits destinationId
+  // so the companion's offline-printer recovery stays intact.
+  const [explicitDestinationId, setExplicitDestinationId] = useState<string>();
   const [draft, setDraft] = useState<Project>();
   const [inputs, setInputs] = useState<PickedInput[]>([]);
   const [error, setError] = useState("");
+  const defaultListedId =
+    (defaultDestinationId && printers.some((p) => p.id === defaultDestinationId)
+      ? defaultDestinationId
+      : printers[0]?.id) ?? "";
+  const resolvedExplicitId =
+    printers.length > 1 && explicitDestinationId && printers.some((p) => p.id === explicitDestinationId)
+      ? explicitDestinationId
+      : undefined;
+  const displayedDestinationId = resolvedExplicitId ?? defaultListedId;
+  const supportsTargetOnCreate = capabilities?.targetPrinterOnCreate === true;
+  const targetPrinterField = printers.length > 1 && (
+    <label className="field">
+      Target printer
+      <select
+        aria-label="Target printer"
+        data-testid="new-project-target-printer"
+        value={displayedDestinationId}
+        disabled={!!draft}
+        onChange={(e) => setExplicitDestinationId(e.target.value)}
+      >
+        {printers.map((p) => (
+          <option key={p.id} value={p.id}>
+            {printerOptionLabel(p)}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   if (seed) {
     const fitWithoutWords = scanUse === "fit" && !instructions.trim();
     const sizeMissing = scanUse === "fit" ? fitMissing(fitChoice) : undefined;
@@ -603,6 +649,7 @@ function NewProject({
             placeholder={scanUse === "copy" ? "Copy this. Close up the bottom." : "A belt case for it…"}
             onChange={(e) => setInstructions(e.target.value)} />
         </label>
+        {targetPrinterField}
         <p className="muted">
           {scanUse ? "Your computer copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is."
             : "Choose what this scan becomes, then add anything your computer should know."}
@@ -612,7 +659,20 @@ function NewProject({
           <button onClick={onClose}>Cancel</button>
           <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing} onError={setError}
             run={async () => {
-              const { object } = await call<{ object: Project }>("objects.makeFromScan", makeFromScanParams(seed.id, scanUse!, instructions, fitChoice));
+              let targetToSend: string | undefined;
+              if (resolvedExplicitId) {
+                if (supportsTargetOnCreate) {
+                  targetToSend = resolvedExplicitId;
+                } else if (resolvedExplicitId !== defaultListedId) {
+                  throw new Error(
+                    "Update Counterpart on this computer to choose a target printer when making something from an existing scan.",
+                  );
+                }
+              }
+              const { object } = await call<{ object: Project }>(
+                "objects.makeFromScan",
+                makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend),
+              );
               onCreated(object);
             }}>
             {!scanUse ? "Choose what this scan becomes" : fitWithoutWords ? "Say what it should hold or fit" : scanUse === "copy" ? COPY_CHOICE : "Make it"}
@@ -622,9 +682,26 @@ function NewProject({
     );
   }
   const create = async () => {
-    if (draft) return draft;
-    const { object } = await call<{ object: Project }>("objects.create", newProjectParams(instructions, kind, url));
-    setDraft(object);
+    let object = draft;
+    const sendOnCreate = !!resolvedExplicitId && supportsTargetOnCreate;
+    const selectAfterCreate = !!resolvedExplicitId && !sendOnCreate && resolvedExplicitId !== defaultListedId;
+    if (!object) {
+      const created = await call<{ object: Project }>(
+        "objects.create",
+        newProjectParams(instructions, kind, url, sendOnCreate ? resolvedExplicitId : undefined),
+      );
+      object = created.object;
+      // Retain the draft immediately so a failed selectPrinter retries on this same draft instead of duplicating it.
+      setDraft(object);
+    }
+    if (selectAfterCreate && resolvedExplicitId && object.printerDestinationId !== resolvedExplicitId) {
+      const selected = await call<{ object: Project }>("objects.selectPrinter", {
+        id: object.id,
+        destinationId: resolvedExplicitId,
+      });
+      object = selected.object;
+      setDraft(object);
+    }
     if (inputs.length) {
       const tokens = inputs.map((i) => i.token);
       setInputs([]);
@@ -676,6 +753,7 @@ function NewProject({
           />
         </label>
       )}
+      {targetPrinterField}
       <p className="muted">
         Photos and originals stay with this project. Use your paired phone to
         scan an object.

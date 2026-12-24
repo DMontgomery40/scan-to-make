@@ -132,12 +132,13 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
 
 public extension SpoolReport where Spool == PrinterFilament {
     var counterpartReport: CounterpartKit.LoadedSpools {
-        .init(filaments: filaments.map(\.counterpartFilament), unavailable: unavailable, problem: problem)
+        .init(filaments: filaments.map(\.counterpartFilament), unavailable: unavailable, problem: problem, notice: notice)
     }
 }
 
 /// What a printer has loaded (`objects.filaments`): the spools to choose from, and the ones it can't use now.
 public typealias LoadedSpools = SpoolReport<PrinterFilament>
+public typealias FilamentMenu = LoadedSpools
 
 /// One filament of a multi-part model, with the spool the companion suggests for it (`objects.colourMapping`).
 public struct ModelColourFilament: Codable, Sendable, Identifiable, Equatable, SpoolPart {
@@ -175,22 +176,24 @@ public struct ColourMapping: Decodable, Sendable, Equatable, SpoolMapping {
     /// The loaded spools that can't be used now, and the companion's words when none suits (#912).
     public let unavailable: [UnavailableSpool]
     public let problem: String?
+    public let notice: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
     public let mixedFeeds: Bool
     public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
-                unavailable: [UnavailableSpool] = [], problem: String? = nil, mixedFeeds: Bool = false) {
-        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
+                unavailable: [UnavailableSpool] = [], problem: String? = nil, notice: String? = nil, mixedFeeds: Bool = false) {
+        let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem, notice: notice)
         self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
-        self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.mixedFeeds = mixedFeeds
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.notice = loaded.notice; self.mixedFeeds = mixedFeeds
     }
-    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, mixedFeeds }
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, notice, mixedFeeds }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
                       modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
                       problem: values.decodeIfPresent(String.self, forKey: .problem),
+                      notice: values.decodeIfPresent(String.self, forKey: .notice),
                       mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false)
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
@@ -447,10 +450,13 @@ public extension ControlClient {
     }
     /// A new project started on this Mac (`capabilities.objectsCreate`). Files follow with `addFile`, then `startObject`.
     /// `kind` (`fit` or `copy`) only to a companion with `structuredPasses`; an older one refuses the field.
-    func createObject(instructions: String?, kind: String? = nil) async throws -> Project {
+    func createObject(instructions: String?, kind: String? = nil, destinationId: String? = nil) async throws -> Project {
         var params: [String: JSONValue] = [:]
         if let instructions, !instructions.isEmpty { params["instructions"] = .string(instructions) }
         if let kind { params["kind"] = .string(kind) }
+        if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
+            params["destinationId"] = .string(destinationId)
+        }
         let result: ObjectReply = try await call("objects.create", params); return result.object
     }
     /// Copies a file on this Mac into the project: `photos` (JPEG, HEIC, PNG) or `scan` (STL, 3MF, USDZ).
@@ -574,12 +580,12 @@ public extension ControlClient {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` with these words, seeded on
     /// this Mac with a copy of the scan, its photos and checked sizes. `objects.makeFromScan`.
     /// A fit carries `fit` (how its exact size is settled), as the iPhone's request does (`CompanionClient.makeFromScanBody`).
-    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil) async throws -> Project {
-        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit))
+    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> Project {
+        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId))
         return result.object
     }
     /// `objects.makeFromScan`'s parameters: `fit` only with a fit's words, like the iPhone's body.
-    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?) -> [String: JSONValue] {
+    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil) -> [String: JSONValue] {
         var parameters: [String: JSONValue] = ["id": .string(id), "kind": .string(kind == "fit" ? "fit" : "copy")]
         let words = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { parameters["instructions"] = .string(words) }
@@ -589,6 +595,9 @@ public extension ControlClient {
                 value["measured"] = .array(fit.measured.map { .object(["id": .string($0.id), "label": .string($0.label), "mm": .number($0.mm)]) })
             }
             parameters["fit"] = .object(value)
+        }
+        if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
+            parameters["destinationId"] = .string(destinationId)
         }
         return parameters
     }

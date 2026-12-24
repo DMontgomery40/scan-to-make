@@ -213,7 +213,7 @@ export function createControlDispatcher(services: ControlServices) {
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
           pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:!!capture?.scanProcessing,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
             objectsCreate:!!services.objects,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
-            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
+            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
         }
         case 'blender.status':
@@ -437,8 +437,8 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.cancelPass') return {object: local(await objects.cancelPass((parameters[method].parse(raw) as {id: string}).id))};
             if (method === 'objects.delete') { await objects.delete((parameters[method].parse(raw) as {id: string}).id, 'mac'); return {deleted: true}; }
             if (method === 'objects.create') {
-              const {instructions, kind, url} = parameters[method].parse(raw);
-              return {object: local(await objects.create(instructions, kind, url))};
+              const {instructions, kind, url, destinationId} = parameters[method].parse(raw);
+              return {object: local(await objects.create(instructions, kind, url, undefined, destinationId))};
             }
             if (method === 'objects.estimate') {
               const {id, ...request} = parameters[method].parse(raw);

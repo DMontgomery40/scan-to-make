@@ -147,15 +147,21 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // The last spool suggested or picked here, kept through a reread or a failed one. Another spool in its slot is never
     // chosen for the person, whatever the printer suggests by then.
     var chosenSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model) { mutableStateOf<PrinterFilament?>(null) }
+    val currentMaterial = remember(project.raw) {
+        (project.raw["current"] as? kotlinx.serialization.json.JsonObject)?.get("material")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+    }
     var quality by remember { mutableStateOf(PrintQuality.Standard) }
     var strength by remember { mutableStateOf(PrintStrength.Standard) }
     var copies by remember { mutableStateOf(1) }
     var pauseText by remember { mutableStateOf("") }
     var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
     val colour = chosenSpool?.let { chosen -> filaments?.firstOrNull(chosen::isSameSpool) }?.let { PrintColour.Tray(it) }
-    // Loaded spools that can't print now, each with the computer's reason, and its words when none suits (#912).
+    // Loaded spools that can't print now, each with the computer's reason, its words when none suits (#912),
+    // and any non-blocking notice (such as a missing required material when other spools are loaded).
     var unavailable by remember { mutableStateOf<List<UnavailableSpool>>(emptyList()) }
     var spoolProblem by remember { mutableStateOf<String?>(null) }
+    var spoolNotice by remember { mutableStateOf<String?>(null) }
     // A multi-colour model: each part's spool, as the printer MCP proposes it.
     var mapping by remember { mutableStateOf<ColourMapping?>(null) }
     // The last spool proposed or picked for each part, kept as `chosenSpool` is, and what they were for: a pass that
@@ -184,6 +190,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // over. The loaded spools, quality, strength, copies and pauses aren't about a design, and stay as chosen.
     val designs = remember { PrintDesign() }
     val designChanges = designs.changes(project.current?.designId, project.current?.model)
+    var userPickedSpool by remember(destinationId, project.selectedPlate?.id, project.current?.model, currentMaterial) {
+        mutableStateOf(false)
+    }
     LaunchedEffect(designChanges) { lastPreview = null; previewMode = PrintPreviewMode.Color }
     val estimate = received?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
     val retainedPreview = lastPreview?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
@@ -277,11 +286,12 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     LaunchedEffect(project.printerDestinationId) { picked = null }
     // An offline printer is read again until it reconnects; its spools are read only then.
     LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
-    // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates.
-    LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
+    // The plate and declared material too: each plate and material change can require different spools,
+    // without re-reading the printer's loaded trays when only a designId changes for the same material.
+    LaunchedEffect(destinationId, plateId, project.current?.model, currentMaterial, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
         val target = destination?.id
-        feedProblem = null; filaments = null; unavailable = emptyList(); spoolProblem = null; selectingPrinter = canPrepare; printerProblem = null
+        feedProblem = null; filaments = null; unavailable = emptyList(); spoolProblem = null; spoolNotice = null; selectingPrinter = canPrepare; printerProblem = null
         if (!canPrepare) { spoolReads.cancel(); return@LaunchedEffect }
         var selected = false
         try {
@@ -298,7 +308,13 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             filaments = list
             unavailable = loaded.unavailable.filter { it.destinationId == target }
             spoolProblem = loaded.problem?.takeIf { it.isNotBlank() }
-            if (chosenSpool == null) chosenSpool = list.singleOrNull { it.suggested == true }
+            spoolNotice = loaded.notice?.takeIf { it.isNotBlank() }
+            val autoSuggested = list.singleOrNull { it.suggested == true }
+            if (spoolNotice != null && autoSuggested == null) {
+                if (!userPickedSpool) chosenSpool = null
+            } else if (!userPickedSpool || chosenSpool == null) {
+                chosenSpool = autoSuggested
+            }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (spoolReads.isCurrent(read)) feedProblem = e.message }
         catch (_: Exception) { if (spoolReads.isCurrent(read)) feedProblem = "Couldn’t read the printer’s filament. Check the connection, then try again." }
@@ -581,6 +597,20 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
 
             if (!published && parts == null) {
+                spoolNotice?.let { notice ->
+                    GlassCard(Modifier.fillMaxWidth().testTag("spool-notice"), padding = 12.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(CIcons.Warning, null, tint = Palette.needsYou, modifier = Modifier.size(18.dp))
+                                Text(notice, color = Palette.needsYou, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            ReadSpoolsAgain(enabled = !working) {
+                                userPickedSpool = false
+                                feedAttempt++
+                            }
+                        }
+                    }
+                }
                 tray?.let { selected ->
                     GlassCard(Modifier.fillMaxWidth().testTag("selected-spool-header").semantics(mergeDescendants = true) {}, padding = 10.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -592,13 +622,20 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                         }
                     }
                 }
-                SpoolChipGrid(list.orEmpty(), unavailable, selectedSlot = tray?.slot, enabled = !working) { chosenSpool = it }
+                SpoolChipGrid(list.orEmpty(), unavailable, selectedSlot = tray?.slot, enabled = !working) {
+                    userPickedSpool = true
+                    chosenSpool = it
+                }
                 if (offersProfiles && (!liveAms || tray != null)) {
                     ProfilePicker(library, singleProfile, tray?.material.takeIf { liveAms }, !working) { profile = it }
                 }
                 if (!list.isNullOrEmpty()) {
                     if (spoolRefusal != null) Text(spoolRefusal, Modifier.testTag("spool-problem"), color = Palette.needsYou)
-                    else if (spoolNeeded) Text("Choose a spool to see the preview.", color = Palette.secondary)
+                    else if (spoolNeeded) Text(
+                        if (spoolNotice != null) "Load the required material and tap Read Again, or choose a spool above to override."
+                        else "Choose a spool to see the preview.",
+                        color = Palette.secondary,
+                    )
                 }
                 feedNote?.let {
                     Text(it, color = Palette.secondary, fontSize = 13.sp)

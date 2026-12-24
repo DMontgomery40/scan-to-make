@@ -29,6 +29,7 @@ struct NewProjectPane: View {
     @State private var refusal: String?
     /// A fit's exact size, as the iPhone's seeded sheet asks it: starts on "Use scan", the thing it must fit.
     @State private var fitChoice = FitChoice()
+    @State private var explicitPrinterId: String?
 
     init(model: ObjectsModel, draft: NewProjectDraft, close: @escaping () -> Void) {
         self.model = model
@@ -42,6 +43,21 @@ struct NewProjectPane: View {
     private var empty: Bool { request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
     /// A model page's link in the request. The project prints what the designer published.
     private var link: URL? { ModelLink.find(in: request) }
+    private var configuredPrinters: [PrinterDestination] { model.printerCatalog?.destinations ?? [] }
+    private func targetPrinterPlan(isMakeFromScan: Bool) -> TargetPrinterSelection.Plan {
+        let catalog = model.printerCatalog
+        let defaultId = catalog.flatMap { cat in cat.resolved(cat.defaultDestinationId)?.id }
+        let seedId = seed?.printerDestinationId.flatMap { catalog?.resolved($0)?.id }
+        let explicitId = explicitPrinterId.flatMap { catalog?.resolved($0)?.id }
+        return TargetPrinterSelection.resolve(
+            destinationIds: configuredPrinters.map(\.id),
+            resolvedDefaultId: defaultId,
+            resolvedSeedOrDraftId: seedId,
+            resolvedExplicitId: explicitId,
+            supportsTargetPrinterOnCreate: model.capabilities?.targetPrinterOnCreate == true,
+            isMakeFromScan: isMakeFromScan
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -68,6 +84,7 @@ struct NewProjectPane: View {
                             .padding(14).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                     }
                     if let link { LinkCard(url: link) }
+                    targetPrinterSection
                     if !available {
                         Label(ObjectsModel.createUnavailable, systemImage: "iphone").font(.callout).foregroundStyle(.secondary)
                     }
@@ -95,7 +112,13 @@ struct NewProjectPane: View {
         }
         .environment(\.colorScheme, .dark)
         // Another scan is another thing to fit: its size starts from the scan again.
-        .onChange(of: seed?.id) { fitChoice = FitChoice() }
+        .onChange(of: seed?.id) {
+            fitChoice = FitChoice()
+            explicitPrinterId = nil
+        }
+        .task {
+            if model.printerCatalog == nil { await model.refreshPrinters() }
+        }
         .navigationTitle("New Project")
         .navigationSubtitle("Your Mac starts as soon as you create it")
         // A file opened with Counterpart while New Project is open joins it, as dropping it on the drop zone does. On
@@ -263,17 +286,70 @@ struct NewProjectPane: View {
         if panel.runModal() == .OK { add(panel.urls) }
     }
 
+    /// Shown only when more than one printer is configured; a single printer is silently assumed by default.
+    @ViewBuilder private var targetPrinterSection: some View {
+        let plan = targetPrinterPlan(isMakeFromScan: seed != nil)
+        if plan.showsPicker {
+            let selectedPrinter = plan.displayedId.flatMap { id in configuredPrinters.first { $0.id == id } }
+            HStack(spacing: 12) {
+                Label("Target Printer", systemImage: "printer.fill")
+                    .font(.headline)
+                Spacer()
+                Menu {
+                    ForEach(configuredPrinters) { destination in
+                        Button {
+                            explicitPrinterId = destination.id
+                        } label: {
+                            let label = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
+                            if destination.id == selectedPrinter?.id {
+                                Label(label, systemImage: "checkmark")
+                            } else {
+                                Text(label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(selectedPrinter.map { PrintPreviewPresentation.targetPrinterLabel(name: $0.name, model: $0.model) } ?? "Default printer")
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .disabled(starting)
+                .accessibilityIdentifier("new-project-target-printer")
+                .accessibilityLabel("Target printer")
+                .accessibilityValue(selectedPrinter?.name ?? "Default printer")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        }
+    }
+
     private func start() {
         starting = true
         problem = nil
+        let isMakeFromScan = seed != nil && scanUse != nil
+        let plan = targetPrinterPlan(isMakeFromScan: isMakeFromScan)
+        if isMakeFromScan, let unsupported = plan.makeFromScanUnsupportedMessage {
+            problem = unsupported
+            starting = false
+            return
+        }
+        let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId
         Task {
             if let seed, let scanUse {
-                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit)
+                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId)
             } else if let link {
                 problem = await model.startProject(instructions: ModelLink.words(in: request, without: link), files: files, kind: "published",
-                                                   url: link.absoluteString)
+                                                   url: link.absoluteString, destinationId: targetPrinter)
             } else {
-                problem = await model.startProject(instructions: request, files: files, kind: kind)
+                problem = await model.startProject(instructions: request, files: files, kind: kind, destinationId: targetPrinter)
             }
             starting = false
             if problem == nil { close() }

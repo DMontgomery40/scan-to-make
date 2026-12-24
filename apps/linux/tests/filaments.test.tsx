@@ -13,10 +13,14 @@ import { App } from "../src/App";
 import { Library } from "../src/FilamentLibrary";
 import { topLevelPlan } from "../src/PlatePlanner";
 import { PrintSheet, compatibleProfiles } from "../src/PrintSheet";
+import { ProjectView } from "../src/ProjectView";
 import { Settings } from "../src/Settings";
 import { shouldShowRelease } from "../src/WhatsNew";
 import {
   fromPreset,
+  makeFromScanParams,
+  newFitChoice,
+  newProjectParams,
   spareProblem,
   tintedColour,
   opacityFor,
@@ -739,5 +743,479 @@ test("an active print or open Settings sheet defers upgrade notes until the work
       }
     },
     { events },
+  );
+});
+
+test("newProjectParams and makeFromScanParams forward optional destinationId", () => {
+  expect(newProjectParams("A hook", "fit", "")).toEqual({
+    instructions: "A hook",
+    kind: "fit",
+  });
+  expect(newProjectParams("A hook", "fit", "", "h3c")).toEqual({
+    instructions: "A hook",
+    kind: "fit",
+    destinationId: "h3c",
+  });
+  expect(
+    makeFromScanParams("src-1", "fit", "A sleeve", newFitChoice()),
+  ).toEqual({
+    id: "src-1",
+    kind: "fit",
+    instructions: "A sleeve",
+    fit: { sizeSource: "scan" },
+  });
+  expect(
+    makeFromScanParams("src-1", "fit", "A sleeve", newFitChoice(), "h3c"),
+  ).toEqual({
+    id: "src-1",
+    kind: "fit",
+    instructions: "A sleeve",
+    fit: { sizeSource: "scan" },
+    destinationId: "h3c",
+  });
+});
+
+test("New Project hides Target printer for 0 or 1 printers, omits destinationId on untouched default, and gates explicit destinationId by targetPrinterOnCreate", async () => {
+  const p1s = {
+    id: "p1s",
+    name: "Bambu Lab P1S",
+    backend: "bambu-printer-mcp",
+    model: "P1S",
+    state: "ready",
+  };
+  const h3c = {
+    id: "h3c",
+    name: "Bambu Lab H3C",
+    backend: "bambu-printer-mcp",
+    model: "H3C",
+    state: "ready",
+  };
+  const createdCalls: Record<string, unknown>[] = [];
+  const selectCalls: Record<string, unknown>[] = [];
+  const makeFromScanCalls: Record<string, unknown>[] = [];
+  const scannedProject = {
+    ...stl,
+    id: "scan-1",
+    title: "Camera body",
+    scan: "scan.usdz",
+  } as unknown as Project;
+
+  const runCase = async (
+    destinations: typeof p1s[],
+    capabilities: Record<string, unknown>,
+    exercise: (page: HTMLElement) => Promise<void>,
+  ) => {
+    await withDesktop(
+      (method, params) => {
+        if (method === "objects.list") return { objects: [scannedProject] };
+        if (method === "objects.printers")
+          return { defaultDestinationId: destinations[0]?.id, destinations };
+        if (method === "printers.mcps") return { packages: [] };
+        if (method === "objects.create") {
+          createdCalls.push(params);
+          return {
+            object: {
+              ...stl,
+              id: "created-1",
+              state: "new",
+              printerDestinationId: params.destinationId,
+            },
+          };
+        }
+        if (method === "objects.selectPrinter") {
+          selectCalls.push(params);
+          return {
+            object: {
+              ...stl,
+              id: params.id,
+              state: "new",
+              printerDestinationId: params.destinationId,
+            },
+          };
+        }
+        if (method === "objects.start") {
+          return {
+            object: {
+              ...stl,
+              id: params.id,
+              state: "touching-up",
+            },
+          };
+        }
+        if (method === "objects.makeFromScan") {
+          makeFromScanCalls.push(params);
+          return {
+            object: {
+              ...stl,
+              id: "made-from-scan-1",
+              state: "touching-up",
+              printerDestinationId: params.destinationId,
+            },
+          };
+        }
+        return { items: [] };
+      },
+      async (page, show) => {
+        await show(<App />);
+        await exercise(page);
+      },
+      { capabilities },
+    );
+  };
+
+  const setTextarea = async (page: HTMLElement, value: string) => {
+    const textarea = page.querySelector<HTMLTextAreaElement>("dialog textarea")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(textarea),
+        "value",
+      )?.set;
+      if (setter) setter.call(textarea, value);
+      else textarea.value = value;
+      textarea.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  };
+
+  // 0 printers: hidden.
+  await runCase([], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
+    expect(page.querySelector('[data-testid="new-project-target-printer"]')).toBeNull();
+  });
+
+  // 1 printer: hidden, omits destinationId so companion handles offline-printer recovery.
+  await runCase([p1s], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
+    expect(page.querySelector('[data-testid="new-project-target-printer"]')).toBeNull();
+    await setTextarea(page, "A phone dock");
+    await press(page, "Make it");
+    expect(createdCalls.length).toBeGreaterThan(0);
+    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+  });
+
+  // >1 printers untouched default: omits destinationId.
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
+    const select = page.querySelector<HTMLSelectElement>(
+      '[data-testid="new-project-target-printer"]',
+    )!;
+    expect(select.value).toBe("p1s");
+    await setTextarea(page, "Default target hook");
+    await press(page, "Make it");
+    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+  });
+
+  // >1 printers explicit pick with capability: sends destinationId on create & makeFromScan.
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
+    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+    await setTextarea(page, "A flexible TPU case");
+    await press(page, "Make it");
+    expect(createdCalls.at(-1)?.destinationId).toBe("h3c");
+  });
+
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
+    const reuse = page.querySelector<HTMLButtonElement>("button.reuse-scan")!;
+    await act(async () => {
+      reuse.click();
+    });
+    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+    await press(page, "Make something that fits this");
+    await setTextarea(page, "A rugged sleeve");
+    await press(page, "Make it");
+    expect(makeFromScanCalls.at(-1)?.destinationId).toBe("h3c");
+  });
+
+  // Older companion without targetPrinterOnCreate: create omits destinationId then calls selectPrinter;
+  // if selectPrinter fails once, retrying reuses the retained draft instead of creating a duplicate.
+  const beforeCreates = createdCalls.length;
+  const beforeSelects = selectCalls.length;
+  let failSelectOnce = true;
+  await withDesktop(
+    (method, params) => {
+      if (method === "objects.list") return { objects: [scannedProject] };
+      if (method === "objects.printers")
+        return { defaultDestinationId: p1s.id, destinations: [p1s, h3c] };
+      if (method === "printers.mcps") return { packages: [] };
+      if (method === "objects.create") {
+        createdCalls.push(params);
+        return {
+          object: { ...stl, id: "created-retry-1", state: "new", printerDestinationId: "p1s" },
+        };
+      }
+      if (method === "objects.selectPrinter") {
+        selectCalls.push(params);
+        if (failSelectOnce) {
+          failSelectOnce = false;
+          throw new Error("Temporary printer busy");
+        }
+        return {
+          object: { ...stl, id: params.id, state: "new", printerDestinationId: params.destinationId },
+        };
+      }
+      if (method === "objects.start") {
+        return { object: { ...stl, id: params.id, state: "touching-up", printerDestinationId: "h3c" } };
+      }
+      return { items: [] };
+    },
+    async (page, show) => {
+      await show(<App />);
+      await press(page, "+ New project");
+      await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+      await setTextarea(page, "Legacy companion part");
+      await press(page, "Make it");
+      // First attempt created once and failed selectPrinter; draft is retained.
+      expect(createdCalls.length).toBe(beforeCreates + 1);
+      expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+      expect(selectCalls.length).toBe(beforeSelects + 1);
+      expect(page.querySelector("dialog .error")?.textContent).toContain("Temporary printer busy");
+
+      // Retry reuses created-retry-1 and retries selectPrinter without creating a duplicate draft.
+      await press(page, "Make it");
+      expect(createdCalls.length).toBe(beforeCreates + 1);
+      expect(selectCalls.length).toBe(beforeSelects + 2);
+      expect(selectCalls.at(-1)).toEqual({ id: "created-retry-1", destinationId: "h3c" });
+    },
+    { capabilities: {} },
+  );
+
+  const beforeScanCalls = makeFromScanCalls.length;
+  await runCase([p1s, h3c], {}, async (page) => {
+    await press(page, "+ New project");
+    const reuse = page.querySelector<HTMLButtonElement>("button.reuse-scan")!;
+    await act(async () => {
+      reuse.click();
+    });
+    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+    await press(page, "Make something that fits this");
+    await setTextarea(page, "Legacy scan sleeve");
+    await press(page, "Make it");
+    expect(makeFromScanCalls.length).toBe(beforeScanCalls);
+    expect(page.querySelector("dialog .error")?.textContent).toContain("Update Counterpart");
+  });
+});
+
+test("ProjectView hides target printer for <=1 printer, shows unavailable placeholder for removed printer, switches via selectPrinter, and disables while busy", async () => {
+  const p1s = {
+    id: "p1s",
+    name: "Bambu Lab P1S",
+    backend: "bambu-printer-mcp",
+    model: "P1S",
+    state: "ready",
+  };
+  const h3c = {
+    id: "h3c",
+    name: "Bambu Lab H3C",
+    backend: "bambu-printer-mcp",
+    model: "H3C",
+    state: "ready",
+  };
+  const mutations: { method: string; params: unknown }[] = [];
+  const changesStub = {
+    queue: [],
+    error: "",
+    loaded: true,
+    enqueue: async () => {},
+    discard: async () => {},
+    retry: async () => {},
+  };
+
+  await withDesktop(
+    () => ({}),
+    async (page, show) => {
+      const renderView = (project: Project, printers: typeof p1s[]) =>
+        show(
+          <ProjectView
+            project={project}
+            printers={printers}
+            defaultDestinationId="p1s"
+            apply={() => {}}
+            mutate={async (method, params) => {
+              mutations.push({ method, params });
+              return { object: { ...project, printerDestinationId: (params as { destinationId?: string })?.destinationId } };
+            }}
+            onBack={() => {}}
+            changes={changesStub}
+          />,
+        );
+
+      const ready = { ...stl, state: "ready", printerDestinationId: "p1s" } as unknown as Project;
+      await renderView(ready, []);
+      expect(page.querySelector('[data-testid="project-target-printer"]')).toBeNull();
+
+      await renderView(ready, [p1s]);
+      expect(page.querySelector('[data-testid="project-target-printer"]')).toBeNull();
+
+      // Removed printer shows explicit placeholder and allows selecting the first listed printer (p1s) to repair it.
+      const removed = { ...stl, state: "ready", printerDestinationId: "deleted-printer" } as unknown as Project;
+      await renderView(removed, [p1s, h3c]);
+      const repairPicker = page.querySelector<HTMLSelectElement>(
+        '[data-testid="project-target-printer"]',
+      )!;
+      expect(repairPicker.value).toBe("");
+      expect(repairPicker.textContent).toContain("Unavailable printer");
+      await chooseOption(page, '[data-testid="project-target-printer"]', "p1s");
+      expect(mutations.at(-1)).toEqual({
+        method: "objects.selectPrinter",
+        params: { id: removed.id, destinationId: "p1s" },
+      });
+
+      await renderView(ready, [p1s, h3c]);
+      const picker = page.querySelector<HTMLSelectElement>(
+        '[data-testid="project-target-printer"]',
+      )!;
+      expect(picker).not.toBeNull();
+      expect(picker.disabled).toBe(false);
+      expect(picker.value).toBe("p1s");
+      await chooseOption(page, '[data-testid="project-target-printer"]', "h3c");
+      expect(mutations.at(-1)).toEqual({
+        method: "objects.selectPrinter",
+        params: { id: ready.id, destinationId: "h3c" },
+      });
+
+      await renderView({ ...ready, state: "touching-up" } as unknown as Project, [p1s, h3c]);
+      expect(
+        page.querySelector<HTMLSelectElement>('[data-testid="project-target-printer"]')!.disabled,
+      ).toBe(true);
+
+      await renderView({ ...ready, state: "printing" } as unknown as Project, [p1s, h3c]);
+      expect(
+        page.querySelector<HTMLSelectElement>('[data-testid="project-target-printer"]')!.disabled,
+      ).toBe(true);
+    },
+  );
+});
+
+test("PrintSheet clears prior automatic selection on redesign to material-not-loaded notice, and allows explicit override or refresh", async () => {
+  const noticeText =
+    "The printer does not report a tpu 90a spool on this feed. Load one or choose another material.";
+  const plaPetg = [
+    {
+      destinationId: "p",
+      slot: 0,
+      label: "A1",
+      name: "White PLA Basic",
+      filamentId: "GFA00",
+      material: "PLA",
+      colour: "#FFFFFF",
+      feed: "ams",
+    },
+    {
+      destinationId: "p",
+      slot: 1,
+      label: "A2",
+      name: "Blue PETG HF",
+      filamentId: "GFG02",
+      material: "PETG",
+      colour: "#1188CC",
+      feed: "ams",
+    },
+  ];
+  let menuReply: { filaments: ((typeof plaPetg)[number] & { suggested?: boolean })[]; notice?: string } = {
+    filaments: [{ ...plaPetg[0], suggested: true }, plaPetg[1]],
+  };
+
+  await withDesktop(
+    (method) => {
+      if (method === "objects.colourMapping") return { filaments: [], trays: [] };
+      if (method === "objects.filaments") return menuReply;
+      if (method === "filaments.list") return { spools: [] };
+      return {};
+    },
+    async (page, show) => {
+      // Initial PLA design auto-selects PLA slot 0.
+      await show(
+        <PrintSheet
+          project={{ ...stl, updatedAtMs: 1 } as unknown as Project}
+          printers={[printer]}
+          defaultDestinationId="p"
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Redesign updates project to require TPU 90A (not loaded): prior automatic PLA selection is cleared!
+      menuReply = { filaments: plaPetg, notice: noticeText };
+      await show(
+        <PrintSheet
+          project={{ ...stl, updatedAtMs: 2 } as unknown as Project}
+          printers={[printer]}
+          defaultDestinationId="p"
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      const banner = page.querySelector('[data-testid="spool-notice"]');
+      expect(banner?.textContent).toContain(noticeText);
+      expect(page.querySelector('[data-testid="selected-spool-header"]')).toBeNull();
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(true);
+
+      // Explicitly selecting a PLA spool overrides and enables Slice to Print.
+      const firstChip = page.querySelector<HTMLButtonElement>("button.spool-chip")!;
+      await act(async () => {
+        firstChip.click();
+      });
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Refreshing when slot 0 still holds the exact same White PLA Basic keeps the manual override.
+      await press(page, "Read Again");
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Refreshing when slot 0 was swapped from White PLA Basic to Green PETG clears the manual selection!
+      menuReply = {
+        filaments: [
+          {
+            destinationId: "p",
+            slot: 0,
+            label: "A1",
+            name: "Green PETG HF",
+            filamentId: "GFG05",
+            material: "PETG",
+            colour: "#22AA44",
+            feed: "ams",
+          },
+          plaPetg[1],
+        ],
+        notice: noticeText,
+      };
+      await press(page, "Read Again");
+      expect(page.querySelector('[data-testid="spool-notice"]')?.textContent).toContain(noticeText);
+      expect(page.querySelector('[data-testid="selected-spool-header"]')).toBeNull();
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(true);
+
+      // Refreshing after loading TPU clears the notice and auto-selects the matching TPU spool.
+      menuReply = {
+        filaments: [
+          ...plaPetg,
+          {
+            destinationId: "p",
+            slot: 2,
+            label: "External",
+            name: "Black TPU 90A",
+            filamentId: "GFU01",
+            material: "TPU 90A",
+            colour: "#111111",
+            feed: "external",
+            suggested: true,
+          },
+        ],
+      };
+      await press(page, "Read Again");
+      expect(page.querySelector('[data-testid="spool-notice"]')).toBeNull();
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "Black TPU 90A",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+    },
   );
 });

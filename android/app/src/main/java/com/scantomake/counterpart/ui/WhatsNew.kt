@@ -71,6 +71,8 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
         title = { Text("What's New") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SectionTitle("Engineered for your printer")
+                Text("Designs target your printer's exact bed, nozzles, and Filament Library — factoring in flexural strain, clip forces in Newtons, tolerances, thermal ceilings, and Shore-grade TPU mechanics. Choose your target printer right when starting a project.")
                 SectionTitle("Real Filament Library")
                 Text("Start with a slicer preset, tune temperatures and flow, and save clear or translucent spools.")
                 if ("filamentLibrary" in caps) SecondaryButton("Open Filament Library", Modifier.fillMaxWidth()) {

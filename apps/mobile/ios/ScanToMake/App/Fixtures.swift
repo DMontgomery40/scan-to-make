@@ -1265,7 +1265,7 @@ struct FixtureTransport: HTTPTransport {
         // The printer a project prints on, as the companion resolves it: its own, else the default.
         func printer(of id: String) -> String { object(id)?["printerDestinationId"] as? String ?? Fixtures.defaultPrinter }
         let parts = path.split(separator: "/").map(String.init)
-        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "filamentPresets": true, "filamentProfiles": true, "printerFilaments": true, "printerSlotDeclare": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "defaultPrinter": Fixtures.set != "default-older", "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
+        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "filamentPresets": true, "filamentProfiles": true, "printerFilaments": true, "printerSlotDeclare": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "defaultPrinter": Fixtures.set != "default-older", "targetPrinterOnCreate": true, "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
         if path == "/v1/filaments" {
             if method == "GET" { return json(["spools": await fixtureSpares.list()]) }
             if method == "POST" || method == "PUT", let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
@@ -1493,6 +1493,9 @@ struct FixtureTransport: HTTPTransport {
                                            "status": ["phase": "working", "text": "Your Mac is working · Designing it", "symbol": "wand.and.sparkles", "tint": "blue"]]
                 if !words.isEmpty { made["instructions"] = words }
                 if let fit = body["fit"] { made["fit"] = fit }
+                if let destinationId = body["destinationId"] as? String, !destinationId.isEmpty {
+                    made["printerDestinationId"] = destinationId
+                }
                 for key in ["scan", "scanFiles", "scanSource", "capture", "picture", "pictures"] { made[key] = source[key] }
                 Fixtures.duplicates.append(made)
                 return json(["object": made], 201)

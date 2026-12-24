@@ -2710,4 +2710,207 @@ extension AppTests {
         plan.shared = true
         XCTAssertEqual(plan.items.map(\.filament), [1, 1, 1])
     }
+
+    func testMacConnectionForwardsTargetPrinterOnCreateAndMakeFromScan() async throws {
+        final class TargetPrinterMac: HTTPTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+                if request.url?.path == "/healthz" {
+                    return HTTPReply(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["fitFields": true, "publishedModels": true]]))
+                }
+                if let body = request.httpBody, let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    lock.withLock { bodies.append(json) }
+                }
+                let objectJSON: [String: Any] = [
+                    "id": "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01",
+                    "createdAtMs": 1, "updatedAtMs": 2, "state": "new",
+                    "photos": [], "passes": [], "printerDestinationId": "h3c",
+                ]
+                return HTTPReply(status: 200, body: try JSONSerialization.data(withJSONObject: ["object": objectJSON]))
+            }
+        }
+        let transport = TargetPrinterMac()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: transport)
+        let mac = MacConnection(client: CompanionClient(pairing: pairing, transport: transport))
+
+        _ = try await mac.create("Camera case", kind: "fit", destinationId: "h3c")
+        _ = try await mac.create("Bracket", kind: "fit", destinationId: "  ")
+        _ = try await mac.makeFromScan("6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01", kind: "fit", instructions: "Lens cap", destinationId: "p1s")
+
+        XCTAssertEqual(transport.bodies.count, 3)
+        XCTAssertEqual(transport.bodies[0]["destinationId"] as? String, "h3c")
+        XCTAssertNil(transport.bodies[1]["destinationId"])
+        XCTAssertEqual(transport.bodies[2]["destinationId"] as? String, "p1s")
+    }
+
+    func testFilamentNoticePreventsAutoSelectingIncompatibleSpoolOnPrintSheet() {
+        let plaSuggested = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                           filamentId: "GFA00", destinationId: "h3c", suggested: true, label: "AMS-3H 1", feed: "ams")
+        let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                  filamentId: "GFA00", destinationId: "h3c", label: "AMS-3H 1", feed: "ams")
+        let tpuSuggested = PrinterFilament(slot: 5, colour: "#7C4F35", material: "TPU", name: "Brown TPU 90A",
+                                           filamentId: "GFU00", destinationId: "h3c", suggested: true, label: "AMS-3H 6", feed: "ams")
+        let notice = "Camera case requires TPU 90A, which isn't loaded."
+
+        // Initial PLA auto-selection.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: FilamentMenu(filaments: [plaSuggested]), for: "h3c"), 0)
+        // Redesign requires unloaded TPU: earlier automatic selection clears to nil.
+        let redesignMenu = FilamentMenu(filaments: [pla], notice: notice)
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: redesignMenu, for: "h3c", keeping: plaSuggested, userPicked: false, previousNotice: nil))
+        // Explicit user tap under this notice survives refresh while notice stays.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: redesignMenu, for: "h3c", keeping: pla, userPicked: true, previousNotice: notice), 0)
+        // Once TPU is loaded and notice clears, suggested TPU is selected.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: FilamentMenu(filaments: [pla, tpuSuggested]), for: "h3c", keeping: pla, userPicked: true, previousNotice: notice), 5)
+        // Swapped or disappeared spool requires a fresh choice rather than falling through to suggested.
+        let swappedPla = PrinterFilament(slot: 0, colour: "#FFFFFF", material: "PLA", name: "White PLA Basic",
+                                         filamentId: "GFA01", destinationId: "h3c", suggested: true, label: "AMS-3H 1", feed: "ams")
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: FilamentMenu(filaments: [swappedPla]), for: "h3c", keeping: pla, userPicked: true, previousNotice: nil))
+    }
+
+    func testTargetPrinterSelectionRespectsCatalogAndCapabilityOnPhone() async throws {
+        let empty = TargetPrinterSelection.resolve(
+            destinationIds: [],
+            resolvedDefaultId: "current",
+            resolvedSeedOrDraftId: "current",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(empty.showsPicker)
+        XCTAssertNil(empty.createDestinationId)
+
+        let one = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(one.showsPicker)
+        XCTAssertNil(one.createDestinationId)
+
+        let untouchedTwo = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "removed",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertTrue(untouchedTwo.showsPicker)
+        XCTAssertEqual(untouchedTwo.displayedId, "p1s")
+        XCTAssertNil(untouchedTwo.createDestinationId)
+
+        // Untouched makeFromScan omits destinationId even when source scan had a non-default printer.
+        let untouchedScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true,
+            isMakeFromScan: true
+        )
+        XCTAssertEqual(untouchedScan.displayedId, "p1s")
+        XCTAssertNil(untouchedScan.createDestinationId)
+
+        let explicitTwo = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertEqual(explicitTwo.createDestinationId, "h3c")
+
+        let olderTwoDraft = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertNil(olderTwoDraft.createDestinationId)
+        XCTAssertEqual(olderTwoDraft.fallbackSelectPrinterId, "h3c")
+
+        // Legacy create persists draftId BEFORE calling selectPrinter so a selectPrinter failure never duplicates the draft on retry.
+        var persistedIds: [String] = []
+        var createdDestinationArg: String? = "sentinel"
+        var selectedArgs: [(String, String)] = []
+        let createdOnDefault = Project(id: "draft-legacy-1", createdAtMs: 1, updatedAtMs: 2, instructions: "Mount", state: .new, printerDestinationId: "p1s")
+        do {
+            _ = try await NewObjectView.createDraft(
+                instructions: "Mount",
+                kind: "fit",
+                fit: nil,
+                plan: olderTwoDraft,
+                create: { _, _, _, destinationId in
+                    createdDestinationArg = destinationId
+                    return createdOnDefault
+                },
+                persistDraft: { persistedIds.append($0.id) },
+                selectPrinter: { id, destinationId in
+                    selectedArgs.append((id, destinationId))
+                    throw CompanionError.unreachable
+                }
+            )
+            XCTFail("expected selectPrinter failure to throw")
+        } catch {
+            // Expected transient failure.
+        }
+        XCTAssertNil(createdDestinationArg)
+        XCTAssertEqual(persistedIds, ["draft-legacy-1"], "draftId must be persisted immediately after create before selectPrinter runs")
+        XCTAssertEqual(selectedArgs.count, 1)
+        XCTAssertEqual(selectedArgs[0].0, "draft-legacy-1")
+        XCTAssertEqual(selectedArgs[0].1, "h3c")
+
+        // Existing non-default draft explicitly switched back to default moves back via selectPrinter even on older companions.
+        let draftBackToDefaultOlder = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertEqual(draftBackToDefaultOlder.displayedId, "p1s")
+        XCTAssertEqual(draftBackToDefaultOlder.fallbackSelectPrinterId, "p1s")
+        var reassignedCalls: [(String, String)] = []
+        var syncedDraft: Project?
+        let nonDefaultDraft = Project(id: "draft-2", createdAtMs: 1, updatedAtMs: 2, instructions: "Case", state: .new, printerDestinationId: "h3c")
+        let movedDraft = try await NewObjectView.syncDraftPrinter(
+            nonDefaultDraft,
+            plan: draftBackToDefaultOlder,
+            persistDraft: { syncedDraft = $0 },
+            selectPrinter: { id, destinationId in
+                reassignedCalls.append((id, destinationId))
+                return Project(id: id, createdAtMs: 1, updatedAtMs: 3, instructions: "Case", state: .new, printerDestinationId: destinationId)
+            }
+        )
+        XCTAssertEqual(reassignedCalls.count, 1)
+        XCTAssertEqual(reassignedCalls[0].0, "draft-2")
+        XCTAssertEqual(reassignedCalls[0].1, "p1s")
+        XCTAssertEqual(movedDraft.printerDestinationId, "p1s")
+        XCTAssertEqual(syncedDraft?.printerDestinationId, "p1s")
+
+        let olderTwoScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: true
+        )
+        XCTAssertNil(olderTwoScan.createDestinationId)
+        XCTAssertEqual(olderTwoScan.makeFromScanUnsupportedMessage, TargetPrinterSelection.updateForMakeFromScanPrinter)
+
+        // Removed saved printer shows "Unavailable printer" pill even with 1 replacement printer.
+        let unavailablePill = TargetPrinterSelection.projectPill(
+            savedPrinterId: "removed-h3c",
+            destinationCount: 1,
+            resolvedActiveName: nil
+        )
+        XCTAssertTrue(unavailablePill.showsPill)
+        XCTAssertTrue(unavailablePill.isUnavailable)
+        XCTAssertEqual(unavailablePill.label, "Unavailable printer")
+    }
 }

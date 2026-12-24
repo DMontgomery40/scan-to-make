@@ -380,6 +380,8 @@ private struct ProjectPrintSheet: View {
     @State private var inventoryRetry = 0
     @State private var loadedInventory: PrintInventoryRequest?
     @State private var slot: Int?
+    @State private var userPickedSlot = false
+    @State private var userPickedNotice: String?
     /// A multi-part model: its filaments, the loaded spools, and the spool chosen for each (filament index → slot).
     @State private var mapping: ColourMapping?
     @State private var mappingSlots: [Int: Int] = [:]
@@ -691,6 +693,23 @@ private struct ProjectPrintSheet: View {
 
     // MARK: Colours (v1: one colour)
 
+    @ViewBuilder private func materialNoticeBanner(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1) }
+        .accessibilityIdentifier("filament-material-notice")
+    }
+
     @ViewBuilder private var colours: some View {
         switch filamentState {
         case .loading:
@@ -701,6 +720,9 @@ private struct ProjectPrintSheet: View {
                 Button("Try Again") { inventoryRetry += 1 }.accessibilityIdentifier("retry-filaments")
             }
         default:
+            if let notice = loaded.notice {
+                materialNoticeBanner(notice)
+            }
             if filaments.isEmpty && needsSpool {
                 HStack {
                     // Blocked spools aren't an empty printer: they are listed below, with their reasons.
@@ -724,8 +746,9 @@ private struct ProjectPrintSheet: View {
                         }
                     } else {
                         Text("Choose a spool").font(.subheadline).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("choose-a-spool-hint")
                     }
-                    MacSpoolPickerRow(filaments: filaments, selected: $slot)
+                    MacSpoolPickerRow(filaments: filaments, selected: manualSlotSelection)
                         .disabled(model.working.contains(object.id))
                     if let note = spoolNote {
                         Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -884,6 +907,9 @@ private struct ProjectPrintSheet: View {
                 Button("Try Again") { inventoryRetry += 1 }.accessibilityIdentifier("retry-filaments")
             }
         default:
+            if let notice = mapping?.notice {
+                materialNoticeBanner(notice)
+            }
             if let mapping, !mapping.filaments.isEmpty {
                 // A max height alone can collapse to a single row as the preview arrives.
                 // Show the choices at their natural height and scroll only longer lists.
@@ -953,6 +979,9 @@ private struct ProjectPrintSheet: View {
                 Text(Self.summary(estimate)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             } else if !settingsServed {
                 Text("Uses your printer’s saved settings when you print.").font(.callout).foregroundStyle(.secondary)
+            } else if !published && settled && needsSpool && chosen == nil && !filaments.isEmpty {
+                Text("Choose a spool to slice and print.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else {
                 Text("Click Slice to Print for exact time, weight and sliced preview.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -1285,10 +1314,18 @@ private struct ProjectPrintSheet: View {
         }
     }
 
+    private var manualSlotSelection: Binding<Int?> {
+        Binding(get: { slot }, set: { next in
+            slot = next
+            userPickedSlot = next != nil
+            userPickedNotice = next != nil ? loaded.notice : nil
+        })
+    }
+
     private func loadFilaments(_ request: PrintInventoryRequest) async {
         guard !Task.isCancelled, request == inventoryRequest else { return }
         if loadedInventory.map({ request.source.keepsChoices(of: $0.source) }) != true {
-            loaded = .init(); slot = nil; mapping = nil; mappingSlots = [:]
+            loaded = .init(); slot = nil; userPickedSlot = false; userPickedNotice = nil; mapping = nil; mappingSlots = [:]
         }
         guard let destination = request.source.destination else { filamentState = .idle; return }
         filamentState = .loading
@@ -1305,7 +1342,18 @@ private struct ProjectPrintSheet: View {
                 let reported = try await model.filaments(request.source.project)
                 guard !Task.isCancelled, request == inventoryRequest else { return }
                 let latest = try request.choices(in: reported)
-                slot = LoadedSpools.slot(keeping: chosen, in: latest.filaments, suggested: PrintSettings.suggestedSlot(latest.filaments, for: destination))
+                let resolved = PrintPreviewPresentation.initialSingleSpoolSlot(
+                    menu: latest,
+                    for: destination,
+                    keeping: chosen,
+                    userPicked: userPickedSlot,
+                    previousNotice: userPickedNotice
+                )
+                slot = resolved
+                if !userPickedSlot || resolved == nil || latest.notice != userPickedNotice {
+                    userPickedSlot = false
+                    userPickedNotice = nil
+                }
                 loaded = latest
             }
             loadedInventory = request

@@ -156,14 +156,68 @@
     <div class="wrap">
       <div class="section-head">
         <span class="eyebrow">Designed for your printer</span>
-        <h2 id="designed-title">Planned for your printer, not a generic one.</h2>
-        <p class="intro">Most design tools hand you a shape and leave printing to luck. Counterpart reads your printer first, then plans the part the way good prints are planned — and checks the real slice before you commit.</p>
+        <h2 id="designed-title">Engineered for your printer, not a generic mesh.</h2>
+        <p class="intro">Most design tools hand you a shape and hope it prints. Counterpart reads your printer’s exact hardware first — along with both your loaded spools and your <strong>Filament Library</strong> of specialty and engineering filaments on hand — then engineers the mechanics, materials, tolerances and toolpaths around what your machine can actually build, and checks the real slice before you commit.</p>
       </div>
-      <figure class="wwp-shot spools"><a class="shot wide" href="screens/mac-printer-spools.webp"><img src="screens/mac-printer-spools.webp" width="440" height="130" loading="lazy" alt="Counterpart’s Print sheet showing the plate being printed and the Bambu Lab P1S, connected through bambu-printer-mcp, with the four spools loaded in its AMS"></a><figcaption>Read from the printer itself: the model, how it connects, and the spools in its AMS right now.</figcaption></figure>
-      <ul class="facts">
-        <li class="glass"><b>Your printer, read first</b><span>The model, nozzle size and count, build plate, and the filament and colours actually loaded — including every AMS spool on a Bambu. The design starts from what's on your machine today.</span></li>
-        <li class="glass"><b>Planned like a print</b><span>How it sits on the bed, which faces can bridge or overhang on your setup, supports only where they earn their keep, and splits, inserts or joints when they beat one piece. Walls where the load is. Colour changes counted, because every swap costs time and filament.</span></li>
-        <li class="glass"><b>Checked after slicing</b><span>Time, grams, warnings and toolpaths from the actual slice — the same file <a href="#what-will-print">What will print</a> shows you. If the slice says the plan was wrong, the design changes, not your expectations.</span></li>
+
+      <div class="eng-hardware">
+        <figure class="wwp-shot spools"><a class="shot wide" href="screens/mac-printer-spools.webp"><img src="screens/mac-printer-spools.webp" width="440" height="130" loading="lazy" alt="Counterpart’s Print sheet showing the plate being printed and the Bambu Lab P1S, connected through bambu-printer-mcp, with the four spools loaded in its AMS"></a><figcaption>Read straight from the machine: model, nozzles, build plate, loaded spools, and the spares waiting in your Filament Library.</figcaption></figure>
+        <div class="eng-printers glass">
+          <h3>Tailored to your exact hardware</h3>
+          <dl>
+            <div><dt>A1 mini</dt><dd>Compact 180 mm open bed: tight footprints, split joints for larger parts, and draft-safe polymers.</dd></div>
+            <div><dt>P1S &amp; X1C</dt><dd>Enclosed CoreXY: chamber-capable engineering filaments, multi-spool AMS layouts, and controlled overhangs.</dd></div>
+            <div><dt>H2D &amp; 9-dock H3C</dt><dd>Dual-nozzle and toolchanger builds: in-rack AMS-3H soft-TPU bypass, dedicated 2.85 mm TPU285 dock, and PLA Palette CMYKW optical colour mixing.</dd></div>
+            <div><dt>Prusa, Klipper &amp; OctoPrint</dt><dd>Prusa Nextruder, Klipper and OctoPrint setups sized to their real bed volume, nozzle, and filament profiles.</dd></div>
+          </dl>
+        </div>
+      </div>
+
+      <article class="eng-readout glass" aria-labelledby="readout-title">
+        <header class="readout-head">
+          <div>
+            <span class="readout-kicker">Engineering readout · Example functional clip</span>
+            <h3 id="readout-title">Snap-fit rail mount — PETG flexure with Shore 90A TPU grip pad</h3>
+          </div>
+          <span class="pill live">Verified on slice</span>
+        </header>
+        <ul class="readout-tags" aria-label="Manufacturing targets">
+          <li>Target: Enclosed CoreXY / H3C</li>
+          <li>Filament Library: PETG + Shore 90A TPU</li>
+          <li>0.4 mm nozzle · 0.20 mm layers</li>
+          <li>0 internal supports</li>
+        </ul>
+        <dl class="readout-metrics">
+          <div>
+            <dt>Calculated latch forces</dt>
+            <dd><strong>~14 N</strong><span>snap-in · ~11 N thumb unclip · positive catch lip</span></dd>
+          </div>
+          <div>
+            <dt>Working flexural strain</dt>
+            <dd><strong>1.8%</strong><span>in-plane loops · 2.9% hard stop · 0% rest strain</span></dd>
+          </div>
+          <div>
+            <dt>Volumetric fit check</dt>
+            <dd><strong>0.00 mm³</strong><span>interference · ±0.10 mm rail · 0.25 mm pocket</span></dd>
+          </div>
+          <div>
+            <dt>Thermal duty (indoor)</dt>
+            <dd><strong>PETG OK</strong><span>unloaded rest · flags PLA &gt; 55 °C (T<sub>g</sub> / HDT)</span></dd>
+          </div>
+        </dl>
+        <ul class="readout-points">
+          <li><b>Calculated snap-in, retention &amp; release forces:</b> Sized for ~14 N snap-in deflection over the ramp and ~11 N one-handed thumb release at the textured tab, while a positive mechanical retention shoulder carries vertical pullout load with a high-friction Shore 90A TPU pad preventing rattle (rather than relying on sustained clamp friction alone).</li>
+          <li><b>Per-interface tolerances &amp; verified volumetric clearance:</b> <code>±0.10 mm</code> slip-fit clearance on the locating rail, <code>0.25 mm</code> per-side clearance on the drop-in pocket, and <code>0.00 mm³</code> volumetric interference verified against the scan envelope before slicing.</li>
+          <li><b>Compliant flexure &amp; fiber routing:</b> <code>1.8%</code> calculated peak working flexural strain in continuous in-plane wall loops — well inside PETG’s ~3.4% daily-cycle planning band — with a solid <code>2.9%</code> hard stop and <code>0%</code> rest strain once latched to minimize long-term creep.</li>
+          <li><b>Thermal duty &amp; multi-material interlocks:</b> Selected from your Filament Library’s PETG and Shore 90A TPU for shaded / room-temperature indoor duty using trapped mechanical dovetail interlocks (since dissimilar polymers don’t thermally fuse — while multi-shore TPU pairings fuse across <code>≥ 1.8 mm</code> stepped laps). Flags PLA softening above ~55 °C and warns when a sun-baked 70 °C car dashboard requires a higher-temperature polymer.</li>
+          <li><b>Printer-tailored manufacturing plan:</b> Oriented flat in the X–Y plane so bending follows continuous extrusion paths instead of Z-axis layer lines, with zero internal supports and overhang layer-step overlap plus bridge anchorage verified on the real <code>0.20 mm</code> slice.</li>
+        </ul>
+      </article>
+
+      <ul class="facts eng-pillars">
+        <li class="glass"><b>Compliant-mechanism &amp; beam mechanics</b><span>Cantilever flexural strain bands (working strain vs. hard-stop limits), continuous in-plane wall-loop fiber routing over weak Z-axis interlaminar bonds, creep and stress-relaxation margins, and glass-transition (T<sub>g</sub>) / heat-deflection (HDT) ceilings for sun-baked car dashboards vs. room-temperature clips.</span></li>
+        <li class="glass"><b>Polymer &amp; elastomer material science</b><span>Shore hardness grades from structural Shore 68D TPU down through 95A, 90A, 85A and 75A soft elastomers — accounting for tensile modulus, elongation at break and Charpy impact toughness — with multi-shore polyurethane thermal fusion where polymers bond and mechanical dovetail or T-slot interlocks where dissimilar materials meet.</span></li>
+        <li class="glass"><b>Function-driven tolerances &amp; verified slices</b><span>Per-interface clearances chosen by job (drop-in, slip fit, friction grip, snap-over, crush ribs), volumetric interference and minimum-gap checks against scans and published envelopes, static-friction grip and Newton force targets, layer-step overhang trigonometry and bridge anchorage — then checked in the real slice <a href="#what-will-print">What will print</a> shows you.</span></li>
       </ul>
     </div>
   </section>
@@ -205,7 +259,9 @@
             <tr class="grp"><th scope="rowgroup">Every step</th><td class="us"></td><td></td><td></td><td></td><td></td></tr>
             <tr><th scope="row">Scan with your phone</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>cleaned to print</small></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
             <tr><th scope="row">Design from a description</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
-            <tr><th scope="row">Designed for your printer</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>spools, nozzle, bed</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>colours, splits</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>print profiles</small></td></tr>
+            <tr><th scope="row">Designed for your printer</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>hardware, spools, nozzle</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>colours, splits</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>print profiles</small></td></tr>
+            <tr><th scope="row">Physics &amp; material engineering</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>strain, Newtons, tolerances, heat</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>manual setup</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td></tr>
+            <tr><th scope="row">Filament Library &amp; multi-printer targeting</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span><small>loaded + spares on hand</small></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>profiles per printer</small></td></tr>
             <tr><th scope="row">Shows exactly what will print</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk p"><span class="visually-hidden">Partly</span></span><small>Fusion only</small></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
             <tr><th scope="row">Prints it and watches it</th><td class="us"><span class="mk y"><span class="visually-hidden">Yes</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk n"><span class="visually-hidden">No</span></span></td><td><span class="mk y"><span class="visually-hidden">Yes</span></span></td></tr>
           </tbody>
@@ -299,7 +355,7 @@
       <div class="section-head">
         <span class="eyebrow">Printers</span>
         <h2 id="printers-title">Works with the printer you have.</h2>
-        <p class="intro">Bambu Lab, Prusa, Klipper, OctoPrint, Duet, Repetier or Creality. When you add a printer in <span class="path">Settings › Printers</span>, Counterpart installs the free printer software it needs: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> for Bambu Lab, or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a> for the rest.</p>
+        <p class="intro">Bambu Lab (from A1 mini through P1S, X1C, H2D and 9-dock H3C), Prusa Nextruder, Klipper, OctoPrint, Duet, Repetier or Creality. When you add a printer in <span class="path">Settings › Printers</span>, Counterpart installs the free printer software it needs: <a href="https://dmontgomery40.github.io/bambu-printer-mcp/">bambu-printer-mcp</a> for Bambu Lab, or <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/">mcp-3D-printer-server</a> for the rest — supplying real hardware capabilities, loaded spools, and design guidance to every pass.</p>
       </div>
       <ul class="brands-line" aria-label="Printers">
         <li>Bambu Lab</li><li>Prusa</li><li>Klipper</li><li>OctoPrint</li><li>Duet</li><li>Repetier</li><li>Creality</li>

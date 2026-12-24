@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {FilamentMenuSchema} from '@scan-to-make/contracts/counterpart';
 import {proposeSingleSpool} from './fixtures/mcp-propose-filaments.mjs';
 import assert from 'node:assert/strict';
 import {mkdir, readdir, rm, writeFile} from 'node:fs/promises';
@@ -834,4 +835,133 @@ test('editing copies preserves the previous print colour only on the printer it 
   assert.deepEqual(edited.preferences.printDefaults,{copies:3,colour});
   catalog.defaultDestinationId = 'current';
   assert.deepEqual((await service.get(object.id)).preferences.printDefaults,{copies:3});
+});
+
+test('objects.create, POST /v1/objects, and objects.makeFromScan persist target destinationId and route turn-1 touchup to its MCP', async t => {
+  const seenHandoffs = [];
+  const {service, store, catalog} = await fixture(t, {
+    runTouchup: async input => {
+      seenHandoffs.push({backend: input.handoff.backend, command: input.handoff.process.command, selection: input.handoff.selection});
+      const dir = await tempDir('touchup-dest-');
+      t.after(() => rm(dir, {recursive: true, force: true}));
+      await writeFile(join(dir, 'part.stl'), STL);
+      return {status: 'done', model: join(dir, 'part.stl'), renders: [], summary: 'Designed.', checkpoints: [], stats: {seconds: 1, toolCalls: 1}, passDir: dir};
+    },
+  });
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: service});
+  const routes = createObjectRoutes(service);
+  const server = createServer(async (request, response) => {
+    try { await routes.handle(request, response, async () => {}, name => request.headers[name]); }
+    catch (error) { response.statusCode = 500; response.end(JSON.stringify({error: {code: String(error.message)}})); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { routes.close(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const post = async (path, body) => {
+    const res = await fetch(base + path, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    return {status: res.status, json: await res.json()};
+  };
+
+  // Control socket objects.create with destinationId.
+  const viaControl = (await dispatch('objects.create', {instructions: 'A bracket for the second printer', kind: 'fit', destinationId: 'second'})).object;
+  assert.equal(viaControl.printerDestinationId, 'second');
+  assert.equal((await store.get(viaControl.id)).printerDestinationId, 'second');
+  await service.start(viaControl.id);
+  await service.settled(viaControl.id);
+  assert.deepEqual(seenHandoffs.at(-1), {backend: 'mcp-3d-printer-server', command: '/absolute/other-mcp', selection: {host: 'second.local'}});
+
+  // HTTP POST /v1/objects with destinationId (also resolves catalog aliases).
+  const originalCanonical = catalog.canonical;
+  catalog.canonical = id => id === 'second-alias' ? 'second' : originalCanonical(id);
+  const viaHttp = await post('/v1/objects', {instructions: 'A mount via HTTP', kind: 'fit', destinationId: 'second-alias'});
+  assert.equal(viaHttp.status, 201);
+  assert.equal(viaHttp.json.object.printerDestinationId, 'second');
+
+  // Unknown destinationId is rejected across service, control, and HTTP.
+  await assert.rejects(service.create('Bad target', 'fit', undefined, undefined, 'no-such-printer'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  await assert.rejects(dispatch('objects.create', {instructions: 'Bad target', destinationId: 'no-such-printer'}), {code: 'conflict', message: 'Unknown printer.'});
+  const badHttp = await post('/v1/objects', {instructions: 'Bad target', destinationId: 'no-such-printer'});
+  assert.equal(badHttp.status, 409);
+  assert.equal(badHttp.json.error.message, 'Unknown printer.');
+
+  // Seed a scan on a project targeted to 'current', then makeFromScan targeting 'second'.
+  const scanned = await service.create('Copy this object', 'copy', undefined, undefined, 'current');
+  await mkdir(join(store.dir(scanned.id), 'scan'), {recursive: true});
+  await writeFile(join(store.dir(scanned.id), 'scan', 'scan.usdz'), 'scan-bytes');
+  await store.update(scanned.id, o => ({...o, state: 'ready', scan: 'scan.usdz', scanSource: 'mac'}));
+
+  const madeControl = (await dispatch('objects.makeFromScan', {id: scanned.id, kind: 'fit', instructions: 'A sleeve for it', destinationId: 'second'})).object;
+  assert.equal(madeControl.printerDestinationId, 'second');
+  await until(async () => (await store.get(madeControl.id)).state === 'ready');
+  assert.deepEqual(seenHandoffs.at(-1), {backend: 'mcp-3d-printer-server', command: '/absolute/other-mcp', selection: {host: 'second.local'}});
+
+  const madeHttp = await post(`/v1/objects/${scanned.id}/make-from-scan`, {kind: 'copy', instructions: 'Clean up the base', destinationId: 'second'});
+  assert.equal(madeHttp.status, 201);
+  assert.equal(madeHttp.json.object.printerDestinationId, 'second');
+  await until(async () => (await store.get(madeHttp.json.object.id)).state === 'ready');
+  assert.deepEqual(seenHandoffs.at(-1), {backend: 'mcp-3d-printer-server', command: '/absolute/other-mcp', selection: {host: 'second.local'}});
+
+  await assert.rejects(dispatch('objects.makeFromScan', {id: scanned.id, kind: 'copy', destinationId: 'no-such-printer'}), {code: 'conflict', message: 'Unknown printer.'});
+  const badScanHttp = await post(`/v1/objects/${scanned.id}/make-from-scan`, {kind: 'copy', destinationId: 'no-such-printer'});
+  assert.equal(badScanHttp.status, 409);
+  assert.equal(badScanHttp.json.error.message, 'Unknown printer.');
+
+  // Placeholder catalog rejects placeholder 'current', while still accepting real coexisting printers in destinations.
+  catalog.placeholder = true;
+  const savedDestinations = catalog.destinations;
+  catalog.destinations = [savedDestinations.find(d => d.id === 'second')];
+  await assert.rejects(service.create('Placeholder target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  await assert.rejects(service.makeFromScan(scanned.id, {kind: 'copy', instructions: 'Clean', destinationId: 'current'}), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  const realAlongsidePlaceholder = await service.create('Real printer alongside placeholder', 'fit', undefined, undefined, 'second');
+  assert.equal(realAlongsidePlaceholder.printerDestinationId, 'second');
+  // Placeholder-only catalog with no real printers rejects 'current' even if listed in a synthetic catalog.
+  catalog.destinations = [savedDestinations.find(d => d.id === 'current')];
+  await assert.rejects(service.create('Placeholder-only current', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  catalog.placeholder = false;
+  catalog.destinations = [];
+  await assert.rejects(service.create('Unlisted target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  catalog.destinations = savedDestinations;
+
+  // Control status.get advertises targetPrinterOnCreate alongside printerChoices.
+  const dispatchNoSetup = createControlDispatcher({auth: {transport: 'lan', listDevices: async () => []}, companionVersion: 'test', objects: service});
+  const dispatchWithSetup = createControlDispatcher({auth: {transport: 'lan', listDevices: async () => []}, companionVersion: 'test', objects: service, printerSetup: {}});
+  assert.equal((await dispatchNoSetup('status.get', {})).capabilities.targetPrinterOnCreate, false);
+  assert.equal((await dispatchWithSetup('status.get', {})).capabilities.targetPrinterOnCreate, true);
+});
+
+test('single-material filamentMenu surfaces material-not-loaded as notice without suggesting an incompatible spool', async t => {
+  const printers = {
+    ...fixedPrinter(),
+    nameOf: () => undefined,
+    capabilities: () => ({contract: 'counterpart/1', filaments: 'ams'}),
+    list: () => ({defaultDestinationId: 'current', destinations: []}),
+  };
+  const {service, store, object, routes} = await fixture(t, {printers});
+  const plaPetgTrays = [
+    {slot: 0, label: 'A1', feed: 'ams', colour: '#FFFFFF', material: 'PLA', name: 'White PLA Basic', filamentId: 'GFA00', profile: '/profiles/pla.json', sliceable: true},
+    {slot: 1, label: 'A2', feed: 'ams', colour: '#1188CC', material: 'PETG', name: 'Blue PETG HF', filamentId: 'GFG02', profile: '/profiles/petg.json', sliceable: true},
+  ];
+  let activeTrays = plaPetgTrays;
+  routes.get('current').runner.proposeFilaments = async input => proposeSingleSpool({...input, trays: activeTrays, currentSlot: 0}, 'counterpart/1');
+
+  await store.update(object.id, o => ({...o, current: {...o.current, material: 'tpu 90a'}}));
+
+  // Only PLA/PETG loaded while design requires tpu 90a: returns selectable trays, NO suggested tray, and notice set.
+  const missing = await service.filamentMenu(object.id);
+  FilamentMenuSchema.parse(missing);
+  assert.equal(missing.filaments.length, 2);
+  assert.equal(missing.filaments.some(f => f.suggested), false);
+  assert.equal(missing.problem, undefined);
+  assert.match(missing.notice ?? '', /tpu 90a/i);
+
+  // Once a matching TPU 90A spool is loaded, notice is absent and that spool is suggested.
+  activeTrays = [
+    ...plaPetgTrays,
+    {slot: 2, label: 'External', feed: 'external', colour: '#111111', material: 'TPU 90A', name: 'Black TPU 90A', filamentId: 'GFU01', profile: '/profiles/tpu90a.json', sliceable: true},
+  ];
+  const matched = await service.filamentMenu(object.id);
+  FilamentMenuSchema.parse(matched);
+  assert.equal(matched.notice, undefined);
+  assert.equal(matched.problem, undefined);
+  assert.equal(matched.filaments.find(f => f.suggested)?.slot, 2);
 });

@@ -61,9 +61,21 @@ final class ScanLineageTests: XCTestCase {
         XCTAssertEqual(fit["kind"] as? String, "fit")
         XCTAssertEqual(fit["instructions"] as? String, "a belt case for it")
         XCTAssertNotNil(fit["fit"])
+        XCTAssertNil(fit["destinationId"])
         let copy = CompanionClient.makeFromScanBody(kind: "copy", instructions: "", fit: ProjectFit(sizeSource: .scan, measured: []))
         XCTAssertEqual(copy["kind"] as? String, "copy")
         XCTAssertNil(copy["instructions"]); XCTAssertNil(copy["fit"], "only a fit says how its size is settled")
+        XCTAssertNil(copy["destinationId"])
+
+        let targetedFit = CompanionClient.makeFromScanBody(kind: "fit", instructions: "A case", fit: ProjectFit(sizeSource: .scan, measured: []), destinationId: " h3c ")
+        XCTAssertEqual(targetedFit["destinationId"] as? String, "h3c")
+        let emptyTarget = CompanionClient.makeFromScanBody(kind: "copy", instructions: "", fit: nil, destinationId: "   ")
+        XCTAssertNil(emptyTarget["destinationId"])
+
+        let createWithPrinter = CompanionClient.createBody("A camera case", kind: "fit", url: nil, fit: nil, destinationId: "h3c")
+        XCTAssertEqual(createWithPrinter["destinationId"] as? String, "h3c")
+        let createWithoutPrinter = CompanionClient.createBody("A camera case", kind: "fit", url: nil, fit: nil, destinationId: "")
+        XCTAssertNil(createWithoutPrinter["destinationId"])
     }
 
     /// The client refuses a path it has no scope for ("That request isn't allowed", seen on).

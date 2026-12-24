@@ -38,7 +38,7 @@ import {
   DRAFT_PRINT_NOTE,
 } from "./domain";
 import { Action, Modal, SpoolRack, Swatch, spoolGroups } from "./ui";
-import type { ColourMapping, Estimate, Filament, Printer, Project, SpareFilament, SpoolLimits } from "./types";
+import type { ColourMapping, Estimate, Filament, FilamentMenu, Printer, Project, SpareFilament, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
@@ -117,6 +117,17 @@ function spoolOptions(trays: Filament[], limits?: SpoolLimits) {
       options
     );
   });
+}
+
+function sameSpoolIdentity(a: Filament, b: Filament): boolean {
+  return (
+    a.slot === b.slot &&
+    a.material === b.material &&
+    a.colour === b.colour &&
+    a.name === b.name &&
+    a.filamentId === b.filamentId &&
+    (a.feed === "external") === (b.feed === "external")
+  );
 }
 
 export function compatibleProfiles(library: SpareFilament[], feed: unknown, spool?: Filament) {
@@ -199,6 +210,8 @@ function ProjectPrint({
   const [profiles, setProfiles] = useState<Record<number, string>>({});
   const [libraryError, setLibraryError] = useState("");
   const [slot, setSlot] = useState("");
+  const pickedSpoolRef = useRef<Filament | undefined>(undefined);
+  const hadNoticeRef = useRef(false);
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateKey, setEstimateKey] = useState<string>();
@@ -283,17 +296,21 @@ function ProjectPrint({
     // The plate too: each plate of a 3MF has its own colours.
   }, [source, mappingAttempt]);
   useLayoutEffect(() => {
+    pickedSpoolRef.current = undefined;
+    hadNoticeRef.current = false;
+    setSlot("");
+  }, [source]);
+  useLayoutEffect(() => {
     let live = true;
     setFilaments([]);
     setLoadedFor(undefined);
     setFeedProblem("");
     setFeedLimits(undefined);
-    setSlot("");
     setEstimate(undefined);
     setEstimateKey(undefined);
     setRetainedEstimate(undefined);
     if (destination && canRead && !published)
-      void call<{ filaments: Filament[] } & SpoolLimits>("objects.filaments", {
+      void call<FilamentMenu>("objects.filaments", {
         id: project.id,
       }).then(
         (r) => {
@@ -308,10 +325,27 @@ function ProjectPrint({
               return;
             }
             setFilaments(matching);
-            setFeedLimits({unavailable: r.unavailable, problem: r.problem});
+            setFeedLimits({unavailable: r.unavailable, problem: r.problem, notice: r.notice});
             setLoadedFor(source);
             const suggested = matching.filter((f) => f.suggested);
-            if (suggested.length === 1) setSlot(String(suggested[0].slot));
+            const autoSlot = suggested.length === 1 ? String(suggested[0].slot) : "";
+            const resolvedFromNotice = hadNoticeRef.current && !r.notice && !!autoSlot;
+            hadNoticeRef.current = !!r.notice;
+            if (resolvedFromNotice) {
+              pickedSpoolRef.current = undefined;
+              setSlot(autoSlot);
+            } else {
+              const priorPicked = pickedSpoolRef.current;
+              const keptPicked = priorPicked
+                ? matching.find((f) => sameSpoolIdentity(f, priorPicked))
+                : undefined;
+              if (!keptPicked) pickedSpoolRef.current = undefined;
+              if (r.notice && !autoSlot) {
+                setSlot(keptPicked ? String(keptPicked.slot) : "");
+              } else {
+                setSlot(keptPicked ? String(keptPicked.slot) : autoSlot);
+              }
+            }
           }
         },
         (e) => {
@@ -882,6 +916,17 @@ function ProjectPrint({
           )}
           {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
+          {feedLimits?.notice && (
+            <div className="notice spool-notice" role="alert" data-testid="spool-notice">
+              <p>{feedLimits.notice}</p>
+              <button
+                type="button"
+                onClick={() => setFeedAttempt((n) => n + 1)}
+              >
+                Read Again
+              </button>
+            </div>
+          )}
           {selectedSpool && (
             <div className="selected-spool-header" data-testid="selected-spool-header">
               <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />
@@ -897,13 +942,22 @@ function ProjectPrint({
             unavailable={feedLimits?.unavailable}
             selectedSlot={selectedSpool?.slot}
             onSelect={(f) => {
+              pickedSpoolRef.current = f;
               setSlot(String(f.slot));
               setProfiles({});
             }}
           />
           {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
-            <select value={slot} onChange={(e) => {setSlot(e.target.value); setProfiles({});}}>
+            <select
+              value={slot}
+              onChange={(e) => {
+                const next = e.target.value;
+                pickedSpoolRef.current = filaments.find((f) => String(f.slot) === next);
+                setSlot(next);
+                setProfiles({});
+              }}
+            >
               <option value="">Choose a spool</option>
               {spoolOptions(filaments, feedLimits)}
             </select>

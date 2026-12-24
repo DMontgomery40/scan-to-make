@@ -52,6 +52,9 @@ struct WhatsNewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
                 Text("What’s New").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader).accessibilityIdentifier("whats-new")
+                item("cpu.fill", "Engineered for your printer",
+                     "Designs target your printer’s exact bed, nozzles, and Filament Library — factoring in compliant flexural strain, clip and release forces in Newtons, dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics. Pick your target printer right when starting a project.",
+                     place: "New Project, or any project’s header", button: nil)
                 item("swatchpalette.fill", "Filament Library",
                      "Start from a Bambu Studio or OrcaSlicer preset, then change its temperatures, flow, cooling and retraction. Translucent and clear filaments look the way they print, and a printer’s slot can be set to one of yours.",
                      place: "Settings → Printers, or Printers",

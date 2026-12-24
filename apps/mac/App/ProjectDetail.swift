@@ -79,6 +79,67 @@ struct ProjectDetail: View {
             StatusCapsule(stage: capsule.stage, text: capsule.text, done: capsule.done, symbol: capsule.symbol)
         }
     }
+
+    /// Compact target-printer pill shown when >1 printer is configured, or when the project's saved printer
+    /// is no longer listed and at least 1 replacement printer exists so the user can repair it.
+    @ViewBuilder private var targetPrinterPill: some View {
+        let destinations = model.printerCatalog?.destinations ?? []
+        let active = model.printer(for: object)
+        let pill = TargetPrinterSelection.projectPill(
+            savedPrinterId: object.printerDestinationId,
+            destinationCount: destinations.count,
+            resolvedActiveName: active?.name
+        )
+        if pill.showsPill {
+            let canSwitch = !blocked && object.state != .touchingUp && object.state != .printing
+            let label = pill.label
+            if canSwitch {
+                Menu {
+                    ForEach(destinations) { destination in
+                        Button {
+                            guard destination.id != active?.id else { return }
+                            Task { await model.selectPrinter(object.id, destinationId: destination.id) }
+                        } label: {
+                            let title = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
+                            if destination.id == active?.id {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                            .font(.caption)
+                            .foregroundStyle(pill.isUnavailable ? .orange : .primary)
+                        Text(label).font(.callout.weight(.semibold)).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .foregroundStyle(pill.isUnavailable ? .orange : .primary)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Target printer for design and printing")
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer: \(label)")
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                        .font(.caption)
+                        .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
+                    Text(label).font(.callout.weight(.semibold)).lineLimit(1)
+                }
+                .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer: \(label)")
+            }
+        }
+    }
+
     private var working: Bool { model.working.contains(object.id) }
     /// Nothing that needs the companion can be pressed while it isn't answering (X100): the line above the card says why.
     private var blocked: Bool { viewingDesign != nil || working || model.availability == .notRunning }
@@ -87,7 +148,13 @@ struct ProjectDetail: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             stage
-                .overlay(alignment: .topLeading) { statusCapsule.padding(.top, 70).padding(.leading, 24).environment(\.colorScheme, .dark) }
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: 8) {
+                        statusCapsule
+                        targetPrinterPill
+                    }
+                    .padding(.top, 70).padding(.leading, 24).environment(\.colorScheme, .dark)
+                }
                 .overlay(alignment: .topTrailing) {
                     if let entry, let size = entry.sizeText(measured[entry.id]) {
                         Text(size).font(.callout.monospacedDigit().weight(.semibold))

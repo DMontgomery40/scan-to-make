@@ -60,3 +60,22 @@ test('events reject unknown fields and types, and frames stay inside the project
   assert.equal(c.LiveActivityTokenUploadSchema.safeParse({}).success, false);
   assert.equal(c.PrintColourSchema.safeParse({amsSlot: 1, external: true}).success, false);
 });
+
+test('filament menu fixtures and limits align with filament proposal bounds', () => {
+  const single = JSON.parse(readFileSync(new URL('../fixtures/single-spool-print.json', import.meta.url), 'utf8'));
+  const noticeMenu = JSON.parse(readFileSync(new URL('../fixtures/filament-menu-notice.json', import.meta.url), 'utf8'));
+  c.FilamentMenuSchema.parse(single);
+  const parsed = c.FilamentMenuSchema.parse(noticeMenu);
+  assert.equal(parsed.filaments.length, 2);
+  assert.equal(parsed.filaments.some(f => f.suggested), false);
+  assert.match(parsed.notice ?? '', /tpu 90a/i);
+
+  // Proposal bounds: up to 256 trays/unavailable, 1024-char notice/problem/reason.
+  c.FilamentMenuSchema.parse({...noticeMenu, notice: 'x'.repeat(1024), problem: 'y'.repeat(1024)});
+  assert.equal(c.FilamentMenuSchema.safeParse({...noticeMenu, notice: ''}).success, false);
+  assert.equal(c.FilamentMenuSchema.safeParse({...noticeMenu, notice: 'x'.repeat(1025)}).success, false);
+  assert.equal(c.FilamentMenuSchema.safeParse({...noticeMenu, problem: 'y'.repeat(1025)}).success, false);
+  const tray = noticeMenu.filaments[0];
+  c.FilamentMenuSchema.parse({filaments: Array.from({length: 256}, (_, i) => ({...tray, slot: i}))});
+  assert.equal(c.FilamentMenuSchema.safeParse({filaments: Array.from({length: 257}, (_, i) => ({...tray, slot: i}))}).success, false);
+});
