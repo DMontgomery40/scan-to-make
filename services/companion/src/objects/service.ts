@@ -36,7 +36,7 @@ import type {CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PRINT_LOG, printEndFailure, printLogLine, printedOut, projectTitle, sizeText} from '../events/words.js';
 import {PassTimings, STAGE_DEFAULT_SEC, passEstimate, stageWords, type PassKind, type PassStage, type StageId} from '../touchup/stages.js';
 import type {DesignEngine} from '../touchup/invocation.js';
-import {readDesignChecks} from './design-checks.js';
+import {readDesignChecks, verifyStoredDesignChecks} from './design-checks.js';
 import {codeStanding, copyDesign, declaredMaterial, isCodeDesign, redeclared, rejudged, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
 
 type SavedDesign = NonNullable<NonNullable<StmObject['current']>['design']>;
@@ -1150,6 +1150,10 @@ export class ObjectService {
         }
         // A code design's inputs list names its own snapshots, so the copy gets its own list.
         if (isCodeDesign(current.design)) await copyDesign(absoluteDesign(this.dir(id), current.design), join(this.dir(duplicate.id), 'current', 'design'));
+        if (current.designChecks) {
+          const verified = await verifyStoredDesignChecks(this.dir(duplicate.id), current);
+          if (!verified) current = (({designChecks: _checks, ...rest}) => rest)(current);
+        }
         const credit = (source as StmObject & {credit?: unknown}).credit;
         // A copy is made from another project too: what was asked and answered there goes with it.
         const inherited = inheritHistory(source, projectTitle(source));
@@ -1634,12 +1638,37 @@ export class ObjectService {
     return {...stored, pageDesign: {id, model: current.model}};
   }
 
+  readonly #verifiedChecks = new Map<string, boolean>();
+  async #verifiedDesignChecks(object: StmObject): Promise<StmObject> {
+    const dir = this.dir(object.id);
+    let current = object.current;
+    if (current?.designChecks) {
+      const verified = await verifyStoredDesignChecks(dir, current, this.#verifiedChecks, `${object.id}:current`);
+      if (!verified) current = (({designChecks: _checks, ...rest}) => rest)(current);
+    }
+    let versions = object.versions;
+    if (versions?.some(v => v.result.designChecks)) {
+      let changed = false;
+      const checked = await Promise.all(versions.map(async v => {
+        if (!v.result.designChecks) return v;
+        const verified = await verifyStoredDesignChecks(dir, v.result, this.#verifiedChecks, `${object.id}:${v.id}`);
+        if (verified) return v;
+        changed = true;
+        const {designChecks: _checks, ...rest} = v.result;
+        return {...v, result: rest};
+      }));
+      if (changed) versions = checked;
+    }
+    return current === object.current && versions === object.versions ? object : {...object, ...(current ? {current} : {}), ...(versions ? {versions} : {})};
+  }
+
   async #read(stored: StmObject, inspect = true): Promise<StmObject> {
     // A printed project's question is closed (#638), also one stored open before that rule: the service and every client agree.
     const scanned = inspect || stored.scan || stored.scanFiles ? await this.#scanFiles(stored) : stored;
     let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     object = await this.#withPage(object);
+    object = await this.#verifiedDesignChecks(object);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
     const statusOf = (report: Pick<PrintReport, 'state' | 'job' | 'observedAt'>) => {
@@ -5062,21 +5091,8 @@ export class ObjectService {
       const pageBytes = before.current && await readModelFile(join(dir, before.current.model)).catch(() => undefined);
       pageSha256 = pageBytes && createHash('sha256').update(pageBytes).digest('hex');
       page = await this.#pageDesign(before);
-      const currentDir = join(dir, 'current'), rendersDir = join(currentDir, 'renders');
-      await rm(rendersDir, {recursive: true, force: true});
-      await mkdir(rendersDir, {recursive: true});
-      await copyFile(result.model, join(currentDir, 'model.stl'));
-      const renders: string[] = [];
-      for (const render of result.renders) {
-        await copyFile(render, join(rendersDir, basename(render)));
-        renders.push(join('current', 'renders', basename(render)));
-      }
-      let passHandoff: PrinterHandoffConfig | undefined;
-      try { passHandoff = this.#handoff(before); } catch { /* no printer configured */ }
-      const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl'), passHandoff).catch(() => undefined);
-      const threeMF = join(currentDir, 'model.3mf');
-      if (partsBytes) await writeFile(threeMF, partsBytes);
-      else await rm(threeMF, {force: true});
+      const currentDir = join(dir, 'current'), rendersDir = join(currentDir, 'renders'), threeMF = join(currentDir, 'model.3mf');
+      const engine = result.engine ?? 'blender';
       // What this pass is compared with: the design it started from, as it was kept, or as it is when it wasn't yet.
       const from = page?.version ?? (page && before.current && pageSha256 ? {result: before.current, modelSha256: pageSha256} : undefined);
       // The file this project already had, written again: what was known and declared of it still holds.
@@ -5097,21 +5113,59 @@ export class ObjectService {
       if (!recoloured && sealedFilaments) filaments = sealedFilaments;
       const [sealedAs, madeAs] = await Promise.all([this.#standing(id, from?.result.design), codeStanding(result.design)]);
       const declaredAnew = redeclared(sealedAs, madeAs), judgedAnew = rejudged(sealedAs, madeAs);
-      const engine = result.engine ?? 'blender';
+      // Stage every replacement file (including design source and input manifest) before touching current/,
+      // so a failed copy or malformed manifest never overwrites the kept mesh or leaves stale checks on new geometry.
+      const staging = join(dir, `.current-staging-${startedAtMs}-${randomUUID()}`);
+      const renders: string[] = [];
+      let sizeMm: [number, number, number] | undefined;
       let design: NonNullable<StmObject['current']>['design'];
       let designChecks: NonNullable<StmObject['current']>['designChecks'];
-      // A new model replaces the design source: a code design's folder only describes the model it made.
-      await rm(join(currentDir, 'design'), {recursive: true, force: true});
-      if (engine === 'fusion' && result.design && !isCodeDesign(result.design)) {
-        await copyFile(result.design.f3d, join(currentDir, 'design.f3d'));
-        if (result.design.parameters) await copyFile(result.design.parameters, join(currentDir, 'parameters.json')).catch(() => undefined);
-        design = {f3d: join('current', 'design.f3d'), ...(result.design.parameters ? {parameters: join('current', 'parameters.json')} : {})};
-      }
-      if (engine === 'code' && isCodeDesign(result.design)) {
-        // The script and its parameters are the project's design source, as design.f3d is for Fusion.
-        const saved = await copyDesign(result.design, join(currentDir, 'design'));
-        design = relativeDesign(dir, saved);
-        designChecks = await readDesignChecks(saved, join(currentDir, 'model.stl'), partsSha256);
+      try {
+        await mkdir(join(staging, 'renders'), {recursive: true});
+        const stagedModel = join(staging, 'model.stl');
+        await copyFile(result.model, stagedModel);
+        for (const render of result.renders) {
+          await copyFile(render, join(staging, 'renders', basename(render)));
+          renders.push(join('current', 'renders', basename(render)));
+        }
+        let passHandoff: PrinterHandoffConfig | undefined;
+        try { passHandoff = this.#handoff(before); } catch { /* no printer configured */ }
+        sizeMm = await this.#deps.stlInfo(stagedModel, passHandoff).catch(() => undefined);
+        const stagedThreeMF = partsBytes ? join(staging, 'model.3mf') : undefined;
+        if (partsBytes && stagedThreeMF) await writeFile(stagedThreeMF, partsBytes);
+        let stagedFusionF3d = false, stagedFusionParams = false;
+        if (engine === 'fusion' && result.design && !isCodeDesign(result.design)) {
+          await copyFile(result.design.f3d, join(staging, 'design.f3d'));
+          stagedFusionF3d = true;
+          if (result.design.parameters) {
+            stagedFusionParams = await copyFile(result.design.parameters, join(staging, 'parameters.json')).then(() => true, () => false);
+          }
+        }
+        let stagedCode: CodeDesign | undefined;
+        if (engine === 'code' && isCodeDesign(result.design)) {
+          // The script and its parameters are the project's design source, as design.f3d is for Fusion.
+          stagedCode = await copyDesign(result.design, join(staging, 'design'), join(currentDir, 'design'));
+        }
+        await mkdir(currentDir, {recursive: true});
+        await rm(rendersDir, {recursive: true, force: true});
+        await rename(join(staging, 'renders'), rendersDir);
+        await rename(stagedModel, join(currentDir, 'model.stl'));
+        if (stagedThreeMF) await rename(stagedThreeMF, threeMF);
+        else await rm(threeMF, {force: true});
+        // A new model replaces the design source: a code design's folder only describes the model it made.
+        await rm(join(currentDir, 'design'), {recursive: true, force: true});
+        if (stagedFusionF3d) {
+          await rename(join(staging, 'design.f3d'), join(currentDir, 'design.f3d'));
+          if (stagedFusionParams) await rename(join(staging, 'parameters.json'), join(currentDir, 'parameters.json'));
+          design = {f3d: join('current', 'design.f3d'), ...(stagedFusionParams ? {parameters: join('current', 'parameters.json')} : {})};
+        }
+        if (stagedCode) {
+          await rename(join(staging, 'design'), join(currentDir, 'design'));
+          design = relativeDesign(dir, stagedCode);
+          designChecks = await readDesignChecks(stagedCode, join(currentDir, 'model.stl'), partsSha256);
+        }
+      } finally {
+        await rm(staging, {recursive: true, force: true});
       }
       // A colour change alone does not move the scanned object inside the part.
       const checksChanged = !!from && from.result.designChecks?.id !== designChecks?.id;

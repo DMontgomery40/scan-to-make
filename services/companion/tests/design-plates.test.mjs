@@ -133,6 +133,54 @@ test('a record with a changed source, payload or verdict never accompanies the k
   assert.deepEqual((await f.shown()).current.designChecks, part.receipt.design_checks);
 });
 
+test('a failed redesign with a malformed manifest never overwrites the kept mesh or attaches stale checks to new geometry', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const first = checked(two);
+  const newStl = 'solid replaced\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 9 0 0\nvertex 0 9 0\nendloop\nendfacet\nendsolid replaced\n';
+  const broken = {stl: newStl, inputsText: '{not-valid-json'};
+  const f = await setup(t, [first, broken]);
+  const dir = f.store.dir(f.object.id);
+  assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks);
+  const after = await f.correct('Make it much wider.');
+  assert.equal(after.state, 'failed');
+  assert.equal(await readFile(join(dir, 'current', 'model.stl'), 'utf8'), STL, 'kept mesh stays untouched when staging fails');
+  assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks, 'untouched mesh keeps its own verified checks');
+});
+
+test('tampering with a kept STL, script, or input invalidates stored checks on get and duplicate', async t => {
+  for (const [why, tamper] of Object.entries({
+    'kept STL': async dir => { await writeFile(join(dir, 'current', 'model.stl'), STL + '\n# tampered\n'); },
+    'kept script': async dir => { await writeFile(join(dir, 'current', 'design', 'touched.py'), '# tampered script'); },
+    'kept input': async dir => { await writeFile(join(dir, 'current', 'design', 'inputs', 'insert.stl'), 'tampered-insert'); },
+  })) {
+    const first = checked(platedDesign(['stand', 'pads'], NAMES));
+    const f = await setup(t, [first]);
+    const dir = f.store.dir(f.object.id);
+    // Warm the verification cache on an untampered project and verify duplicate preserves valid checks.
+    assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks, `${why}: initial read`);
+    const cleanCopy = await f.service.duplicate(f.object.id);
+    assert.deepEqual(cleanCopy.current.designChecks, first.receipt.design_checks, `${why}: untampered duplicate`);
+
+    await tamper(dir);
+    const readAfter = await f.service.get(f.object.id);
+    assert.equal(readAfter.current.designChecks, undefined, `${why}: get() omits tampered checks`);
+    assert.deepEqual(readAfter.versions[0].result.designChecks, first.receipt.design_checks, `${why}: sealed version remains valid`);
+    const tamperedCopy = await f.service.duplicate(f.object.id);
+    assert.equal(tamperedCopy.current.designChecks, undefined, `${why}: duplicate() omits tampered checks`);
+    assert.equal(tamperedCopy.versions[0].result.designChecks, undefined, `${why}: duplicate sealed version omits tampered checks`);
+  }
+  // Tampering with a sealed revision's script drops only that revision's checks.
+  const first = checked(platedDesign(['stand', 'pads'], NAMES));
+  const f = await setup(t, [first]);
+  const dir = f.store.dir(f.object.id);
+  const initial = await f.service.get(f.object.id);
+  const versionId = initial.versions[0].id;
+  await writeFile(join(dir, 'versions', versionId, 'design', 'touched.py'), '# tampered sealed script');
+  const after = await f.service.get(f.object.id);
+  assert.equal(after.versions[0].result.designChecks, undefined, 'tampered sealed version drops checks');
+  assert.deepEqual(after.current.designChecks, first.receipt.design_checks, 'untampered current keeps checks');
+});
+
 test('a two-plate design is chosen through the same plate controls as a published file, on the Mac socket and over HTTP', async t => {
   const two = platedDesign(['stand', 'pads'], NAMES);
   const f = await setup(t, [two]);

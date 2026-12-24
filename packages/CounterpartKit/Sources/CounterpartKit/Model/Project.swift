@@ -682,8 +682,28 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             }
             scope = try c.decode(Scope.self, forKey: .scope)
             conditions = try c.decode([String].self, forKey: .conditions)
+            guard conditions.count <= 16, conditions.allSatisfy({ Self.isValidText($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .conditions, in: c, debugDescription: "invalid conditions")
+            }
             findings = try c.decode([Finding].self, forKey: .findings)
+            guard (1...48).contains(findings.count),
+                  findings.allSatisfy({ Self.isValidText($0.name, maxLength: 120) && Self.isValidText($0.detail) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .findings, in: c, debugDescription: "invalid findings")
+            }
             limitations = try c.decode([String].self, forKey: .limitations)
+            guard limitations.count <= 16, limitations.allSatisfy({ Self.isValidText($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .limitations, in: c, debugDescription: "invalid limitations")
+            }
+        }
+        private static func isValidText(_ value: String, maxLength: Int = 512) -> Bool {
+            guard !value.isEmpty, value.utf16.count <= maxLength else { return false }
+            guard value.trimmingCharacters(in: .whitespacesAndNewlines) == value else { return false }
+            return !value.unicodeScalars.contains { scalar in
+                switch scalar.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator: return true
+                default: return false
+                }
+            }
         }
     }
 

@@ -16,7 +16,8 @@ final class DesignChecksTests: XCTestCase {
         "limitations": ["Layer adhesion wasn't modelled."],
     ]
     private let part: [String: Any] = ["id": String(repeating: "b1", count: 32), "scope": "part", "conditions": [String](),
-                                       "findings": [[String: Any]](), "limitations": [String]()]
+                                       "findings": [["name": "Wall thickness", "status": "checked", "detail": "4 mm everywhere."]],
+                                       "limitations": [String]()]
     private func result(_ checks: Any?, _ more: [String: Any] = [:]) -> [String: Any] {
         var result: [String: Any] = ["model": "current/model.stl", "renders": [String]()]
         if let checks { result["designChecks"] = checks }
@@ -47,9 +48,9 @@ final class DesignChecksTests: XCTestCase {
                        .init(name: "Clamp grip", status: .unresolved, detail: "The desk's thickness wasn't given.")],
             limitations: ["Layer adhesion wasn't modelled."]))
         XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(read)).current?.designChecks, checks)
-        let empty = try XCTUnwrap(project(["current": result(part)]).current?.designChecks, "empty lists are still a report")
-        XCTAssertEqual(empty.scope, .part)
-        XCTAssertEqual(empty.findings, [])
+        let minimal = try XCTUnwrap(project(["current": result(part)]).current?.designChecks, "empty conditions and limitations are still a report")
+        XCTAssertEqual(minimal.scope, .part)
+        XCTAssertEqual(minimal.findings, [.init(name: "Wall thickness", status: .checked, detail: "4 mm everywhere.")])
     }
 
     func testTheWordsOnScreen() {
@@ -72,6 +73,18 @@ final class DesignChecksTests: XCTestCase {
             ("a condition that isn't words", changed("conditions", ["Dry.", 3] as [Any])),
             ("an unknown status", changed("findings", [["name": "Pin", "status": "checked", "detail": "Clear."], ["name": "Arm", "status": "passed", "detail": "Clear."]])),
             ("a finding without its detail", changed("findings", [["name": "Pin", "status": "issue"]])),
+            ("empty findings", changed("findings", [[String: Any]]())),
+            ("too many findings", changed("findings", Array(repeating: ["name": "Pin", "status": "checked", "detail": "Clear."], count: 49))),
+            ("too many conditions", changed("conditions", Array(repeating: "Dry.", count: 17))),
+            ("too many limitations", changed("limitations", Array(repeating: "No heat.", count: 17))),
+            ("empty finding name", changed("findings", [["name": "", "status": "checked", "detail": "Clear."]])),
+            ("empty finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": ""]])),
+            ("untrimmed finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": " Clear."]])),
+            ("oversized finding name", changed("findings", [["name": String(repeating: "a", count: 121), "status": "checked", "detail": "Clear."]])),
+            ("oversized finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": String(repeating: "a", count: 513)]])),
+            ("control char in detail", changed("findings", [["name": "Pin", "status": "checked", "detail": "a\nb"]])),
+            ("del char in condition", changed("conditions", ["a\u{007f}b"])),
+            ("bidi format char in limitation", changed("limitations", ["a\u{202e}b"])),
         ]
         for key in ["id", "scope", "conditions", "findings", "limitations"] { bad.append(("no \(key)", changed(key, nil))) }
         for (name, checks) in bad {

@@ -1434,9 +1434,9 @@ function DesignChecksNote({ checks }: { checks: DesignChecks }) {
     <details className="design-checks" data-testid="design-checks">
       <summary>
         <strong>{DESIGN_CHECKS}</strong>
+        <span>{CHECK_SCOPES[checks.scope]}</span>
         <span>{PHYSICAL_TESTING}</span>
       </summary>
-      <p>{CHECK_SCOPES[checks.scope]}</p>
       {list("Conditions", checks.conditions)}
       {checks.findings.map((finding, i) => (
         <div className="design-check" key={i}>

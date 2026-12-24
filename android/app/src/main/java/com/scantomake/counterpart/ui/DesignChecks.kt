@@ -38,12 +38,12 @@ fun DesignChecksNote(checks: DesignChecks) {
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(DesignChecks.TITLE, fontWeight = FontWeight.SemiBold)
+                Text(checks.scope.label, Modifier.testTag("design-checks-scope"), color = Palette.secondary, fontSize = 14.sp)
                 Text(DesignChecks.PHYSICAL_TESTING, color = Palette.secondary, fontSize = 14.sp)
             }
             Icon(CIcons.Chevron, null, Modifier.size(18.dp).rotate(if (expanded) 270f else 90f), tint = Palette.secondary)
         }
         if (expanded) {
-            Text(checks.scope.label, Modifier.testTag("design-checks-scope"), fontSize = 14.sp)
             CheckedList(DesignChecks.CONDITIONS, checks.conditions)
             checks.findings.forEach { finding ->
                 Column(Modifier.testTag("design-check"), verticalArrangement = Arrangement.spacedBy(3.dp)) {

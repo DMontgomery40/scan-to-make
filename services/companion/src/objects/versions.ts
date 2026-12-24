@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {cp, lstat, mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
+import {copyFile, cp, lstat, mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, relative, resolve} from 'node:path';
 import type {StmObject} from './store.js';
 import {printedOut} from '../events/words.js';
@@ -48,7 +48,9 @@ export function sameFilaments(a: Filaments, b: Filaments, byIndex = false): bool
     && (said(entry.name) === names[i] || (byIndex && !names.includes(said(entry.name)))));
 }
 
-const exists = async (file: string) => stat(file).then(s => s.isFile(), () => false);
+const regularFile = async (file: string) => lstat(file).then(s => s.isFile() && !s.isSymbolicLink(), () => false);
+const regularDir = async (file: string) => lstat(file).then(s => s.isDirectory() && !s.isSymbolicLink(), () => false);
+const exists = regularFile;
 const inside = (root: string, file: string) => { const path = relative(resolve(root), resolve(file)); return path !== '..' && !path.startsWith('../') && !path.startsWith('/'); };
 
 /**
@@ -63,28 +65,33 @@ export function designId(projectId: string, source: string | number, modelSha256
 /** Only the editable design's own snapshots belong to this revision. A damaged legacy
  * manifest must neither strand a printable design nor leave it pointing at a later edit. */
 async function sealInputs(dir: string, path: string, temp: string, prefix: string): Promise<boolean> {
-  const destination = join(temp, 'design'), manifest = join(destination, basename(path));
-  const listed: unknown = await readFile(manifest, 'utf8').then(text => JSON.parse(text)).catch(() => undefined);
+  const sourceManifest = join(dir, path);
+  if (!inside(dir, sourceManifest) || !await regularFile(sourceManifest)) return false;
+  const listed: unknown = await readFile(sourceManifest, 'utf8').then(text => JSON.parse(text)).catch(() => undefined);
   if (!listed || typeof listed !== 'object' || Array.isArray(listed)) return false;
   const files = Object.entries(listed);
-  const source = join(dirname(join(dir, path)), 'inputs');
-  if (files.length && !await lstat(source).then(s => s.isDirectory(), () => false)) return false;
+  const source = join(dirname(sourceManifest), 'inputs');
+  if (files.length && !await regularDir(source)) return false;
   const saved: Record<string, string> = Object.create(null);
   const snapshots = new Set<string>();
   for (const [alias, input] of files) {
     if (typeof input !== 'string' || !input) return false;
     const name = basename(input), local = join(source, name);
-    if (resolve(local) !== resolve(input) || !inside(dir, local) || !await lstat(local).then(s => s.isFile(), () => false)) return false;
+    if (resolve(local) !== resolve(input) || !inside(dir, local) || !await regularFile(local)) return false;
     saved[alias] = join(dir, prefix, 'design', 'inputs', name);
     snapshots.add(name);
   }
+  const destination = join(temp, 'design'), manifest = join(destination, basename(path));
+  await mkdir(destination, {recursive: true});
   if (snapshots.size) await mkdir(join(destination, 'inputs'), {recursive: true});
-  for (const name of snapshots) await cp(join(source, name), join(destination, 'inputs', name));
+  for (const name of snapshots) await copyFile(join(source, name), join(destination, 'inputs', name));
+  // Always unlink before writing so a manifest can never be written through a symlink.
+  await rm(manifest, {force: true});
   await writeFile(manifest, JSON.stringify(saved, null, 2));
   return true;
 }
 
-const isFolder = (path: string) => stat(path).then(s => s.isDirectory(), () => false);
+const isFolder = regularDir;
 
 /**
  * Copy a finished result into a sealed folder before publishing its record. No links to mutable current/. The copy is
@@ -128,20 +135,23 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
     if (design) {
       const saved: Record<string, string> = {};
       for (const [key, path] of Object.entries(design)) {
-        const file = await copy(path, join('design', basename(path)));
-        if (file) {
-          saved[key] = file;
-          if (key === 'inputs' && !reused && !await sealInputs(dir, path, temp, prefix)) {
-            await rm(join(temp, 'design', basename(path)), {force: true});
-            delete saved[key];
-          }
-        } else if (key === 'inputs') {
-          // Code input snapshots are directories; copy the full tree, independently.
-          if (inside(dir, join(dir, path)) && await isFolder(join(dir, path))) {
-            if (!reused) await cp(join(dir, path), join(temp, 'design', 'inputs'), {recursive: true});
+        if (key === 'inputs') {
+          const sourcePath = join(dir, path);
+          if (!inside(dir, sourcePath)) throw new Error('A design file must belong to its project.');
+          if (await regularFile(sourcePath)) {
+            const target = join(prefix, 'design', basename(path));
+            if (reused ? await regularFile(join(dir, target)) : await sealInputs(dir, path, temp, prefix)) {
+              saved[key] = target;
+            }
+          } else if (await regularDir(sourcePath)) {
+            // Code input snapshots are directories; copy the full tree, independently.
+            if (!reused) await cp(sourcePath, join(temp, 'design', 'inputs'), {recursive: true});
             saved[key] = join(prefix, 'design', 'inputs');
           }
+          continue;
         }
+        const file = await copy(path, join('design', basename(path)));
+        if (file) saved[key] = file;
       }
       design = saved as typeof design;
     }

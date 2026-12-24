@@ -345,18 +345,28 @@ export const DESIGN_CHECKS = "Design checks";
 export const PHYSICAL_TESTING = "Physical testing needed";
 export const CHECK_SCOPES = { assembly: "Whole assembly", part: "Part" } as const;
 export const CHECK_STATUSES = { checked: "Checked", issue: "Issue", unresolved: "Unresolved" } as const;
+const MAX_CHECK_ITEMS = 16;
+const MAX_CHECK_FINDINGS = 48;
+const MAX_CHECK_NAME = 120;
+const MAX_CHECK_TEXT = 512;
+const isValidCheckText = (value: unknown, max = MAX_CHECK_TEXT): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= max &&
+  value === value.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 /**
  * A design's checks as the computer sent them, or undefined. All or nothing: one entry that can't be read hides them all,
  * so an issue is never left out of a list that looks complete.
  */
 export function designChecks(design: { designChecks?: unknown } | undefined): DesignChecks | undefined {
   const checks = design?.designChecks as Partial<DesignChecks> | null | undefined;
-  const strings = (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === "string");
+  const strings = (value: unknown) =>
+    Array.isArray(value) && value.length <= MAX_CHECK_ITEMS && value.every((item) => isValidCheckText(item));
   if (!checks || typeof checks !== "object") return undefined;
   if (typeof checks.id !== "string" || !/^[0-9a-f]{64}$/.test(checks.id)) return undefined;
   if (typeof checks.scope !== "string" || !Object.hasOwn(CHECK_SCOPES, checks.scope)) return undefined;
-  if (!strings(checks.conditions) || !strings(checks.limitations) || !Array.isArray(checks.findings)) return undefined;
-  const readable = checks.findings.every((finding) => !!finding && typeof finding.name === "string" && typeof finding.detail === "string"
+  if (!strings(checks.conditions) || !strings(checks.limitations)) return undefined;
+  if (!Array.isArray(checks.findings) || checks.findings.length < 1 || checks.findings.length > MAX_CHECK_FINDINGS) return undefined;
+  const readable = checks.findings.every((finding) => !!finding && typeof finding === "object"
+    && isValidCheckText(finding.name, MAX_CHECK_NAME) && isValidCheckText(finding.detail)
     && typeof finding.status === "string" && Object.hasOwn(CHECK_STATUSES, finding.status));
   return readable ? (checks as DesignChecks) : undefined;
 }

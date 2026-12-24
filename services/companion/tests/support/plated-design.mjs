@@ -49,7 +49,9 @@ export function codePasses(root, designs) {
     const run = join(pass.dir, 'cad', 'cad-holder-1'), at = name => join(run, name);
     await mkdir(run, {recursive: true});
     await writeFile(at('holder.py'), design.script ?? `# design ${n}`);
-    if (design.inputs) {
+    if (design.inputsText !== undefined) {
+      await writeFile(at('holder.inputs.json'), design.inputsText);
+    } else if (design.inputs) {
       await mkdir(at('inputs'));
       const listed = {};
       for (const [alias, bytes] of Object.entries(design.inputs)) {
@@ -59,12 +61,12 @@ export function codePasses(root, designs) {
       await writeFile(at('holder.inputs.json'), JSON.stringify(listed));
     }
     await writeFile(at('holder.parameters.json'), JSON.stringify(design.parameters ?? {}));
-    await writeFile(at('holder.stl'), STL);
+    await writeFile(at('holder.stl'), design.stl ?? STL);
     await writeFile(at('front.png'), 'front');
     if (design.bytes) await writeFile(at('holder.3mf'), design.bytes);
     await writeFile(at('cad-result.json'), JSON.stringify({status: 'completed', final: true, valid: true, completed_at: new Date().toISOString(),
       script: at('holder.py'), parameters: at('holder.parameters.json'), stl: at('holder.stl'), renders: {front: at('front.png')},
-      ...(design.bytes ? {three_mf: at('holder.3mf')} : {}), ...(design.project ? {three_mf_project: design.project} : {}), ...(design.inputs ? {input_manifest:at('holder.inputs.json')} : {}), ...design.receipt}));
+      ...(design.bytes ? {three_mf: at('holder.3mf')} : {}), ...(design.project ? {three_mf_project: design.project} : {}), ...(design.inputs || design.inputsText !== undefined ? {input_manifest:at('holder.inputs.json')} : {}), ...design.receipt}));
     const answer = design.answer ?? {status: 'done', summary: 'Made.', ...(design.colours ? {parts: design.colours} : {})};
     const worker = async () => ({toolCalls: 1, stderrTail: '', exitCode: 0, seconds: 1, publicText: text => text, ...(design.limit ? {stopReason: 'time limit', limit: design.limit, sessionId: 'session-1'} : {}),
       resultEvent: {type: 'result', structured_output: answer}});

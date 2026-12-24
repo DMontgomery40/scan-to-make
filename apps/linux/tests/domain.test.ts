@@ -1622,13 +1622,13 @@ test("project-draft.json: a draft says it isn't finished, with the engine's reas
   assert.ok(!sheet(draftDoc.projects.finished.project).includes(draftDoc.printNote.replaceAll("'", "&#x27;")));
 });
 
-// The shown design's own checks: collapsed under two lines, plain text, apart from the draft's reasons and the plates.
+// The shown design's own checks: collapsed with title, scope and physical testing, plain text, apart from draft and plates.
 const checksOf = (over: object = {}) => ({
   id: "0a".repeat(32), scope: "assembly", conditions: ["Phone in the cradle"],
   findings: [
     { name: "Hinge clearance", status: "checked", detail: "0.4 mm all round" },
     { name: "Cable exit", status: "issue", detail: "<b>Blocked</b> by [the clip](https://example.com)" },
-    { name: "Tape hold", status: "unresolved", detail: "" },
+    { name: "Tape hold", status: "unresolved", detail: "Adhesive strength not measured" },
   ],
   limitations: ["Heat was not modelled"], ...over,
 });
@@ -1644,7 +1644,7 @@ test("the shared design report keeps issues, unknowns and checks in order on its
   assert.ok(!html.includes("Tip deflection"));
 });
 
-test("the selected design's checks: collapsed with both lines showing, then its own words as plain text", () => {
+test("the selected design's checks: collapsed with scope and testing lines showing, then its own words as plain text", () => {
   const draft = { reasons: ["Model the desk."] };
   const result = (over: object) => ({ model: "current/model.stl", renders: [], ...over });
   const version = (id: string, sealedAtMs: number, over: object) => ({ id, sealedAtMs, modelSha256: "1", result: result(over) });
@@ -1654,7 +1654,8 @@ test("the selected design's checks: collapsed with both lines showing, then its 
     plates: [{ id: "1:1", fileIndex: 0, plateIndex: 1, name: "Plate 1", fileName: "mount.3mf", selected: true, sliced: false, status: "ready" }],
     versions: [
       version("none", 1, {}),
-      version("part", 2, { designChecks: checksOf({ id: "1b".repeat(32), scope: "part", conditions: [], findings: [], limitations: ["Only the clip"] }) }),
+      version("part", 2, { designChecks: checksOf({ id: "1b".repeat(32), scope: "part", conditions: [],
+        findings: [{ name: "Clip wall", status: "checked", detail: "3 mm thick" }], limitations: ["Only the clip"] }) }),
       version("newest", 3, newest),
     ],
   } as unknown as Project;
@@ -1662,12 +1663,12 @@ test("the selected design's checks: collapsed with both lines showing, then its 
 
   const html = pageOf(p, undefined, projects), shown = checksHtml(html)!;
   assert.doesNotMatch(/^<details[^>]*>/.exec(shown)![0], /\sopen/, "collapsed to begin with");
-  assert.equal(/<summary>(.*?)<\/summary>/s.exec(shown)![1]!.replace(/<[^>]*>/g, "|"), "|Design checks||Physical testing needed|");
+  assert.equal(/<summary>(.*?)<\/summary>/s.exec(shown)![1]!.replace(/<[^>]*>/g, "|"), "|Design checks||Whole assembly||Physical testing needed|");
   const lines = shown.slice(shown.indexOf("</summary>")).split(/<[^>]*>/).filter(Boolean);
   assert.deepEqual(lines, [
-    "Whole assembly", "Conditions", "Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round",
+    "Conditions", "Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round",
     "Issue · Cable exit", "&lt;b&gt;Blocked&lt;/b&gt; by [the clip](https://example.com)", "Unresolved · Tape hold",
-    "Limitations", "Heat was not modelled",
+    "Adhesive strength not measured", "Limitations", "Heat was not modelled",
   ]);
   const at = (id: string) => html.indexOf(`data-testid="${id}"`);
   assert.ok(at("draft-design") > 0 && at("draft-design") < at("design-checks") && at("design-checks") < at("plates"));
@@ -1675,7 +1676,8 @@ test("the selected design's checks: collapsed with both lines showing, then its 
   assert.ok(!html.slice(at("plates")).includes("Hinge clearance"), "not a plate's");
 
   const earlier = checksHtml(pageOf(p, "part", projects))!;
-  assert.deepEqual(earlier.slice(earlier.indexOf("</summary>")).split(/<[^>]*>/).filter(Boolean), ["Part", "Limitations", "Only the clip"]);
+  assert.equal(/<summary>(.*?)<\/summary>/s.exec(earlier)![1]!.replace(/<[^>]*>/g, "|"), "|Design checks||Part||Physical testing needed|");
+  assert.deepEqual(earlier.slice(earlier.indexOf("</summary>")).split(/<[^>]*>/).filter(Boolean), ["Checked · Clip wall", "3 mm thick", "Limitations", "Only the clip"]);
   assert.doesNotMatch(pageOf(p, "none", projects), /Design checks|Physical testing needed/, "a design without checks never borrows the newest's");
 });
 test("a design with no checks, or checks that can't all be read, adds nothing", () => {
@@ -1684,8 +1686,15 @@ test("a design with no checks, or checks that can't all be read, adds nothing", 
   const unreadable = [
     undefined, null, "checked", [], {}, checksOf({ id: "0A".repeat(32) }), checksOf({ id: "0a".repeat(31) }), checksOf({ scope: "plate" }),
     checksOf({ scope: "toString" }), checksOf({ conditions: undefined }), checksOf({ conditions: [3] }), checksOf({ limitations: "none" }),
-    checksOf({ findings: undefined }), checksOf({ findings: [finding, null] }), checksOf({ findings: [finding, { ...finding, status: "passed" }] }),
+    checksOf({ findings: undefined }), checksOf({ findings: [] }), checksOf({ findings: Array(49).fill(finding) }),
+    checksOf({ conditions: Array(17).fill("Dry") }), checksOf({ limitations: Array(17).fill("No heat") }),
+    checksOf({ findings: [finding, null] }), checksOf({ findings: [finding, { ...finding, status: "passed" }] }),
     checksOf({ findings: [{ ...finding, name: undefined }] }), checksOf({ findings: [{ ...finding, detail: 4 }] }),
+    checksOf({ findings: [{ ...finding, name: "" }] }), checksOf({ findings: [{ ...finding, detail: "" }] }),
+    checksOf({ findings: [{ ...finding, detail: " leading" }] }),
+    checksOf({ findings: [{ ...finding, name: "a".repeat(121) }] }), checksOf({ findings: [{ ...finding, detail: "a".repeat(513) }] }),
+    checksOf({ findings: [{ ...finding, detail: "bad\nline" }] }), checksOf({ conditions: ["bad\x7fchar"] }),
+    checksOf({ limitations: ["a\u202eb"] }),
   ];
   for (const value of unreadable) {
     assert.equal(designChecks({ designChecks: value }), undefined, JSON.stringify(value));

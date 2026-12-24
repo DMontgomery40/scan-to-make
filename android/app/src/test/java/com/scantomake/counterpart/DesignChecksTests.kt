@@ -34,8 +34,8 @@ class DesignChecksTests {
             versions.joinToString { (id, own) -> """{"id":"$id","sealedAtMs":1,"modelSha256":"1","result":${result(own)}}""" }}]}""").jsonObject)!!
 
     @Test fun theChecksAreReadAsSent() {
-        val findings = Status.entries.joinToString(",", "[", "]") { """{"name":"${it.label}","status":"${it.wire}","detail":""}""" }
-        assertEquals(DesignChecks(id, DesignChecks.Scope.Assembly, listOf("Phone in"), Status.entries.map { Finding(it.label, it, "") }, listOf("No heat")),
+        val findings = Status.entries.joinToString(",", "[", "]") { """{"name":"${it.label}","status":"${it.wire}","detail":"Measured."}""" }
+        assertEquals(DesignChecks(id, DesignChecks.Scope.Assembly, listOf("Phone in"), Status.entries.map { Finding(it.label, it, "Measured.") }, listOf("No heat")),
             of(checks(findings = findings)))
         assertEquals("Whole assembly", of(checks())!!.scope.label)
         assertEquals("Part", of(checks(scope = "part"))!!.scope.label)
@@ -55,8 +55,20 @@ class DesignChecksTests {
         assertNull(DesignChecks.of(null))
         val unreadable = listOf("null", "\"checked\"", "[]", "{}", checks(id = id.uppercase()), checks(id = id.drop(1)), checks(scope = "plate"),
             checks(conditions = "null"), checks(conditions = "[3]"), checks(limitations = "\"none\""), checks(findings = "{}"),
-            checks(findings = "[$hinge,null]"), checks(findings = """[$hinge,{"name":"Clip","status":"passed","detail":""}]"""),
-            checks(findings = """[{"status":"issue","detail":""}]"""), checks(findings = """[{"name":"Clip","status":"issue","detail":4}]"""))
+            checks(findings = "[]"),
+            checks(findings = List(49) { hinge }.joinToString(",", "[", "]")),
+            checks(conditions = List(17) { "\"Dry.\"" }.joinToString(",", "[", "]")),
+            checks(limitations = List(17) { "\"No heat.\"" }.joinToString(",", "[", "]")),
+            checks(findings = "[$hinge,null]"), checks(findings = """[$hinge,{"name":"Clip","status":"passed","detail":"Clear."}]"""),
+            checks(findings = """[{"status":"issue","detail":"Clear."}]"""), checks(findings = """[{"name":"Clip","status":"issue","detail":4}]"""),
+            checks(findings = """[{"name":"","status":"checked","detail":"Clear."}]"""),
+            checks(findings = """[{"name":"Clip","status":"checked","detail":""}]"""),
+            checks(findings = """[{"name":" Clip","status":"checked","detail":"Clear."}]"""),
+            checks(findings = """[{"name":"${"a".repeat(121)}","status":"checked","detail":"Clear."}]"""),
+            checks(findings = """[{"name":"Clip","status":"checked","detail":"${"a".repeat(513)}"}]"""),
+            checks(findings = """[{"name":"Clip","status":"checked","detail":"line1\nline2"}]"""),
+            checks(conditions = """["bad\u007fchar"]"""),
+            checks(limitations = """["a\u202eb"]"""))
         for (value in unreadable) {
             assertNull(value, of(value))
             val project = project(value, "only" to value)

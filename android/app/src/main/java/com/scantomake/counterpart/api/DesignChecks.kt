@@ -17,6 +17,10 @@ data class DesignChecks(val id: String, val scope: Scope, val conditions: List<S
         const val PHYSICAL_TESTING = "Physical testing needed"
         const val CONDITIONS = "Conditions"
         const val LIMITATIONS = "Limitations"
+        private const val MAX_ITEMS = 16
+        private const val MAX_FINDINGS = 48
+        private const val MAX_NAME_LENGTH = 120
+        private const val MAX_TEXT_LENGTH = 512
         private val ID = Regex("[0-9a-f]{64}")
 
         /**
@@ -27,16 +31,42 @@ data class DesignChecks(val id: String, val scope: Scope, val conditions: List<S
             val checks = value as? JsonObject ?: return null
             val id = checks.text("id")?.takeIf(ID::matches) ?: return null
             val scope = checks.text("scope").let { wire -> Scope.entries.firstOrNull { it.wire == wire } } ?: return null
-            val findings = (checks["findings"] as? JsonArray ?: return null).map { item ->
+            val rawFindings = checks["findings"] as? JsonArray ?: return null
+            if (rawFindings.isEmpty() || rawFindings.size > MAX_FINDINGS) return null
+            val findings = rawFindings.map { item ->
                 val finding = item as? JsonObject ?: return null
+                val name = finding.text("name")?.takeIf { isValidText(it, MAX_NAME_LENGTH) } ?: return null
                 val status = finding.text("status").let { wire -> Status.entries.firstOrNull { it.wire == wire } } ?: return null
-                Finding(finding.text("name") ?: return null, status, finding.text("detail") ?: return null)
+                val detail = finding.text("detail")?.takeIf { isValidText(it) } ?: return null
+                Finding(name, status, detail)
             }
-            return DesignChecks(id, scope, checks.texts("conditions") ?: return null, findings, checks.texts("limitations") ?: return null)
+            val conditions = checks.texts("conditions") ?: return null
+            val limitations = checks.texts("limitations") ?: return null
+            return DesignChecks(id, scope, conditions, findings, limitations)
+        }
+
+        private fun isValidText(value: String, maxLength: Int = MAX_TEXT_LENGTH): Boolean {
+            if (value.isEmpty() || value.length > maxLength || value.trim { it.isWhitespace() } != value) return false
+            var index = 0
+            while (index < value.length) {
+                val cp = Character.codePointAt(value, index)
+                when (Character.getType(cp)) {
+                    Character.CONTROL.toInt(),
+                    Character.FORMAT.toInt(),
+                    Character.LINE_SEPARATOR.toInt(),
+                    Character.PARAGRAPH_SEPARATOR.toInt() -> return false
+                }
+                index += Character.charCount(cp)
+            }
+            return true
         }
 
         private fun words(value: JsonElement?): String? = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
         private fun JsonObject.text(key: String): String? = words(this[key])
-        private fun JsonObject.texts(key: String): List<String>? = (this[key] as? JsonArray)?.map { words(it) ?: return null }
+        private fun JsonObject.texts(key: String): List<String>? {
+            val list = this[key] as? JsonArray ?: return null
+            if (list.size > MAX_ITEMS) return null
+            return list.map { words(it)?.takeIf { text -> isValidText(text) } ?: return null }
+        }
     }
 }

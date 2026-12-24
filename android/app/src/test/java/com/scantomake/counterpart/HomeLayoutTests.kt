@@ -281,9 +281,9 @@ class HomeLayoutTests {
             "id":"${"0a".repeat(32)}","scope":"assembly","conditions":["Phone in the cradle"],"findings":[
               {"name":"Hinge clearance","status":"checked","detail":"0.4 mm all round"},
               {"name":"Cable exit","status":"issue","detail":"<b>Blocked</b> by [the clip](https://example.com)"},
-              {"name":"Tape hold","status":"unresolved","detail":""}],"limitations":["Heat was not modelled"]}}"""
+              {"name":"Tape hold","status":"unresolved","detail":"Adhesive strength wasn't measured."}],"limitations":["Heat was not modelled"]}}"""
         val part = """{"model":"versions/part/model.stl","renders":[],"designChecks":{"id":"${"1b".repeat(32)}","scope":"part",
-            "conditions":[],"findings":[],"limitations":["Only the clip"]}}"""
+            "conditions":[],"findings":[{"name":"Clip wall","status":"checked","detail":"3 mm thick"}],"limitations":["Only the clip"]}}"""
         showPage(id, WireJson.parseToJsonElement(
             """{"id":"$id","title":"Dash mount","state":"ready","kind":"fit","createdAtMs":1,"updatedAtMs":2,"photos":[],
                "passes":[{"startedAtMs":1,"endedAtMs":2,"status":"done"}],"current":$newest,
@@ -292,21 +292,22 @@ class HomeLayoutTests {
         val toggle = compose.onNode(hasTestTag("design-checks-toggle"))
         fun state(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
         fun inChecks(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("design-checks")))
-        toggle.performScrollTo().assert(state("Collapsed")).assertTextContains("Design checks").assertTextContains("Physical testing needed")
-        inChecks("Whole assembly").assertCountEquals(0)
+        toggle.performScrollTo().assert(state("Collapsed")).assertTextContains("Design checks").assertTextContains("Whole assembly").assertTextContains("Physical testing needed")
+        inChecks("Conditions").assertCountEquals(0)
+        inChecks("Checked · Hinge clearance").assertCountEquals(0)
         fun top(tag: String) = compose.onNode(hasTestTag(tag)).fetchSemanticsNode().positionInRoot.y
         assertTrue("the checks are their own card under the draft's note", top("design-checks") > top("draft-design"))
 
-        toggle.performClick().assert(state("Expanded")).assertTextContains("Physical testing needed")
-        for (text in listOf("Whole assembly", "Conditions", "•  Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round", "Issue · Cable exit",
-            "<b>Blocked</b> by [the clip](https://example.com)", "Unresolved · Tape hold", "Limitations", "•  Heat was not modelled"))
+        toggle.performClick().assert(state("Expanded")).assertTextContains("Whole assembly").assertTextContains("Physical testing needed")
+        for (text in listOf("Conditions", "•  Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round", "Issue · Cable exit",
+            "<b>Blocked</b> by [the clip](https://example.com)", "Unresolved · Tape hold", "Adhesive strength wasn't measured.", "Limitations", "•  Heat was not modelled"))
             inChecks(text).assertCountEquals(1)
         compose.onAllNodes(hasText("Hinge clearance", substring = true)).assertCountEquals(1)
 
-        // An earlier design on the stage: its own checks, collapsed again.
+        // An earlier design on the stage: its own checks, collapsed again with scope visible in the header.
         compose.onNode(hasTestTag("design-part")).performScrollTo().performClick()
-        toggle.performScrollTo().assert(state("Collapsed")).performClick()
-        inChecks("Part").assertCountEquals(1)
+        toggle.performScrollTo().assert(state("Collapsed")).assertTextContains("Part").assertTextContains("Physical testing needed").performClick()
+        inChecks("Checked · Clip wall").assertCountEquals(1)
         inChecks("•  Only the clip").assertCountEquals(1)
         inChecks("Conditions").assertCountEquals(0)
         compose.onNode(hasTestTag("design-none")).performScrollTo().performClick()

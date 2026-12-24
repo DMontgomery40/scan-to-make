@@ -32,6 +32,32 @@ test('a damaged or redirected scan manifest cannot contaminate a sealed revision
   }
 });
 
+test('a symlinked input manifest cannot escape or overwrite outside the project during sealing', async t => {
+  const root = await tempDir('sealed-symlink-manifest-');
+  const outside = await tempDir('sealed-outside-');
+  t.after(() => Promise.all([rm(root, {recursive:true, force:true}), rm(outside, {recursive:true, force:true})]));
+  await mkdir(join(root, 'current', 'design', 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(root, 'current', 'design', 'part.py'), 'pass');
+  await writeFile(join(root, 'current', 'design', 'part.parameters.json'), '{}');
+  await writeFile(join(root, 'current', 'design', 'inputs', 'scan.stl'), STL(2));
+  const sentinel = JSON.stringify({scan: join(root, 'current', 'design', 'inputs', 'scan.stl')});
+  const target = join(outside, 'external-manifest.json');
+  await writeFile(target, sentinel);
+  const manifest = 'current/design/part.inputs.json';
+  await symlink(target, join(root, manifest));
+  const current = {
+    model: 'current/model.stl', renders: [], engine: 'code',
+    design: {script: 'current/design/part.py', parameters: 'current/design/part.parameters.json', inputs: manifest},
+    designChecks: {id: 'a'.repeat(64), scope: 'part', conditions: [], findings: [{name: 'Fit', status: 'checked', detail: 'Clear.'}], limitations: []},
+  };
+  const version = await sealVersion({id:'project'}, root, current, {id:'sym-manifest', endedAtMs:10});
+  assert.equal(version.result.design.inputs, undefined);
+  assert.equal(version.result.designChecks, undefined);
+  assert.equal(await readFile(target, 'utf8'), sentinel, 'outside symlink target must never be overwritten');
+  await assert.rejects(readFile(join(root, 'versions', version.id, 'design', 'part.inputs.json')), {code:'ENOENT'});
+});
+
 async function setup(t) {
   const root = await tempDir('objects-versions-'); const store = new ObjectStore(join(root, 'objects'));
   let round = 0; let question = false;
