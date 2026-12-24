@@ -401,6 +401,29 @@ test('KAN-199: a CLI outside the usual places is found through the login shell, 
  assert.equal(await loginShellPath({HOME:f.home,SHELL:quiet},2000).then(p=>p===undefined||!p.includes('hello')),true);
 });
 
+test('a stale CLI in a system fallback directory yields to the login shell, but keeps working when the shell lacks one',async t=>{
+ const f=await fixture(t),staleDir=join(f.root,'system-bin'),nvmDir=join(f.root,'nvm-bin');
+ await Promise.all([mkdir(staleDir),mkdir(nvmDir)]);
+ await writeFile(join(staleDir,'codex'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+ await writeFile(join(nvmDir,'codex'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+ const env={HOME:f.home,PATH:`${staleDir}:/usr/bin:/bin`,SCAN_TO_MAKE_AI_ACCESS:'codex-cli'};
+ const fallbacks=new Set([staleDir,'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin']);
+ const shellPath=`${nvmDir}:${staleDir}:/usr/bin:/bin`;
+ // When the login shell resolves a user-managed codex (e.g. nvm), it overrides the stale system fallback.
+ const resolved=await resolveOptions(env,async(_e,_t,accept)=>accept(shellPath)?shellPath:undefined,fallbacks);
+ assert.equal(resolved.codexPath,join(nvmDir,'codex'));
+ assert.equal(resolved.searchPath,shellPath);
+ // When the login shell does not expose codex, the existing system fallback stays usable.
+ const kept=await resolveOptions(env,async()=>undefined,fallbacks);
+ assert.equal(kept.codexPath,join(staleDir,'codex'));
+ assert.equal(kept.searchPath,undefined);
+ // When env.PATH already resolves a user-managed directory, the login shell is not spawned.
+ let asked=0;
+ const direct=await resolveOptions({...env,PATH:`${nvmDir}:${staleDir}:/usr/bin:/bin`},async()=>{asked++;return shellPath;},fallbacks);
+ assert.equal(direct.codexPath,join(nvmDir,'codex'));
+ assert.equal(asked,0);
+});
+
 test('ai-tweak-cli run --pick --export is the whole AI step of a cleanup job (KAN-184)',async t=>{
  const f=await fixture(t),claudePath=await fakeCli(f,'claude','new-folder'),out=join(f.root,'run'),exported=join(f.root,'corrected');
  const cli=new URL('../dist/ai-tweak-cli.js',import.meta.url).pathname;
