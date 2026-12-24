@@ -906,12 +906,18 @@ test('objects.create, POST /v1/objects, and objects.makeFromScan persist target 
   assert.equal(badScanHttp.status, 409);
   assert.equal(badScanHttp.json.error.message, 'Unknown printer.');
 
-  // Placeholder catalog (zero real printers) and unlisted destinations are rejected on create & makeFromScan.
+  // Placeholder catalog rejects placeholder 'current', while still accepting real coexisting printers in destinations.
   catalog.placeholder = true;
+  const savedDestinations = catalog.destinations;
+  catalog.destinations = [savedDestinations.find(d => d.id === 'second')];
   await assert.rejects(service.create('Placeholder target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
   await assert.rejects(service.makeFromScan(scanned.id, {kind: 'copy', instructions: 'Clean', destinationId: 'current'}), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  const realAlongsidePlaceholder = await service.create('Real printer alongside placeholder', 'fit', undefined, undefined, 'second');
+  assert.equal(realAlongsidePlaceholder.printerDestinationId, 'second');
+  // Placeholder-only catalog with no real printers rejects 'current' even if listed in a synthetic catalog.
+  catalog.destinations = [savedDestinations.find(d => d.id === 'current')];
+  await assert.rejects(service.create('Placeholder-only current', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
   catalog.placeholder = false;
-  const savedDestinations = catalog.destinations;
   catalog.destinations = [];
   await assert.rejects(service.create('Unlisted target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
   catalog.destinations = savedDestinations;

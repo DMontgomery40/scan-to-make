@@ -282,6 +282,61 @@ class TargetPrinterAndMaterialNoticeTests {
         assertEquals("h3c", WireJson.parseToJsonElement(String(selectCall.request.body!!)).jsonObject["destinationId"]?.jsonPrimitive?.content)
     }
 
+    @Test fun olderCompanionRetainsDraftWhenSelectPrinterFailsAndReusesItOnRetry() {
+        val createdJson = mapOf(
+            "id" to projectId,
+            "title" to "Bumper",
+            "instructions" to "A flexible bumper",
+            "state" to "new",
+            "createdAtMs" to 1,
+            "updatedAtMs" to 2,
+            "printerDestinationId" to "p1s",
+        )
+        var createCalls = 0
+        var selectAttempts = 0
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("printerChoices" to true)))
+                request.url.endsWith("/v1/objects") && request.method == "POST" -> {
+                    createCalls++
+                    json(201, mapOf("object" to createdJson))
+                }
+                request.url.endsWith("/v1/objects/$projectId") && request.method == "GET" -> json(200, mapOf("object" to createdJson))
+                request.url.endsWith("/v1/objects/$projectId/printer") && request.method == "POST" -> {
+                    selectAttempts++
+                    if (selectAttempts == 1) json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "Printer busy")))
+                    else json(200, mapOf("object" to (createdJson + ("printerDestinationId" to "h3c"))))
+                }
+                request.url.endsWith("/v1/objects/$projectId/start") ->
+                    json(200, mapOf("object" to (createdJson + ("state" to "touching-up") + ("printerDestinationId" to "h3c"))))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.capabilities.value = emptySet()
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
+
+        var startedId: String? = null
+        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = { startedId = it }, scan = {}) } }
+        compose.onNodeWithTag("target-printer-picker").performClick()
+        compose.onNodeWithTag("target-printer-option-h3c").performClick()
+        compose.onNodeWithTag("describe").performTextInput("A flexible bumper")
+
+        // First tap: create succeeds, selectPrinter fails; draftId is retained.
+        compose.onNodeWithTag("send").performClick()
+        compose.waitUntil(5_000) { selectAttempts == 1 && compose.onAllNodes(hasTestTag("send") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, createCalls)
+        assertNull(startedId)
+
+        // Retry: reuses the exact retained draft without calling create a second time.
+        compose.onNodeWithTag("send").performClick()
+        compose.waitUntil(5_000) { startedId == projectId }
+        assertEquals(1, createCalls)
+        assertEquals(2, selectAttempts)
+    }
+
     @Test fun olderCompanionMakeFromScanExplainsUpdateInsteadOfSendingUnsupportedDestinationId() {
         val transport = FakeTransport { request, _ ->
             when {

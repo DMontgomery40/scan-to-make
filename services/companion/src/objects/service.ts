@@ -1431,9 +1431,13 @@ export class ObjectService {
     if (destinationId === undefined) return undefined;
     const catalog = this.#deps.printerCatalog;
     if (!catalog) return destinationId;
-    if (catalog.placeholder) throw new InvalidStateError('Unknown printer.');
     const chosen = catalog.canonical(destinationId);
-    if (!chosen || !catalog.destinations.some(destination => destination.id === chosen))
+    if (
+      !chosen ||
+      (catalog.placeholder && chosen === 'current') ||
+      !catalog.destinations.some(destination => destination.id === chosen) ||
+      !catalog.resolve(chosen)
+    )
       throw new InvalidStateError('Unknown printer.');
     return chosen;
   }

@@ -682,21 +682,26 @@ function NewProject({
     );
   }
   const create = async () => {
-    if (draft) return draft;
+    let object = draft;
     const sendOnCreate = !!resolvedExplicitId && supportsTargetOnCreate;
     const selectAfterCreate = !!resolvedExplicitId && !sendOnCreate && resolvedExplicitId !== defaultListedId;
-    let { object } = await call<{ object: Project }>(
-      "objects.create",
-      newProjectParams(instructions, kind, url, sendOnCreate ? resolvedExplicitId : undefined),
-    );
-    if (selectAfterCreate && resolvedExplicitId) {
+    if (!object) {
+      const created = await call<{ object: Project }>(
+        "objects.create",
+        newProjectParams(instructions, kind, url, sendOnCreate ? resolvedExplicitId : undefined),
+      );
+      object = created.object;
+      // Retain the draft immediately so a failed selectPrinter retries on this same draft instead of duplicating it.
+      setDraft(object);
+    }
+    if (selectAfterCreate && resolvedExplicitId && object.printerDestinationId !== resolvedExplicitId) {
       const selected = await call<{ object: Project }>("objects.selectPrinter", {
         id: object.id,
         destinationId: resolvedExplicitId,
       });
       object = selected.object;
+      setDraft(object);
     }
-    setDraft(object);
     if (inputs.length) {
       const tokens = inputs.map((i) => i.token);
       setInputs([]);
