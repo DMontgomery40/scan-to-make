@@ -799,6 +799,21 @@ export function partNote(
 export function spoolTitle(f: import("./types").Filament): string {
   return f.label ? `${f.label} · ${f.name}` : `${f.material} · ${f.name || f.colour}`;
 }
+/** Concise short slot + material/name caption under compact spool circles (e.g. "1 · PLA", "7 · PETG", "8-Ext · PETG"),
+ *  never truncating long H3C nozzle labels like "AMS-3H 1 · 0.4 mm Standard". */
+export function shortSpoolCaption(
+  f: Pick<Partial<import("./types").Filament>, "label" | "material" | "name">,
+): string {
+  const head = f.label?.split("·")[0]?.trim() ?? "";
+  const match = /^(?:AMS(?:-[A-Za-z0-9]+)?|Dock)\s+([A-Za-z0-9-]+)$/i.exec(head);
+  const shortSlot = match
+    ? match[1]!
+    : /^External\b/i.test(head)
+      ? "Ext"
+      : head;
+  const body = f.material?.trim() || f.name?.trim() || "";
+  return [shortSlot, body].filter(Boolean).join(" · ");
+}
 /** A blocked spool by what the printer reported, and nothing it didn't: its place alone when that is all there is (#912). */
 export function unavailableTitle(f: import("./types").UnavailableFilament): string {
   return [f.label, f.name || f.material].filter(Boolean).join(" · ");
@@ -1141,6 +1156,7 @@ export function passWords(pass: Pick<Pass, "words" | "endedAtMs" | "status">): s
   if (pass.words) return pass.words;
   if (pass.status === "needs_closeup") return "Asked you a question";
   if (pass.status === "interrupted") return "Stopped when Counterpart restarted";
+  if (pass.status === "cancelled") return "Cancelled";
   if (!pass.status || pass.status === "done") return "Finished";
   return pass.status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -1452,15 +1468,32 @@ export function polymerFamily(material: string) {
 }
 
 export function plateEligible(project: Project) {
+  const model = project.current?.model;
+  const lower = model?.toLowerCase();
   return ["ready", "printed", "confirmed", "sent", "failed"].includes(project.state)
     && !project.current?.draft && !printNeedsCheck(project)
-    && project.current?.model?.toLowerCase().endsWith(".stl") === true;
+    && (lower?.endsWith(".stl") === true || lower?.endsWith(".3mf") === true)
+    && !model!.startsWith("/")
+    && !model!.split("/").some((part) => !part || part === "." || part === "..");
 }
 
-// Map insertion order is pick order. A group's identity survives removing its first member.
-export function plateItems(selection: Map<Project, symbol>, shared: boolean): PlateLayoutItem[] {
+export interface PlatePick {
+  key: number;
+  project: Project;
+  group: symbol;
+}
+
+// Pick order sets color numbering. A group's identity survives removing its first member.
+export function plateItems(
+  selection: Map<Project, symbol> | readonly PlatePick[],
+  shared: boolean,
+): PlateLayoutItem[] {
   const numbers = new Map<symbol, number>();
-  return Array.from(selection, ([{ id, updatedAtMs }, group]) => {
+  const entries =
+    selection instanceof Map
+      ? Array.from(selection, ([project, group]) => ({ project, group }))
+      : selection;
+  return entries.map(({ project: { id, updatedAtMs }, group }) => {
     if (!numbers.has(group)) numbers.set(group, numbers.size + 1);
     return { id, updatedAtMs, filament: shared ? 1 : numbers.get(group)! };
   });

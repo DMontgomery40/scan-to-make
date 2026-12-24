@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { makePlate, uncertainWrite, writeMessage } from "./bridge";
-import { plateEligible, plateItems, printDestination } from "./domain";
+import { plateEligible, plateItems, printDestination, type PlatePick } from "./domain";
 import type { Printer, Project } from "./types";
 import { Modal } from "./ui";
 
@@ -17,7 +17,7 @@ export function topLevelPlan(
 ): PlatePlan | undefined {
   const eligible = projects.filter(plateEligible);
   const supported = printers.filter((p) => p.capabilities?.plateLayout === true);
-  if (eligible.length < 2 || !supported.length) return;
+  if (!eligible.length || !supported.length) return;
   const preferred = printDestination(supported, defaultId);
   const printer =
     preferred ??
@@ -51,8 +51,9 @@ export function PlatePlanner({
 }) {
   const [target, setTarget] = useState(plan.printer.id);
   const first = plan.unanchored ? undefined : plan.projects[0];
-  const [selection, select] = useState(
-    () => new Map<Project, symbol>(first ? [[first, Symbol()]] : []),
+  const nextKey = useRef(first ? 2 : 1);
+  const [picks, setPicks] = useState<PlatePick[]>(() =>
+    first ? [{ key: 1, project: first, group: Symbol() }] : [],
   );
   const [shared, setShared] = useState(false);
   const [search, setSearch] = useState("");
@@ -60,7 +61,9 @@ export function PlatePlanner({
   const [uncertain, setUncertain] = useState(false);
   const [error, setError] = useState("");
   const locked = busy || uncertain;
-  const items = plateItems(selection, shared);
+  const items = plateItems(picks, shared);
+  const colorOf = new Map<number, number>();
+  picks.forEach((pick, index) => colorOf.set(pick.key, items[index]!.filament));
   const colors = new Set(items.map((item) => item.filament)).size;
   const printer = printDestination(printers, target);
   const limit = printer?.capabilities?.plateFilamentLimit;
@@ -75,6 +78,34 @@ export function PlatePlanner({
       p === first ||
       p.title.toLowerCase().includes(search.trim().toLowerCase()),
   );
+  const pickLabel = (pick: PlatePick) => {
+    const same = picks.filter((entry) => entry.project.id === pick.project.id);
+    const index = same.findIndex((entry) => entry.key === pick.key);
+    return same.length <= 1 || index <= 0
+      ? pick.project.title
+      : `${pick.project.title} (${index + 1})`;
+  };
+  const pickOptionValue = (pick: PlatePick) => {
+    const firstForProject = picks.find((entry) => entry.project.id === pick.project.id);
+    return firstForProject?.key === pick.key
+      ? pick.project.id
+      : `${pick.project.id}#${pick.key}`;
+  };
+  const addCopy = (project: Project) => {
+    if (picks.length >= 64) return;
+    setPicks((current) => [
+      ...current,
+      { key: nextKey.current++, project, group: Symbol() },
+    ]);
+  };
+  const removeCopy = (project: Project) => {
+    setPicks((current) => {
+      const same = current.filter((entry) => entry.project.id === project.id);
+      if (!same.length || (project === first && same.length <= 1)) return current;
+      const last = same[same.length - 1]!;
+      return current.filter((entry) => entry.key !== last.key);
+    });
+  };
   async function create() {
     if (locked || problem || items.length < 2 || items.length > 64 || !printer)
       return;
@@ -94,6 +125,37 @@ export function PlatePlanner({
       } else setError(writeMessage(e));
     }
   }
+  const renderColorSelect = (pick: PlatePick, label: string) => (
+    <select
+      key={pick.key}
+      aria-label={"Color for " + label}
+      value=""
+      disabled={locked}
+      onChange={(e) => {
+        const value = e.target.value;
+        const other = picks.find((entry) => pickOptionValue(entry) === value);
+        setPicks((current) =>
+          current.map((entry) =>
+            entry.key === pick.key
+              ? { ...entry, group: other ? other.group : Symbol() }
+              : entry,
+          ),
+        );
+      }}
+    >
+      <option value="" disabled>
+        Color {colorOf.get(pick.key)}
+      </option>
+      <option value="own">Use its own spool</option>
+      {picks
+        .filter((other) => other.group !== pick.group)
+        .map((other) => (
+          <option key={other.key} value={pickOptionValue(other)}>
+            Share with {pickLabel(other)}
+          </option>
+        ))}
+    </select>
+  );
   return (
     <Modal
       title="Print Together"
@@ -102,8 +164,8 @@ export function PlatePlanner({
       }}
     >
       <p>
-        Arrange 2–64 finished STL projects on one plate. The original projects
-        stay unchanged.
+        Arrange 2–64 finished STL or 3MF models on one plate, including multiple
+        copies of the same project. The original projects stay unchanged.
       </p>
       <label className="field">
         Printer
@@ -163,54 +225,59 @@ export function PlatePlanner({
       </label>
       <div className="library-list">
         {filtered.map((p) => {
-          const item = items.find((i) => i.id === p.id);
+          const projectPicks = picks.filter((entry) => entry.project.id === p.id);
+          const count = projectPicks.length;
           return (
             <div className="library-row" key={p.id}>
               <label>
                 <input
                   type="checkbox"
-                  checked={!!item}
+                  checked={count > 0}
                   disabled={
-                    locked || p === first || (!item && items.length >= 64)
+                    locked || p === first || (count === 0 && items.length >= 64)
                   }
                   onChange={() => {
-                    const next = new Map(selection);
-                    if (item) next.delete(p);
-                    else next.set(p, Symbol());
-                    select(next);
+                    if (count > 0)
+                      setPicks((current) =>
+                        current.filter((entry) => entry.project.id !== p.id),
+                      );
+                    else addCopy(p);
                   }}
                 />{" "}
                 {p.title}
               </label>
-              {item && !shared && (
-                <select
-                  aria-label={"Color for " + p.title}
-                  value=""
-                  disabled={locked}
-                  onChange={(e) => {
-                    const other = Array.from(selection.keys()).find(
-                      (q) => q.id === e.target.value,
-                    );
-                    select(
-                      new Map(selection).set(
-                        p,
-                        other ? selection.get(other)! : Symbol(),
-                      ),
-                    );
-                  }}
+              <div className="copy-controls">
+                <button
+                  type="button"
+                  aria-label={"Remove a copy of " + p.title}
+                  disabled={locked || count === 0 || (p === first && count <= 1)}
+                  onClick={() => removeCopy(p)}
                 >
-                  <option value="" disabled>
-                    Color {item.filament}
-                  </option>
-                  <option value="own">Use its own spool</option>
-                  {Array.from(selection.keys())
-                    .filter((q) => selection.get(q) !== selection.get(p))
-                    .map((q) => (
-                      <option key={q.id} value={q.id}>
-                        Share with {q.title}
-                      </option>
-                    ))}
-                </select>
+                  −
+                </button>
+                <span>{count}×</span>
+                <button
+                  type="button"
+                  aria-label={"Add another copy of " + p.title}
+                  disabled={locked || items.length >= 64}
+                  onClick={() => addCopy(p)}
+                >
+                  +
+                </button>
+              </div>
+              {count === 1 && !shared && renderColorSelect(projectPicks[0]!, p.title)}
+              {count > 1 && !shared && (
+                <div className="copy-colors">
+                  {projectPicks.map((pick, idx) => (
+                    <div key={pick.key}>
+                      <span>Copy {idx + 1}</span>
+                      {renderColorSelect(
+                        pick,
+                        idx === 0 ? p.title : `${p.title} (${idx + 1})`,
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
           );
@@ -218,7 +285,7 @@ export function PlatePlanner({
         {filtered.length === (first ? 1 : 0) && (
           <p>
             {plan.projects.length === 1
-              ? "Add another finished STL project to print together."
+              ? "Add another copy above or add another finished STL or 3MF project to print together."
               : "No other matching projects."}
           </p>
         )}

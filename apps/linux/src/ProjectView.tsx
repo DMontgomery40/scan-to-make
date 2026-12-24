@@ -722,6 +722,15 @@ export function ProjectPage({
                 Start making
               </Action>
             )}
+            {p.state === "touching-up" && (
+              <Action
+                className="danger"
+                disabled={!!earlier}
+                run={() => mutate("objects.cancelPass", { id: p.id })}
+              >
+                Cancel pass
+              </Action>
+            )}
             {/* One filled control, the page's main action (`pageActions`): Try again when a pass stopped; Print
                 only when it leads. Printing is named for what it would print, and offered once. */}
             {page.main === "retry" && (
@@ -996,6 +1005,15 @@ export function ProjectPage({
                     </p>
                   ))}
                   <p>{pass.summary}</p>
+                  {!pass.endedAtMs && p.state === "touching-up" && (
+                    <Action
+                      className="danger"
+                      disabled={!!earlier}
+                      run={() => mutate("objects.cancelPass", { id: p.id })}
+                    >
+                      Cancel pass
+                    </Action>
+                  )}
                   <Action
                     run={async () => {
                       const r = await call<{
@@ -1298,7 +1316,11 @@ function ProjectSettings({
       </div>
       {deleting && (
         <div className="error">
-          <p>Delete this project and all of its retained files?</p>
+          <p>
+            {p.state === "touching-up"
+              ? "Stop the active pass and delete this project and all of its retained files?"
+              : "Delete this project and all of its retained files?"}
+          </p>
           <Action
             className="danger"
             disabled={activePrint(p)}

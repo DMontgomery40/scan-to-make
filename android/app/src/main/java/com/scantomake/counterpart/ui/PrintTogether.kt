@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scantomake.counterpart.api.CompanionException
-import com.scantomake.counterpart.api.PlateLayoutItem
 import com.scantomake.counterpart.api.PlatePlan
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectWords
@@ -60,8 +59,8 @@ import kotlinx.coroutines.launch
 const val PLATE_UNCONFIRMED = "Counterpart couldn’t confirm the new plate. Check your projects before creating another one."
 
 /**
- * Print Together (`POST /v1/objects/plate`): other finished STL projects join the one the sheet opened on, each with
- * its own spot on one plate for the chosen printer, as on the Mac. Each pick has its own spool or shares one; the
+ * Print Together (`POST /v1/objects/plate`): finished STL or 3MF models (including repeated copies of the same
+ * project) join on one plate for the chosen printer, as on the Mac. Each copy has its own spool or shares one; the
  * printer's spool limit (its MCP's `plateFilamentLimit`) is said before Create Plate. The originals stay as they are.
  * A lost reply is never sent again: the person checks the project list first. [done] gets the new plate, or null.
  */
@@ -119,7 +118,7 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
             Text("Print Together", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Give each model its own spot on one plate for ${plan.printer.name}. The original projects stay unchanged.", color = Palette.secondary)
+            Text("Arrange 2–64 finished STL or 3MF models on one plate for ${plan.printer.name}, including repeated copies. The original projects stay unchanged.", color = Palette.secondary)
             if (plan.id.isEmpty() || printers.size > 1 || active == null) {
                 var choosing by remember { mutableStateOf(false) }
                 Box {
@@ -137,20 +136,22 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
                 }
             }
             if (active?.offersPlateLayout != true) Text("Choose an available printer or reconnect this one.", color = Palette.needsYou)
-            Segmented(listOf("A spool per project", "One shared spool"), if (plan.shared) 1 else 0, enabled = !locked) { picks = plan.sharing(it == 1) }
-            if (plan.projects.size > 1) {
-                OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth().testTag("plate-search"),
+            Segmented(listOf("A spool per model", "One shared spool"), if (plan.shared) 1 else 0, enabled = !locked) { picks = plan.sharing(it == 1) }
+            if (plan.projects.isNotEmpty()) {
+                if (plan.projects.size > 1) OutlinedTextField(search, { search = it.take(80) }, Modifier.fillMaxWidth().testTag("plate-search"),
                     label = { Text("Find a project") }, singleLine = true, leadingIcon = { Icon(CIcons.Search, null) }, enabled = !locked)
                 val filtered = plan.projects.filter { it.id == plan.id || search.isBlank() || ProjectWords.title(it).contains(search.trim(), ignoreCase = true) }
                 GlassCard(Modifier.fillMaxWidth(), padding = 4.dp) {
                     Column {
                         filtered.forEachIndexed { index, project ->
                             if (index > 0) HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-                            PlateProjectRow(project, plan, items, enabled = !locked,
+                            PlateProjectRow(project, plan, enabled = !locked,
                                 toggle = { picks = plan.toggle(project.id) },
-                                colour = { other -> picks = plan.useColour(project.id, other) })
+                                addCopy = { picks = plan.addCopy(project.id) },
+                                removeCopy = { picks = plan.removeCopy(project.id) },
+                                colour = { entryKey, otherKey -> picks = plan.useEntryColour(entryKey, otherKey) })
                         }
-                        if (filtered.none { it.id != plan.id }) Text("No other matching projects.", Modifier.padding(12.dp), color = Palette.secondary)
+                        if (plan.projects.size > 1 && filtered.none { it.id != plan.id }) Text("No other matching projects.", Modifier.padding(12.dp), color = Palette.secondary)
                     }
                 }
                 val colours = plan.colourCount
@@ -159,8 +160,8 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
                     else "Use the same color number to share a spool. Choose the spools in the preview.", color = Palette.secondary, fontSize = 13.sp)
             } else GlassCard(Modifier.fillMaxWidth()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Add another STL project", fontWeight = FontWeight.SemiBold)
-                    Text("Other STL projects appear here when their models are ready.", color = Palette.secondary, fontSize = 13.sp)
+                    Text("No ready STL or 3MF projects yet", fontWeight = FontWeight.SemiBold)
+                    Text("Finished STL and 3MF projects appear here when their models are ready.", color = Palette.secondary, fontSize = 13.sp)
                 }
             }
             val limit = plan.exceededSpoolLimit
@@ -178,32 +179,85 @@ fun PrintTogetherScreen(start: PlatePlan, done: (Project?) -> Unit) {
 }
 
 @Composable
-private fun PlateProjectRow(project: Project, plan: PlatePlan, items: List<PlateLayoutItem>, enabled: Boolean, toggle: () -> Unit, colour: (String?) -> Unit) {
-    val item = items.firstOrNull { it.id == project.id }
+private fun PlateProjectRow(
+    project: Project,
+    plan: PlatePlan,
+    enabled: Boolean,
+    toggle: () -> Unit,
+    addCopy: () -> Unit,
+    removeCopy: () -> Unit,
+    colour: (Int, Int?) -> Unit,
+) {
+    val entries = plan.entriesOf(project.id)
+    val count = entries.size
+    val total = plan.entries.size
     val title = ProjectWords.title(project)
-    val canToggle = enabled && project.id != plan.id && (item != null || items.size < PlatePlan.LIMIT)
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("plate-project-${project.id}")
-        .toggleable(value = item != null, enabled = canToggle, role = Role.Checkbox) { toggle() }.padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Checkbox(item != null, null, enabled = canToggle)
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Palette.glass), contentAlignment = Alignment.Center) {
-            Icon(CIcons.Cube, null, Modifier.size(18.dp), tint = Palette.secondary)
+    val canToggle = enabled && project.id != plan.id && (count > 0 || total < PlatePlan.LIMIT)
+    val canDec = enabled && count > 0 && !(project.id == plan.id && count <= 1)
+    val canInc = enabled && total < PlatePlan.LIMIT
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("plate-project-${project.id}")
+            .toggleable(value = count > 0, enabled = canToggle, role = Role.Checkbox) { toggle() }.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Checkbox(count > 0, null, enabled = canToggle)
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).background(Palette.glass), contentAlignment = Alignment.Center) {
+                Icon(CIcons.Cube, null, Modifier.size(18.dp), tint = Palette.secondary)
+            }
+            Text(title, Modifier.weight(1f), maxLines = 2)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("−", Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.card)
+                    .clickable(enabled = canDec, role = Role.Button) { removeCopy() }
+                    .semantics { contentDescription = "Remove a copy of $title" }
+                    .testTag("plate-dec-${project.id}").padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = if (canDec) Color.White else Palette.secondary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("${count}×", Modifier.testTag("plate-count-${project.id}").padding(horizontal = 4.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text("+", Modifier.clip(RoundedCornerShape(8.dp)).background(Palette.card)
+                    .clickable(enabled = canInc, role = Role.Button) { addCopy() }
+                    .semantics { contentDescription = "Add another copy of $title" }
+                    .testTag("plate-inc-${project.id}").padding(horizontal = 10.dp, vertical = 6.dp),
+                    color = if (canInc) Palette.filament else Palette.secondary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            if (!plan.shared && entries.size == 1) {
+                PlateEntryColourMenu(plan, entries[0], title, "plate-colour-${project.id}", enabled) { otherKey -> colour(entries[0].key, otherKey) }
+            }
         }
-        Text(title, Modifier.weight(1f), maxLines = 2)
-        if (!plan.shared && item != null) {
-            var open by remember(project.id) { mutableStateOf(false) }
-            Box {
-                Text("Color ${item.filament}", Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.card)
-                    .clickable(enabled = enabled, role = Role.Button) { open = true }
-                    .semantics { contentDescription = "Color for $title"; stateDescription = "Color ${item.filament}" }
-                    .testTag("plate-colour-${project.id}").padding(horizontal = 10.dp, vertical = 8.dp), color = Palette.filament, fontSize = 14.sp)
-                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                    DropdownMenuItem(text = { Text("Use its own spool") }, onClick = { open = false; colour(null) })
-                    items.filter { it.filament != item.filament }.forEach { other ->
-                        plan.projects.firstOrNull { it.id == other.id }?.let { match ->
-                            DropdownMenuItem(text = { Text("Share with ${ProjectWords.title(match)}") }, onClick = { open = false; colour(other.id) })
-                        }
+        if (!plan.shared && entries.size > 1) {
+            Column(Modifier.fillMaxWidth().padding(start = 52.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                entries.forEachIndexed { idx, entry ->
+                    val copyTitle = if (idx == 0) title else "$title (${idx + 1})"
+                    val tag = if (idx == 0) "plate-colour-${project.id}" else "plate-colour-${project.id}-${idx + 1}"
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Copy ${idx + 1}", color = Palette.secondary, fontSize = 13.sp)
+                        PlateEntryColourMenu(plan, entry, copyTitle, tag, enabled) { otherKey -> colour(entry.key, otherKey) }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlateEntryColourMenu(
+    plan: PlatePlan,
+    entry: PlatePlan.Entry,
+    label: String,
+    tag: String,
+    enabled: Boolean,
+    onChoose: (Int?) -> Unit,
+) {
+    val number = plan.colourFor(entry.key) ?: return
+    var open by remember(entry.key) { mutableStateOf(false) }
+    Box {
+        Text("Color $number", Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.card)
+            .clickable(enabled = enabled, role = Role.Button) { open = true }
+            .semantics { contentDescription = "Color for $label"; stateDescription = "Color $number" }
+            .testTag(tag).padding(horizontal = 10.dp, vertical = 8.dp), color = Palette.filament, fontSize = 14.sp)
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Use its own spool") }, onClick = { open = false; onChoose(null) })
+            plan.entries.filter { it.key != entry.key && plan.colourFor(it.key) != number }.forEach { other ->
+                val otherLabel = plan.labelFor(other.key)
+                if (otherLabel.isNotEmpty()) {
+                    DropdownMenuItem(text = { Text("Share with $otherLabel") }, onClick = { open = false; onChoose(other.key) })
                 }
             }
         }

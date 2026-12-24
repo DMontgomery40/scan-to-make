@@ -3,6 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call, listFilaments } from "./bridge";
 import {
   canSelectPlate,
+  opacityFor,
+  tintedColour,
   plateEligible, polymerFamily,
   isMonitoring, printerStatus, printDestination,
   resolvedPrinter,
@@ -194,6 +196,8 @@ function ProjectPrint({
   const [slot, setSlot] = useState("");
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
+  const [estimateKey, setEstimateKey] = useState<string>();
+  const [retainedEstimate, setRetainedEstimate] = useState<Estimate>();
   const [estimating, setEstimating] = useState(false);
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
@@ -276,6 +280,8 @@ function ProjectPrint({
     setFeedLimits(undefined);
     setSlot("");
     setEstimate(undefined);
+    setEstimateKey(undefined);
+    setRetainedEstimate(undefined);
     if (destination && canRead && !published)
       void call<{ filaments: Filament[] } & SpoolLimits>("objects.filaments", {
         id: project.id,
@@ -376,7 +382,32 @@ function ProjectPrint({
   const currentKey = useRef(key);
   currentKey.current = key;
   const wrongDesign = designChanged(project, estimate?.designId) || otherDesign(frozenDesign.current, estimate?.designId);
-  const shown = wrongDesign ? undefined : shownSlice(estimate);
+  const currentEstimate = estimateKey === key ? estimate : undefined;
+  const shown = wrongDesign ? undefined : shownSlice(currentEstimate);
+  const retainedValid =
+    retainedEstimate &&
+    !(designChanged(project, retainedEstimate.designId) || otherDesign(frozenDesign.current, retainedEstimate.designId)) &&
+    shownSlice(retainedEstimate)
+      ? retainedEstimate
+      : undefined;
+  const displayedEstimate = shown ? currentEstimate : retainedValid;
+  const liveColours = (
+    mapping
+      ? mapping.filaments.flatMap((part, i) => {
+          const chosen = mapped?.[i] ?? mapping.trays.find((t) => t.slot === mappingSlots[part.index]);
+          const override = profileFor(part.index, chosen);
+          if (override)
+            return [{ label: part.name ?? `Part ${part.index}`, colour: override.colour, opacity: opacityFor(override.colour, override.opacity) }];
+          if (chosen)
+            return [{ label: part.name ?? `Part ${part.index}`, colour: chosen.colour, opacity: opacityFor(chosen.colour, chosen.opacity) }];
+          return [];
+        })
+      : selectedProfile
+        ? [{ label: selectedProfile.name || selectedProfile.material, colour: selectedProfile.colour, opacity: opacityFor(selectedProfile.colour, selectedProfile.opacity) }]
+        : selectedSpool
+          ? [{ label: spoolTitle(selectedSpool), colour: selectedSpool.colour, opacity: opacityFor(selectedSpool.colour, selectedSpool.opacity) }]
+          : []
+  );
   const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
   const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
   const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
@@ -404,8 +435,8 @@ function ProjectPrint({
     setError("");
     const ticket = ++sequence.current;
     const submittedKey = key;
-    // Slicing again replaces the last preview, also when this one can't be shown.
-    setEstimate(undefined);
+    // Keep the last valid preview visible while slicing again; only clear the current-key slice so Print waits.
+    setEstimateKey(undefined);
     setEstimating(true);
     try {
       await ensureCurrent();
@@ -418,13 +449,18 @@ function ProjectPrint({
       if (value.destinationId && value.destinationId !== destination)
         throw new Error("The preview belongs to another printer. Slice again.");
       await ensureCurrent(value.designId);
-      if (ticket === sequence.current && currentKey.current === submittedKey)
+      if (ticket === sequence.current && currentKey.current === submittedKey) {
         setEstimate(value);
+        setEstimateKey(submittedKey);
+        if (shownSlice(value)) setRetainedEstimate(value);
+      }
     } catch (e) {
       // The sheet moved on to newer settings (the companion stops this slice for them): this answer, a failure
       // included, is no longer the sheet's to show.
       if (ticket !== sequence.current || currentKey.current !== submittedKey)
         return;
+      setEstimate(undefined);
+      setEstimateKey(undefined);
       throw e;
     } finally {
       if (ticket === sequence.current) setEstimating(false);
@@ -443,19 +479,13 @@ function ProjectPrint({
     (!offers("copies") ||
       (Number.isInteger(copies) && copies >= 1 && copies <= 64));
   useLayoutEffect(() => {
-    setEstimate(undefined);
+    // Never auto-slice on open or when tapping spools/settings: invalidate the current slice
+    // (keeping `retainedEstimate` visible with live colors) until the user explicitly clicks Slice to Print.
+    setEstimateKey(undefined);
+    if (!ready) setEstimate(undefined);
     setError("");
     setEstimating(false);
     sequence.current++;
-    if (!ready) return;
-    const timer = setTimeout(
-      () =>
-        void runEstimate().catch((e) =>
-          setError(e instanceof Error ? e.message : String(e)),
-        ),
-      600,
-    );
-    return () => { clearTimeout(timer); sequence.current++; };
   }, [key, ready]);
   return (
     <Modal
@@ -483,35 +513,81 @@ function ProjectPrint({
               design render or a thumbnail the file carried along. */}
           <section className="what-will-print" aria-label="What will print">
             <h3>What will print</h3>
+            {liveColours.length > 0 && !offline && !monitoring && (
+              <div
+                className="live-preview-colours"
+                data-testid="live-preview-colours"
+                data-preview-colours={liveColours.map((c) => c.colour).join(",")}
+                data-preview-opacities={liveColours.map((c) => c.opacity).join(",")}
+              >
+                {liveColours.map((c, idx) => (
+                  <span key={idx}>
+                    <Swatch colour={c.colour} opacity={c.opacity} />{" "}
+                    {c.opacity === "opaque" ? c.label : `${c.label} (${c.opacity})`}
+                  </span>
+                ))}
+              </div>
+            )}
             {offline ? (
               <p className="notice" role="status">{printer.name} is offline. Choose another printer or wait for it to reconnect.</p>
             ) : monitoring ? (
               <p>This connection shows printer status only. Choose another printer to preview or print this model.</p>
-            ) : shown && estimate?.preview ? (
+            ) : displayedEstimate?.preview ? (
               <>
-                {estimate.preview.views.map((view) => (
-                  <figure key={view.name}>
-                    <img
-                      className="print-preview"
-                      src={`data:image/png;base64,${view.png}`}
-                      alt={view.label}
-                      width={view.width}
-                      height={view.height}
-                    />
-                    <figcaption>{view.label}</figcaption>
-                  </figure>
-                ))}
-                <small>Drawn from the sliced file Print sends.</small>
+                {displayedEstimate.preview.views.map((view) => {
+                  const primary = liveColours[0];
+                  const pendingTint = !shown && !!primary;
+                  const imgOpacity =
+                    !pendingTint || !primary
+                      ? 1
+                      : primary.opacity === "clear"
+                        ? 0.45
+                        : primary.opacity === "translucent"
+                          ? 0.72
+                          : 1;
+                  return (
+                    <figure key={view.name}>
+                      <div className="preview-frame">
+                        <img
+                          className="print-preview"
+                          src={`data:image/png;base64,${view.png}`}
+                          alt={view.label}
+                          width={view.width}
+                          height={view.height}
+                          style={imgOpacity === 1 ? undefined : { opacity: imgOpacity }}
+                        />
+                        {pendingTint && primary && (
+                          <span
+                            className="live-preview-tint"
+                            data-testid="live-preview-tint"
+                            style={{
+                              backgroundColor: tintedColour(primary.colour, primary.opacity),
+                              opacity: primary.opacity === "clear" ? 0.08 : 0.16,
+                            }}
+                          />
+                        )}
+                      </div>
+                      <figcaption>{view.label}</figcaption>
+                    </figure>
+                  );
+                })}
+                <small>
+                  {estimating
+                    ? "Slicing it to show you…"
+                    : !shown
+                      ? "Click Slice to Print to update the slice for your new choices."
+                      : "Drawn from the sliced file Print sends."}
+                </small>
               </>
             ) : estimating ? (
               <p>Slicing it to show you…</p>
-            ) : estimate ? (
+            ) : currentEstimate ? (
               <p>
                 Update {printer?.backend || "your printer service"} in Settings
                 → Printers so Counterpart can show you what will print.
               </p>
             ) : (
-              <p>Nothing to show yet.</p>
+              <p>Choose your filament and settings, then click Slice to Print.</p>
             )}
           </section>
           {(project.plates?.length ?? 0) > 1 ? (
@@ -541,14 +617,14 @@ function ProjectPrint({
             </small>
           )}
           <p>
-            {estimate
-              ? `${duration(estimate.seconds)} · ${estimate.grams === undefined ? "Weight unavailable" : `${estimate.grams.toFixed(1)} g`}${estimate.layers ? ` · ${estimate.layers} layers` : ""}`
+            {currentEstimate
+              ? `${duration(currentEstimate.seconds)} · ${currentEstimate.grams === undefined ? "Weight unavailable" : `${currentEstimate.grams.toFixed(1)} g`}${currentEstimate.layers ? ` · ${currentEstimate.layers} layers` : ""}`
               : estimating
                 ? "Slicing with the settings you chose…"
-                : "Choose a printer and settings to slice this plate."}
+                : "Choose your filament and settings, then click Slice to Print."}
           </p>
-          {estimate?.slicerWarning && <p className="notice">{estimate.slicerWarning}</p>}
-          {estimate?.warnings?.map((w) => (
+          {currentEstimate?.slicerWarning && <p className="notice">{currentEstimate.slicerWarning}</p>}
+          {currentEstimate?.warnings?.map((w) => (
             <p className="notice" key={w}>
               {w}
             </p>
@@ -657,7 +733,25 @@ function ProjectPrint({
           )}
           {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
-          <SpoolRack showReasons={false} filaments={filaments} unavailable={feedLimits?.unavailable} />
+          {selectedSpool && (
+            <div className="selected-spool-header" data-testid="selected-spool-header">
+              <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />
+              <div>
+                <strong>{selectedSpool.label ?? selectedSpool.material}</strong>
+                {selectedSpool.label && <small>{selectedSpool.name}</small>}
+              </div>
+            </div>
+          )}
+          <SpoolRack
+            showReasons={false}
+            filaments={filaments}
+            unavailable={feedLimits?.unavailable}
+            selectedSlot={selectedSpool?.slot}
+            onSelect={(f) => {
+              setSlot(String(f.slot));
+              setProfiles({});
+            }}
+          />
           {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
             <select value={slot} onChange={(e) => {setSlot(e.target.value); setProfiles({});}}>
@@ -665,7 +759,6 @@ function ProjectPrint({
               {spoolOptions(filaments, feedLimits)}
             </select>
           </label>}
-          {selectedSpool && <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />}
           {profilePicker(0, selectedSpool)}
           {spoolNote && <p className="hint">{spoolNote}</p>}
           <SpoolNotes unavailable={feedLimits?.unavailable} readAgain={() => setFeedAttempt((n) => n + 1)}
@@ -704,13 +797,15 @@ function ProjectPrint({
                   : "This printer MCP has not reported layer-pause support."}
             </small>
           </label>
-          <Action
-            disabled={!ready || estimating}
-            run={runEstimate}
-            onError={setError}
-          >
-            Slice again
-          </Action>
+          {shown && (
+            <Action
+              disabled={!ready || estimating}
+              run={runEstimate}
+              onError={setError}
+            >
+              Slice again
+            </Action>
+          )}
           </>}
         </div>
       </div>
@@ -752,31 +847,50 @@ function ProjectPrint({
       ))}
       <div className="dialog-actions">
         <button onClick={onClose}>Cancel</button>
-        <Action
-          className="primary"
-          disabled={
-            !ready ||
-            estimating ||
-            !shown ||
-            project.state === "printing" ||
-            (printNeedsCheck(project) && !checked)
-          }
-          onError={setError}
-          run={async () => {
-            // Everything as it is on screen at this press, the checked send too: what is read next never replaces it.
-            const request = shown && printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
-              capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined, estimate?.designId, project.printCheckId);
-            await ensureCurrent(estimate?.designId);
-            if (offers("layerPauses")) parseLayers(pauses, estimate?.layers);
-            if (!request || currentKey.current !== key)
-              throw new Error("Open Print to see what will print.");
-            const result = await call<{ object: Project }>("objects.print", request);
-            apply(result.object);
-            onClose();
-          }}
-        >
-          Print on {printer?.name ?? "printer"}
-        </Action>
+        {shown ? (
+          <Action
+            className="primary"
+            disabled={
+              !ready ||
+              estimating ||
+              project.state === "printing" ||
+              (printNeedsCheck(project) && !checked)
+            }
+            onError={setError}
+            run={async () => {
+              // Everything as it is on screen at this press, the checked send too: what is read next never replaces it.
+              const request = shown && printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
+                capabilities?.defaultPrinter === true ? currentEstimate?.destinationId : undefined, currentEstimate?.designId, project.printCheckId);
+              await ensureCurrent(currentEstimate?.designId);
+              if (offers("layerPauses")) parseLayers(pauses, currentEstimate?.layers);
+              if (!request || currentKey.current !== key)
+                throw new Error("Open Print to see what will print.");
+              const result = await call<{ object: Project }>("objects.print", request);
+              apply(result.object);
+              onClose();
+            }}
+          >
+            Print on {printer?.name ?? "printer"}
+          </Action>
+        ) : (
+          <button
+            className="primary"
+            disabled={
+              !ready ||
+              estimating ||
+              stale ||
+              wrongDesign ||
+              project.state === "printing"
+            }
+            onClick={() =>
+              void runEstimate().catch((e) =>
+                setError(e instanceof Error ? e.message : String(e)),
+              )
+            }
+          >
+            {estimating ? "Slicing…" : "Slice to Print"}
+          </button>
+        )}
       </div>
     </Modal>
   );

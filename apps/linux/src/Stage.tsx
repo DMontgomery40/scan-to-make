@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { artifact } from "./bridge";
-import type { Project } from "./types";
+import type { FilamentOpacity, Project } from "./types";
 import { canLocate, filePath, gallery, drawnColour, photoPicture, still, sizeText, stageStill, pictureClock, type GalleryKind, type Still } from "./gallery";
 const PICTURE_CACHE_MAX = 128;
 const pictureCache = new Map<string, string>();
@@ -138,15 +138,33 @@ export const NEUTRAL_MATERIAL = 0x94949a;
  * `tint` is the spool the part prints in (`#RRGGBB`); without one, the neutral material every layout uses. `parts` (#691)
  * draws several meshes in one frame instead, each in its own tint, centred together so they keep their places.
  */
-export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: string; parts?: { bytes: Uint8Array; tint?: string }[] }) {
+export function ModelStage({
+  bytes,
+  tint,
+  opacity,
+  parts,
+}: {
+  bytes?: Uint8Array;
+  tint?: string;
+  opacity?: FilamentOpacity;
+  parts?: { bytes: Uint8Array; tint?: string; opacity?: FilamentOpacity }[];
+}) {
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<(a: string) => void>(() => {});
   const sceneState = useRef<{
-    materials: { color: { setHex: (hex: number) => unknown } }[];
+    materials: {
+      color: { setHex: (hex: number) => unknown };
+      transparent: boolean;
+      opacity: number;
+      roughness: number;
+      needsUpdate: boolean;
+    }[];
     render: () => void;
   } | null>(null);
   const tintRef = useRef(tint);
   tintRef.current = tint;
+  const opacityRef = useRef(opacity);
+  opacityRef.current = opacity;
   const [error, setError] = useState("");
   const [facts, setFacts] = useState("");
   useEffect(() => {
@@ -161,7 +179,7 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
       .then(([T, { STLLoader }, { OrbitControls }]) => {
         if (disposed || !element.current) return;
         let renderer: InstanceType<typeof T.WebGLRenderer> | undefined;
-        const pieces = parts ?? (bytes ? [{ bytes, tint: tintRef.current }] : []);
+        const pieces = parts ?? (bytes ? [{ bytes, tint: tintRef.current, opacity: opacityRef.current }] : []);
         const geometries: ReturnType<InstanceType<typeof STLLoader>["parse"]>[] = [];
         const materials: InstanceType<typeof T.MeshStandardMaterial>[] = [];
         try {
@@ -214,10 +232,14 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
           const model = new T.Group();
           geometries.forEach((geometry, i) => {
             const colour = pieces[i]!.tint;
+            const op = pieces[i]!.opacity;
+            const alpha = op === "clear" ? 0.35 : op === "translucent" ? 0.65 : 1;
             const material = new T.MeshStandardMaterial({
               color: colour ? parseInt(colour.slice(1), 16) : NEUTRAL_MATERIAL,
               metalness: 0.08,
-              roughness: 0.6,
+              roughness: op === "clear" ? 0.25 : 0.6,
+              transparent: alpha < 1,
+              opacity: alpha,
               side: T.DoubleSide,
             });
             materials.push(material);
@@ -319,11 +341,16 @@ export function ModelStage({ bytes, tint, parts }: { bytes?: Uint8Array; tint?: 
   useEffect(() => {
     if (parts || !sceneState.current) return;
     const hex = tint ? parseInt(tint.slice(1), 16) : NEUTRAL_MATERIAL;
+    const alpha = opacity === "clear" ? 0.35 : opacity === "translucent" ? 0.65 : 1;
     for (const material of sceneState.current.materials) {
       material.color.setHex(hex);
+      material.transparent = alpha < 1;
+      material.opacity = alpha;
+      material.roughness = opacity === "clear" ? 0.25 : 0.6;
+      material.needsUpdate = true;
     }
     sceneState.current.render();
-  }, [tint, parts]);
+  }, [tint, opacity, parts]);
   return (
     <div className="model-view">
       <div className="canvas" ref={element} />

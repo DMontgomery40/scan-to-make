@@ -77,7 +77,7 @@ internal fun ReleaseActions(state: AppState, plan: PlatePlan?, printers: () -> U
                     close(); library = true
                 }
                 SectionTitle("Print Together")
-                Text("Choose two or more finished STL projects on Home and arrange them on one plate.")
+                Text("Choose finished STL or 3MF models on Home and arrange them on one plate, including multiple copies.")
                 if (plan != null) SecondaryButton("Print Together", Modifier.fillMaxWidth()) { close(); setTogether(plan) }
                 SectionTitle("H3C and mixed nozzles")
                 Text("See all nine docks with their nozzle sizes and flow, plus a separate external spool.")

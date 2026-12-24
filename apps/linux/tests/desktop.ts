@@ -6,6 +6,7 @@ export {
   press,
   fillInput,
   chooseOption,
+  sliceNow,
   waitForSlice,
 };
 
@@ -118,6 +119,16 @@ async function chooseOption(
       `option[value="${value}"]`,
     )!.selected = true;
     select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+}
+async function sliceNow(page: HTMLElement) {
+  const button = [...page.querySelectorAll("button")].find((b) => {
+    const label = b.textContent?.trim();
+    return label === "Slice to Print" || label === "Slice again";
+  });
+  assert.ok(button, "Missing Slice to Print / Slice again button");
+  await act(async () => {
+    button.click();
   });
 }
 const waitForSlice = () =>

@@ -82,15 +82,16 @@ export function WhatsNew({
       <button onClick={library}>Open Filament Library</button>
       <h3>Print Together</h3>
       <p>
-        Arrange two or more finished STL projects on a single plate. Pick a
-        compatible printer and choose which parts share a spool.
+        Arrange two or more finished STL or 3MF models on a single plate,
+        including multiple copies of the same project. Pick a compatible printer
+        and choose which parts share a spool.
       </p>
       {plan ? (
         <button onClick={plan}>Print Together</button>
       ) : (
         <small>
-          Available with two finished STLs and a printer that supports plate
-          layout.
+          Available with a finished STL or 3MF project and a printer that
+          supports plate layout.
         </small>
       )}
       <h3>Nine spools and mixed nozzles</h3>

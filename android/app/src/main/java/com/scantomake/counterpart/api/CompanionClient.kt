@@ -93,7 +93,7 @@ class CompanionClient(
         private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
         private val PUT_SCAN = Pattern("$ONE/scan")
         private val POST_BLENDER = Pattern("/v1/blender/(check|update)")
-        private val POST_IMPORT = Pattern("$ONE/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
+        private val POST_IMPORT = Pattern("$ONE/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
         private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
@@ -162,7 +162,7 @@ class CompanionClient(
                 path.endsWith("/estimate") || path.contains("/asks/") || path.startsWith("/v1/devices") || path.endsWith("/settings") ||
                 path.startsWith("/v1/printers/") || path.startsWith("/v1/objects/printers/") ||
                 path.endsWith("/capture-camera") || path.endsWith("/reconstruction") || path.contains("/reconstruction-preview") ||
-                path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
+                path.endsWith("/cancel-pass") || path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
             return when {
                 reply.status == 401 || reply.status == 403 -> CompanionException("pairing", "Connect to your computer again.")
                 // #827: only a companion from before the fix refuses the project list, and it does so when no printer is set up.
@@ -282,6 +282,9 @@ class CompanionClient(
 
     suspend fun start(id: String, captureManifest: JsonObject? = null): Project =
         one(request("POST", "/v1/objects/$id/start", if (captureManifest != null) jsonOf("captureManifest" to captureManifest) else JsonObject(emptyMap())))
+    /** Stops an active or queued pass for this project (`POST /v1/objects/:id/cancel-pass`). */
+    suspend fun cancelPass(id: String): Project =
+        one(request("POST", "/v1/objects/$id/cancel-pass", JsonObject(emptyMap())))
     /** Ask for changes: a new pass with your text. Upload new photos first. */
     /** [messageId] is this note's own id ([NoteAttempt]): the Mac records a note once per id. */
     suspend fun correct(id: String, note: String, photoNames: List<String>? = null, messageId: String? = null): Project =
