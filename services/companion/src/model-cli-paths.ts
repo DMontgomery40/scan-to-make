@@ -6,11 +6,25 @@ import {isAbsolute,join} from 'node:path';
 
 /** The user's own CLI: an explicit operator path, else the usual install locations. */
 export const cliPath = {claude:'SCAN_TO_MAKE_CLAUDE_PATH',codex:'SCAN_TO_MAKE_CODEX_PATH',agy:'SCAN_TO_MAKE_ANTIGRAVITY_PATH'} as const;
+/** System directories that a launchd/service PATH often exposes before a user's login-shell manager (nvm, volta, mise, ~/.local/bin). */
+export const SYSTEM_FALLBACK_DIRS:ReadonlySet<string> = new Set(['/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin']);
+
+export function findExecutableInPath(name:keyof typeof cliPath,pathValue:string|undefined):string|undefined{
+ for(const dir of (pathValue??'').split(':')){
+  if(!isAbsolute(dir))continue;
+  const path=join(dir,name);
+  try{if(statSync(path).isFile()){accessSync(path,constants.X_OK);return path;}}catch{/* keep looking */}
+ }
+ return undefined;
+}
+
 export function findExecutable(name:keyof typeof cliPath,env:NodeJS.ProcessEnv=process.env):string|undefined{
  const configured=env[cliPath[name]];
  if(configured)return isAbsolute(configured)?configured:undefined;
  const home=env.HOME||homedir();
- for(const dir of [...(env.PATH??'').split(':'),join(home,'.local','bin'),
+ const inPath=findExecutableInPath(name,env.PATH);
+ if(inPath)return inPath;
+ for(const dir of [join(home,'.local','bin'),
   ...(name==='claude'?[join(home,'.claude','local')]:[]),'/opt/homebrew/bin','/usr/local/bin']){
   if(!isAbsolute(dir))continue;
   const path=join(dir,name);

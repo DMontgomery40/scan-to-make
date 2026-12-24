@@ -161,3 +161,15 @@ test('a login found by the shell retains the PATH its interpreter needs',async t
   const find=(name,source)=>source.PATH.split(':').includes(path) ? findExecutable(name,source) : undefined;
   assert.deepEqual(await automaticLogin(new AbortController().signal,env,find),{kind:codex});
 });
+
+test('automaticLogin prefers the login shell codex over a stale binary in a system fallback directory',async t=>{
+  const home=await fixture(t);
+  const staleDir=join(home,'stale-system'),nvmDir=join(home,'nvm-bin'),shell=join(home,'shell');
+  await Promise.all([mkdir(staleDir),mkdir(nvmDir),mkdir(join(home,'.codex'))]);
+  await writeFile(join(home,'.codex','auth.json'),'{}');
+  await writeFile(join(staleDir,'codex'),'#!/bin/sh\nexit 1\n',{mode:0o700});
+  await writeFile(join(nvmDir,'codex'),'#!/bin/sh\necho "Logged in using ChatGPT"\n',{mode:0o700});
+  await writeFile(shell,`#!/bin/sh\necho "__SCAN_TO_MAKE_PATH__${nvmDir}:${staleDir}:/usr/bin:/bin__SCAN_TO_MAKE_PATH__"\n`,{mode:0o700});
+  const env={HOME:home,SHELL:shell,PATH:`${staleDir}:/usr/bin:/bin`,SCAN_TO_MAKE_ANTIGRAVITY_PATH:join(home,'absent-agy'),SCAN_TO_MAKE_CLAUDE_PATH:join(home,'absent-claude')};
+  assert.deepEqual(await automaticLogin(new AbortController().signal,env,findExecutable,new Set([staleDir,'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin'])),{kind:codex});
+});

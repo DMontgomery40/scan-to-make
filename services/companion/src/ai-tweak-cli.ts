@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import {realpathSync} from 'node:fs';
-import {cliPath,findExecutable,loginShellPath} from './model-cli-paths.js';
-export {findExecutable,loginShellPath} from './model-cli-paths.js';
+import {cliPath,findExecutable,findExecutableInPath,loginShellPath,SYSTEM_FALLBACK_DIRS} from './model-cli-paths.js';
+export {findExecutable,findExecutableInPath,loginShellPath,SYSTEM_FALLBACK_DIRS} from './model-cli-paths.js';
 import {writeFile} from 'node:fs/promises';
-import {isAbsolute,join} from 'node:path';
+import {dirname,isAbsolute,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {ModelAccessEnvironment} from '@scan-to-make/contracts/model-access';
@@ -13,18 +13,21 @@ import {exportPicked} from './ai-tweak-export.js';
 import {lookupMakerSize} from './maker-size-lookup.js';
 import {installedModelWorkerTools} from './model-worker-tools.js';
 
-/** optionsFromEnv, plus the login shell's PATH when the selected CLI isn't in the usual places. */
+/** optionsFromEnv, plus the login shell's PATH when the selected CLI is missing or only in a system fallback directory. */
 export async function resolveOptions(env:NodeJS.ProcessEnv=process.env,
- shellPath:(env:NodeJS.ProcessEnv,timeoutMs:number,accept:(path:string)=>boolean)=>Promise<string|undefined>=loginShellPath):Promise<AiTweakOptions>{
+ shellPath:(env:NodeJS.ProcessEnv,timeoutMs:number,accept:(path:string)=>boolean)=>Promise<string|undefined>=loginShellPath,
+ fallbackDirs:ReadonlySet<string>=SYSTEM_FALLBACK_DIRS):Promise<AiTweakOptions>{
  const options=optionsFromEnv(env),access=options.access;
  if(access.kind==='none')return options;
  const cli=access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
  // An explicit operator path is never second-guessed.
  const key=cli==='agy'?'antigravityPath':cli==='claude'?'claudePath':'codexPath';
- if(env[cliPath[cli]]||options[key])return options;
- const found=(path:string)=>findExecutable(cli,{HOME:env.HOME,PATH:path});
+ const current=options[key];
+ if(env[cliPath[cli]]||(current&&!fallbackDirs.has(dirname(current))))return options;
+ const found=(path:string)=>findExecutableInPath(cli,path);
  const path=await shellPath(env,8000,path=>!!found(path));
- if(path){options[key]=found(path);options.searchPath=path;}
+ const resolved=path?found(path):undefined;
+ if(resolved){options[key]=resolved;options.searchPath=path;}
  return options;
 }
 
