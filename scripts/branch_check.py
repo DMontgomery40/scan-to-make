@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-"""Who is writing what, and does it still agree with main?  (David, 2026-11-01: "make sure ... no one
-is writing on top of each other and in worktrees that have already been changed by a sibling session
-next door and all of sudden nothing agrees.")
+"""Who is writing what, and does it still agree with main?
 
   python3 scripts/branch_check.py                 # report every live branch against main
   python3 scripts/branch_check.py --merge KAN-x   # gate before merging KAN-x; exit 1 if it isn't safe
@@ -130,7 +128,7 @@ def main():
                             '(the one that lands first passes --lands-first "<who agreed, and that the other rebases>").')
         else:
             warnings.append(f'shares {", ".join(shared)} with {other} (merges cleanly): re-test whichever lands second.')
-    # PRD §8.0: printer/slicer/firmware/Blender/Fusion knowledge belongs in the MCPs, not app code.
+    # Printer/slicer/firmware/Blender/Fusion knowledge belongs in the MCPs, not app code.
     import boundary_check
     if carried:
         warnings.append(f'carries {", ".join(carried)}: they land with this train.')
@@ -140,10 +138,10 @@ def main():
         if a.boundary_reviewed:
             warnings.append(f'boundary check not clean; merging as reviewed: {a.boundary_reviewed}')
         else:
-            problems.append('the boundary check flagged this diff or could not run (above): move that code to the MCPs (PRD §8.0), '
+            problems.append('the boundary check flagged this diff or could not run (above): move that code to the MCPs, '
                             'or pass --boundary-reviewed "<why it belongs in the app>".')
     import doc_budget
-    problems += doc_budget.check(b['ref'])
+    problems += doc_budget.check(b['ref'], base=a.main)
     print()
     for w in warnings:
         print('warning: ' + w)

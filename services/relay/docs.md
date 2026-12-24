@@ -1,6 +1,6 @@
 # Relay client contract (for the Mac app's `EventRelay`)
 
-This is the contract between Counterpart for Mac and the Live Activity relay ([PRD §8.8](../../docs/design/overhaul/PRD.md#88-delivery-mac-cloudkit-and-the-live-activity-relay), §9.4). The validator in `src/contract.ts` implements it, and the two must change together.
+This is the contract between Counterpart for Mac and the Live Activity relay. The validator in `src/contract.ts` implements it, and the two must change together.
 
 ## Request
 
@@ -10,7 +10,7 @@ Content-Type: application/json
 ```
 
 - The body is at most 8 KiB.
-- There is no authentication header in v1. The PRD's threat model is that only the user's own devices know a Live Activity token.
+- There is no authentication header in v1. The threat model is that only the user's own devices know a Live Activity token.
 - One request sends one push.
 
 | Field | Type | Rule |

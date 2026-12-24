@@ -1,6 +1,6 @@
 # Counterpart events
 
-Every user-visible change on the Mac becomes one event: a pass starting, a question, a print starting, progress, the end of a print. The companion writes events; the Mac app turns them into Mac notifications, CloudKit records and Live Activity pushes (PRD §8.8); the phone reads them on the LAN for its own UI. All notification wording comes from one place, `services/companion/src/events/words.ts`, so every surface says the same thing.
+Every user-visible change on the Mac becomes one event: a pass starting, a question, a print starting, progress, the end of a print. The companion writes events; the Mac app turns them into Mac notifications, CloudKit records and Live Activity pushes; the phone reads them on the LAN for its own UI. All notification wording comes from one place, `services/companion/src/events/words.ts`, so every surface says the same thing.
 
 Status: the event type and its words are fixed by this document. The print events are produced from KAN-214 PR 2, and the log, `GET /v1/events`, the frame route and `events.wait` arrive in PR 3. The pass events are produced from PR 4.
 
@@ -29,7 +29,7 @@ type CounterpartEvent = {
 ```
 
 - `seq` is a positive integer, strictly increasing across the companion's whole log, and never reused (it survives pruning and restarts).
-- `id` is unique; use it to de-duplicate (for example, a banner the phone already showed from the long poll, PRD §9.2).
+- `id` is unique; use it to de-duplicate (for example, a banner the phone already showed from the long poll).
 - `title` and `body` are complete, ready to show. `title` ≤ 200 characters and `body` ≤ 500; the Live Activity relay's own limits (title 80, alert 200) are the Mac's to apply.
 - `frame`, when present, is `prints/<printId>/frames/<eventId>.jpg` under the project's folder. The Mac app reads it from disk (`objects.get` gives the folder as `directory`); the phone fetches `GET /v1/objects/<projectId>/prints/<printId>/frames/<eventId>.jpg`. A frame is a JPEG of at most a few hundred kB. An event never waits more than 10 s for its frame; when the camera is slow or busy the event has no `frame`.
 - `printerName` is the destination's display name at the time.
@@ -68,17 +68,17 @@ type CounterpartEvent = {
 | `mcp.update.done` | The new version is installed and its sessions reopened | "Updated *package* to *version*" | "Your printers use it now." An automatic update (Q9): "Updated automatically from *from*. Your printers use *to* now." | passive | |
 | `mcp.update.failed` | Update failed; the old version stays in use | "Couldn't update *package*" | "*from* is still in use. Try again, or install a fresh copy." An automatic update whose new copy was put back: "Counterpart tried *to* by itself and put *from* back: *why* It won't try *to* again by itself. Update in Settings → Printers tries it now." | active | |
 
-`notify` is the default level from PRD §9.1. The Mac app applies its own Settings → Notifications switches on top; progress events are off by default on the Mac.
+`notify` is the default notification level. The Mac app applies its own Settings → Notifications switches on top; progress events are off by default on the Mac.
 
 **Published models (PR 7).** A published project's pass has the same events as any other; its `pass.stage` words are "Reading the model page" and "Getting the designer's file". `pass.ask` carries the `askId` of a `file` or `choice` Ask, and its title is the Ask's question.
 
-**Events about the Mac (PR 6).** `mcp.update.*` have no `projectId`: they are about an MCP install, named by `data.mcpId` (objects-api.md, "Updating the printer MCPs"). They carry `fromVersion` and `toVersion` when known, and `mcp.update.failed` carries `log`, the last 4 KB of what the update printed. An automatic update (Keep printer software up to date, PRD §8.10) sends no `started` or `waiting`: only one `done` or `failed` afterwards, whose body is its own sentence (the event's `reason`). Both apps decode events without `projectId` from #210 and #211. The companion emits them by default; `SCAN_TO_MAKE_PROJECTLESS_EVENTS=0` in its environment turns them off (for a client that can't decode them), and the update then reports only through its method's reply. The project fixtures stay in `events`; these samples are in `macEvents` (`packages/contracts/fixtures/counterpart-v1.json`).
+**Events about the Mac (PR 6).** `mcp.update.*` have no `projectId`: they are about an MCP install, named by `data.mcpId` (objects-api.md, "Updating the printer MCPs"). They carry `fromVersion` and `toVersion` when known, and `mcp.update.failed` carries `log`, the last 4 KB of what the update printed. An automatic update (Keep printer software up to date) sends no `started` or `waiting`: only one `done` or `failed` afterwards, whose body is its own sentence (the event's `reason`). Both apps decode events without `projectId` from #210 and #211. The companion emits them by default; `SCAN_TO_MAKE_PROJECTLESS_EVENTS=0` in its environment turns them off (for a client that can't decode them), and the update then reports only through its method's reply. The project fixtures stay in `events`; these samples are in `macEvents` (`packages/contracts/fixtures/counterpart-v1.json`).
 
 `data` per type: print events carry `state`, `progress`, `remainingSec`, `endsAt`, `layer`, `totalLayers` and `stage` whenever the printer reported them, and `problems` when there are any. **Getting ready is not printing:** while the printer reports `preparing`, or `printing` at layer 0 (Bambu heats, cleans and levels there, at a few percent with the whole print's time left), or, with no layer count, a Bambu preparation stage ("Auto bed leveling", "Cleaning nozzle tip", "Waiting for heatbed to reach target temperature"…), `state` is `preparing` and there is no `progress`, `remainingSec`, `endsAt`, `layer` or `totalLayers`; `print.live` is the same. Those reports never count toward the first layer or a milestone. "*p*% · *T* left" starts at layer 1. `print.started` also carries the slice `estimateSec` and `grams`. `pass.started` and `pass.stage` carry `stage` (the stage's words) and `estimateSec` (the pass's time left). `pass.ask` carries `askId`. `print.confirm` carries `confirmationId` and `expiresAt`.
 
 ## The print monitor
 
-One monitor runs per dispatched print and holds its printer's MCP session until the print ends (PRD §8.6).
+One monitor runs per dispatched print and holds its printer's MCP session until the print ends.
 
 - **Our job.** bambu-printer-mcp: the report's job id equals the `taskId` `print_3mf` returned (H2 and P2S); a missing, empty or `"0"` id is not a key, and the job name is compared with `subtaskName` (or BambuNetwork's `printerJobName`, or the uploaded file's name without `.3mf`) instead. mcp-3D-printer-server: the job name equals the uploaded file name. A different job running is `replaced`. With no identity at all, a job named after the sliced file is adopted within the start window, and nothing else counts as ours or as replacing it; without one the print ends `sent`.
 - **Phase 1.** Read every 3 s for up to 180 s. The first report of our job preparing or printing emits `print.started`. None: `print.not-started`.

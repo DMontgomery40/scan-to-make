@@ -2,10 +2,8 @@
 """The blank check: frames where a stage or picture that should show something shows nothing, with no progress and no
 words to say why.
 
-David, Nov 10, on the new build: "What you scanned" stayed blank on his phone while it fetched a 2–192 MB scan, and every
-capture so far talked to a companion that answered instantly. `ux_screens.py --condition slow|refusing|away` makes the
-companion behave like a real one; this reads what those runs saved (each frame's PNG and its accessibility tree,
-`<frame>.ax.json`) and flags:
+`ux_screens.py --condition slow|refusing|away` exercises slow, refusing, and unreachable companion responses; this
+reads what those runs saved (each frame's PNG and its accessibility tree, `<frame>.ax.json`) and flags:
 
 - a stage that fails its state (main's StagePicture, `gallery-stage-picture`, #539): "shown" with nothing drawn, or
   "loading" / "not available" without its drawn line of words (a bare backdrop, or a spinner alone). The pixels decide,
@@ -196,8 +194,8 @@ def check_frame(png: Path, tree) -> list[str]:
 
 
 def check_folder(out: Path) -> list[tuple[Path, list[str]]]:
-    """Every captured frame (`<device>/<screen>-p<n>.png`). A frame without a readable tree of the app counts: the app
-    was not on screen when it was taken (Nov 10, under `slow`: the app had crashed and the frame was the home screen)."""
+    """Every captured frame (`<device>/<screen>-p<n>.png`). A frame without a readable tree of the app counts
+    because the app was not on screen when it was captured (e.g., it crashed to the home screen)."""
     flagged = []
     for png in sorted(out.glob('*/*-p*.png')):
         tree_path = png.with_suffix('.ax.json')

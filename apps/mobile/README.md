@@ -1,6 +1,6 @@
 # Counterpart for iPhone and iPad
 
-A pure Swift and SwiftUI app (PRD §3, `docs/design/overhaul/PRD.md`): no React Native, Metro or `node_modules`. It runs on iOS and iPadOS 27 (iPhone, iPad and iPhone Duo). It pairs with the Counterpart companion on your Mac, sends it what you want made (a description, photos, a walk-around LiDAR scan or an in-hand scan), and follows the work and the print.
+A pure Swift and SwiftUI app: no React Native, Metro or `node_modules`. It runs on iOS and iPadOS 27 (iPhone, iPad and iPhone Duo). It pairs with the Counterpart companion on your Mac, sends it what you want made (a description, photos, a walk-around LiDAR scan or an in-hand scan), and follows the work and the print.
 
 The bundle id stays `com.scantomake` and the Keychain items stay the ones every earlier build used (service `org.scantomake.companion.v1`, accounts `current` and `installation`), so an installed app upgrades in place and keeps its pairing.
 

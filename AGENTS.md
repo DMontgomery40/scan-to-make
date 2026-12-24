@@ -20,5 +20,4 @@ Counterpart is the front-end companion app (iPhone, iPad, Mac, Android, Linux) f
 - Build, test, and deploy commands: [`docs/operations.md`](docs/operations.md)
 - Repo architecture, hosts, bundle IDs, and paths: [`docs/infrastructure.md`](docs/infrastructure.md)
 - Current release snapshot: [`docs/status/handoff.md`](docs/status/handoff.md)
-- Product spec & UI parity: [`docs/design/overhaul/PRD.md`](docs/design/overhaul/PRD.md)
 - Distribution & signing: [`docs/distribution.md`](docs/distribution.md)

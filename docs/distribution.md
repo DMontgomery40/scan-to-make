@@ -48,12 +48,11 @@ The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, 
 - **Cleanup workers:** independent of the signed Mac payload; follow the cleanup tools guide on
   the beta setup page. Printing an existing STL/3MF does not require AI, Blender or scan cleanup.
 
-**Beta scope, David November 7:** get more people testing their own printers and sending logs.
+**Beta scope:** get more people testing their own printers and sending logs.
 Other printer models are the purpose of the beta, not an acceptance prerequisite. In-hand scanning
-is **Labs** and remains unavailable in this build (`HandheldCapture.offered = false`); this release
-work does not enable the old recorder. AR is optional and does not block the public beta.
-Walk-around scan quality, production notification delivery and other open device checks stay
-recorded in the working PRD rather than being presented as accepted.
+is **Labs** and remains unavailable in this build (`HandheldCapture.offered = false`). AR is
+optional and does not block the public beta. Walk-around scan quality, production notification
+delivery, and other open device checks are tracked in GitHub Issues rather than treated as accepted.
 
 The existing distribution scripts validate the app and both extensions’ signatures, matching
 versions, Production entitlements and absence of debug entitlements. Keep using clean main;
@@ -88,7 +87,7 @@ in Mac Settings → Advanced, use the verified production address
 `https://counterpart.dtmont.com/relay/v1` and enable Live Activity relay. A fresh
 Mac defaults to that address. The relay is on by default in a production-signed
 (Developer ID, `aps-environment` production) build and off in a development-signed
-one (David, Nov 8); a choice saved in Settings wins either way. Do not send production tokens
+one; a choice saved in Settings wins either way. Do not send production tokens
 to Sandbox or development tokens to Production: the relay can deny a rejected
 token for 30 days. Do not switch a working development installation early merely
 to prepare a release. Validate real start/update/end delivery after the phone and

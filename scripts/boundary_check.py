@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Does a diff add printer/slicer/firmware/Blender/Fusion knowledge to app code? (PRD §8.0)
+"""Does a diff add printer/slicer/firmware/Blender/Fusion knowledge to app code?
 
-David, 2026-11-04: "agents are CONSTANTLY blurring the boundary and adding backend stuff that should be in
-mcp to the app itself". The rule: code that would have to change when a printer, slicer, firmware, filament
-system, Blender or Fusion changes belongs in the MCPs.
+Code that would have to change when a printer, slicer, firmware, filament system, Blender or Fusion
+changes belongs in the MCPs rather than the app.
 
   python3 scripts/boundary_check.py [--base origin/main] [--head HEAD]
 

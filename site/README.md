@@ -64,7 +64,7 @@ buttons, meets WCAG AA in both palettes.
   reviewed images and asked for this one back on Nov 8 ("yes i do want it back").
 - **Written for people who print things.** Plain, confident product copy: no test-status notes, no "real screen" or
   "mockup" captions, no tool names, code, versions, paths or internals tables. Beta status is one line in Downloads.
-  Claims still have to be true of what's on main (PRD §0).
+  Claims still have to be true of what's on main.
 - **Start with these** shows the starter catalog's designer projects
   (`packages/CounterpartKit/Sources/CounterpartKit/Resources/Starters/catalog.json`): the scan platform's picture loads from
   the same address the apps use; `made/vernier-caliper.png` is the catalog's `vernier.png`.

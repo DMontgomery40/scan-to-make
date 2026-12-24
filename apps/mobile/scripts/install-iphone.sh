@@ -6,8 +6,7 @@
 #   STM_IPHONE_DEVICE=<udid> BUILD_NUMBER=<n> RELEASE_DIR=/abs/out apps/mobile/scripts/install-iphone.sh
 #
 # Receipts (source.json, build.log, install.json, device-checks.md) go to RELEASE_DIR, outside the checkout.
-# It does not launch the app. A connected Continuity display can black out camera/LiDAR frames:
-# see docs/status/camera-incident-2026-11-02.md.
+# It does not launch the app. A connected Continuity display can black out camera/LiDAR frames.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 head=$("$repo/scripts/trunk_guard.sh" 'the iPhone install')
