@@ -402,17 +402,24 @@ test('KAN-199: a CLI outside the usual places is found through the login shell, 
 });
 
 test('a stale CLI in a system fallback directory yields to the login shell, but keeps working when the shell lacks one',async t=>{
- const f=await fixture(t),staleDir=join(f.root,'system-bin'),nvmDir=join(f.root,'nvm-bin');
- await Promise.all([mkdir(staleDir),mkdir(nvmDir)]);
+ const f=await fixture(t),staleDir=join(f.root,'system-bin'),otherSysDir=join(f.root,'other-system-bin'),nvmDir=join(f.root,'nvm-bin');
+ await Promise.all([mkdir(staleDir),mkdir(otherSysDir),mkdir(nvmDir)]);
  await writeFile(join(staleDir,'codex'),'#!/bin/sh\nexit 0\n',{mode:0o755});
+ await writeFile(join(otherSysDir,'codex'),'#!/bin/sh\nexit 0\n',{mode:0o755});
  await writeFile(join(nvmDir,'codex'),'#!/bin/sh\nexit 0\n',{mode:0o755});
  const env={HOME:f.home,PATH:`${staleDir}:/usr/bin:/bin`,SCAN_TO_MAKE_AI_ACCESS:'codex-cli'};
- const fallbacks=new Set([staleDir,'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin']);
- const shellPath=`${nvmDir}:${staleDir}:/usr/bin:/bin`;
- // When the login shell resolves a user-managed codex (e.g. nvm), it overrides the stale system fallback.
+ const fallbacks=new Set([staleDir,otherSysDir,'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin']);
+ // Even when a system fallback directory appears before the user-managed directory in the login
+ // shell PATH (e.g. /usr/local/bin before an older nvm version), the user-managed install wins.
+ const shellPath=`${staleDir}:${nvmDir}:/usr/bin:/bin`;
  const resolved=await resolveOptions(env,async(_e,_t,accept)=>accept(shellPath)?shellPath:undefined,fallbacks);
  assert.equal(resolved.codexPath,join(nvmDir,'codex'));
  assert.equal(resolved.searchPath,shellPath);
+ // Another system fallback directory in the login shell never downgrades an already-found fallback.
+ const sysOnly=`${otherSysDir}:${staleDir}:/usr/bin:/bin`;
+ const keptFallback=await resolveOptions(env,async(_e,_t,accept)=>accept(sysOnly)?sysOnly:undefined,fallbacks);
+ assert.equal(keptFallback.codexPath,join(staleDir,'codex'));
+ assert.equal(keptFallback.searchPath,undefined);
  // When the login shell does not expose codex, the existing system fallback stays usable.
  const kept=await resolveOptions(env,async()=>undefined,fallbacks);
  assert.equal(kept.codexPath,join(staleDir,'codex'));
