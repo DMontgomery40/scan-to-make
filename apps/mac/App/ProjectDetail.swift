@@ -590,42 +590,73 @@ struct ProjectDetail: View {
     }
 
     private var bar: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    // Part of the field: a click on it is a click in the field.
-                    Image(systemName: "text.bubble").foregroundStyle(.secondary)
-                        .contentShape(Rectangle()).onTapGesture { if canCorrect { noteFocused = true } }.accessibilityHidden(true)
-                    ForEach(photos, id: \.self) { url in
-                        FillImage(url: url, version: 0).frame(width: 26, height: 26).clipShape(.rect(cornerRadius: 6))
-                            .overlay(alignment: .topTrailing) {
-                                Button { photos.removeAll { $0 == url } } label: { Image(systemName: "xmark.circle.fill") }
-                                    .buttonStyle(.plain).font(.caption2).offset(x: 5, y: -5).accessibilityLabel("Remove photo")
-                            }
+        VStack(alignment: .leading, spacing: 8) {
+            if !photos.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(photos, id: \.self) { url in
+                            FillImage(url: url, version: 0).frame(width: 34, height: 34).clipShape(.rect(cornerRadius: 8))
+                                .overlay(alignment: .topTrailing) {
+                                    Button { photos.removeAll { $0 == url } } label: { Image(systemName: "xmark.circle.fill") }
+                                        .buttonStyle(.plain).font(.caption2).offset(x: 5, y: -5).accessibilityLabel("Remove photo")
+                                }
+                        }
+                        Text(photos.count == 1 ? "1 photo attached" : "\(photos.count) photos attached")
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.trailing, 4)
                     }
-                    TextField(model.corrections.pending(object.id) != nil ? "Will send when this step finishes" : takesPhotos ? "Ask for changes. Drop photos here too…" : "Ask for changes…", text: $note)
-                        .textFieldStyle(.plain).focused($noteFocused)
-                        .onSubmit(send)
-                        .disabled(!canCorrect)
-                    if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty {
-                        Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
-                            .buttonStyle(.plain).foregroundStyle(Color.filament).disabled(!canCorrect)
-                            .keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Send")
-                    }
+                    .padding(.horizontal, 12).padding(.vertical, 6)
                 }
-                .padding(.horizontal, 16).frame(height: 44)
-                .glassEffect(targeted ? .regular.tint(Color.filament.opacity(0.25)).interactive() : .regular.interactive(), in: .capsule)
-                .dropDestination(for: URL.self) { urls, _ in drop(urls) } isTargeted: { targeted = $0 && canCorrect }
-                // Print is in the bar only where the page's one decision puts it, filled only when it leads: never
-                // beside a card that already offers it, and not at all while a change is being made.
-                if words.page.printInBar, let print = words.page.printWords {
-                    Button(action: self.print) { Label("\(print)…", systemImage: "printer.fill").padding(.horizontal, 6).frame(height: 30) }
-                        .mainAction(words.page.printIsMain).controlSize(.extraLarge)
-                        .disabled(!canPrint)
-                        .help(model.printer(for: object) == nil ? model.missingPrinterText : "")
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityIdentifier("attached-change-photos")
+            }
+            GlassEffectContainer(spacing: 10) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        // Part of the field: a click on it is a click in the field.
+                        Image(systemName: "text.bubble").foregroundStyle(.secondary)
+                            .contentShape(Rectangle()).onTapGesture { if canCorrect { noteFocused = true } }.accessibilityHidden(true)
+                        TextField(model.corrections.pending(object.id) != nil ? "Will send when this step finishes" : takesPhotos ? "Ask for changes. Add or drop photos too…" : "Ask for changes…", text: $note)
+                            .textFieldStyle(.plain).focused($noteFocused)
+                            .onSubmit(send)
+                            .disabled(!canCorrect)
+                        if takesPhotos {
+                            Button(action: choosePhotos) {
+                                Image(systemName: "photo.badge.plus").font(.title3).foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canCorrect || photos.count >= 24)
+                            .help("Add photos…")
+                            .accessibilityLabel("Add photos")
+                            .accessibilityIdentifier("attach-photos")
+                        }
+                        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty {
+                            Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                                .buttonStyle(.plain).foregroundStyle(Color.filament).disabled(!canCorrect)
+                                .keyboardShortcut(.return, modifiers: .command).accessibilityLabel("Send")
+                        }
+                    }
+                    .padding(.horizontal, 16).frame(height: 44)
+                    .glassEffect(targeted ? .regular.tint(Color.filament.opacity(0.25)).interactive() : .regular.interactive(), in: .capsule)
+                    .dropDestination(for: URL.self) { urls, _ in drop(urls) } isTargeted: { targeted = $0 && canCorrect }
+                    // Print is in the bar only where the page's one decision puts it, filled only when it leads: never
+                    // beside a card that already offers it, and not at all while a change is being made.
+                    if words.page.printInBar, let print = words.page.printWords {
+                        Button(action: self.print) { Label("\(print)…", systemImage: "printer.fill").padding(.horizontal, 6).frame(height: 30) }
+                            .mainAction(words.page.printIsMain).controlSize(.extraLarge)
+                            .disabled(!canPrint)
+                            .help(model.printer(for: object) == nil ? model.missingPrinterText : "")
+                    }
                 }
             }
         }
+    }
+
+    private func choosePhotos() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.jpeg, .png, .heic]
+        panel.prompt = "Add"
+        if panel.runModal() == .OK { _ = drop(panel.urls) }
     }
 
     private func drop(_ urls: [URL]) -> Bool {
@@ -636,7 +667,7 @@ struct ProjectDetail: View {
             return false
         }
         dropProblem = nil
-        photos = Array((photos + images).prefix(8))
+        photos = Array((photos + images).prefix(24))
         return true
     }
 

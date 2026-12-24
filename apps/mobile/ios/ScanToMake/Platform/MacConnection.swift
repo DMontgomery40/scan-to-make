@@ -79,8 +79,8 @@ typealias MacError = CompanionError
         }
         return try await client.create(instructions, kind: link == nil ? kind : "published", url: link, fit: link == nil ? fit : nil, destinationId: destinationId)
     }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> StmObject {
-        try await client.makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId)
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false) async throws -> StmObject {
+        try await client.makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart)
     }
     func updateDraft(_ id: String, instructions: String, kind: String? = nil, fit: ProjectFit? = nil) async throws -> StmObject {
         try await requireFitFields(fit)

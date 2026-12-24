@@ -1129,6 +1129,8 @@ test("a fit made from a kept scan sends how its size is settled, starting on Use
   // A copy, or a fit with no words yet, sends no fit.
   assert.deepEqual(makeFromScanParams(id, "copy", "", choice), { id, kind: "copy" });
   assert.equal(makeFromScanParams(id, "fit", "  ", choice).fit, undefined);
+  assert.equal(makeFromScanParams(id, "fit", "Snug case", choice, undefined, true).deferStart, true);
+  assert.equal(makeFromScanParams(id, "fit", "Snug case", choice, undefined, false).deferStart, undefined);
 });
 
 // An update the companion said waits or started, whose finishing event never came (a restart), says so instead of

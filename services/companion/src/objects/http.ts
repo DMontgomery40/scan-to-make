@@ -725,11 +725,12 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             if (action === 'photos' && messageIntent !== null && !['true', 'false'].includes(messageIntent)) throw new HttpFailure(400, 'invalid-for-message');
             const name = url.searchParams.get('name') ?? '';
             if (!/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/.test(name) || name.includes('..')) throw new HttpFailure(400, 'invalid-name');
-            object = await service.receive(id, async () => {
-              const bytes = await body(request, MAX_PHOTO);
-              return action === 'capture' ? service.addCapturePhoto(id, name, bytes, sender) : service.addPhoto(id, name, bytes, messageIntent === 'true');
-            });
-            break;
+            if (action === 'capture') {
+              object = await service.receive(id, async () => service.addCapturePhoto(id, name, await body(request, MAX_PHOTO), sender));
+              break;
+            }
+            const receipt = await service.receive(id, async () => service.addPhotoReceipt(id, name, await body(request, MAX_PHOTO), messageIntent === 'true'));
+            return send(response, 200, {object: shown(receipt.object), photoName: receipt.photoName});
           }
           case 'start': {
             const input = await json<unknown>(request, 128 * 1024);
@@ -761,7 +762,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'make-from-scan': {
             const input = await json<Record<string, unknown>>(request);
             const parsed = parameters['objects.makeFromScan'].safeParse({...input, id});
-            if (!parsed.success || 'id' in input) throw new HttpFailure(400, 'invalid-request');
+            if (!parsed.success || 'id' in input || 'photos' in input) throw new HttpFailure(400, 'invalid-request');
             const {id: _source, ...made} = parsed.data;
             return send(response, 201, {object: shown(await service.makeFromScan(id, made))});
           }

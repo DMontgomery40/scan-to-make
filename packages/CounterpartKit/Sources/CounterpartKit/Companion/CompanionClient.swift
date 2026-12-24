@@ -429,10 +429,10 @@ public final class CompanionClient: @unchecked Sendable {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` (`fit` or `copy`) with the
     /// person's words, seeded on the Mac with a copy of this one's scan, photos and checked sizes. Nothing is sent from
     /// this phone. `POST /v1/objects/<id>/make-from-scan`.
-    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit, destinationId: destinationId), as: One.self).object
+    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, deferStart: deferStart), as: One.self).object
     }
-    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil) -> [String: Any] {
+    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, deferStart: Bool = false) -> [String: Any] {
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         var json: [String: Any] = ["kind": kind == "fit" ? "fit" : "copy"]
         if !text.isEmpty { json["instructions"] = text }
@@ -440,6 +440,7 @@ public final class CompanionClient: @unchecked Sendable {
         if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
             json["destinationId"] = destinationId
         }
+        if deferStart { json["deferStart"] = true }
         return json
     }
     public func duplicate(_ id: String) async throws -> Project {

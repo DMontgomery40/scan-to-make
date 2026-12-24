@@ -71,5 +71,8 @@ class ScanLineageTests {
         val copy = makeFromScanBody("copy", "", ProjectFit.of("scan"))
         assertEquals("copy", copy["kind"]!!.jsonPrimitive.content)
         assertFalse("instructions" in copy); assertFalse("only a fit says how its size is settled", "fit" in copy)
+        assertFalse("deferStart" in copy)
+        val deferred = makeFromScanBody("fit", "A snug case", ProjectFit.of("scan"), deferStart = true)
+        assertEquals(true, deferred["deferStart"]!!.jsonPrimitive.content.toBooleanStrict())
     }
 }
