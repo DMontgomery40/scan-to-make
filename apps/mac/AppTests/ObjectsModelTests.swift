@@ -3046,5 +3046,74 @@ private func project(_ item: [String: Any]) throws -> Project {
             previousNotice: notice
         )
         XCTAssertEqual(afterLoadingTpu, 5)
+
+        // Step 5: if a previously selected spool disappears or changes identity in its slot, require a fresh choice
+        // instead of falling through to a suggested spool.
+        let replacedPla = PrinterFilament(slot: 0, colour: "#FFFFFF", material: "PLA", name: "White PLA Basic",
+                                          filamentId: "GFA01", destinationId: "h3c", suggested: true, label: "Dock 1", feed: "ams")
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: FilamentMenu(filaments: [replacedPla]),
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: nil
+            )
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: FilamentMenu(filaments: [tpuSuggested]),
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: nil
+            )
+        )
+    }
+
+    func testUntouchedMakeFromScanOmitsDestinationAndUnavailableProjectPrinterShowsRepairPill() async throws {
+        // Untouched makeFromScan omits destinationId even when the source scan targeted a non-default printer.
+        let untouchedScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true,
+            isMakeFromScan: true
+        )
+        XCTAssertEqual(untouchedScan.displayedId, "p1s")
+        XCTAssertNil(untouchedScan.createDestinationId)
+
+        // Draft explicitly switched from non-default back to default honors explicit default on older companions too.
+        let draftBackToDefault = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertEqual(draftBackToDefault.displayedId, "p1s")
+        XCTAssertEqual(draftBackToDefault.fallbackSelectPrinterId, "p1s")
+
+        // Project whose saved printer was removed shows "Unavailable printer" even with only 1 replacement printer.
+        let companion = FakeObjects()
+        await companion.set([item("orphan", "ready", ["title": "Stand", "printerDestinationId": "removed-h3c"])])
+        await companion.enableDiscovery()
+        await companion.setPrinters([PrinterDestination(id: "p1s", name: "P1S", backend: "bambu-printer-mcp")])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+
+        let orphan = try XCTUnwrap(model.objects.first { $0.id == "orphan" })
+        let active = model.printer(for: orphan)
+        XCTAssertNil(active)
+        let pill = TargetPrinterSelection.projectPill(
+            savedPrinterId: orphan.printerDestinationId,
+            destinationCount: model.printerCatalog?.destinations.count ?? 0,
+            resolvedActiveName: active?.name
+        )
+        XCTAssertTrue(pill.showsPill)
+        XCTAssertTrue(pill.isUnavailable)
+        XCTAssertEqual(pill.label, "Unavailable printer")
     }
 }
