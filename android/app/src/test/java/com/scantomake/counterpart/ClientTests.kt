@@ -511,13 +511,12 @@ class CompanionClientTests {
         mapping("omitted").let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(2, it.spools(it.proposedSlots)!!.size) }
     }
 
-    /** One print can use spools from different feeds only when the computer says so; how to load one by hand is said, never sent. */
-    @Test fun twoFeedsPrintTogetherOnlyWhenTheComputerSaysSoAndTheLoadingNoteStaysHere() = runBlocking {
+    /** One print can use spools from different feeds only when the computer says so, and how to load a chosen one is said. */
+    @Test fun twoFeedsPrintTogetherOnlyWhenTheComputerSaysSoAndTheLoadingNoteIsSaid() = runBlocking {
         val replies = parseObject(contractFixture("mixed-feeds.json").readText())!!
         val colours = replies.getValue("colours").jsonObject
         var reply: JsonObject = colours
         val c = client(FakeTransport { _, _ -> json(200, reply) })
-        val identity = setOf("slot", "colour", "material", "name", "filamentId", "destinationId")
         for ((answer, allowed) in listOf(colours to true, JsonObject(colours - "mixedFeeds") to false, JsonObject(colours + ("mixedFeeds" to JsonPrimitive(false))) to false)) {
             reply = answer
             val mapping = c.colourMapping(id)
@@ -531,14 +530,47 @@ class CompanionClientTests {
             assertEquals("before every part has a spool", listOf(external), loaded(1 to 254))
             assertEquals("one spool to load, said once", listOf(external), loaded(1 to 254, 2 to 254))
             assertEquals("not for a spool that is only loaded", emptyList<Any>(), loaded(1 to 0, 2 to 1))
-            val sent = PrintChoice(spools = mapping.spools(mapping.proposedSlots), modelVersion = "v1").body.getValue("filaments").jsonArray
-            for (spool in sent) assertEquals(identity, spool.jsonObject.keys)
         }
         reply = replies.getValue("spools").jsonObject
         val external = c.filaments(id).filaments.last()
         assertEquals(listOf(external), listOf(external).loadedByHand())
         assertTrue(listOf(external.copy(manualFeedNote = " "), null).loadedByHand().isEmpty())
-        assertEquals(identity, PrintChoice(PrintColour.Tray(external)).body.getValue("filament").jsonObject.keys)
+    }
+
+    /** The computer checks that the loading step a print needs is the one its sheet said: every chosen spool goes back with
+     *  its own note, word for word, in the preview and in the print. An ordinary spool sends no key, as before. */
+    @Test fun estimateAndPrintReturnEachChosenSpoolsOwnLoadingNote() = runBlocking {
+        val replies = parseObject(contractFixture("mixed-feeds.json").readText())!!
+        var reply: Any = replies.getValue("colours")
+        val fake = FakeTransport { _, _ -> json(200, reply) }
+        val c = client(fake)
+        val ordinary = setOf("slot", "colour", "material", "name", "filamentId", "destinationId")
+        suspend fun sent(choice: PrintChoice): List<JsonObject> {
+            val before = fake.calls.size
+            reply = printerSelection("print", "estimate")
+            c.estimate(id, "p1s", choice)
+            reply = mapOf("object" to mapOf("id" to id, "state" to "printing", "createdAtMs" to 1, "updatedAtMs" to 2))
+            c.print(id, choice)
+            return fake.calls.drop(before).also { calls -> assertEquals(listOf("estimate", "print"), calls.map { it.request.url.substringAfterLast('/') }) }
+                .map { parseObject(it.request.body!!)!! }
+        }
+        val mapping = c.colourMapping(id)
+        for (body in sent(PrintChoice(spools = mapping.spools(mapping.proposedSlots), modelVersion = mapping.modelVersion))) {
+            val (black, external) = body.getValue("filaments").jsonArray.map { it.jsonObject }
+            assertEquals(ordinary, black.keys)
+            assertEquals(ordinary + "manualFeedNote", external.keys)
+            assertEquals(JsonPrimitive("Load this spool by hand before you print."), external["manualFeedNote"])
+        }
+
+        reply = replies.getValue("spools")
+        val (black, listed) = c.filaments(id).filaments
+        val external = listed.copy(manualFeedNote = " Feed it until it stops.\nThen close the lid. ")
+        for (body in sent(PrintChoice(PrintColour.Tray(external)))) assertEquals(JsonPrimitive(external.manualFeedNote), body.getValue("filament").jsonObject["manualFeedNote"])
+        for (body in sent(PrintChoice(PrintColour.Tray(black)))) assertEquals(ordinary, body.getValue("filament").jsonObject.keys)
+
+        // The sheet slices again when this body changes: another note on the same spool is another preview.
+        fun preview(note: String?) = PrintChoice(PrintColour.Tray(external.copy(manualFeedNote = note))).estimateBody("p1s")
+        assertEquals(3, setOf(preview(external.manualFeedNote), preview("Load it into the right nozzle."), preview(null)).size)
     }
 
     /** A printer can feel a spool and know nothing else about it: the row says only what was sent. A choice says it all. */

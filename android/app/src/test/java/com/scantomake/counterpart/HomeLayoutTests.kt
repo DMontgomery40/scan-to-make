@@ -1685,7 +1685,8 @@ class HomeLayoutTests {
 
     private val mixedFeeds by lazy { parseObject(contractFixture("mixed-feeds.json").readText())!! }
     private val FEED_REFUSAL = "One print feeds from one source: put every colour on AMS spools, or every colour on the external spool."
-    /** Print on a printer whose external spool is loaded by hand; the slices' bodies, as they are asked for. */
+    private val prints = java.util.Collections.synchronizedList(mutableListOf<JsonObject>())
+    /** Print on a printer whose external spool is loaded by hand; the slices' bodies, as they are asked for, and [prints]. */
     private fun mixedFeedSheet(spools: JsonObject? = null, colours: JsonObject? = null): List<JsonObject> {
         val slices = java.util.Collections.synchronizedList(mutableListOf<JsonObject>())
         multiColourSheet(model = if (colours != null) "current/parts.3mf" else "current/part.stl") { id -> FakeTransport { request, _ -> when {
@@ -1693,10 +1694,20 @@ class HomeLayoutTests {
             request.url.endsWith("/$id/filaments") -> json(200, spools!!)
             request.url.endsWith("/$id/estimate") -> { slices.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject)
                 json(200, JsonObject(printerSelection("print", "estimate") + ("destinationId" to JsonPrimitive("p1s")))) }
+            request.url.endsWith("/$id/print") -> { prints.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject)
+                json(200, mapOf("object" to mapOf("id" to id, "state" to "printing", "createdAtMs" to 1, "updatedAtMs" to 3))) }
             else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
         } } }
         return slices
     }
+    /** Presses Print and gives back what the shown slice was asked with, and what was printed. */
+    private fun sliceAndPrint(slices: List<JsonObject>): List<JsonObject> {
+        compose.waitUntil(10_000) { runCatching { printButton().assertIsEnabled() }.isSuccess }
+        printButton().performClick()
+        compose.waitUntil(10_000) { prints.isNotEmpty() }
+        return listOf(slices.last(), prints.single())
+    }
+    private val HAND_NOTE = JsonPrimitive("Load this spool by hand before you print.")
     private fun printButton() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction())
     /** On screen without scrolling, just above Print. */
     private fun loadingNoteIsBesidePrint() {
@@ -1713,6 +1724,12 @@ class HomeLayoutTests {
         compose.onNodeWithText(FEED_REFUSAL).assertDoesNotExist()
         loadingNoteIsBesidePrint()
         compose.onNodeWithText("#FF0000 isn’t loaded. Closest loaded: External Red PLA Basic.").assertExists()
+        for (body in sliceAndPrint(slices)) {
+            val (black, external) = body.getValue("filaments").jsonArray.map { it.jsonObject }
+            assertEquals(listOf(0, 254), listOf(black.slot, external.slot))
+            assertTrue("no key for a spool that is only loaded", "manualFeedNote" !in black)
+            assertEquals("the companion checks that the sheet said it", HAND_NOTE, external["manualFeedNote"])
+        }
     }
 
     /** A computer that doesn't say so keeps today's rule, and another spool lifts it. */
@@ -1739,9 +1756,20 @@ class HomeLayoutTests {
         compose.onNodeWithText("Red PLA Basic").performScrollTo().performClick()
         loadingNoteIsBesidePrint()
         compose.waitUntil(10_000) { slices.last().getValue("filament").jsonObject.slot == 254 }
-        assertEquals(null, slices.last().getValue("filament").jsonObject["manualFeedNote"])
+        assertEquals(HAND_NOTE, slices.last().getValue("filament").jsonObject["manualFeedNote"])
         compose.onNodeWithText("Black PLA Basic").performScrollTo().performClick()
         compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
+        compose.waitUntil(10_000) { slices.last().getValue("filament").jsonObject.slot == 0 }
+        for (body in sliceAndPrint(slices)) assertTrue("manualFeedNote" !in body.getValue("filament").jsonObject)
+    }
+
+    /** The printer's one proposal is a spool loaded by hand: chosen already, it goes back with its note untouched. */
+    @Test fun theOneProposedSpoolGoesBackWithItsLoadingNote() {
+        val external = mixedFeeds.getValue("spools").jsonObject.getValue("filaments").jsonArray.last().jsonObject
+        val slices = mixedFeedSheet(spools = parseObject("""{"filaments":[${JsonObject(external + ("suggested" to JsonPrimitive(true)))}]}""")!!)
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        loadingNoteIsBesidePrint()
+        for (body in sliceAndPrint(slices)) assertEquals(HAND_NOTE, body.getValue("filament").jsonObject["manualFeedNote"])
     }
 
     @Test fun colourMappingThatFailsHoldsPrintAndSaysWhy() {

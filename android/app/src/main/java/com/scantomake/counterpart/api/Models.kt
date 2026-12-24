@@ -423,7 +423,8 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
                            val feed: String? = null, val suggestion: String? = null,
-                           /** What to do by hand to load it, in the computer's words. Display only. */
+                           /** What to do by hand to load it, in the computer's words. Shown, and sent back exactly with this spool:
+                            *  that is how the computer knows the step was on the sheet. */
                            val manualFeedNote: String? = null) {
     val isExternal: Boolean get() = feed == "external"
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
@@ -438,8 +439,10 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
         if (text.length > suffix.length && text.uppercase().endsWith(suffix.uppercase())) text = text.dropLast(suffix.length)
         return text.ifEmpty { material }
     }
+    /** The spool as Estimate and Print send it; no `manualFeedNote` key when it has none, which an older computer refuses. */
     fun toJson(): JsonObject = JsonObject(mapOf("slot" to JsonPrimitive(slot), "colour" to JsonPrimitive(colour), "material" to JsonPrimitive(material),
-        "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)))
+        "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)) +
+        listOfNotNull(manualFeedNote?.let { "manualFeedNote" to JsonPrimitive(it) }))
 }
 
 /**

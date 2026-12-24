@@ -2597,7 +2597,8 @@ final class LayoutParityUITests: XCTestCase {
     }
 
     /// The companion says one print here can use both feeds, and how to load the spool that is loaded by hand: the sheet
-    /// allows the mix and says it beside Print, only while that spool is chosen.
+    /// allows the mix and says it beside Print, only while that spool is chosen. The fixture slices only for spools that come
+    /// back with the note they were listed with, so Print coming back says they did.
     func testAnExternalSpoolPrintsBesideTheOthersAndSaysHowToLoadItWithProjectsPresent() {
         for set in ["spools-external", "spools-external-colors"] {
             let app = launch(set: set, screen: "print-one")

@@ -357,7 +357,7 @@ export interface Filament {
   feed?: string;
   suggested?: boolean;
   suggestion?: string;
-  /** What to do by hand to load it, in the companion's words. Display only: never sent back. */
+  /** What to do by hand to load it, in the companion's words: shown, and sent back with the spool so it knows it was. */
   manualFeedNote?: string;
 }
 /**

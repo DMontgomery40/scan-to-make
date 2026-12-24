@@ -38,7 +38,8 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
     public let suggestion: String?
     /// Where the spool sits and which spools feed one print together, in the printer MCP's own words.
     public let label: String?, feed: String?
-    /// What to do by hand to load it, in the companion's words.
+    /// What to do by hand to load it, in the companion's words. Shown, and sent back exactly with this spool: that is how the
+    /// companion knows the step was on the sheet.
     public let manualFeedNote: String?
     public var id: Int { slot }
     public var external: Bool { feed == "external" }
@@ -50,9 +51,10 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
         self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.suggestion = nil; self.label = label; self.feed = feed
         self.manualFeedNote = manualFeedNote
     }
-    // label, feed and manualFeedNote are display: Print sends a tray back with only the identity the companion checks.
-    private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId }
-    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion, manualFeedNote }
+    // label and feed are display: Estimate and Print send a tray back with the identity the companion checks, and its loading
+    // note when it has one.
+    private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId, manualFeedNote }
+    private enum DisplayKeys: String, CodingKey { case label, feed, suggestion }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         slot = try values.decode(Int.self, forKey: .slot)
@@ -66,7 +68,7 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
         suggestion = try? display?.decodeIfPresent(String.self, forKey: .suggestion)
         label = try? display?.decodeIfPresent(String.self, forKey: .label)
         feed = try? display?.decodeIfPresent(String.self, forKey: .feed)
-        manualFeedNote = try? display?.decodeIfPresent(String.self, forKey: .manualFeedNote)
+        manualFeedNote = try? values.decodeIfPresent(String.self, forKey: .manualFeedNote)
     }
     private enum SuggestedKey: String, CodingKey { case suggested }
 }
@@ -417,9 +419,12 @@ public extension ControlClient {
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }
+    /// The chosen spool for Estimate and Print. No `manualFeedNote` key for one that has none: an older companion refuses it.
     fileprivate static func value(_ filament: PrinterFilament) -> JSONValue {
-        .object(["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
-            "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
+        var tray: [String: JSONValue] = ["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
+            "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)]
+        if let note = filament.manualFeedNote { tray["manualFeedNote"] = .string(note) }
+        return .object(tray)
     }
     /// Prints with the sheet's settings (`capabilities.printSettings`). A deadline after sending has an unknown outcome.
     func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil,

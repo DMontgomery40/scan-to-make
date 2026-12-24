@@ -10,7 +10,8 @@ public protocol LoadedSpool: Equatable, Sendable {
     var feed: String? { get }
     /// "A2 · Sunflower Yellow PLA Basic", as the sheets name it.
     var title: String { get }
-    /// What to do by hand to load it, in the companion's words. Display only: never part of what the spool is.
+    /// What to do by hand to load it, in the companion's words. Not part of which spool it is (`slot(keeping:in:suggested:)`),
+    /// but part of what is previewed and sent.
     var manualFeedNote: String? { get }
 }
 
@@ -194,6 +195,15 @@ public extension SpoolMapping {
             guard let slot = slots[part.index], listed.insert(slot).inserted else { return nil }
             return trays.first { $0.slot == slot }?.loadingNote
         }
+    }
+
+    /// These choices as a preview's key: another spool for a part, or the same spool with another loading note, is another
+    /// preview. The note goes with Estimate and Print, so a slice made before it changed isn't one to print.
+    func signature(slots: [Int: Int]) -> String {
+        slots.keys.sorted().map { index in
+            let slot = slots[index] ?? -1
+            return "\(index):\(slot):\(String(reflecting: trays.first { $0.slot == slot }?.manualFeedNote))"
+        }.joined(separator: ",")
     }
 
     /// Whether these choices can be previewed and printed. The companion sends a `problem` when no choice here would lift

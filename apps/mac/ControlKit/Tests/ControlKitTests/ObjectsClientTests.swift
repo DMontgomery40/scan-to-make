@@ -346,7 +346,7 @@ final class ObjectsClientTests: XCTestCase {
 
     /// Both lists carry the note for a spool loaded by hand, and the mapping whether one print can mix feeds. An older
     /// companion sends neither. The rules are the shared kit's (`LoadedSpoolsTests`), from the same replies.
-    func testMixedFeedsAndLoadingNotesArriveAndTheNoteIsNeverSentBack() async throws {
+    func testMixedFeedsAndLoadingNotesArrive() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<6 { root.deleteLastPathComponent() }
         let replies = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mixed-feeds.json"))) as? [String: Any])
@@ -365,11 +365,63 @@ final class ObjectsClientTests: XCTestCase {
         let loaded = try await ControlClient(socketPath: list.path).filaments(id).filaments
         XCTAssertNil(loaded[0].loadingNote)
         XCTAssertEqual(loaded[1].loadingNote, .init(slot: 254, spool: "External · Red PLA Basic", note: "Load this spool by hand before you print."))
-        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(loaded[1])) as! [String: Any]
-        XCTAssertEqual(Set(encoded.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"])
-        guard case .object(let sent)? = PrintSettings(colour: .tray(loaded[1])).params["filament"] else { return XCTFail("the chosen spool is sent") }
-        XCTAssertEqual(Set(sent.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"])
         withExtendedLifetime(list) {}
+    }
+
+    /// The companion checks that the loading step a print needs is the one its sheet said: every chosen spool goes back with
+    /// its own note, word for word, in the preview and in the print. An ordinary spool sends no key, as before.
+    func testEstimateAndPrintReturnEachChosenSpoolsOwnLoadingNote() async throws {
+        let words = " Load this spool by hand before you print.\nThen close the lid. "
+        let ordinary: Set<String> = ["slot", "colour", "material", "name", "filamentId", "destinationId"]
+        func spool(_ slot: Int, _ note: String?) throws -> PrinterFilament {
+            var listed: [String: Any] = ["slot": slot, "colour": "#C12E1F", "material": "PLA", "name": "Red PLA Basic", "filamentId": "GFA00", "destinationId": "p1s",
+                                         "label": "Spool \(slot)", "feed": note == nil ? "ams" : "external", "suggested": true]
+            if let note { listed["manualFeedNote"] = note }
+            return try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject: listed))
+        }
+        func sent(_ method: String, _ send: (ControlClient) async throws -> Void) async throws -> [String: Any] {
+            var params: [String: Any] = [:]
+            let estimate = ["destinationId": "p1s", "quality": "standard", "strength": "standard"]
+            let socket = try UnixFixture { request in
+                XCTAssertEqual(request["method"] as? String, method)
+                params = request["params"] as! [String: Any]
+                if method == "objects.estimate" { return [try reply(request, result: estimate)] }
+                return [try objectReply(request)]
+            }
+            try await send(ControlClient(socketPath: socket.path))
+            withExtendedLifetime(socket) {}
+            return params
+        }
+        let parts = [try spool(0, nil), try spool(254, words)]
+        let both = [
+            try await sent("objects.estimate") { _ = try await $0.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard, filaments: parts, modelVersion: "v1") },
+            try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, settings: PrintSettings(), filaments: parts, modelVersion: "v1") }]
+        for params in both {
+            let spools = try XCTUnwrap(params["filaments"] as? [[String: Any]])
+            XCTAssertEqual(spools.map { $0["slot"] as? Int }, [0, 254])
+            XCTAssertEqual(Set(spools[0].keys), ordinary)
+            XCTAssertEqual(Set(spools[1].keys), ordinary.union(["manualFeedNote"]))
+            XCTAssertEqual(spools[1]["manualFeedNote"] as? String, words)
+        }
+        for chosen in parts {
+            let settings = PrintSettings(colour: .tray(chosen))
+            let one = [
+                try await sent("objects.estimate") { _ = try await $0.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard, colour: settings.colour) },
+                try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, settings: settings) },
+                try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, filament: chosen) }]
+            for params in one {
+                let spool = try XCTUnwrap(params["filament"] as? [String: Any])
+                XCTAssertEqual(spool["manualFeedNote"] as? String, chosen.manualFeedNote)
+                XCTAssertEqual(Set(spool.keys), chosen.manualFeedNote == nil ? ordinary : ordinary.union(["manualFeedNote"]))
+            }
+            let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(chosen)) as? [String: Any])
+            XCTAssertEqual(encoded["manualFeedNote"] as? String, chosen.manualFeedNote, "encoded as it is sent")
+        }
+        // The sheet's preview is for these settings and spools: another note on the same spool isn't the same preview.
+        let quiet = try spool(254, nil), other = try spool(254, "Load it into the right nozzle.")
+        XCTAssertNotEqual(PrintSettings(colour: .tray(parts[1])), PrintSettings(colour: .tray(other)))
+        XCTAssertNotEqual(PrintSettings(colour: .tray(parts[1])), PrintSettings(colour: .tray(quiet)))
+        XCTAssertNotEqual(parts, [parts[0], other])
     }
 
     /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,

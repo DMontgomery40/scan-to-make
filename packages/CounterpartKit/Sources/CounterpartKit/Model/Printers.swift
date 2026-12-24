@@ -255,7 +255,8 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var label: String?
     /// Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them.
     public var feed: String?
-    /// What to do by hand to load it, in the companion's words. Display only.
+    /// What to do by hand to load it, in the companion's words. Shown, and sent back exactly with this spool: that is how the
+    /// companion knows the step was on the sheet.
     public var manualFeedNote: String?
     public var id: Int { slot }
 
@@ -283,10 +284,13 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
         return text.isEmpty ? material : text
     }
 
-    /// This tray as the companion takes it in `filament`/`filaments` (the same identity it reported).
+    /// This tray as the companion takes it in `filament`/`filaments`: the same identity it reported, and its loading note
+    /// when it has one. No key otherwise, so an ordinary spool is what every companion accepts.
     var jsonObject: [String: Any] {
-        ["slot": slot, "colour": colour, "material": material, "name": name,
-         "filamentId": filamentId, "destinationId": destinationId]
+        var tray: [String: Any] = ["slot": slot, "colour": colour, "material": material, "name": name,
+                                   "filamentId": filamentId, "destinationId": destinationId]
+        if let manualFeedNote { tray["manualFeedNote"] = manualFeedNote }
+        return tray
     }
 
     /// Red, green, blue in 0…1, from `colour`.

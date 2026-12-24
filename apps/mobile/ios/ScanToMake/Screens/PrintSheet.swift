@@ -677,8 +677,8 @@ private struct ProjectPrintSheet: View {
         mapping?.trays.first { $0.slot == mappingSlots[filament.index] }
     }
 
-    /// The mapping choices as a task key, so editing a spool re-slices the estimate with it.
-    private var mappingSignature: String { mappingSlots.keys.sorted().map { "\($0):\(mappingSlots[$0] ?? -1)" }.joined(separator: ",") }
+    /// The mapping choices as a task key, so editing a spool, or a reread that changes how to load it, re-slices the estimate.
+    private var mappingSignature: String { mapping?.signature(slots: mappingSlots) ?? "" }
 
     /// The chosen spools come from more than one of the MCP's feeds, and this print can't take the mix.
     private var mixedFeedSources: Bool { mapping?.mixesFeeds(slots: mappingSlots) ?? false }

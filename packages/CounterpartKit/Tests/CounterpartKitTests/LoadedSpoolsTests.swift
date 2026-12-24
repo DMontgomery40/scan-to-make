@@ -202,7 +202,7 @@ final class LoadedSpoolsTests: XCTestCase {
         }
     }
 
-    func testTheLoadingNoteFollowsTheChosenSpoolAndIsNeverSent() async throws {
+    func testTheLoadingNoteFollowsTheChosenSpool() async throws {
         let said = "Load this spool by hand before you print."
         let external = SpoolLoadingNote(slot: 254, spool: "External · Red PLA Basic", note: said)
         let map = try await client(mixedFeeds("colours")).0.colourMapping(id)
@@ -216,11 +216,75 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertNil(list.filaments[0].loadingNote)
         let chosen = list.filaments[1]
         XCTAssertEqual(chosen.loadingNote, external)
-        XCTAssertEqual(Set(chosen.jsonObject.keys), ["slot", "colour", "material", "name", "filamentId", "destinationId"], "Print sends what the spool is")
         // The same spool with other words, or none, is still the same spool.
         var quiet = chosen; quiet.manualFeedNote = " "
         XCTAssertNil(quiet.loadingNote)
         XCTAssertEqual(LoadedSpools.slot(keeping: chosen, in: [quiet], suggested: nil), 254)
+    }
+
+    /// The bodies of Estimate and then Print for these choices.
+    private func sent(_ colour: PrintColour?, _ spools: [PrinterFilament] = []) async throws -> [[String: Any]] {
+        let object: [String: Any] = ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "printing", "kind": "fit", "photos": [Any](), "title": "Clip", "instructions": "Clip"]
+        let (mac, transport) = try client(["object": object, "destinationId": "p1s", "quality": "standard", "strength": "standard", "seconds": 40])
+        let version = spools.isEmpty ? nil : "fixture-sign-v1"
+        _ = try await mac.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard, filaments: spools, filamentsModelVersion: version, colour: colour)
+        _ = try await mac.print(id, choice: PrintChoice(colour: colour, filaments: spools, filamentsModelVersion: version))
+        XCTAssertEqual(transport.calls.map { $0.request.url?.lastPathComponent }, ["estimate", "print"])
+        return try transport.calls.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.request.httpBody!) as? [String: Any]) }
+    }
+
+    /// The companion checks that the loading step a print needs is the one its sheet said: every chosen spool goes back with
+    /// its own note, word for word, in the preview and in the print. An ordinary spool sends no key, as before.
+    func testEstimateAndPrintReturnEachChosenSpoolsOwnLoadingNote() async throws {
+        let ordinary: Set<String> = ["slot", "colour", "material", "name", "filamentId", "destinationId"]
+        let map = try await client(mixedFeeds("colours")).0.colourMapping(id)
+        let chosen = try XCTUnwrap(map.spools(slots: map.suggestedSlots))
+        for body in try await sent(nil, chosen) {
+            let spools = try XCTUnwrap(body["filaments"] as? [[String: Any]])
+            XCTAssertEqual(spools.map { $0["slot"] as? Int }, [0, 254])
+            XCTAssertEqual(Set(spools[0].keys), ordinary)
+            XCTAssertEqual(Set(spools[1].keys), ordinary.union(["manualFeedNote"]))
+            XCTAssertEqual(spools[1]["manualFeedNote"] as? String, "Load this spool by hand before you print.")
+        }
+
+        // One spool for the whole model, proposed by the printer and never touched. Its words go back as they came.
+        var reply = try mixedFeeds("spools")
+        let listed = try XCTUnwrap(reply["filaments"] as? [[String: Any]])
+        let words = " Feed it until it stops.\nThen close the lid. "
+        reply["filaments"] = [listed[1].merging(["suggested": true, "manualFeedNote": words]) { $1 }]
+        let only = try await client(reply).0.filaments(id).filaments
+        let slot = LoadedSpools.slot(keeping: nil, in: only, suggested: only.first { $0.suggested == true }?.slot)
+        let proposed = try XCTUnwrap(only.first { $0.slot == slot })
+        for body in try await sent(.tray(proposed)) {
+            XCTAssertEqual((body["filament"] as? [String: Any])?["manualFeedNote"] as? String, words)
+        }
+        let black = try await client(mixedFeeds("spools")).0.filaments(id).filaments[0]
+        for body in try await sent(.tray(black)) {
+            XCTAssertEqual((body["filament"] as? [String: Any]).map { Set($0.keys) }, ordinary)
+        }
+    }
+
+    /// The spools were read again and one of them now loads another way: it stays chosen, but the slice on screen isn't of it.
+    func testAnotherLoadingNoteIsAnotherPreview() async throws {
+        let reply = try mixedFeeds("colours")
+        let before = try await client(reply).0.colourMapping(id)
+        var trays = try XCTUnwrap(reply["trays"] as? [[String: Any]])
+        trays[2]["manualFeedNote"] = "Load it into the right nozzle."
+        let after = try await client(reply.merging(["trays": trays]) { $1 }).0.colourMapping(id)
+        trays[2]["manualFeedNote"] = nil
+        let ordinary = try await client(reply.merging(["trays": trays]) { $1 }).0.colourMapping(id)
+
+        let slots = after.slots(keeping: before, chosen: before.suggestedSlots)
+        XCTAssertEqual(slots, [1: 0, 2: 254], "still the spools that were chosen")
+        XCTAssertEqual(after.spools(slots: slots)?.last?.manualFeedNote, "Load it into the right nozzle.", "with the note it has now")
+        XCTAssertEqual(Set([before, after, ordinary].map { $0.signature(slots: slots) }).count, 3, "gained, lost or reworded")
+        XCTAssertEqual(before.signature(slots: [1: 0, 2: 1]), after.signature(slots: [1: 0, 2: 1]), "a spool that isn't chosen changes nothing")
+        XCTAssertNotEqual(before.signature(slots: [1: 0, 2: 1]), before.signature(slots: [1: 1, 2: 0]))
+
+        // One spool: the sheets compare the choice itself, the iPhone's as text.
+        let (said, unsaid) = try (PrintColour.tray(XCTUnwrap(before.trays.last)), PrintColour.tray(XCTUnwrap(ordinary.trays.last)))
+        XCTAssertNotEqual(said, unsaid)
+        XCTAssertNotEqual(String(describing: said), String(describing: unsaid))
     }
 
     #if canImport(AppKit)

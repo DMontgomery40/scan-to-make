@@ -1923,6 +1923,13 @@ private func project(_ item: [String: Any]) throws -> Project {
         try await checkPreviewAndPrint(result: mixedFeeds(), multi: true, expectedSlots: [0, 254])
     }
 
+    /// The printer's one proposal is a spool loaded by hand: it is chosen already, and goes back with its note.
+    func testMacPrintReturnsTheLoadingNoteOfTheOneProposedSpool() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "label": "External", "feed": "external", "filamentId": "GFA00", "name": "Black PLA Basic",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true, "manualFeedNote": "Load this spool by hand before you print."]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false)
+    }
+
     func testMacPrintWaitsForLateSettingsAndIgnoresPriorPrinterInventoryFailure() async throws {
         let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
                                     "material": "PLA", "colour": "#1A1A1A", "suggested": true]
@@ -2171,6 +2178,11 @@ private func project(_ item: [String: Any]) throws -> Project {
             try await Task.sleep(for:.milliseconds(50))
         }
         XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .printing)
+        // Each spool goes back with the loading note it was listed with, and none when it had none.
+        let listed = (result["trays"] ?? result["filaments"]) as? [[String: Any]] ?? []
+        func note(_ slot: Int) -> String? {
+            listed.first { $0["slot"] as? Int == slot && $0["destinationId"] as? String == destination }?["manualFeedNote"] as? String
+        }
         for socket in [preview,send] {
             let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
             if multi {
@@ -2178,11 +2190,13 @@ private func project(_ item: [String: Any]) throws -> Project {
                 let spools = try XCTUnwrap(parameters["filaments"] as? [[String:Any]])
                 XCTAssertEqual(spools.compactMap { $0["slot"] as? Int }, expectedSlots)
                 XCTAssertEqual(spools.compactMap { $0["destinationId"] as? String }, Array(repeating: destination, count: expectedSlots.count))
+                XCTAssertEqual(spools.map { $0["manualFeedNote"] as? String }, expectedSlots.map { note($0) })
                 XCTAssertEqual(parameters["filamentsModelVersion"] as? String, "fixture-sign-v1")
             } else {
                 let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
                 XCTAssertEqual(spool["slot"] as? Int, 0)
                 XCTAssertEqual(spool["filamentId"] as? String, "GFA00")
+                XCTAssertEqual(spool["manualFeedNote"] as? String, note(0))
             }
             XCTAssertNil(parameters["colour"])
             if socket === send {

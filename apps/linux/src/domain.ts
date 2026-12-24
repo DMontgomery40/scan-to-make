@@ -526,9 +526,10 @@ export function offeredChoices(
     pauseBeforeLayers: offers("layerPauses") ? c.pauseBeforeLayers : [],
   };
 }
-/** A spool as the companion takes it back: it refuses a field it doesn't know, and the loading note is only for the sheet. */
-const sentSpool = ({ manualFeedNote: _note, ...spool }: Filament): Filament => spool;
-/** `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. */
+/**
+ * `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. Spools go back whole, as the
+ * companion listed them, loading note included.
+ */
 export function estimateRequest(id: string, c: PrintChoices) {
   return {
     id,
@@ -537,9 +538,9 @@ export function estimateRequest(id: string, c: PrintChoices) {
     strength: c.strength,
     ...(c.copies !== undefined ? { copies: c.copies } : {}),
     ...(c.spools?.length
-      ? { filaments: c.spools.map(sentSpool), filamentsModelVersion: c.modelVersion }
+      ? { filaments: c.spools, filamentsModelVersion: c.modelVersion }
       : c.filament
-        ? { filament: sentSpool(c.filament) }
+        ? { filament: c.filament }
         : c.material
           ? { colour: { material: c.material } }
           : {}),

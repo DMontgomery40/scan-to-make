@@ -2839,9 +2839,8 @@ test("#912: a problem no choice can lift holds Print even after every part has a
 const mixedFeedReplies = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/mixed-feeds.json", import.meta.url), "utf8"));
 const HAND_NOTE = "External · Red PLA Basic\nLoad this spool by hand before you print.";
 const loadingNotes = (page: HTMLElement) => [...page.querySelectorAll(".spool-loading")].map(e => e.textContent);
-const identity = ({slot,colour,material,name,filamentId,destinationId}: Record<string, unknown>) => ({slot,colour,material,name,filamentId,destinationId});
 
-test("mixed feeds: spools from two feeds print together only when the companion says so, and never send the loading note", async () => {
+test("mixed feeds: spools from two feeds print together only when the companion says so, each sent back with its own loading note", async () => {
   const { PrintSheet } = await import("../src/PrintSheet");
   const { mixesFeeds } = await import("../src/domain.ts");
   const parts = {...stl,printerDestinationId:"p1s",current:{model:"current/model.3mf",renders:[]}};
@@ -2869,8 +2868,9 @@ test("mixed feeds: spools from two feeds print together only when the companion 
         assert.deepEqual(sent.map(([method]) => method),["objects.estimate","objects.print"]);
         for (const [,params] of sent) {
           const spools = params.filaments as Record<string, unknown>[];
-          assert.deepEqual(spools.map(identity),[silent.trays[0],silent.trays[2]].map(identity));
-          assert.ok(spools.every(spool => !("manualFeedNote" in spool)),"the companion refuses a field it doesn't know");
+          assert.deepEqual(spools,[silent.trays[0],silent.trays[2]],"as the companion listed them");
+          assert.deepEqual(spools.map(spool => spool.manualFeedNote),[undefined,"Load this spool by hand before you print."]);
+          assert.ok(!("manualFeedNote" in spools[0]),"no key for a spool that is only loaded");
         }
         return;
       }
@@ -2889,12 +2889,12 @@ test("mixed feeds: spools from two feeds print together only when the companion 
   }
 });
 
-test("a one-colour model says how to load the chosen spool beside Print, and never sends that note", async () => {
+test("a one-colour model says how to load the chosen spool beside Print, and sends that note back with it", async () => {
   const { PrintSheet } = await import("../src/PrintSheet");
   const single = {...stl,printerDestinationId:"p1s"};
   const [black,external] = mixedFeedReplies.spools.filaments;
-  // Another spool's note, or a blank one, says nothing.
-  const list = [{...black,manualFeedNote:" "},external];
+  // Another spool's note says nothing here.
+  const list = [black,external];
   const sent: Record<string, unknown>[] = [];
   await withDesktop((method,params) => {
     if (method === "objects.filaments") return {filaments:list};
@@ -2909,11 +2909,48 @@ test("a one-colour model says how to load the chosen spool beside Print, and nev
     await pickSpool(spoolSelect(page)!,254);
     assert.deepEqual(loadingNotes(page),[HAND_NOTE],"at once, before the preview");
     await waitForSlice();
-    assert.deepEqual(sent.map(identity),[black,external].map(identity));
-    assert.ok(sent.every(spool => !("manualFeedNote" in spool)));
+    assert.deepEqual(sent,[black,external]);
+    assert.ok(!("manualFeedNote" in sent[0]));
     const note = page.querySelector(".spool-loading")!;
     assert.ok(note.nextElementSibling!.classList.contains("dialog-actions"),"right above Print");
     await pickSpool(spoolSelect(page)!,0);
     assert.deepEqual(loadingNotes(page),[]);
+  });
+});
+
+test("the one proposed spool goes back with its loading note, and a reread that changes the note slices again", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const single = {...stl,printerDestinationId:"p1s"};
+  const digest = "b".repeat(64);
+  // Words go back as they came. The blocked spool is only here for Read Again.
+  let note: string | undefined = " Feed it until it stops.\nThen close the lid. ";
+  const listed = () => ({...mixedFeedReplies.spools.filaments[1],suggested:true,...(note ? {manualFeedNote:note} : {manualFeedNote:undefined})});
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return JSON.parse(JSON.stringify({filaments:[listed()],unavailable:cannot(spools(4,5)).map(s => ({...s,destinationId:"p1s"}))}));
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate" || method === "objects.print") sent.push([method,params.filament as Record<string, unknown>]);
+    if (method === "objects.estimate") return {destinationId:"p1s",sliceSha256:digest,
+      preview:{sha256:digest,views:[{name:"top",label:"Top",png:"",width:1,height:1}]}};
+    return {object:single};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:single,printers:[{...readyP1S,capabilities:{filaments:"ams"}}],apply(){},onClose(){}}));
+    await waitForSlice();
+    assert.deepEqual(sent.map(([method,spool]) => [method,spool.manualFeedNote]),[["objects.estimate",note]]);
+    for (const next of ["Load it into the right nozzle.",undefined]) {
+      note = next;
+      await press(page,"Read Again");
+      assert.ok(desktopButton(page,`Print on ${readyP1S.name}`).disabled,"the slice on screen was made for other words");
+      await waitForSlice();
+      assert.equal(sent.at(-1)![1].manualFeedNote,next);
+      assert.equal("manualFeedNote" in sent.at(-1)![1],next !== undefined);
+      assert.equal(loadingNotes(page).length,next ? 1 : 0);
+    }
+    assert.equal(sent.length,3);
+    note = "Load it into the right nozzle.";
+    await press(page,"Read Again");
+    await waitForSlice();
+    await act(async () => { desktopButton(page,`Print on ${readyP1S.name}`).click(); });
+    assert.deepEqual(sent.slice(-2).map(([method,spool]) => [method,spool.manualFeedNote]),[["objects.estimate",note],["objects.print",note]]);
   });
 });

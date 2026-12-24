@@ -1404,6 +1404,20 @@ struct FixtureTransport: HTTPTransport {
                     return json(["error": ["code": "conflict", "message": "The printer changed after the preview. Check the new preview, then print."]], 409)
                 }
             }
+            // `spools-external`: as the companion does, a preview or print whose spools don't come back with the loading note
+            // they were listed with is refused.
+            if Fixtures.spoolSet == "external", ["estimate", "print"].contains(parts[3]), method == "POST" {
+                let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                var sent = asked?["filaments"] as? [[String: Any]] ?? []
+                if let one = asked?["filament"] as? [String: Any] { sent.append(one) }
+                let listed = Fixtures.docks("trays")["trays"] as? [[String: Any]] ?? []
+                for spool in sent {
+                    let tray = listed.first { $0["slot"] as? Int == spool["slot"] as? Int }
+                    guard spool["manualFeedNote"] as? String == tray?["manualFeedNote"] as? String else {
+                        return json(["error": ["code": "invalid-state", "message": "How a chosen spool loads changed. Check the preview again."]], 409)
+                    }
+                }
+            }
             if parts[3] == "estimate", method == "POST" {
                 let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let destination = asked?["destinationId"] as? String ?? printer(of: id)
