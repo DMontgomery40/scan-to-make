@@ -922,7 +922,7 @@ class HomeLayoutTests {
         home()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("3D scan platform")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Start with something useful").assertExists()
-        compose.onNodeWithText("Vernier caliper with depth gauge").assertExists()
+        compose.onNodeWithText("Vernier caliper").assertExists()
         // This is Home with projects, not the empty Home's job cards.
         compose.onNodeWithText("Make something that fits").assertDoesNotExist()
     }
@@ -1059,7 +1059,7 @@ class HomeLayoutTests {
         state.loaded.value = true
         home()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("3D scan platform")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Vernier caliper with depth gauge").assertExists()
+        compose.onNodeWithText("Vernier caliper").assertExists()
     }
 
     /** F6: "…then try again" names a button; the banner carries it, plus the way to a different computer. */

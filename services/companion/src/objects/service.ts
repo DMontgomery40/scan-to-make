@@ -4854,9 +4854,20 @@ export class ObjectService {
   /** The kit a starter's project accepted, as kept in its cache (kit.json names each file by sha256), when all of it is there. */
   async #cachedKit(starter: StarterProject): Promise<string[] | undefined> {
     const root = this.#starterCacheDir(starter);
-    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown}, () => undefined);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}, () => undefined);
     const wanted = Array.isArray(kit?.sha256) ? kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) : [];
     if (!wanted.length) return undefined;
+    const pins = starter.sha256 ?? [];
+    if (pins.length) {
+      if (kit?.republished === true) {
+        const recordedCatalog = Array.isArray(kit.catalog)
+          ? kit.catalog.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
+          : undefined;
+        if (recordedCatalog && [...recordedCatalog].sort().join() !== [...pins].sort().join()) return undefined;
+      } else if (!pins.every(sha256 => wanted.includes(sha256))) {
+        return undefined;
+      }
+    }
     const files = await this.#starterDownloads(starter, await this.#modelFiles(root, 1));
     const found = wanted.map(sha256 => files.find(file => file.sha256 === sha256));
     return found.every(Boolean) ? found.map(file => file!.path) : undefined;
@@ -4901,12 +4912,17 @@ export class ObjectService {
       }
     }
     if (kit?.sha256.length) {
-      const recorded = await readFile(join(root, 'kit.json'), 'utf8').then(text => (JSON.parse(text) as {sha256?: string[]}).sha256 ?? [], () => [] as string[]);
-      if ([...recorded].sort().join() === [...kit.sha256].sort().join()) return;
+      const prior = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: string[]; republished?: boolean; catalog?: string[]}, () => undefined);
+      const recorded = prior?.sha256 ?? [];
+      const catalogPins = starter.sha256?.length ? [...starter.sha256] : undefined;
+      const sameKit = [...recorded].sort().join() === [...kit.sha256].sort().join()
+        && Boolean(prior?.republished) === Boolean(kit.republished)
+        && [...(prior?.catalog ?? [])].sort().join() === [...(catalogPins ?? [])].sort().join();
+      if (sameKit) return;
       // Logged once, when the kit is first recorded: later taps use it without a pass.
       if (kit.republished) console.error(`starter ${starter.id}: the designer’s files differ from the catalog’s pinned sha256 (republished?); kept as its kit: ${kit.sha256.join(', ')} (catalog: ${(starter.sha256 ?? []).join(', ')})`);
       const temporary = join(root, `.kit-${randomUUID()}`);
-      try { await mkdir(root, {recursive: true, mode: 0o700}); await writeFile(temporary, JSON.stringify({sha256: kit.sha256, ...(kit.republished ? {republished: true} : {})}), {mode: 0o600}); await rename(temporary, join(root, 'kit.json')); }
+      try { await mkdir(root, {recursive: true, mode: 0o700}); await writeFile(temporary, JSON.stringify({sha256: kit.sha256, ...(kit.republished ? {republished: true} : {}), ...(catalogPins ? {catalog: catalogPins} : {})}), {mode: 0o600}); await rename(temporary, join(root, 'kit.json')); }
       catch (error) { await rm(temporary, {force: true}); console.error(`starter ${starter.id}: couldn’t record its kit: ${error instanceof Error ? error.message : String(error)}`); }
     }
   }
@@ -4968,7 +4984,7 @@ export class ObjectService {
     const current = {model: first.path, renders: firstPlate?.thumbnail ? [firstPlate.thumbnail] : [], ...(summary ? {summary} : {})};
     const published = {original: originals, current: current.model, receipts};
     const credit = {...(first.credit ?? info.credit), ...(first.designer ? {designer: first.designer} : {}), ...(first.licence ? {licence: first.licence} : {})};
-    // A starter keeps all its files and plates (the rig's six plates; the caliper and its depth gauge), each printed
+    // A starter keeps all its files and plates (the rig's six plates; the caliper's 150 mm and 220 mm plates), each printed
     // from the plate picker, so it is ready without a question. Any other published model asks which to print.
     const ask = options.length > 1 && !object.starterId ? {id: randomUUID(), type: 'choice' as const, kind: 'choice' as const, question: 'Which file and plate would you like to print?', options,
       multiple: false, answers: ['choice' as const], status: 'open' as const, askedAtMs: now} : undefined;

@@ -70,7 +70,7 @@ test('a starter gets the designer’s own files and is ready to print, with ever
  assert.equal(asked.length,2,'one download pass per starter');
  const caliperAsk=asked[0];
  assert.equal(caliperAsk.link.url,'https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths');
- assert.match(caliperAsk.request,/150 mm/);assert.match(caliperAsk.request,/DEPTH GAUGE/);
+ assert.match(caliperAsk.request,/150 mm/);assert.match(caliperAsk.request,/220 mm/);
  assert.match(asked[1].request,/six plates/);
  await assert.rejects(service.addStarter('../caliper-card'),/starter/i);
 });
@@ -386,7 +386,7 @@ test('a starter’s own download in Downloads is used with no worker run: by its
 test('the bundled catalog pins each starter’s published files, read from the real downloads',async()=>{
  const rigEntry=CATALOG.find(item=>item.id==='scan-platform'),caliperEntry=CATALOG.find(item=>item.id==='long-vernier-caliper');
  assert.deepEqual(rigEntry.sha256,['483a2e4b6ea8487a2f9331e6d27ecd2d1eed2161391624c2daae2c9f684f8219']);assert.equal(rigEntry.files,1);assert.equal(rigEntry.plates,6);
- assert.deepEqual(caliperEntry.sha256,['f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e','95554a2bf390fd6cdfa5fa1c27087945799e633dfdbebb38091befa7864c58aa']);
+ assert.deepEqual(caliperEntry.sha256,['f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e','e08c4d77bc6bafd708e3fee653c7880732384f955622c2d7fbd93ce1f88af7bf']);assert.equal(caliperEntry.files,2);assert.equal(caliperEntry.plates,2);
 });
 test('a starter never takes a download that isn’t the designer’s, nor half a kit',async t=>{
  for(const [label,names] of [['another designer',[['caliper.3mf','Somebody else’s caliper']]],
@@ -507,4 +507,21 @@ test('concurrent starter taps return one project; a deleted starter can be added
  await service.settled(a.id);
  await service.delete(a.id);
  const fresh=await service.addStarter('scan-platform');assert.notEqual(fresh.id,a.id);assert.equal(fresh.print,undefined);
+});
+test('updating a starter’s pinned sha256 invalidates an older cached kit',async t=>{
+ const CALIPER_220=model('Vernier Caliper Ruler 220mm COLOR',['Plate 1']);
+ let currentCatalog=id=>pinnedCatalog(id);
+ let which='old';
+ const {service,asked}=await setup(t,async(_input,root)=>which==='old'?caliper(root):downloaded(root,[['Vernier+Caliper+Ruler+150mm+COLOR-02.3mf',COLOR],['Vernier+Caliper+Ruler+220mm+COLOR-02.3mf',CALIPER_220]]),{starter:id=>currentCatalog(id)});
+ const first=await service.settled((await service.addStarter('long-vernier-caliper')).id);
+ assert.equal(first.state,'ready');assert.equal(asked.length,1);
+ await service.delete(first.id);
+ // Catalog updates the starter's second file from the old gauge to the 220 mm caliper.
+ const base=CATALOG.find(item=>item.id==='long-vernier-caliper');
+ currentCatalog=id=>id==='long-vernier-caliper'?{...base,sha256:[sha(COLOR),sha(CALIPER_220)]}:pinnedCatalog(id);
+ which='new';
+ const updated=await service.settled((await service.addStarter('long-vernier-caliper')).id);
+ assert.equal(updated.state,'ready');assert.equal(asked.length,2,'stale cached kit invalidated after catalog pins changed');
+ assert.deepEqual(updated.files.receipts.map(r=>r.sha256).sort(),[sha(COLOR),sha(CALIPER_220)].sort());
+ assert.equal(publicObject(updated).plates.length,2);
 });

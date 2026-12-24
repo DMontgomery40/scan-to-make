@@ -442,7 +442,7 @@ export function App() {
                         {starter.id === "long-vernier-caliper" ? (
                           <img
                             src={vernierImage}
-                            alt="Vernier caliper with depth gauge"
+                            alt={starter.title}
                           />
                         ) : (
                           <div className="starter-symbol" aria-hidden>

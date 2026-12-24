@@ -20,10 +20,10 @@
   },
   {
     "id": "long-vernier-caliper",
-    "title": "Vernier caliper with depth gauge",
-    "subtitle": "Measure larger parts and depths",
-    "summary": "The two-colour vernier caliper by 3D Print Masters Hub, in its 150 mm length, with its depth gauge.",
-    "instructions": "The 150 mm colour caliper with its 150 mm DEPTH GAUGE, as 3D Print Masters Hub published them on MakerWorld (the designer’s two print profiles, both original 3MF files), kept together in this project. If the depth gauge is only offered for the 220 mm version, get the 220 mm caliper and its depth gauge instead. Print the body, slider and depth gauge, assemble them as the designer shows, and check measurements against a known ruler.",
+    "title": "Vernier caliper",
+    "subtitle": "Measure parts in 150 mm or 220 mm",
+    "summary": "The two-colour vernier caliper by 3D Print Masters Hub, in both 150 mm and 220 mm lengths.",
+    "instructions": "Both colour lengths of the vernier caliper — the 150 mm COLOR print profile and the 220 mm COLOR print profile — as 3D Print Masters Hub published them on MakerWorld (both original 3MF files), kept together as two plates in this project. Pick the 150 mm plate for compact beds (A1 mini and up) or the 220 mm plate for larger parts, print both pieces flat with two colours, assemble them as the designer shows, and check measurements against a known ruler.",
     "designer": "3D Print Masters Hub",
     "site": "MakerWorld",
     "url": "https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths",
@@ -31,9 +31,10 @@
     "symbol": "ruler.fill",
     "image": "vernier.png",
     "imageCredit": "3D Print Masters Hub · original print-profile preview",
-    "detail": "150 mm + depth gauge",
+    "detail": "2 plates · 150 mm & 220 mm",
     "source": "makerworld",
     "files": 2,
-    "sha256": ["f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e", "95554a2bf390fd6cdfa5fa1c27087945799e633dfdbebb38091befa7864c58aa"]
+    "plates": 2,
+    "sha256": ["f3a30ef247a4d1778e075b834c81d027933a0c3f10d53d6d71695e1ca160077e", "e08c4d77bc6bafd708e3fee653c7880732384f955622c2d7fbd93ce1f88af7bf"]
   }
 ]
