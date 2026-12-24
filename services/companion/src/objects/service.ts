@@ -573,7 +573,9 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name
   }
   const used = [...new Set(file.flatMap(({index}) => index ? [index] : []))].sort((a, b) => a - b);
   const count = Math.max(slots, used.at(-1) ?? 0);
-  const ordered = new Map(used.map((index, i) => [index, declared.length === count ? declared[index - 1] : declared.length === used.length ? declared[i] : undefined]));
+  // With an unnumbered mesh we cannot tell whether a hole in the numbering is an unused filament.
+  const sparse = declared.length === used.length && file.every(part => part.index);
+  const ordered = new Map(used.map((index, i) => [index, declared.length === count ? declared[index - 1] : sparse ? declared[i] : undefined]));
   return {count, lookup: (name?: string, index?: number) => named.get(key(name) ?? '') ?? (index ? ordered.get(index) : undefined)};
 }
 /** #874 P2-3: a part mesh the printer MCP writes is read only up to these sizes (all of a design's parts or none). */
