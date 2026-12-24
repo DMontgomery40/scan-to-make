@@ -374,7 +374,7 @@ type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['n
 interface JobColour {
   selection?: PrinterSelection;
   slicer?: PrinterSlicer;
-  multipart?: {identities: ReturnType<typeof expectedSpool>[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
+  multipart?: {identities: ReturnType<typeof expectedSpool>[]; loading?: {index:number; note:string}[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
 function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour']): NonNullable<FilamentProposalInput['single']> {
@@ -392,6 +392,14 @@ function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, in
 // A newly empty hotend can require manual loading even if the reel and profile stayed the same.
 function expectedSpool(tray: FilamentChoice, index = 1) {
   return {...chosenIdentity(tray, index), manualFeed: !!tray.manualFeedNote};
+}
+
+// A file hash can be identical before and after loading. Only the sheet knows which instruction it displayed.
+function checkLoading(tray: FilamentChoice | undefined, choice: FilamentChoice | undefined, previewed: boolean) {
+  if (tray?.manualFeedNote && (choice?.slot !== tray.slot || choice.manualFeedNote !== tray.manualFeedNote))
+    throw new InvalidStateError(previewed
+      ? 'Filament loading changed since the preview. Reopen Print and check the spool.'
+      : 'This spool needs manual loading. Reopen Print to see how to load it.');
 }
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
@@ -518,6 +526,7 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
     : value;
   return createHash('sha256').update(JSON.stringify(canonical({model, destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
     ...(recipe.single?.tray ? {spool:expectedSpool(recipe.single.tray)} : {}),
+    loading:recipe.single?.tray?.manualFeedNote ?? recipe.multipart?.loading,
     spools:recipe.multipart?.identities, spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
@@ -1738,6 +1747,11 @@ export class ObjectService {
     // Slicing takes one profile per declared filament, used or not; the printer is sent a tray only for the
     // filaments this plate prints and -1 for the rest, as Bambu Studio sends it (the MCP's to apply, PRD §8.0).
     const at = (index: number) => byIndex.get(index) ?? first;
+    const loading = model.flatMap(({index}, i) => {
+      const tray = at(index);
+      checkLoading(tray, options.filaments?.[i], !!options.sliceSha256);
+      return tray.manualFeedNote ? [{index, note:tray.manualFeedNote}] : [];
+    });
     const amsMapping = Array.from({length: slots}, (_, i) => byIndex.get(i + 1)?.slot ?? -1);
     const feeds = new Map(proposal.trays.map(tray => [tray.slot, tray.feed]));
     // Stick to the same printer and the same proposal contract at every check.
@@ -1755,12 +1769,12 @@ export class ObjectService {
             const tray = checked.get(previous.slot), expected = at(previous.index);
             return mapped.get(previous.index) !== previous.slot || !tray || tray.colour.toUpperCase() !== previous.colour.toUpperCase()
               || tray.material !== previous.material || tray.filamentId !== previous.filamentId || tray.feed !== expected.feed
-              || !!tray.manualFeedNote !== previous.manualFeed
+              || tray.manualFeedNote !== expected.manualFeedNote
               || (!sliced && (!tray.sliceable || tray.profile !== expected.profile ||
                 tray.nozzle?.diameter !== expected.nozzle?.diameter || tray.nozzle?.flow !== expected.nozzle?.flow));
           })) throw new InvalidStateError('A chosen spool or profile changed before printing started. Nothing was sent. Reopen the print sheet and check the colours.');
     };
-    const multipart = {identities, recheck, spools:spools(model.map(({index}) => spool(at(index), index)))};
+    const multipart = {identities, recheck, ...(loading.length ? {loading} : {}), spools:spools(model.map(({index}) => spool(at(index), index)))};
     const mapped: PrinterSelection = {...selection,
       useAms: model.some(filament => feeds.get(at(filament.index).slot) === 'ams'),
       amsMapping, amsSlots: undefined, autoMatchAms: false};
@@ -2616,13 +2630,14 @@ export class ObjectService {
       return {...answer, tray:tray && ObjectService.#choice(tray, target)};
     };
     const plan = await query(choice);
+    checkLoading(plan.tray, choice, !!options.sliceSha256);
     const {proposedSlot, selectedSlot, reason, note} = plan;
     const recheck = async () => {
       // Re-submit the complete spool identity, even for a default picked by the service.
       // A fixed feed has no tray. The job must still refer to the same material and profile.
       const now = await query(plan.tray);
       if (now.profile !== plan.profile || now.selection?.material !== plan.selection?.material
-          || !!now.tray?.manualFeedNote !== !!plan.tray?.manualFeedNote
+          || now.tray?.manualFeedNote !== plan.tray?.manualFeedNote
           || now.tray?.nozzle?.diameter !== plan.tray?.nozzle?.diameter || now.tray?.nozzle?.flow !== plan.tray?.nozzle?.flow
           || now.colour !== plan.colour || now.selection?.useAms !== plan.selection?.useAms
           || now.spoolId !== plan.spoolId || now.useSlicerDefault !== plan.useSlicerDefault

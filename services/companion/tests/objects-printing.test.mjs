@@ -806,6 +806,54 @@ test('a spool that becomes manual after Estimate or during dispatch cannot use a
   }
 });
 
+for (const kind of ['single', 'multipart', 'sliced']) {
+  test(`a ${kind} preview binds the load instruction the sheet actually showed, even for identical bytes`, async t => {
+    const f = await setup(t, {reports:[status('RUNNING',10)]});
+    if (kind !== 'single') await multipart(f, {
+      bytes: twoPart3mf({filament_colour:['#000000','#FEC600'], filament_type:['PETG','PLA']}),
+      kind:'published', publishedSelection:{fileIndex:0, plateIndex:0, sliced:kind === 'sliced'},
+    });
+    const {id} = f.object, runner = f.deps.print.services.runner;
+    const propose = runner.proposeFilaments.bind(runner);
+    let note;
+    runner.proposeFilaments = async input => {
+      const answer = structuredClone(await propose(input));
+      if (note) for (const tray of answer.trays) tray.manualFeedNote = note;
+      return answer;
+    };
+    runner.estimate = async () => ({...shownSlice('identical'), estimate:{seconds:60, grams:1}, settings:{}, previewSupported:true});
+    const choices = async () => {
+      if (kind === 'single') return {filament:(await f.service.filamentMenu(id)).filaments.find(t => t.slot === 1)};
+      const sheet = await f.service.colourMapping(id);
+      return {filaments:[0,1].map(slot => sheet.trays.find(t => t.slot === slot)), filamentsModelVersion:sheet.modelVersion};
+    };
+    const stale = await choices();
+    note = 'Feed the spool through its guide.';
+    await assert.rejects(f.service.estimate(id, stale), /loading/i);
+    await assert.rejects(f.service.estimate(id), /loading/i);
+    const seen = await choices();
+    const first = await f.service.estimate(id, seen);
+    note = undefined;
+    const fresh = await choices();
+    const second = await f.service.estimate(id, fresh);
+    assert.equal(first.sliceSha256, second.sliceSha256);
+    const send = options => f.service.printUnshown(id, {...options, sliceSha256:second.sliceSha256});
+    note = 'Feed the spool through its guide.';
+    await assert.rejects(send(fresh), /loading/i);
+    await assert.rejects(send({}), /loading/i);
+    note = 'Feed through the other guide.';
+    await assert.rejects(send(seen), /loading/i);
+    await assert.rejects(send(await choices()), /changed since the preview/);
+    assert.equal(f.runs.length, 0);
+    const current = await choices();
+    await f.service.estimate(id, current);
+    await send(current);
+    await f.approve();
+    await f.service.settled(id);
+    assert.ok(f.runs[0].options.expectedSpools.every(t => t.manualFeed === true && !('manualFeedNote' in t)));
+  });
+}
+
 test('a single STL rechecks the selected hotend even when the spool and profile stay the same', async t => {
   const f = await setup(t, {reports:[status('RUNNING',10)]});
   const runner = f.deps.print.services.runner;
