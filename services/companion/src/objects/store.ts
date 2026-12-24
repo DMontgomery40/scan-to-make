@@ -218,7 +218,7 @@ export interface StmObject {
    * kept yet. Its previews, prints, answers and printed plates are that design's. Absent on a project saved before this
    * was recorded, and on an imported file until it prints. Store only: never sent to clients.
    */
-  pageDesign?: {id: string; model: string};
+  pageDesign?: {id: string; model: string; /** Exact re-export from a pass that left the design unchanged. */ reexportSha256?: string};
   current?: {model: string; renders: string[]; sizeMm?: [number, number, number]; summary?: string;
     /** #769: the merged mesh beside a multi-part design's 3MF (`current/model.stl`, or a sealed design's
      * `versions/<id>/model.stl`), listed only while that file is there (read from disk as the project is read). */

@@ -2593,6 +2593,38 @@ const LIMIT = {kind: 'absolute', value: 3_600_000};
 const PLAIN = [{name: 'stand', colour: '#111111', material: 'PETG'}, {name: 'pads', colour: '#FFD200', material: 'PLA'}];
 const RED = [{...PLAIN[0], colour: '#FF0000'}, PLAIN[1]];
 
+test('rewriting a one-piece file on an unchanged pass preserves the displayed design and invalidates its old slice', async t => {
+  const model = {colours: undefined};
+  const f = await plated(t, [model, {...model, sameMesh: true}]);
+  const {id} = f.object, pass = f.deps.runTouchup;
+  const filament = (await f.service.filamentMenu(id)).filaments.find(tray => tray.slot === 1);
+  const runner = f.deps.print.services.runner;
+  let number = 0;
+  runner.estimate = async () => ({...shownSlice('rewritten-' + ++number), estimate: {seconds: 60, grams: 1}, settings: {}, previewSupported: true});
+  const old = await f.service.estimate(id, {filament});
+  assert.ok(old.designId);
+  f.deps.runTouchup = async input => {
+    const result = await pass(input);
+    assert.equal(result.status, 'unchanged');
+    // A re-export can differ only in the header.
+    const bytes = await readFile(result.model);
+    if (bytes.length >= 84 && bytes.readUInt32LE(80) * 50 + 84 === bytes.length) {
+      bytes.write('Re-export', 0);
+      await writeFile(result.model, bytes);
+    } else await writeFile(result.model, Buffer.concat([bytes, Buffer.from('\n')]));
+    return result;
+  };
+  const changed = await f.correct();
+  assert.equal(changed.passes.at(-1).status, 'unchanged');
+  assert.equal((await f.shown()).current.designId, old.designId);
+  await assert.rejects(f.service.printUnshown(id, {filament, designId: old.designId, sliceSha256: old.sliceSha256}), /changed since the preview/);
+  const next = await f.service.estimate(id, {filament});
+  assert.equal(next.designId, (await f.shown()).current.designId);
+  assert.equal(f.runs.length, 0);
+  await f.finish({filament, designId: next.designId, sliceSha256: next.sliceSha256});
+  assert.equal((await f.service.get(id)).print.versionId, old.designId);
+});
+
 for (const kind of ['plated', 'one-piece']) {
   test(`a ${kind} preview belongs to the design it was drawn for, even when a recheck leaves the same bytes`, async t => {
     const refusal = 'Spread the load.', model = kind === 'plated' ? platedDesign() : {colours: undefined};

@@ -2466,7 +2466,11 @@ export class ObjectService {
     // A capped pass chose this id before the sheet opened. Regaining a connection
     // to a printer can fill in part names but cannot change which design is shown.
     if (recorded && !saved) return {id: recorded};
-    const version = saved?.modelSha256 === modelSha256 ? saved : await this.#keptDesign(object, bytes);
+    // An unchanged pass may re-export the same model with a different file header.
+    // Match only the bytes the pass saved. The slice recipe still binds their exact hash.
+    if (saved && (saved.modelSha256 === modelSha256 || object.pageDesign?.reexportSha256 === modelSha256))
+      return {id: saved.id, version: saved};
+    const version = await this.#keptDesign(object, bytes);
     if (version) return {id: version.id, version};
     // Saved before the page's design was recorded, or put here without a pass: the same id each time it is asked.
     for (let n = 0; ; n++) {
@@ -4659,7 +4663,7 @@ export class ObjectService {
     let current: StmObject['current'] | undefined, seats: Seat[] | undefined, seatNote: string | undefined;
     const sameShape = result.status === 'unchanged';
     // The design this pass started from, and the SHA-256 of its file. The very same bytes can still be another design.
-    let page: PageDesign | undefined, pageSha256: string | undefined, made: string | undefined;
+    let page: PageDesign | undefined, pageSha256: string | undefined, made: string | undefined, reexportSha256: string | undefined;
     // #788: this pass's result was a draft (the code engine's last valid run, with no run it let the worker make final).
     const passDraft: NonNullable<StmObject['current']>['draft'] = result.model && result.draft
       ? (result.draft.reasons?.length ? {reasons: result.draft.reasons} : {}) : undefined;
@@ -4758,6 +4762,7 @@ export class ObjectService {
       const kept = stays && page ? undefined : await this.#keptDesign({...before, current}, partsBytes ?? await readModelFile(join(dir, current.model)));
       const again = stays && page ? page.id : !finished || kept?.id === before.versions?.at(-1)?.id ? kept?.id : undefined;
       made = again ?? designId(id, startedAtMs, madeSha256);
+      if (result.status === 'unchanged' && page?.version && page.version.modelSha256 !== madeSha256) reexportSha256 = madeSha256;
     }
     const ask = result.status === 'needs_closeup' ? await this.#ask(id, result) : undefined;
     const state: StmObject['state'] = result.status === 'needs_closeup' ? 'needs-closeup'
@@ -4803,7 +4808,7 @@ export class ObjectService {
     // hasn't printed. What printed and was said of each plate stays with the design it was of.
     const onPage = (o: StmObject): StmObject => {
       if (!current || !made) return o;
-      const next: StmObject = {...o, ...(page && pageSha256 ? progressOf(o, page.id, pageSha256) : {}), current, pageDesign: {id: made, model: current.model},
+      const next: StmObject = {...o, ...(page && pageSha256 ? progressOf(o, page.id, pageSha256) : {}), current, pageDesign: {id: made, model: current.model, ...(reexportSha256 ? {reexportSha256} : {})},
         // A copy's new model is no longer the kept designer file: its plate selection (and sliced plate) went with it.
         // A design on several plates has its own: the one chosen before while its file is the same, else the first.
         ...(o.kind !== 'published' && (o.publishedSelection || current.plateFile) ? {publishedSelection: selectionAfterPass(o, current)} : {})};
