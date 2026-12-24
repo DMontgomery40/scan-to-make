@@ -1493,6 +1493,9 @@ struct FixtureTransport: HTTPTransport {
                                            "status": ["phase": "working", "text": "Your Mac is working · Designing it", "symbol": "wand.and.sparkles", "tint": "blue"]]
                 if !words.isEmpty { made["instructions"] = words }
                 if let fit = body["fit"] { made["fit"] = fit }
+                if let destinationId = body["destinationId"] as? String, !destinationId.isEmpty {
+                    made["printerDestinationId"] = destinationId
+                }
                 for key in ["scan", "scanFiles", "scanSource", "capture", "picture", "pictures"] { made[key] = source[key] }
                 Fixtures.duplicates.append(made)
                 return json(["object": made], 201)

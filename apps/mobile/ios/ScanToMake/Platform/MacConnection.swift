@@ -68,7 +68,7 @@ typealias MacError = CompanionError
         }
     }
 
-    func create(_ instructions: String, kind: String? = nil, fit: ProjectFit? = nil) async throws -> StmObject {
+    func create(_ instructions: String, kind: String? = nil, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> StmObject {
         try await requireFitFields(fit)
         let link = PublishedModelLink.find(in: instructions)
         if link != nil {
@@ -77,7 +77,10 @@ typealias MacError = CompanionError
                 throw CompanionError(code: "published-models-unavailable", message: "Update Counterpart on your Mac to get the designer’s model file.")
             }
         }
-        return try await client.create(instructions, kind: link == nil ? kind : "published", url: link, fit: link == nil ? fit : nil)
+        return try await client.create(instructions, kind: link == nil ? kind : "published", url: link, fit: link == nil ? fit : nil, destinationId: destinationId)
+    }
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> StmObject {
+        try await client.makeFromScan(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId)
     }
     func updateDraft(_ id: String, instructions: String, kind: String? = nil, fit: ProjectFit? = nil) async throws -> StmObject {
         try await requireFitFields(fit)

@@ -220,4 +220,43 @@ public enum PrintPreviewPresentation {
         let spool = loaded[group - 1]
         return ("\(spool.shortSlotLabel) · \(spool.chipColorName)", spool)
     }
+
+    /// Resolves the single-spool selection for a loaded spool menu (`SpoolReport` / `FilamentMenu`).
+    /// - Keeps an explicit previous spool (`keeping`) only while that exact spool is still loaded and available.
+    /// - Otherwise picks the unique `suggested == true` spool (matching `printer` when provided).
+    /// - When `menu.notice != nil` and no spool is suggested, returns `nil` (never falling back to `savedSlot` or
+    ///   `menu.filaments.first`), so a design needing an unloaded material never silently slices as another material.
+    /// - Otherwise returns `savedSlot` when present in `menu.filaments`, or `nil`.
+    public static func initialSingleSpoolSlot<Spool: LoadedSpool & Decodable>(
+        menu: SpoolReport<Spool>,
+        for printer: String? = nil,
+        keeping previous: Spool? = nil,
+        savedSlot: Int? = nil
+    ) -> Int? {
+        if let previous {
+            return SpoolReport.slot(keeping: previous, in: menu.filaments, suggested: nil)
+        }
+        let matches = menu.filaments.filter { spool in
+            spool.suggested == true && (printer == nil || spool.destinationId == printer)
+        }
+        if matches.count == 1, let suggested = matches.first?.slot {
+            return suggested
+        }
+        if menu.notice != nil {
+            return nil
+        }
+        if let savedSlot, menu.filaments.contains(where: { $0.slot == savedSlot }) {
+            return savedSlot
+        }
+        return nil
+    }
+
+    /// Target printer menu label showing name and model when the model isn't already part of the name.
+    public static func targetPrinterLabel(name: String, model: String?) -> String {
+        guard let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty,
+              !name.localizedCaseInsensitiveContains(raw) else {
+            return name
+        }
+        return "\(name) (\(raw))"
+    }
 }

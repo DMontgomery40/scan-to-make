@@ -216,10 +216,13 @@ public extension ControlClient {
         return reply.object
     }
     /// A project for a published model: the page's link, and the person's words beside it.
-    func createPublished(url: String, instructions: String?) async throws -> Project {
+    func createPublished(url: String, instructions: String?, destinationId: String? = nil) async throws -> Project {
         struct Reply: Decodable { let object: Project }
         var params: [String: JSONValue] = ["url": .string(url), "kind": .string("published")]
         if let instructions, !instructions.isEmpty { params["instructions"] = .string(instructions) }
+        if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
+            params["destinationId"] = .string(destinationId)
+        }
         let reply: Reply = try await call("objects.create", params)
         return reply.object
     }

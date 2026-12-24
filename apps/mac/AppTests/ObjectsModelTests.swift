@@ -13,6 +13,8 @@ private actor FakeObjects: ObjectsCompanion {
     private(set) var calls: [String] = []
     /// Each makeFromScan's `fit`, in order.
     private(set) var madeFits: [ProjectFit?] = []
+    /// Target printers forwarded on create / createPublished / makeFromScan, in order.
+    private(set) var createdDestinations: [String?] = []
     private(set) var correctionPhotoNames: [[String]?] = []
     private(set) var messageUploadFlags: [Bool] = []
     private var beforeDuplicateReply: (@Sendable () async -> Void)?
@@ -193,14 +195,16 @@ private actor FakeObjects: ObjectsCompanion {
         await beforeDuplicateReply?()
         return try decode(copied)
     }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project {
         if let actionError { throw actionError }
         madeFits.append(fit)
+        createdDestinations.append(destinationId)
         let source = items.first { $0["id"] as? String == id }!
-        let made: [String: Any] = ["id": "made", "createdAtMs": 9_000_000, "updatedAtMs": 9_000_000, "state": "touching-up", "kind": kind,
+        var made: [String: Any] = ["id": "made", "createdAtMs": 9_000_000, "updatedAtMs": 9_000_000, "state": "touching-up", "kind": kind,
                                    "title": instructions, "instructions": instructions, "photos": [], "passes": [],
                                    "progress": "Bringing over the scan from “\(source["title"] as? String ?? "")”.",
                                    "scanFrom": ["id": id, "title": source["title"] as? String ?? ""]]
+        if let destinationId { made["printerDestinationId"] = destinationId }
         items.append(made)
         calls.append("makeFromScan \(kind)")
         return try decode(made)
@@ -262,10 +266,22 @@ private actor FakeObjects: ObjectsCompanion {
     }
     func start(_ id: String) async throws -> Project { try change(id, "start", ["state": "touching-up"]) }
     /// New Project as the companion takes it: the project, then each file with its kind, recorded in `calls`.
-    func create(instructions: String?, kind: String?) async throws -> Project {
+    func create(instructions: String?, kind: String?, destinationId: String?) async throws -> Project {
+        createdDestinations.append(destinationId)
         let id = "new\(items.count)"
-        items.insert(item(id, "new", kind.map { ["kind": $0] } ?? [:]), at: 0)
+        var fields: [String: Any] = kind.map { ["kind": $0] } ?? [:]
+        if let destinationId { fields["printerDestinationId"] = destinationId }
+        items.insert(item(id, "new", fields), at: 0)
         calls.append("create \(kind ?? "-")")
+        return try decode(items[0])
+    }
+    func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project {
+        createdDestinations.append(destinationId)
+        let id = "pub\(items.count)"
+        var fields: [String: Any] = ["kind": "published"]
+        if let destinationId { fields["printerDestinationId"] = destinationId }
+        items.insert(item(id, "new", fields), at: 0)
+        calls.append("createPublished")
         return try decode(items[0])
     }
     func addFile(_ id: String, kind: String, path: String) async throws -> Project {
@@ -2929,5 +2945,25 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(shows(.picture("pictures/part.png"), nil, nil), .notAvailable("This picture isn’t in the project’s folder.", retry: false))
         XCTAssertEqual(shows(.waiting, nil, nil), .loading("Model: coming from this Mac"), "a 3MF the Mac is drawing")
         XCTAssertEqual(shows(.notAvailable, nil, nil), .notAvailable("This Mac couldn’t draw a picture of this.", retry: false), "one it couldn't draw")
+    }
+
+    func testStartProjectAndMakeFromScanForwardTargetPrinterDestinationId() async throws {
+        let companion = FakeObjects()
+        await companion.set([item("source", "ready", ["title": "Camera", "scan": "scan.usdz"])])
+        await companion.setCapabilities(.init(objectsCreate: true, structuredPasses: true, publishedModels: true))
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+
+        let createProblem = await model.startProject(instructions: "Camera case", files: [], kind: "fit", destinationId: " h3c ")
+        XCTAssertNil(createProblem)
+        let publishedProblem = await model.startProject(instructions: "", files: [], kind: "published", url: "https://example.com/case", destinationId: "p1s")
+        XCTAssertNil(publishedProblem)
+        let scanProblem = await model.makeFromScan("source", kind: "fit", instructions: "Belt case", fit: FitChoice().fit, destinationId: "h3c")
+        XCTAssertNil(scanProblem)
+        let emptyTargetProblem = await model.startProject(instructions: "Bracket", files: [], kind: "fit", destinationId: "   ")
+        XCTAssertNil(emptyTargetProblem)
+
+        let destinations = await companion.createdDestinations
+        XCTAssertEqual(destinations, ["h3c", "p1s", "h3c", nil])
     }
 }

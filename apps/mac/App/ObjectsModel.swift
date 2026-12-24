@@ -71,7 +71,7 @@ protocol ObjectsCompanion: Sendable {
     func aiProvider() async -> String?
     /// Settings → AI → Design engine: the printer MCP's code design engine, read or set up by the companion.
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus?
-    func create(instructions: String?, kind: String?) async throws -> Project
+    func create(instructions: String?, kind: String?, destinationId: String?) async throws -> Project
     func addFile(_ id: String, kind: String, path: String) async throws -> Project
     func addPhotoFile(_ id: String, path: String, forMessage: Bool) async throws -> String
     func correct(_ id: String, note: String, photos: [String]) async throws -> Project
@@ -81,7 +81,7 @@ protocol ObjectsCompanion: Sendable {
     /// The objects with what a published model adds (credit, files, the Ask's type).
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras])
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project
-    func createPublished(url: String, instructions: String?) async throws -> Project
+    func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project
     /// Project Settings: `status` or `archived`.
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project
     func duplicate(_ id: String) async throws -> Project
@@ -89,7 +89,7 @@ protocol ObjectsCompanion: Sendable {
     /// Where the scanned object sits in a fit part made before passes said (`objects.locate`, docs/protocols/seats.md).
     func locate(_ id: String) async throws -> Project
     /// Make something else from this scan (`objects.makeFromScan`, design §3.3).
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project
 }
 
 extension ObjectsCompanion {
@@ -98,7 +98,7 @@ extension ObjectsCompanion {
     func spareFilaments() async throws -> [SpareFilament] { [] }
     func printerFilaments(destinationId: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
     func setPrinterSlot(destinationId: String, amsId: Int?, trayId: Int?, external: Bool, nozzle: String?, libraryFilamentId: String?, clear: Bool) async throws -> LoadedSpools? { throw ControlClientError.unavailable }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project { throw ControlClientError.unavailable }
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
 }
 
 extension ObjectsCompanion {
@@ -128,7 +128,7 @@ extension ObjectsCompanion {
     func devices() async throws -> [ControlDevice] { throw ControlClientError.unavailable }
     func aiProvider() async -> String? { nil }
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus? { throw ControlClientError.unavailable }
-    func create(instructions: String?, kind: String?) async throws -> Project { throw ControlClientError.unavailable }
+    func create(instructions: String?, kind: String?, destinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
     func addFile(_ id: String, kind: String, path: String) async throws -> Project { throw ControlClientError.unavailable }
     func addPhotoFile(_ id: String, path: String, forMessage: Bool) async throws -> String { throw ControlClientError.unavailable }
     func correct(_ id: String, note: String, photos: [String]) async throws -> Project {
@@ -145,7 +145,7 @@ extension ObjectsCompanion {
     func control(_ id: String, _ action: PrintControl) async throws -> Project { throw ControlClientError.unavailable }
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) { (try await objects(), [:]) }
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project { throw ControlClientError.unavailable }
-    func createPublished(url: String, instructions: String?) async throws -> Project { throw ControlClientError.unavailable }
+    func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project { throw ControlClientError.unavailable }
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project { throw ControlClientError.unavailable }
     func duplicate(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
     func makePlate(destinationId: String, items: [PlateLayoutItem]) async throws -> Project { throw ControlClientError.unavailable }
@@ -186,13 +186,13 @@ struct SocketObjects: ObjectsCompanion {
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project {
         try await ControlClient(socketPath:path).answerAsk(id, askId:askId, choices:choices)
     }
-    func createPublished(url: String, instructions: String?) async throws -> Project {
-        try await ControlClient(socketPath:path).createPublished(url:url, instructions:instructions)
+    func createPublished(url: String, instructions: String?, destinationId: String?) async throws -> Project {
+        try await ControlClient(socketPath:path).createPublished(url:url, instructions:instructions, destinationId:destinationId)
     }
     func duplicate(_ id: String) async throws -> Project { try await ControlClient(socketPath: path).duplicateObject(id) }
     func locate(_ id: String) async throws -> Project { try await ControlClient(socketPath: path).locateObject(id) }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project {
-        try await ControlClient(socketPath: path).makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit)
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project {
+        try await ControlClient(socketPath: path).makeFromScanObject(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId)
     }
     func fusionAvailable() async -> Bool {
         guard let state = try? await ControlClient(socketPath: path).companionSettings().fusion?.state else { return false }
@@ -234,8 +234,8 @@ struct SocketObjects: ObjectsCompanion {
         guard let snapshot = try? await ControlClient(socketPath:path).modelAccess() else { return nil }
         return snapshot.choice == .none ? "AI off" : snapshot.choice.providerName
     }
-    func create(instructions: String?, kind: String?) async throws -> Project {
-        try await ControlClient(socketPath:path).createObject(instructions:instructions, kind:kind)
+    func create(instructions: String?, kind: String?, destinationId: String?) async throws -> Project {
+        try await ControlClient(socketPath:path).createObject(instructions:instructions, kind:kind, destinationId:destinationId)
     }
     func addPhotoFile(_ id: String, path file: String, forMessage: Bool) async throws -> String {
         try await ControlClient(socketPath: path, timeout: 30).addPhotoFile(id, path: file, forMessage: forMessage)
@@ -668,17 +668,19 @@ struct SocketObjects: ObjectsCompanion {
     /// in as photos; STL, 3MF and USDZ as the thing to copy. Returns one sentence when it didn't go through; the
     /// project is selected when it did. `kind` is only the person's own choice: with none, none is sent and the
     /// companion decides from the words and files (#867).
-    func startProject(instructions: String, files: [URL], kind: String? = nil, url: String? = nil) async -> String? {
+    func startProject(instructions: String, files: [URL], kind: String? = nil, url: String? = nil, destinationId: String? = nil) async -> String? {
         if url != nil && capabilities?.publishedModels != true { return "Update Counterpart’s companion to get the designer’s model file." }
         guard capabilities?.objectsCreate == true else { return Self.createUnavailable }
         let text = String(instructions.trimmingCharacters(in:.whitespacesAndNewlines).prefix(4000))
         guard !text.isEmpty || !files.isEmpty || url != nil else { return "Say what you need, or drop a photo or a model." }
+        let targetPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         do {
             // A model page's link: the companion reads the page and gets the designer's own file.
             var object = try await (url != nil && capabilities?.publishedModels == true
-                ? companion.createPublished(url:url!, instructions:text.isEmpty ? nil : text)
+                ? companion.createPublished(url:url!, instructions:text.isEmpty ? nil : text, destinationId:targetPrinter)
                 : companion.create(instructions:[url, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator:" ").nilIfEmpty,
-                                   kind:capabilities?.structuredPasses == true ? kind : nil))
+                                   kind:capabilities?.structuredPasses == true ? kind : nil,
+                                   destinationId:targetPrinter))
             let published = url != nil && capabilities?.publishedModels == true
             for file in files {
                 // Open (review of #582, finding 6): a path, read only now; a file since ejected or evicted fails here, after create.
@@ -824,9 +826,10 @@ struct SocketObjects: ObjectsCompanion {
     /// Make something else from this scan (design §3.3): the new project appears at once, selected, saying its scan is
     /// being brought over. A fit sends how its exact size is settled (`fit`), as the iPhone does. Returns the problem in
     /// words, or nil.
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil) async -> String? {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async -> String? {
+        let targetPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         do {
-            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil)
+            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil, destinationId: targetPrinter)
             readApplied = startRead()
             objects.removeAll { $0.id == made.id }
             objects.insert(made, at: 0)

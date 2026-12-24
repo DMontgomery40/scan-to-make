@@ -184,4 +184,58 @@ final class PrintPreviewPresentationTests: XCTestCase {
         XCTAssertEqual(direct[0]?.hex, "#FF0000")
         XCTAssertEqual(direct[1]?.hex, "#00FF00")
     }
+
+    func testInitialSingleSpoolSlotPreventsFallbackWhenNoticeWarnsOfMissingMaterial() {
+        let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                  filamentId: "GFA00", destinationId: "h3c", label: "Dock 1", feed: "ams")
+        let petg = PrinterFilament(slot: 1, colour: "#2E6FBB", material: "PETG", name: "Blue PETG",
+                                   filamentId: "GFG01", destinationId: "h3c", label: "Dock 2", feed: "ams")
+        let tpuSuggested = PrinterFilament(slot: 5, colour: "#7C4F35", material: "TPU", name: "Brown TPU 90A",
+                                           filamentId: "GFU00", destinationId: "h3c", suggested: true, label: "Dock 6", feed: "ams")
+
+        let missingTpuMenu = FilamentMenu(
+            filaments: [pla, petg],
+            notice: "This design calls for TPU 90A, which isn't loaded. Load TPU 90A and refresh, or choose a spool to override."
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(menu: missingTpuMenu, for: "h3c", savedSlot: 0),
+            "notice without a suggested spool must never fall back to slot 0 PLA or savedSlot"
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(menu: missingTpuMenu, for: "h3c"),
+            "notice without a suggested spool leaves selection unset"
+        )
+
+        // Explicit user override stays selected across a refresh while that exact spool is still loaded.
+        XCTAssertEqual(
+            PrintPreviewPresentation.initialSingleSpoolSlot(menu: missingTpuMenu, for: "h3c", keeping: pla),
+            0
+        )
+
+        // Once TPU is loaded and suggested, it is selected automatically.
+        let loadedTpuMenu = FilamentMenu(filaments: [pla, petg, tpuSuggested])
+        XCTAssertEqual(
+            PrintPreviewPresentation.initialSingleSpoolSlot(menu: loadedTpuMenu, for: "h3c"),
+            5
+        )
+        // Even if a notice is present alongside a suggested spool, the suggested spool is honored.
+        let suggestedWithNotice = FilamentMenu(filaments: [pla, tpuSuggested], notice: "Check nozzle for TPU.")
+        XCTAssertEqual(
+            PrintPreviewPresentation.initialSingleSpoolSlot(menu: suggestedWithNotice, for: "h3c"),
+            5
+        )
+
+        // Without notice and without suggestion, savedSlot fallback still works when valid.
+        let quietMenu = FilamentMenu(filaments: [pla, petg])
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 1), 1)
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 99))
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c"))
+    }
+
+    func testTargetPrinterLabelShowsModelOnlyWhenDistinctFromName() {
+        XCTAssertEqual(PrintPreviewPresentation.targetPrinterLabel(name: "Workshop", model: "H3C"), "Workshop (H3C)")
+        XCTAssertEqual(PrintPreviewPresentation.targetPrinterLabel(name: "Bambu P1S", model: "p1s"), "Bambu P1S")
+        XCTAssertEqual(PrintPreviewPresentation.targetPrinterLabel(name: "H3C", model: nil), "H3C")
+        XCTAssertEqual(PrintPreviewPresentation.targetPrinterLabel(name: "H3C", model: "  "), "H3C")
+    }
 }

@@ -79,6 +79,56 @@ struct ProjectDetail: View {
             StatusCapsule(stage: capsule.stage, text: capsule.text, done: capsule.done, symbol: capsule.symbol)
         }
     }
+
+    /// Compact target-printer pill shown only when more than one printer is configured; lets the user retarget before asking for changes.
+    @ViewBuilder private var targetPrinterPill: some View {
+        let destinations = model.printerCatalog?.destinations ?? []
+        if destinations.count > 1 {
+            let active = model.printer(for: object)
+            let canSwitch = !blocked && object.state != .touchingUp && object.state != .printing
+            let label = active?.name ?? "Default printer"
+            if canSwitch {
+                Menu {
+                    ForEach(destinations) { destination in
+                        Button {
+                            guard destination.id != active?.id else { return }
+                            Task { await model.selectPrinter(object.id, destinationId: destination.id) }
+                        } label: {
+                            let title = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
+                            if destination.id == active?.id {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "printer.fill").font(.caption)
+                        Text(label).font(.callout.weight(.semibold)).lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Target printer for design and printing")
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer: \(label)")
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "printer.fill").font(.caption)
+                    Text(label).font(.callout.weight(.semibold)).lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityIdentifier("project-target-printer")
+                .accessibilityLabel("Target printer: \(label)")
+            }
+        }
+    }
+
     private var working: Bool { model.working.contains(object.id) }
     /// Nothing that needs the companion can be pressed while it isn't answering (X100): the line above the card says why.
     private var blocked: Bool { viewingDesign != nil || working || model.availability == .notRunning }
@@ -87,7 +137,13 @@ struct ProjectDetail: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             stage
-                .overlay(alignment: .topLeading) { statusCapsule.padding(.top, 70).padding(.leading, 24).environment(\.colorScheme, .dark) }
+                .overlay(alignment: .topLeading) {
+                    HStack(spacing: 8) {
+                        statusCapsule
+                        targetPrinterPill
+                    }
+                    .padding(.top, 70).padding(.leading, 24).environment(\.colorScheme, .dark)
+                }
                 .overlay(alignment: .topTrailing) {
                     if let entry, let size = entry.sizeText(measured[entry.id]) {
                         Text(size).font(.callout.monospacedDigit().weight(.semibold))
