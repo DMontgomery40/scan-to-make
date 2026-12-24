@@ -171,7 +171,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         if (forAsk) run("ask") {
             val names = Media.sendPhotos(app.uploader, id, files, forMessage = true)
             state.show(app.companion.answerAsk(id, photoNames = names, sizes = photoSizes))
-        } else messagePhotos.value = messagePhotos.value + files
+        } else messagePhotos.value = (messagePhotos.value + files).take(24)
     }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = pendingCamera; pendingCamera = null
@@ -515,17 +515,17 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                 Text("Ask for changes", fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 2, placeholder = { Text("Make the hole 2 mm wider…") })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("choose-change-photos"), enabled = acts && messagePhotos.value.size < 24, icon = CIcons.Photo) {
+                    SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("choose-change-photos"), enabled = acts && !pickingPhotos && messagePhotos.value.size < 24, icon = CIcons.Photo) {
                         forAsk = false; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                    SecondaryButton("Take Photo", Modifier.weight(1f).testTag("take-change-photo"), enabled = acts && messagePhotos.value.size < 24, icon = CIcons.Camera) {
+                    SecondaryButton("Take Photo", Modifier.weight(1f).testTag("take-change-photo"), enabled = acts && !pickingPhotos && messagePhotos.value.size < 24, icon = CIcons.Camera) {
                         forAsk = false; val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
                     }
                 }
                 if (messagePhotos.value.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("change-photos-count")) {
                         Text(if (messagePhotos.value.size == 1) "1 photo attached" else "${messagePhotos.value.size} photos attached", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { messagePhotos.value = emptyList() }, enabled = acts) { Text("Clear") }
+                        TextButton(onClick = { messagePhotos.value = emptyList() }, enabled = acts && !pickingPhotos) { Text("Clear") }
                     }
                 }
                 // Sends the typed note; not a page action, so it stays plain beside the page's one filled control.

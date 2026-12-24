@@ -551,7 +551,7 @@ test('explicitly attached photos are prioritized ahead of scan capture frames wh
     captureNames.push(name);
     await store.addFile(source.id, 'capture', name, jpg);
   }
-  await store.update(source.id, o => ({...o, capture: captureNames}));
+  await store.update(source.id, o => ({...o, capture: captureNames, pendingPhotos: []}));
 
   // Attach 8 caliper photos in a follow-up edit and verify every single one reaches the pass.
   const root = await tempDir('priority-calipers-');
@@ -568,4 +568,63 @@ test('explicitly attached photos are prioritized ahead of scan capture frames wh
   for (let i = 1; i <= 8; i++) {
     assert.ok(passedPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} in pass photos: ${JSON.stringify(passedPhotos)}`);
   }
+});
+
+test('makeFromScan preserves same-basename inherited and attached photos, handles 1 remaining capture slot, and prioritizes requestPhotos over 24+ inherited photos', async t => {
+  const {service, store, inputs} = await fixture(t);
+  const source = await scanned(service, store, 'Original camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const root = await tempDir('seeded-edge-cases-');
+
+  // Seed source with 24 inherited photos including side.jpg, plus 5 capture frames.
+  await service.addPhoto(source.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('source-side')]), false);
+  for (let i = 1; i <= 23; i++) {
+    await service.addPhoto(source.id, `inherited_${i}.jpg`, jpg, false);
+  }
+  const captureNames = [];
+  for (let i = 1; i <= 5; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    captureNames.push(name);
+    await store.addFile(source.id, 'capture', name, jpg);
+  }
+  await store.update(source.id, o => ({...o, capture: captureNames, pendingPhotos: []}));
+
+  // Attach 8 new caliper photos (including a colliding side.jpg) via makeFromScan.
+  const attachedPaths = [];
+  const sidePath = join(root, 'side.jpg');
+  await writeFile(sidePath, Buffer.concat([jpg, Buffer.from('new-side')]));
+  attachedPaths.push(sidePath);
+  for (let i = 1; i <= 7; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    attachedPaths.push(p);
+  }
+  const made = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Snugger case.', photos: attachedPaths});
+  const ready = await until(() => store.get(made.id), o => o.state === 'ready', 'seeded with colliding + >24 photos');
+  // Both side.jpg (new) and renamed inherited side-2.jpg survive.
+  assert.ok(ready.photos.includes('side.jpg'));
+  assert.ok(ready.photos.includes('side-2.jpg'), `expected renamed inherited photo in ${JSON.stringify(ready.photos)}`);
+  const passed = inputs.at(-1).photos;
+  assert.equal(passed.length, 24);
+  assert.ok(passed.every(p => typeof p === 'string'), 'no undefined photo paths');
+  assert.ok(passed.some(p => p.endsWith('/side.jpg')));
+  for (let i = 1; i <= 7; i++) {
+    assert.ok(passed.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} prioritized over inherited photos`);
+  }
+
+  // Boundary: 23 explicit photos + 5 capture frames leaves exactly 1 capture slot (spreadPick(..., 1) must not divide by zero).
+  const oneSlot = await service.create('One capture slot left.', 'fit');
+  for (let i = 1; i <= 23; i++) {
+    await service.addPhoto(oneSlot.id, `p_${i}.jpg`, jpg, false);
+  }
+  for (let i = 1; i <= 5; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    await store.addFile(oneSlot.id, 'capture', name, jpg);
+  }
+  await store.update(oneSlot.id, o => ({...o, capture: captureNames}));
+  await service.start(oneSlot.id);
+  await service.settled(oneSlot.id);
+  const oneSlotPhotos = inputs.at(-1).photos;
+  assert.equal(oneSlotPhotos.length, 24);
+  assert.ok(oneSlotPhotos.every(p => typeof p === 'string' && p.length > 0), `expected valid paths, got ${JSON.stringify(oneSlotPhotos)}`);
 });

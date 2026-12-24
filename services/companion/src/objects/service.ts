@@ -485,7 +485,9 @@ function toolProgress(name: string): string {
 
 /** Evenly spread picks from first to last, so every side of the object stays represented. */
 export function spreadPick<T>(items: T[], count: number): T[] {
+  if (count <= 0 || items.length === 0) return [];
   if (items.length <= count) return [...items];
+  if (count === 1) return [items[0]!];
   return Array.from({length: count}, (_, i) => items[Math.round(i * (items.length - 1) / (count - 1))]!);
 }
 
@@ -1244,27 +1246,35 @@ export class ObjectService {
         const pending = new Set(source.pendingPhotos ?? []);
         const photos = source.photos.filter(name => !pending.has(name));
         const target = this.dir(id), origin = this.dir(from.id);
+        const existingPhotos = [...(await this.get(id)).photos];
+        const takenLower = new Set(existingPhotos.map(n => n.toLowerCase()));
         // Copies, never links: an APFS clone shares no file, so deleting either project leaves the other whole.
         const copy = async (folder: string, names?: readonly string[]) => {
           const at = join(origin, folder);
           const listed = names ?? await readdir(at).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error; });
-          if (!listed.length) return;
+          if (!listed.length) return [] as string[];
           await mkdir(join(target, folder), {recursive: true});
+          const copiedNames: string[] = [];
           for (const name of listed) {
             if (!name || name.includes('/') || name === '.' || name === '..') continue;
             const info = await lstat(join(at, name)).catch(() => undefined);
             if (!info?.isFile()) continue;
-            const dest = join(target, folder, name);
-            if (folder === 'photos' && await lstat(dest).then(s => s.isFile()).catch(() => false)) continue;
-            await copyFile(join(at, name), dest, fsConstants.COPYFILE_FICLONE);
+            let destName = name;
+            if (folder === 'photos' && takenLower.has(name.toLowerCase())) {
+              destName = photoName(name, [...existingPhotos, ...copiedNames]);
+            }
+            if (folder === 'photos') takenLower.add(destName.toLowerCase());
+            await copyFile(join(at, name), join(target, folder, destName), fsConstants.COPYFILE_FICLONE);
+            copiedNames.push(destName);
           }
+          return copiedNames;
         };
         await copy('scan');
-        await copy('photos', photos);
+        const copiedPhotos = await copy('photos', photos);
         // The capture's photos, depth and camera file: a scan still on the phone's preview is rebuilt from them here.
         await copy('capture');
         await this.#deps.store.update(id, o => ({...o, state: 'new', progress: undefined, failure: undefined, scan: source.scan,
-          photos: [...new Set([...photos, ...o.photos])],
+          photos: [...new Set([...copiedPhotos, ...o.photos])],
           ...(source.scanSource ? {scanSource: source.scanSource} : {}), ...(source.capture?.length ? {capture: [...source.capture]} : {}),
           ...(source.captureDepth?.length ? {captureDepth: [...source.captureDepth]} : {}),
           ...(source.captureCompletion ? {captureCompletion: source.captureCompletion} : {}), ...(source.captureCamera ? {captureCamera: source.captureCamera} : {}),
@@ -4287,7 +4297,10 @@ export class ObjectService {
     if (available.length <= PHOTOS_PER_PASS) {
       selectedNames = available;
     } else {
-      const mustKeep = new Set((opts.photos ?? []).filter(name => available.includes(name)));
+      const protectedSource = opts.photos?.length
+        ? opts.photos
+        : (object.passes.length === 0 && (object.requestPhotos?.length ?? 0) < available.length ? object.requestPhotos ?? [] : []);
+      const mustKeep = new Set(protectedSource.filter(name => available.includes(name)));
       const kept = available.filter(name => mustKeep.has(name)).slice(0, PHOTOS_PER_PASS);
       const rest = available.filter(name => !mustKeep.has(name));
       const restPicked = new Set(spreadPick(rest, Math.max(0, PHOTOS_PER_PASS - kept.length)));

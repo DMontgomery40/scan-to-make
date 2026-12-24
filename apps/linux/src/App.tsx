@@ -659,10 +659,15 @@ function NewProject({
         </label>
         <div className="actions">
           <Action
+            disabled={seedPhotos.length >= 24}
             onError={setError}
             run={async () => {
               const picked = await pickInputs("photos");
-              setInputs((all) => [...all, ...picked].slice(0, 24));
+              const room = Math.max(0, 24 - seedPhotos.length);
+              const keep = picked.slice(0, room);
+              const overflow = picked.slice(room);
+              if (overflow.length) void releaseInputs(overflow.map((i) => i.token));
+              if (keep.length) setInputs((all) => [...all, ...keep]);
             }}
           >
             Add photos{seedPhotos.length ? ` (${seedPhotos.length})` : ""}…
