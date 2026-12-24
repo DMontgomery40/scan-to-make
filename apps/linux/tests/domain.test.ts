@@ -1682,24 +1682,12 @@ test("the selected design's checks: collapsed with scope and testing lines showi
 });
 test("a design with no checks, or checks that can't all be read, adds nothing", () => {
   assert.deepEqual(designChecks({ designChecks: checksOf() }), checksOf());
-  const finding = checksOf().findings[0]!;
-  const unreadable = [
-    undefined, null, "checked", [], {}, checksOf({ id: "0A".repeat(32) }), checksOf({ id: "0a".repeat(31) }), checksOf({ scope: "plate" }),
-    checksOf({ scope: "toString" }), checksOf({ conditions: undefined }), checksOf({ conditions: [3] }), checksOf({ limitations: "none" }),
-    checksOf({ findings: undefined }), checksOf({ findings: [] }), checksOf({ findings: Array(49).fill(finding) }),
-    checksOf({ conditions: Array(17).fill("Dry") }), checksOf({ limitations: Array(17).fill("No heat") }),
-    checksOf({ findings: [finding, null] }), checksOf({ findings: [finding, { ...finding, status: "passed" }] }),
-    checksOf({ findings: [{ ...finding, name: undefined }] }), checksOf({ findings: [{ ...finding, detail: 4 }] }),
-    checksOf({ findings: [{ ...finding, name: "" }] }), checksOf({ findings: [{ ...finding, detail: "" }] }),
-    checksOf({ findings: [{ ...finding, detail: " leading" }] }),
-    checksOf({ findings: [{ ...finding, name: "a".repeat(121) }] }), checksOf({ findings: [{ ...finding, detail: "a".repeat(513) }] }),
-    checksOf({ findings: [{ ...finding, detail: "bad\nline" }] }), checksOf({ conditions: ["bad\x7fchar"] }),
-    checksOf({ limitations: ["a\u202eb"] }),
-  ];
-  for (const value of unreadable) {
-    assert.equal(designChecks({ designChecks: value }), undefined, JSON.stringify(value));
+  const raw = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-design-checks.json", import.meta.url), "utf8"));
+  assert.ok(Array.isArray(raw.unreadable) && raw.unreadable.length >= 30);
+  for (const { name, value } of [{ name: "undefined", value: undefined }, ...raw.unreadable]) {
+    assert.equal(designChecks({ designChecks: value }), undefined, name);
     const p = { ...project, id: "unread", state: "ready", current: { model: "current/model.stl", renders: [], designChecks: value } } as unknown as Project;
-    assert.doesNotMatch(pageOf(p, undefined, [project, p]), /Design checks|Physical testing needed/, JSON.stringify(value));
+    assert.doesNotMatch(pageOf(p, undefined, [project, p]), /Design checks|Physical testing needed/, name);
   }
   assert.equal(designChecks(undefined), undefined);
 });

@@ -63,31 +63,13 @@ final class DesignChecksTests: XCTestCase {
     }
 
     /// Dropping only the finding that can't be read could hide an issue. The design itself always stays.
-    func testAReportThatCantBeReadInFullIsLeftOutAndTheDesignStays() {
-        func changed(_ key: String, _ value: Any?) -> [String: Any] { var copy = assembly; copy[key] = nil; if let value { copy[key] = value }; return copy }
-        var bad: [(String, Any)] = [
-            ("null", NSNull()), ("not an object", "checked"),
-            ("a short id", changed("id", "0a")), ("an uppercase id", changed("id", String(repeating: "0A", count: 32))),
-            ("a full-width id", changed("id", String(repeating: "\u{FF10}", count: 64))), ("a non-hex id", changed("id", String(repeating: "g", count: 64))),
-            ("an unknown scope", changed("scope", "plate")),
-            ("a condition that isn't words", changed("conditions", ["Dry.", 3] as [Any])),
-            ("an unknown status", changed("findings", [["name": "Pin", "status": "checked", "detail": "Clear."], ["name": "Arm", "status": "passed", "detail": "Clear."]])),
-            ("a finding without its detail", changed("findings", [["name": "Pin", "status": "issue"]])),
-            ("empty findings", changed("findings", [[String: Any]]())),
-            ("too many findings", changed("findings", Array(repeating: ["name": "Pin", "status": "checked", "detail": "Clear."], count: 49))),
-            ("too many conditions", changed("conditions", Array(repeating: "Dry.", count: 17))),
-            ("too many limitations", changed("limitations", Array(repeating: "No heat.", count: 17))),
-            ("empty finding name", changed("findings", [["name": "", "status": "checked", "detail": "Clear."]])),
-            ("empty finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": ""]])),
-            ("untrimmed finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": " Clear."]])),
-            ("oversized finding name", changed("findings", [["name": String(repeating: "a", count: 121), "status": "checked", "detail": "Clear."]])),
-            ("oversized finding detail", changed("findings", [["name": "Pin", "status": "checked", "detail": String(repeating: "a", count: 513)]])),
-            ("control char in detail", changed("findings", [["name": "Pin", "status": "checked", "detail": "a\nb"]])),
-            ("del char in condition", changed("conditions", ["a\u{007f}b"])),
-            ("bidi format char in limitation", changed("limitations", ["a\u{202e}b"])),
-        ]
-        for key in ["id", "scope", "conditions", "findings", "limitations"] { bad.append(("no \(key)", changed(key, nil))) }
-        for (name, checks) in bad {
+    func testAReportThatCantBeReadInFullIsLeftOutAndTheDesignStays() throws {
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture("project-design-checks.json")) as? [String: Any])
+        let cases = try XCTUnwrap(wire["unreadable"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 30)
+        for entry in cases {
+            let name = try XCTUnwrap(entry["name"] as? String)
+            let checks = entry["value"] ?? NSNull()
             let read = project(["current": result(checks)])
             XCTAssertEqual(read.current?.model, "current/model.stl", name)
             XCTAssertNil(read.current?.designChecks, name)
