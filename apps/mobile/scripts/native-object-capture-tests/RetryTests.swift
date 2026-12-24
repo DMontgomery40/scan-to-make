@@ -45,7 +45,7 @@ struct ChosenPhoto: Equatable { var id: String }
     var stopped: KeptScan?
     func keptScan(_ id: String) -> KeptScan? { stopped ?? savedRun.map { .finished(run: $0) } }
     var client: MacConnection { self }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil) async throws -> Project {
         fatalError("Retrying a draft cannot reuse a different project")
     }
     static var removedRun: String?
@@ -173,6 +173,8 @@ struct ChosenPhoto: Equatable { var id: String }
     let job: Job? = .copy
     let seed: Project? = nil
     let fitChoice: String? = nil
+    let makeFromScanDestinationId: String? = nil
+    let makeFromScanPrinterProblem: String? = nil
     var typedInstructions: String { instructions }
     var holdsScan: Bool { attached != nil }
     var described: Bool { !instructions.isEmpty }

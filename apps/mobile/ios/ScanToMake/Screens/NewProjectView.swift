@@ -29,7 +29,7 @@ struct NewObjectView: View {
     @State private var created: Project?
     @State private var attached: Attached?
     @State private var scanUse: ScanUse?
-    @State private var selectedPrinterId: String?
+    @State private var explicitPrinterId: String?
     @State private var dimensionSource: DimensionSource = .lookup
     @State private var measuredLongest = ""
     @State private var measuredMiddle = ""
@@ -84,19 +84,22 @@ struct NewObjectView: View {
     /// The kept scan this sheet holds: the page's, or one picked here.
     private var seed: Project? { picked ?? reusing }
     private var configuredPrinters: [PrinterDestination] { store.catalog?.destinations ?? [] }
-    private var showsPrinterPicker: Bool { configuredPrinters.count > 1 }
-    private var effectivePrinterId: String? {
-        if let selected = selectedPrinterId?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty {
-            return store.catalog?.resolved(selected)?.id ?? selected
-        }
-        if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
-            return store.catalog?.resolved(seedPrinter)?.id ?? seedPrinter
-        }
-        if let defaultId = store.catalog?.defaultDestinationId, !defaultId.isEmpty {
-            return store.catalog?.resolved(defaultId)?.id ?? defaultId
-        }
-        return configuredPrinters.first?.id
+    private func targetPrinterPlan(isMakeFromScan: Bool) -> TargetPrinterSelection.Plan {
+        let catalog = store.catalog
+        let defaultId = catalog.flatMap { cat in cat.resolved(cat.defaultDestinationId)?.id }
+        let seedOrDraftId = (seed?.printerDestinationId ?? created?.printerDestinationId).flatMap { catalog?.resolved($0)?.id }
+        let explicitId = explicitPrinterId.flatMap { catalog?.resolved($0)?.id }
+        return TargetPrinterSelection.resolve(
+            destinationIds: configuredPrinters.map(\.id),
+            resolvedDefaultId: defaultId,
+            resolvedSeedOrDraftId: seedOrDraftId,
+            resolvedExplicitId: explicitId,
+            supportsTargetPrinterOnCreate: store.targetPrinterOnCreate,
+            isMakeFromScan: isMakeFromScan
+        )
     }
+    private var makeFromScanDestinationId: String? { targetPrinterPlan(isMakeFromScan: true).createDestinationId }
+    private var makeFromScanPrinterProblem: String? { targetPrinterPlan(isMakeFromScan: true).makeFromScanUnsupportedMessage }
     /// A scan is attached: one taken for this draft, or one the Mac already has.
     private var holdsScan: Bool { attached != nil || seed != nil }
     /// What the person is typing: a kept scan's own words, else the draft's.
@@ -273,9 +276,7 @@ struct NewObjectView: View {
             // A scan taken for this draft starts on Look up, as before.
             .onChange(of: seed?.id, initial: true) { _, now in
                 dimensionSource = now != nil ? .scan : .lookup
-                if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
-                    selectedPrinterId = store.catalog?.resolved(seedPrinter)?.id ?? seedPrinter
-                }
+                explicitPrinterId = nil
             }
             .onChange(of: describing) { _, now in
                 if now, holdsScan { withAnimation { proxy.scrollTo("describe", anchor: .center) } }
@@ -336,14 +337,12 @@ struct NewObjectView: View {
         }
         .task {
             if store.catalog == nil { await store.loadPrinters() }
-            if selectedPrinterId == nil { selectedPrinterId = effectivePrinterId }
+            if !store.capabilitiesLoaded { await store.loadCapabilities() }
             // A scan the Mac already has: no draft, no scan on this phone (design §3.3).
             if reusing != nil { store.refreshStoppedScans(); return }
             // A draft from an earlier sheet keeps its project and its finished scan.
             useJobDefault()
-            if let saved = try? await savedDraft(), let savedPrinter = saved.printerDestinationId, !savedPrinter.isEmpty {
-                selectedPrinterId = store.catalog?.resolved(savedPrinter)?.id ?? savedPrinter
-            }
+            _ = try? await savedDraft()
             if let created, attached == nil {
                 attached = await savedCapture(created.id)
                 // Reopened with a stopped scan attached: it's declared here too, not only when the capture returns.
@@ -371,12 +370,13 @@ struct NewObjectView: View {
 
     /// Shown only when more than one printer is configured; a single printer is silently assumed by default.
     @ViewBuilder private var targetPrinterSection: some View {
-        if showsPrinterPicker {
-            let selectedPrinter = store.catalog?.resolved(effectivePrinterId) ?? configuredPrinters.first
+        let plan = targetPrinterPlan(isMakeFromScan: seed != nil)
+        if plan.showsPicker {
+            let selectedPrinter = plan.displayedId.flatMap { id in configuredPrinters.first { $0.id == id } }
             Menu {
                 ForEach(configuredPrinters) { destination in
                     Button {
-                        selectedPrinterId = destination.id
+                        explicitPrinterId = destination.id
                     } label: {
                         let label = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
                         if destination.id == selectedPrinter?.id {
@@ -710,7 +710,8 @@ struct NewObjectView: View {
                 if let chosenKind, updated.kind != chosenKind {
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac so a scan can become a fit instead of a copy.")
                 }
-                if let targetPrinter = effectivePrinterId, updated.printerDestinationId != targetPrinter {
+                let plan = targetPrinterPlan(isMakeFromScan: false)
+                if let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId, updated.printerDestinationId != targetPrinter {
                     return try await store.mac.selectPrinter(created.id, destinationId: targetPrinter)
                 }
                 return updated
@@ -719,7 +720,11 @@ struct NewObjectView: View {
                 throw error
             }
         }
-        let object = try await store.mac.create(typedInstructions, kind: kind(scanning: scanning), fit: fitChoice, destinationId: effectivePrinterId)
+        let plan = targetPrinterPlan(isMakeFromScan: false)
+        var object = try await store.mac.create(typedInstructions, kind: kind(scanning: scanning), fit: fitChoice, destinationId: plan.createDestinationId)
+        if let fallbackPrinter = plan.fallbackSelectPrinterId, object.printerDestinationId != fallbackPrinter {
+            object = try await store.mac.selectPrinter(object.id, destinationId: fallbackPrinter)
+        }
         created = object
         draftId = object.id
         return object
@@ -738,9 +743,12 @@ struct NewObjectView: View {
         describing = false
         if let seed, let scanUse, scanUse != .later {
             await run("make") {
+                if let unsupported = makeFromScanPrinterProblem {
+                    throw CompanionError(code: "needs-update", message: unsupported)
+                }
                 let ticket = store.startRequest()
                 let made: Project
-                do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: effectivePrinterId) }
+                do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId) }
                 catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
                     // A Mac from before this route: the action stays offered, and says how to get it.
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")

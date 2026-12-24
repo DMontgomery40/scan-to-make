@@ -673,14 +673,19 @@ struct SocketObjects: ObjectsCompanion {
         guard capabilities?.objectsCreate == true else { return Self.createUnavailable }
         let text = String(instructions.trimmingCharacters(in:.whitespacesAndNewlines).prefix(4000))
         guard !text.isEmpty || !files.isEmpty || url != nil else { return "Say what you need, or drop a photo or a model." }
-        let targetPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let requestedPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let resolvedPrinter = requestedPrinter.flatMap { printerCatalog?.resolved($0)?.id }
+        let createDestinationId = capabilities?.targetPrinterOnCreate == true ? resolvedPrinter : nil
         do {
             // A model page's link: the companion reads the page and gets the designer's own file.
             var object = try await (url != nil && capabilities?.publishedModels == true
-                ? companion.createPublished(url:url!, instructions:text.isEmpty ? nil : text, destinationId:targetPrinter)
+                ? companion.createPublished(url:url!, instructions:text.isEmpty ? nil : text, destinationId:createDestinationId)
                 : companion.create(instructions:[url, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator:" ").nilIfEmpty,
                                    kind:capabilities?.structuredPasses == true ? kind : nil,
-                                   destinationId:targetPrinter))
+                                   destinationId:createDestinationId))
+            if createDestinationId == nil, let targetPrinter = resolvedPrinter, object.printerDestinationId != targetPrinter {
+                object = try await companion.selectPrinter(object.id, destinationId: targetPrinter)
+            }
             let published = url != nil && capabilities?.publishedModels == true
             for file in files {
                 // Open (review of #582, finding 6): a path, read only now; a file since ejected or evicted fails here, after create.
@@ -827,9 +832,13 @@ struct SocketObjects: ObjectsCompanion {
     /// being brought over. A fit sends how its exact size is settled (`fit`), as the iPhone does. Returns the problem in
     /// words, or nil.
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async -> String? {
-        let targetPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let requestedPrinter = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let resolvedPrinter = requestedPrinter.flatMap { printerCatalog?.resolved($0)?.id }
+        if resolvedPrinter != nil && capabilities?.targetPrinterOnCreate != true {
+            return TargetPrinterSelection.updateForMakeFromScanPrinter
+        }
         do {
-            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil, destinationId: targetPrinter)
+            let made = try await companion.makeFromScan(id, kind: kind, instructions: instructions, fit: kind == "fit" ? fit : nil, destinationId: resolvedPrinter)
             readApplied = startRead()
             objects.removeAll { $0.id == made.id }
             objects.insert(made, at: 0)

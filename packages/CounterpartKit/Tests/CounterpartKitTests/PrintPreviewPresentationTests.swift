@@ -188,15 +188,15 @@ final class PrintPreviewPresentationTests: XCTestCase {
     func testInitialSingleSpoolSlotPreventsFallbackWhenNoticeWarnsOfMissingMaterial() {
         let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
                                   filamentId: "GFA00", destinationId: "h3c", label: "Dock 1", feed: "ams")
+        let plaSuggested = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                           filamentId: "GFA00", destinationId: "h3c", suggested: true, label: "Dock 1", feed: "ams")
         let petg = PrinterFilament(slot: 1, colour: "#2E6FBB", material: "PETG", name: "Blue PETG",
                                    filamentId: "GFG01", destinationId: "h3c", label: "Dock 2", feed: "ams")
         let tpuSuggested = PrinterFilament(slot: 5, colour: "#7C4F35", material: "TPU", name: "Brown TPU 90A",
                                            filamentId: "GFU00", destinationId: "h3c", suggested: true, label: "Dock 6", feed: "ams")
+        let missingNotice = "This design calls for TPU 90A, which isn't loaded. Load TPU 90A and refresh, or choose a spool to override."
 
-        let missingTpuMenu = FilamentMenu(
-            filaments: [pla, petg],
-            notice: "This design calls for TPU 90A, which isn't loaded. Load TPU 90A and refresh, or choose a spool to override."
-        )
+        let missingTpuMenu = FilamentMenu(filaments: [pla, petg], notice: missingNotice)
         XCTAssertNil(
             PrintPreviewPresentation.initialSingleSpoolSlot(menu: missingTpuMenu, for: "h3c", savedSlot: 0),
             "notice without a suggested spool must never fall back to slot 0 PLA or savedSlot"
@@ -206,14 +206,57 @@ final class PrintPreviewPresentationTests: XCTestCase {
             "notice without a suggested spool leaves selection unset"
         )
 
-        // Explicit user override stays selected across a refresh while that exact spool is still loaded.
+        // Redesign scenario: PLA was auto-selected (userPicked == false), then redesign requires unloaded TPU (notice != nil, no suggested).
+        let initialPla = PrintPreviewPresentation.initialSingleSpoolSlot(
+            menu: FilamentMenu(filaments: [plaSuggested, petg]),
+            for: "h3c"
+        )
+        XCTAssertEqual(initialPla, 0)
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: missingTpuMenu,
+                for: "h3c",
+                keeping: plaSuggested,
+                userPicked: false,
+                previousNotice: nil
+            ),
+            "earlier automatic PLA selection must clear to nil when redesign introduces a missing-material notice"
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: missingTpuMenu,
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: nil
+            ),
+            "a manual pick made before the notice appeared must not silently override the new missing-material notice"
+        )
+
+        // Explicit user override made while seeing this notice stays selected across a refresh while still loaded.
         XCTAssertEqual(
-            PrintPreviewPresentation.initialSingleSpoolSlot(menu: missingTpuMenu, for: "h3c", keeping: pla),
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: missingTpuMenu,
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: missingNotice
+            ),
             0
         )
 
-        // Once TPU is loaded and suggested, it is selected automatically.
+        // Once TPU is loaded and suggested (notice gone), it replaces the prior override automatically.
         let loadedTpuMenu = FilamentMenu(filaments: [pla, petg, tpuSuggested])
+        XCTAssertEqual(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: loadedTpuMenu,
+                for: "h3c",
+                keeping: pla,
+                userPicked: true,
+                previousNotice: missingNotice
+            ),
+            5
+        )
         XCTAssertEqual(
             PrintPreviewPresentation.initialSingleSpoolSlot(menu: loadedTpuMenu, for: "h3c"),
             5
@@ -230,6 +273,92 @@ final class PrintPreviewPresentationTests: XCTestCase {
         XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 1), 1)
         XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 99))
         XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c"))
+    }
+
+    func testTargetPrinterSelectionRespectsEmptyCatalogRemovedSeedAndCapability() {
+        // Empty catalog with placeholder default never emits a destinationId.
+        let empty = TargetPrinterSelection.resolve(
+            destinationIds: [],
+            resolvedDefaultId: "current",
+            resolvedSeedOrDraftId: "current",
+            resolvedExplicitId: "current",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(empty.showsPicker)
+        XCTAssertNil(empty.displayedId)
+        XCTAssertNil(empty.createDestinationId)
+        XCTAssertNil(empty.fallbackSelectPrinterId)
+
+        // Single printer silently assumes default and omits destinationId.
+        let single = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(single.showsPicker)
+        XCTAssertEqual(single.displayedId, "p1s")
+        XCTAssertNil(single.createDestinationId)
+
+        // Two printers, removed seed printer falls back to listed default and omits destinationId.
+        let removedSeed = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "removed-printer",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertTrue(removedSeed.showsPicker)
+        XCTAssertEqual(removedSeed.displayedId, "p1s")
+        XCTAssertNil(removedSeed.createDestinationId, "untouched default omits destinationId so companion offline recovery runs")
+
+        // Explicit pick with targetPrinterOnCreate sends destinationId.
+        let explicitCapable = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertEqual(explicitCapable.createDestinationId, "h3c")
+        XCTAssertNil(explicitCapable.fallbackSelectPrinterId)
+
+        // Older companion without targetPrinterOnCreate falls back to selectPrinter for drafts and explains update for makeFromScan.
+        let olderDraft = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertNil(olderDraft.createDestinationId)
+        XCTAssertEqual(olderDraft.fallbackSelectPrinterId, "h3c")
+        XCTAssertNil(olderDraft.makeFromScanUnsupportedMessage)
+
+        let olderScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: true
+        )
+        XCTAssertNil(olderScan.createDestinationId)
+        XCTAssertNil(olderScan.fallbackSelectPrinterId)
+        XCTAssertEqual(olderScan.makeFromScanUnsupportedMessage, TargetPrinterSelection.updateForMakeFromScanPrinter)
+
+        let olderScanDefault = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: true
+        )
+        XCTAssertNil(olderScanDefault.createDestinationId)
+        XCTAssertNil(olderScanDefault.makeFromScanUnsupportedMessage)
     }
 
     func testTargetPrinterLabelShowsModelOnlyWhenDistinctFromName() {
