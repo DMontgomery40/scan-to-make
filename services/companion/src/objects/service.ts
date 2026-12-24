@@ -5085,13 +5085,14 @@ export class ObjectService {
       ? (result.draft.reasons?.length ? {reasons: result.draft.reasons} : {}) : undefined;
     let backup: string | undefined;
     const backedUp: string[] = [];
+    const promotedEntries: string[] = [];
     let promoted = false;
     let published = false;
     const createdVersions = new Set<string>();
     const rollbackPromotion = async () => {
       if (!promoted || published) return;
       const currentDir = join(dir, 'current');
-      for (const entry of CURRENT_ENTRIES) {
+      for (const entry of promotedEntries) {
         await rm(join(currentDir, entry), {recursive: true, force: true}).catch(() => undefined);
       }
       if (backup) {
@@ -5189,15 +5190,25 @@ export class ObjectService {
           }
         }
         await rename(join(staging, 'renders'), rendersDir);
+        promotedEntries.push('renders');
         await rename(stagedModel, join(currentDir, 'model.stl'));
-        if (stagedThreeMF) await rename(stagedThreeMF, threeMF);
+        promotedEntries.push('model.stl');
+        if (stagedThreeMF) {
+          await rename(stagedThreeMF, threeMF);
+          promotedEntries.push('model.3mf');
+        }
         if (stagedFusionF3d) {
           await rename(join(staging, 'design.f3d'), join(currentDir, 'design.f3d'));
-          if (stagedFusionParams) await rename(join(staging, 'parameters.json'), join(currentDir, 'parameters.json'));
+          promotedEntries.push('design.f3d');
+          if (stagedFusionParams) {
+            await rename(join(staging, 'parameters.json'), join(currentDir, 'parameters.json'));
+            promotedEntries.push('parameters.json');
+          }
           design = {f3d: join('current', 'design.f3d'), ...(stagedFusionParams ? {parameters: join('current', 'parameters.json')} : {})};
         }
         if (stagedCode) {
           await rename(join(staging, 'design'), join(currentDir, 'design'));
+          promotedEntries.push('design');
           design = relativeDesign(dir, stagedCode);
           designChecks = await readDesignChecks(stagedCode, join(currentDir, 'model.stl'), partsSha256);
         }
