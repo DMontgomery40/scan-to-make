@@ -3413,7 +3413,10 @@ export class ObjectService {
       }
       await session.connect();
       if (!session.hasTool('counterpart_print_route')) return undefined;
-      return route ? await setPrintRoute(session, route) : await readPrintRoute(session);
+      if (!route) return await readPrintRoute(session);
+      const saved = await setPrintRoute(session, route);
+      this.#deps.printers?.invalidateReport(canonical);
+      return saved;
     } finally {
       if (route) gate?.endUpdate(ids);
     }

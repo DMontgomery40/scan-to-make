@@ -17,6 +17,24 @@ final class DefaultPrinterTests: XCTestCase {
                                                           ["id": "h3c", "name": "H3C", "backend": "bambu-printer-mcp", "source": "mcp-profile", "state": "offline"]]]
     }
 
+    func testAdvisoryFollowsTheListedPrinterAndKeepsItsReadyState() throws {
+        let data = try Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/print-advisory.json"))
+        let printers = try JSONDecoder().decode(PrinterCatalog.self, from: data)
+        let printer = try XCTUnwrap(printers.resolved("previous"))
+        XCTAssertEqual(printer.isReady, true)
+        XCTAssertTrue(printer.canPreparePrint)
+        XCTAssertNil(printers.resolved("other")?.printAdvisory)
+        let advisory = try XCTUnwrap(printer.printAdvisory)
+        XCTAssertEqual(advisory.code, "authorization-control-active")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let destinations = try XCTUnwrap(wire["destinations"] as? [[String: Any]])
+        let guidance = try XCTUnwrap(destinations.first?["printAdvisory"] as? [String: String])
+        XCTAssertEqual(advisory.message, guidance["message"])
+        let future = PrintAdvisory(code: "future", message: "Printer guidance")
+        let destination = PrinterDestination(id: "new", name: "New printer", backend: "test", printAdvisory: future)
+        XCTAssertEqual(destination.printAdvisory?.message, "Printer guidance")
+    }
+
     func testSavingSendsOnlyThePrinterAndReturnsThePrinters() async throws {
         let fake = FakeTransport { [self] _, _ in json(200, catalog("h3c")) }
         let saved = try await client(fake).setDefaultPrinter("h3c")

@@ -1,0 +1,24 @@
+{
+  "defaultDestinationId": "current",
+  "destinations": [
+    {
+      "id": "current",
+      "aliases": ["previous"],
+      "name": "Workshop",
+      "backend": "bambu-printer-mcp",
+      "source": "current",
+      "state": "ready",
+      "printAdvisory": {
+        "code": "authorization-control-active",
+        "message": "This printer has Bambu authorization control active (Developer Mode is off), which blocks direct LAN MQTT print and control commands. Turn on LAN Only Mode and Developer Mode on the printer (Settings → WLAN; Bambu Cloud and Bambu Handy stop working while active), or switch to a supported authenticated route."
+      }
+    },
+    {
+      "id": "other",
+      "name": "Office",
+      "backend": "mcp-3d-printer-server",
+      "source": "mcp-profile",
+      "state": "ready"
+    }
+  ]
+}

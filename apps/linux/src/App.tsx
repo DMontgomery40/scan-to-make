@@ -311,6 +311,7 @@ export function App() {
               changes={changes}
               project={current}
               printers={workspace.printers}
+              reloadPrinters={workspace.reloadPrinters}
               defaultDestinationId={workspace.defaultDestinationId}
               apply={workspace.apply}
               mutate={workspace.mutate}
@@ -485,7 +486,7 @@ export function App() {
         if (made) { open(made); setPlate(made); }
       }} />}
       {plate && <PrintSheet createdPlate project={workspace.projects.find(p=>p.id===plate.id) ?? plate}
-        printers={workspace.printers} projects={workspace.projects} defaultDestinationId={workspace.defaultDestinationId}
+        printers={workspace.printers} reloadPrinters={workspace.reloadPrinters} projects={workspace.projects} defaultDestinationId={workspace.defaultDestinationId}
         capabilities={workspace.capabilities} apply={workspace.apply} onClose={()=>setPlate(undefined)} />}
       {settings && (
         <Settings

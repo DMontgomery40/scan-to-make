@@ -738,6 +738,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public let source: String
     /// `ready`, `monitoring`, `busy`, `offline` or `unknown`, once the companion's printer sessions report it.
     public let state: String?
+    public let printAdvisory: CounterpartKit.PrintAdvisory?
     /// Which client config it came from: `printer-handoff`, `claude-code`, `claude-desktop`, `cursor`, `codemode`, `codex`.
     public let origin: String?
     public let capabilities: PrinterCapabilities?
@@ -789,10 +790,12 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
         default: return "mcp-3D-printer-server"
         }
     }
-    private enum CodingKeys: String, CodingKey { case id, aliases, name, backend, model, address, source, state, origin, capabilities, mcpId, mcpLabel, mcps, folder, incomplete }
+    private enum CodingKeys: String, CodingKey { case id, aliases, name, backend, model, address, source, state, printAdvisory, origin, capabilities, mcpId, mcpLabel, mcps, folder, incomplete }
     public init(id: String, name: String, backend: String, model: String? = nil, address: String? = nil, source: String = "mcp-profile",
                 state: String? = nil, origin: String? = nil, capabilities: PrinterCapabilities? = nil, mcpId: String? = nil,
-                mcps: [McpChoice]? = nil, folder: String? = nil, incomplete: Incomplete? = nil, aliases: [String]? = nil, mcpLabel: String? = nil) {
+                mcps: [McpChoice]? = nil, folder: String? = nil, incomplete: Incomplete? = nil, aliases: [String]? = nil, mcpLabel: String? = nil,
+                printAdvisory: CounterpartKit.PrintAdvisory? = nil) {
+        self.printAdvisory = printAdvisory
         self.mcpLabel = mcpLabel
         self.id = id; self.name = name; self.backend = backend; self.model = model; self.address = address; self.source = source
         self.state = state; self.origin = origin; self.capabilities = capabilities; self.mcpId = mcpId; self.mcps = mcps; self.folder = folder
@@ -809,6 +812,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
         address = try values.decodeIfPresent(String.self, forKey: .address)
         source = try values.decodeIfPresent(String.self, forKey: .source) ?? "mcp-profile"
         state = try? values.decodeIfPresent(String.self, forKey: .state)
+        printAdvisory = try? values.decodeIfPresent(CounterpartKit.PrintAdvisory.self, forKey: .printAdvisory)
         origin = try? values.decodeIfPresent(String.self, forKey: .origin)
         capabilities = try? values.decodeIfPresent(PrinterCapabilities.self, forKey: .capabilities)
         mcpId = try? values.decodeIfPresent(String.self, forKey: .mcpId)

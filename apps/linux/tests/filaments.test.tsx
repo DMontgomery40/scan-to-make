@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act } from "react";
 import {
   withDesktop,
@@ -27,6 +27,7 @@ import {
   shortSpoolCaption,
   slicerSummary,
 } from "../src/domain";
+import advisoryCatalog from "../../../packages/contracts/fixtures/print-advisory.json";
 import fields from "../src/filament-fields.json";
 import type { FilamentPreset, Project } from "../src/types";
 
@@ -354,6 +355,65 @@ for (const multiple of [false, true])
       );
     },
   );
+
+test("PrintSheet refreshes printers on open and every ten seconds until closed", async () => {
+  const reloadPrinters = vi.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
+  await withDesktop(
+    () => ({ filaments: [], trays: [], spools: [] }),
+    async (_, show) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        await show(<PrintSheet project={stl} printers={[printer]} reloadPrinters={reloadPrinters}
+          apply={() => {}} onClose={() => {}} />);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reloadPrinters).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+        await show(<div />);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+test("the selected printer’s advisory is a note and a rejected command still shows its own alert", async () => {
+  const project = { ...stl, printerDestinationId: "previous" };
+  const sha = "a".repeat(64);
+  const refusal = "printer-command-rejected: native_print result=-26";
+  await withDesktop(
+    (method) => {
+      if (method === "objects.filaments") return { filaments: [] };
+      if (method === "objects.colourMapping") return { trays: [], filaments: [] };
+      if (method === "objects.estimate")
+        return { destinationId: "current", sliceSha256: sha, preview: { sha256: sha,
+          views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] } };
+      if (method === "objects.print") throw new Error(refusal);
+      return { object: project };
+    },
+    async (page, show) => {
+      const render = (selected: Project) => show(
+        <PrintSheet project={selected} printers={advisoryCatalog.destinations} apply={() => {}} onClose={() => {}} />,
+      );
+      await render(project);
+      const note = () => page.querySelector('[role="note"]');
+      const message = advisoryCatalog.destinations[0].printAdvisory!.message;
+      expect(note()?.textContent).toBe(message);
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+      await sliceNow(page);
+      await press(page, "Print on Workshop");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(refusal);
+      expect(note()?.textContent).toBe(message);
+      await render({ ...project, printerDestinationId: "other" });
+      expect(note()).toBeNull();
+    },
+  );
+});
 
 test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and sends explicit copies = 1 on estimate and print", async () => {
   const estimates: Record<string, unknown>[] = [];

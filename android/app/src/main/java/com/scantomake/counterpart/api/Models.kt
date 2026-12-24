@@ -427,6 +427,9 @@ enum class ProjectStatus(val wire: String, val label: String) {
     }
 }
 
+@Serializable
+data class PrintAdvisory(val code: String, val message: String)
+
 /** A printer configured in the user's MCPs on the Mac (`GET /v1/objects/printers`). */
 @Serializable
 data class PrinterDestination(
@@ -436,6 +439,7 @@ data class PrinterDestination(
     /** Other catalog ids that now stand for this same printer, as the Mac resolves them. Absent on older Macs. */
     val aliases: List<String>? = null,
     val mcpLabel: String? = null,
+    val printAdvisory: PrintAdvisory? = null,
 ) {
     @Serializable data class McpChoice(val backend: String, val destinationId: String)
     @Serializable

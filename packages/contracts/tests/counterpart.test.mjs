@@ -6,6 +6,14 @@ import * as c from '../dist/counterpart.js';
 
 const fixture = JSON.parse(await readFile(new URL('../fixtures/counterpart-v1.json', import.meta.url), 'utf8'));
 
+test('a ready destination can have pre-print guidance independently of print problems', async () => {
+  const {destinations} = JSON.parse(await readFile(new URL('../fixtures/print-advisory.json', import.meta.url), 'utf8'));
+  for (const row of destinations) assert.deepEqual(c.PrinterDestinationSchema.parse(row), row);
+  const [printer] = destinations;
+  assert.throws(() => c.PrinterDestinationSchema.parse({...printer, printAdvisory: {code: 'incomplete'}}));
+  assert.throws(() => c.PrintProblemSchema.parse(printer.printAdvisory));
+});
+
 test('a capture declaration exposes only a per-caller permission and supports older companions', () => {
   const declaration = {source: 'object-capture', images: ['0001.heic', '0002.heic']};
   for (const extra of [{}, {canStartIncomplete: true}, {canStartIncomplete: false}]) {

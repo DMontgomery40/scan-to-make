@@ -1,5 +1,16 @@
 import Foundation
 
+/// Pre-print guidance from the latest progress report for this connection.
+public struct PrintAdvisory: Codable, Hashable, Sendable {
+    public let code: String
+    public let message: String
+
+    public init(code: String, message: String) {
+        self.code = code
+        self.message = message
+    }
+}
+
 /// A printer configured in the user's MCPs on the Mac (`GET /v1/objects/printers`). These are
 /// configured destinations, not claims about live connectivity. Settings are never duplicated in the app.
 public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Sendable {
@@ -16,6 +27,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     /// ready, monitoring, busy, offline, unknown. Absent on older Macs.
     public var state: String?
     public var stateCheckedAt: String?
+    public var printAdvisory: PrintAdvisory?
     /// What its installed MCP can do. Absent until the MCP has connected once since the Mac started (PR 1).
     public var capabilities: Capabilities?
     /// The MCP install that serves it, for `POST /v1/printers/mcp/<mcpId>/update`.
@@ -81,9 +93,10 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     }
 
     public init(id: String, name: String, backend: String, model: String? = nil, address: String? = nil, source: String = "mcp-profile",
-                origin: String? = nil, state: String? = nil, capabilities: Capabilities? = nil) {
+                origin: String? = nil, state: String? = nil, capabilities: Capabilities? = nil, printAdvisory: PrintAdvisory? = nil) {
         self.id = id; self.name = name; self.backend = backend; self.model = model; self.address = address; self.source = source
         self.origin = origin; self.state = state; self.capabilities = capabilities
+        self.printAdvisory = printAdvisory
     }
 
     /// The MCP that reaches it, as the user knows it.

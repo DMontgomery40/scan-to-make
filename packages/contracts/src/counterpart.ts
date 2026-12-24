@@ -350,6 +350,8 @@ export const PrinterDestinationSchema = z.strictObject({
   /** Last known state, from the destination's session; `unknown` until a session has read it. */
   state: PrinterReadinessSchema.optional(),
   stateCheckedAt: iso.optional(),
+  /** Pre-print guidance from the latest report, independent of readiness and print problems. */
+  printAdvisory: z.strictObject({code: text(128).min(1), message: text(2000).min(1)}).optional(),
   /** Absent until the destination's MCP has connected once since the companion started. */
   capabilities: PrinterCapabilitiesSchema.optional(),
   /** (PR 6): the MCP install this printer runs; every printer on the same install shares it. */

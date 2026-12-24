@@ -282,10 +282,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     // "I checked" is about the send, the plate and the design on screen when it was ticked: any other starts unticked.
     var checked by remember(uncertain, project.printCheckId, plateId, designChanges) { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
+    // A list returns cached status while the companion reads readiness and route guidance in the background.
+    LaunchedEffect(Unit) { while (true) { state.loadPrinters(); delay(10_000) } }
     LaunchedEffect(project.printerDestinationId) { picked = null }
-    // An offline printer is read again until it reconnects; its spools are read only then.
-    LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
     // The plate and declared material too: each plate and material change can require different spools,
     // without re-reading the printer's loaded trays when only a designId changes for the same material.
     LaunchedEffect(destinationId, plateId, project.current?.model, currentMaterial, canPrepare, feedAttempt) {
@@ -473,6 +472,13 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                     Column(Modifier.weight(1f)) { Text(d.name, fontWeight = FontWeight.Medium); Text(d.stateWords, color = Palette.secondary, fontSize = 12.sp) }
                 }
             } ?: Text("Reading your printers…", color = Palette.secondary)
+            destination?.printAdvisory?.let { advisory ->
+                Row(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(16.dp)).padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(CIcons.Info, null, tint = Palette.secondary)
+                    Text(advisory.message, Modifier.testTag("print-advisory"), fontSize = 14.sp)
+                }
+            }
             if (destination == null && catalog?.destinations?.isNotEmpty() == true)
                 Text("Choose a printer to preview this project. Its previous printer is unavailable.", color = Palette.secondary)
             if (monitoring) {
