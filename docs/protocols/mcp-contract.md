@@ -45,7 +45,7 @@ Every MCP name that app code (`services/companion/src`, `services/printer-handof
 | `layer_height` `wall_loops` `sparse_infill_density` | a printer config's own explicit values, passed through |
 | `enable_support` `support_type` `pause_at_layers` `load_filaments` `filament_profile` `filament_colours` `slicer_profile` `slicer_type` `nozzle_diameter` `nozzle_diameters` `nozzle_type` `bambu_model` | Slicer choices under **§8.0 #3**. When sending an already sliced 3MF, use the diameter array when the print tool advertises it. Otherwise send the single diameter if accepted. The two fields are mutually exclusive. |
 | `use_ams` `ams_slots` `ams_mapping` `auto_match_ams` `use_printer_filaments` | Feed and mapping supplied by the MCP (§8.0 item 7) |
-| `expected_spools` | For a print tool that advertises this argument, Counterpart sends the chosen filament index, slot, colour, material and filament ID. The MCP checks these against the printer before dispatch. |
+| `expected_spools` | For a print tool that advertises this argument, Counterpart sends the chosen filament index, slot, colour, material, filament ID and whether the proposal required manual loading. The MCP checks these against the printer before dispatch. |
 | `bed_leveling` `bed_type` `flow_calibration` `layer_inspect` `vibration_calibration` | `print_3mf` start options |
 | `bambu_network` `bambu_connect` | Bambu connection modes |
 | `hardened_steel` `stainless_steel` `tungsten_carbide` | nozzle materials known to the app, **§8.0 #6** |

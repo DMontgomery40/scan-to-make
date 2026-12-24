@@ -206,6 +206,20 @@ test('a verified receipt for the same bytes fills in the earlier design’s plat
   assert.deepEqual(later.versions[0].result.plateFile, learned.current.plateFile);
 });
 
+test('a later verified receipt reaches every sealed copy of its bytes across intervening designs', async t => {
+  const a = platedDesign(['stand', 'pads'], NAMES);
+  const b = platedDesign(['case', 'spare'], {plateNames:['Case','Spare']});
+  const f = await setup(t, [{bytes:a.bytes}, b, a, platedDesign(['new piece'])]);
+  const other = await f.correct();
+  assert.equal(other.versions[0].result.plateFile, undefined);
+  await f.correct();
+  const last = await f.correct();
+  assert.deepEqual(last.versions.map(v => v.result.plateFile?.plates.map(p => p.name)),
+    [NAMES.plateNames, ['Case','Spare'], NAMES.plateNames, undefined]);
+  assert.deepEqual(last.versions[1], other.versions[1]);
+  assert.equal(last.versions[0].id, f.object.versions[0].id);
+});
+
 test('a pass that says nothing changed but wrote another 3MF is bound to the file it wrote', async t => {
   const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'colours only'});
   const f = await setup(t, [v1, {...v2, sameMesh: true}, {bytes: v1.bytes}, v1, {sameMesh: true}]);

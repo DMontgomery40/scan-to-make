@@ -374,7 +374,7 @@ type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['n
 interface JobColour {
   selection?: PrinterSelection;
   slicer?: PrinterSlicer;
-  multipart?: {identities: ReturnType<typeof chosenIdentity>[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
+  multipart?: {identities: ReturnType<typeof expectedSpool>[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
 function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour']): NonNullable<FilamentProposalInput['single']> {
@@ -387,6 +387,11 @@ function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colou
 }
 function chosenIdentity({slot, colour, material, filamentId}: FilamentChoice, index = 1) {
   return {index, slot, colour, material, filamentId};
+}
+
+// A newly empty hotend can require manual loading even if the reel and profile stayed the same.
+function expectedSpool(tray: FilamentChoice, index = 1) {
+  return {...chosenIdentity(tray, index), manualFeed: !!tray.manualFeedNote};
 }
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
@@ -512,7 +517,7 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
     : value;
   return createHash('sha256').update(JSON.stringify(canonical({model, destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
-    ...(recipe.single?.tray ? {spool:chosenIdentity(recipe.single.tray)} : {}),
+    ...(recipe.single?.tray ? {spool:expectedSpool(recipe.single.tray)} : {}),
     spools:recipe.multipart?.identities, spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
@@ -554,7 +559,7 @@ function isMultipart(object: Pick<StmObject, 'current'>): boolean {
 
 // A pass declares the whole design. A name can identify a filament only when it is unique
 // on both sides, even if the other part with that name is on a different plate.
-function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name?: string; index?: number}[], slots: number) {
+function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name?: string; index?: number}[], slots: number, names: {name?: string}[] = file) {
   const key = (value?: string) => value?.trim().toLowerCase();
   const unique = (names: {name?: string}[]) => {
     const once = new Set<string>(), repeated = new Set<string>();
@@ -565,7 +570,7 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name
     for (const name of repeated) once.delete(name);
     return once;
   };
-  const fileNames = unique(file), declarations = unique(declared);
+  const fileNames = unique(names), declarations = unique(declared);
   const named = new Map<string, T>();
   for (const entry of declared) {
     const name = key(entry.name);
@@ -1528,7 +1533,10 @@ export class ObjectService {
     // The filaments the design prints with. One a pass made has all its plates', whichever is chosen and whether or not
     // there is a choice: a 3MF that keeps no filament settings (both MCPs write and read one) says how many nowhere else.
     const file = madeByPass(object) ? (listed?.plates ?? []).flatMap(item => item.filaments ?? []) : fromFile;
-    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0);
+    // A filament summary can name only the first of several parts on a spool. Use all the
+    // part names to check uniqueness while keeping filament indices from the plate summaries.
+    const names = madeByPass(object) ? listed?.plates.flatMap(item => item.parts?.length ? item.parts.map(({name}) => ({name})) : (item.filaments ?? []).map(({name}) => ({name}))) : undefined;
+    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0, names);
     if (object.current?.arrangedPlate) {
       // A 3MF reader may name only the first of several objects sharing
       // an extruder. Show the whole group, matched by index, never by title.
@@ -1721,7 +1729,7 @@ export class ObjectService {
     const feeds = new Map(proposal.trays.map(tray => [tray.slot, tray.feed]));
     // Stick to the same printer and the same proposal contract at every check.
     // A display inventory can be cached and uses different ids for some feeds.
-    const identities = [...byIndex].sort(([a],[b]) => a-b).map(([index, tray]) => chosenIdentity(tray, index));
+    const identities = [...byIndex].sort(([a],[b]) => a-b).map(([index, tray]) => expectedSpool(tray, index));
     const chosen = model.map(({index}) => chosenIdentity(at(index), index));
     const recheck = async () => {
       const fresh = await this.#proposal(object, {...plate, chosen}, destinationOverride);
@@ -1734,6 +1742,7 @@ export class ObjectService {
             const tray = checked.get(previous.slot), expected = at(previous.index);
             return mapped.get(previous.index) !== previous.slot || !tray || tray.colour.toUpperCase() !== previous.colour.toUpperCase()
               || tray.material !== previous.material || tray.filamentId !== previous.filamentId || tray.feed !== expected.feed
+              || !!tray.manualFeedNote !== previous.manualFeed
               || (!sliced && (!tray.sliceable || tray.profile !== expected.profile ||
                 tray.nozzle?.diameter !== expected.nozzle?.diameter || tray.nozzle?.flow !== expected.nozzle?.flow));
           })) throw new InvalidStateError('A chosen spool or profile changed before printing started. Nothing was sent. Reopen the print sheet and check the colours.');
@@ -2491,7 +2500,7 @@ export class ObjectService {
     // colour, even if a later inventory update arrives while the app waits for acceptance.
     const sentSpools = single?.tray ? spools([spool(single.tray)]) : multipart?.spools;
     // Bind the same identities through the printer service's own preflight, including after any confirmation.
-    const expectedSpools = single?.tray ? [chosenIdentity(single.tray)] : multipart?.identities;
+    const expectedSpools = single?.tray ? [expectedSpool(single.tray)] : multipart?.identities;
     // Print Again slices again; the printer MCP reuses its own identical slice (PRD §8.0 item 8).
     const work = runner.runBundle(bundles, manifest.id, {print: true, signal: controller.signal, onProgress,
       ...(expectedSpools?.length ? {expectedSpools} : {}),
@@ -2600,6 +2609,7 @@ export class ObjectService {
       // A fixed feed has no tray. The job must still refer to the same material and profile.
       const now = await query(plan.tray);
       if (now.profile !== plan.profile || now.selection?.material !== plan.selection?.material
+          || !!now.tray?.manualFeedNote !== !!plan.tray?.manualFeedNote
           || now.tray?.nozzle?.diameter !== plan.tray?.nozzle?.diameter || now.tray?.nozzle?.flow !== plan.tray?.nozzle?.flow
           || now.colour !== plan.colour || now.selection?.useAms !== plan.selection?.useAms
           || now.spoolId !== plan.spoolId || now.useSlicerDefault !== plan.useSlicerDefault
@@ -4533,16 +4543,25 @@ export class ObjectService {
     // sealVersion returns as it was) stays the same design, and says what the project's draft now says: set, replaced
     // or (#790 (c)) cleared.
     const existing = version && !changed ? beforeSeal.versions?.find(v => v.id === version.id) : undefined;
-    // A newer MCP may identify plates in a file sealed without them. An unchanged pass can still
-    // write different 3MF bytes, so only the verified receipt for this exact file can fill the gap.
-    const learned = existing && !existing.result.plateFile && current?.plateFile?.sha256 === existing.modelSha256 ? current.plateFile : undefined;
-    const syncedResult = existing && current && (learned || JSON.stringify(existing.result.draft) !== JSON.stringify(current.draft))
-      ? (({draft: _draft, ...rest}) => ({...rest, ...(current.draft ? {draft: current.draft} : {}), ...(learned ? {plateFile: learned} : {})}))(existing.result) : undefined;
+    const syncedResult = existing && current && JSON.stringify(existing.result.draft) !== JSON.stringify(current.draft)
+      ? (({draft: _draft, ...rest}) => current.draft ? {...rest, draft: current.draft} : rest)(existing.result) : undefined;
+    // A newer MCP may identify plates in a file sealed without them. A project can return to
+    // the same bytes several times. Each copy gets the verified plates and keeps its own history.
+    const learned = current?.plateFile;
+    const updateHistory = (o: StmObject) => {
+      const versions = (o.versions ?? []).map(v => {
+        const saved = v.id === existing?.id && syncedResult ? syncedResult : v.result;
+        if (learned && learned.sha256 === v.modelSha256 && !saved.plateFile)
+          return {...v, result: {...saved, plateFile: learned}};
+        return saved === v.result ? v : {...v, result: saved};
+      });
+      if (version && changed) versions.push(version);
+      return versions;
+    };
     const updated = await store.update(id, o => ({...(changed ? (({outcome: _outcome, ...rest}) => rest)(o) : o),
       state: state === 'ready' && !changed && o.outcome === 'works' ? 'confirmed' : state, progress: undefined,
       ...(current ? {current} : {}),
-      ...(version && changed ? {versions: [...(o.versions ?? []), version]} : {}),
-      ...(existing && syncedResult ? {versions: (o.versions ?? []).map(v => v.id === existing.id ? {...v, result: syncedResult} : v)} : {}),
+      ...(changed || syncedResult || learned ? {versions: updateHistory(o)} : {}),
       // A copy's new model is no longer the kept designer file: its plate selection (and sliced plate) went with it.
       // A design on several plates has its own: the one chosen before while its file is the same, else the first.
       ...(current && o.kind !== 'published' && (o.publishedSelection || current.plateFile) ? {publishedSelection: selectionAfterPass(o, current)} : {}),

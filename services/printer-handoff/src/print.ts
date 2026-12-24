@@ -30,7 +30,7 @@ export interface PrintRunInput {
   /** Persist a non-replayable intent before sending the print tool call. */
   beforePrint?: () => Promise<void>;
   /** Spools verified by the proposal, indexed by project filament, for the printer's final live check. */
-  expectedSpools?: {index: number; slot: number; colour: string; material: string; filamentId: string}[];
+  expectedSpools?: {index: number; slot: number; colour: string; material: string; filamentId: string; manualFeed?: boolean}[];
   /** Save backend scratch outputs while the MCP is alive; dispatch uses the returned durable paths. */
   persistOutput?: (output: {slicedPath: string; orientedStlPath: string}) => Promise<{slicedPath: string; orientedStlPath: string}>;
   stlPath: string;

@@ -490,6 +490,23 @@ test('a part name used on two plates cannot move a declaration to a different fi
   }
 });
 
+test('an additional part on a shared filament makes a name ambiguous across plates', async t => {
+  const colours = [{colour:'#111111', material:'PETG'}, {name:'Body', colour:'#FFD200', material:'PLA'}];
+  const f = await plated(t, [{...platedDesign(['Body','Foot'], {settings:false}), colours}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates:[
+    {index:0, name:'Plate 1', objects:['Body'], sliced:false, filaments:[{index:1,name:'Body'}], parts:[{name:'Body',filament:1,object:1}]},
+    {index:1, name:'Plate 2', objects:['Foot','Body'], sliced:false, filaments:[{index:2,name:'Foot'}],
+      parts:[{name:'Foot',filament:2,object:2},{name:'Body',filament:2,object:3}]},
+  ]});
+  for (const plate of [0,1]) {
+    await f.service.selectPlate(f.object.id, 0, plate);
+    const mapping = await f.service.colourMapping(f.object.id);
+    assert.deepEqual(mapping.filaments.map(({index,material,slot}) => [index,material,slot]), [[plate+1, colours[plate].material,plate]]);
+    await f.service.estimate(f.object.id);
+    assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, plate ? [-1,1] : [0,-1]);
+  }
+});
+
 test('the same file written again without its colours keeps them, the chosen plate and the spools chosen for it', async t => {
   for (const settings of [true, false]) {
     const design = platedDesign(['stand', 'pads'], {settings}), plain = {...design, colours: undefined};
@@ -683,7 +700,7 @@ test('the sheet keeps the printer’s feed compatibility and load note, and disp
   await f.service.print(f.object.id, {filaments:sheet.trays, filamentsModelVersion:sheet.modelVersion});
   await f.approve();
   await f.service.settled(f.object.id);
-  assert.deepEqual(f.runs[0].options.expectedSpools, identities);
+  assert.deepEqual(f.runs[0].options.expectedSpools, identities.map(tray => ({...tray, manualFeed:tray.index === 2})));
   assert.deepEqual(f.runs[0].selection.amsMapping, [28,248]);
 });
 
@@ -705,7 +722,35 @@ test('the single-spool picker keeps a load note on its own tray and sends only t
   await f.approve();
   await f.service.settled(f.object.id);
   const {slot,colour,material,filamentId} = filament;
-  assert.deepEqual(f.runs[0].options.expectedSpools, [{index:1,slot,colour,material,filamentId}]);
+  assert.deepEqual(f.runs[0].options.expectedSpools, [{index:1,slot,colour,material,filamentId,manualFeed:true}]);
+});
+
+test('a spool that becomes manual after Estimate or during dispatch cannot use an unannounced loading step', async t => {
+  for (const multi of [true,false]) for (const after of ['estimate','handoff']) {
+    const f = await setup(t, {reports:[status('RUNNING',10)]});
+    if (multi) await multipart(f,{bytes:twoPart3mf(),filaments:[{colour:'#111111'},{colour:'#FFD200'}]});
+    const runner = f.deps.print.services.runner, propose = runner.proposeFilaments.bind(runner);
+    let nowManual = false;
+    runner.proposeFilaments = async input => {
+      const answer = structuredClone(await propose(input));
+      if (nowManual) for (const tray of answer.trays) tray.manualFeedNote = 'Load by hand.';
+      return answer;
+    };
+    const quote = await f.service.estimate(f.object.id);
+    const send = () => f.service.printUnshown(f.object.id,{sliceSha256:quote.sliceSha256});
+    if (after === 'estimate') {
+      nowManual = true;
+      await assert.rejects(send(), /changed since the preview/);
+      assert.equal(f.runs.filter(x => x.id).length,0);
+    } else {
+      const original = runner.runBundle;
+      runner.runBundle = (...args) => { nowManual = true; return original(...args); };
+      await send();
+      const failed = await f.service.settled(f.object.id);
+      assert.equal(failed.state,'failed');
+      assert.match(failed.failure ?? '', /spool or profile changed|filament or its slicing profile changed/);
+    }
+  }
 });
 
 test('a single STL rechecks the selected hotend even when the spool and profile stay the same', async t => {
