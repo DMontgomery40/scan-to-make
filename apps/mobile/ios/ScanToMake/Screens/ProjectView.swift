@@ -42,6 +42,7 @@ struct ProjectView: View {
     @State private var loading = true
     @State private var resumed = false
     @State private var confirmDelete = false
+    @State private var confirmCancelPass = false
     @Environment(\.scenePhase) private var scenePhase
     /// The part's AR file once the stage's AR chip has prepared it, with the model it was written from (Share offers it too).
     @State private var arFile: PreparedAR?
@@ -540,7 +541,20 @@ struct ProjectView: View {
                     catch { problem = CompanionError.unreachable.message }
                 }
             }
-        } message: { Text("Its model, photos and activity are removed from your Mac.") }
+        } message: {
+            Text(object.state == .touchingUp
+                 ? "Its active pass will be stopped, and its model, photos and activity are removed from your Mac."
+                 : "Its model, photos and activity are removed from your Mac.")
+        }
+        .confirmationDialog("Cancel this pass?", isPresented: $confirmCancelPass, titleVisibility: .visible) {
+            Button("Cancel Pass", role: .destructive) {
+                act { try await store.mac.cancelPass(object.id) }
+            }
+            .accessibilityIdentifier("confirm-cancel-pass")
+            Button("Keep Working", role: .cancel) {}
+        } message: {
+            Text("Your Mac stops the current pass. Your scan, photos and earlier designs are kept.")
+        }
         .onDisappear { store.models.releaseDemand(object.id) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
             if scenePhase == .active { store.models.recover() }
@@ -592,7 +606,7 @@ struct ProjectView: View {
         // Only the AR file of the model and colour on the stage now (review of #770), the AR chip's own test.
         if let arURL = ProjectGalleryView.arUSDZ(arFile, store: store, project: object.showingDesign(viewingDesign)) { ShareLink("Share USDZ", item: arURL) } else if let scanURL { ShareLink("Share Your Scan (USDZ)", item: scanURL) }
         Divider()
-        Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away)
+        Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away || object.state == .printing)
     }
 
     /// The request under the title: what the person asked for, in their own words.
@@ -884,6 +898,14 @@ struct ProjectView: View {
                 else { ProgressView().progressViewStyle(.linear).tint(.blue) }
                 Text(sending ? "Keep the app open until your files are sent." : ProjectWords.putDown)
                     .font(.footnote).foregroundStyle(.secondary)
+                if !sending && object.state == .touchingUp {
+                    Button(role: .destructive) { confirmCancelPass = true } label: {
+                        Label("Cancel Pass", systemImage: "xmark.circle").frame(maxWidth: .infinity).frame(minHeight: 30)
+                    }
+                    .buttonStyle(.glass).controlSize(.regular)
+                    .disabled(working || away)
+                    .accessibilityIdentifier("cancel-pass")
+                }
             }
             .padding(16)
             .glassEffect(.regular.tint(.blue.opacity(0.15)), in: .rect(cornerRadius: 24))

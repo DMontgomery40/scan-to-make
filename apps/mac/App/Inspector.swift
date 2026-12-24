@@ -189,7 +189,8 @@ private struct ActivityTab: View {
                     }
                 } else {
                     StageRow(title: pass.endedAtMs == nil ? "Working on it" : Self.outcome(pass), detail: pass.summary.map(Self.firstSentence) ?? "",
-                             time: pass.endedAtMs.map(Self.clock) ?? "", done: pass.endedAtMs != nil, running: pass.endedAtMs == nil)
+                             time: pass.endedAtMs.map(Self.clock) ?? "", done: pass.endedAtMs != nil, running: pass.endedAtMs == nil,
+                             ending: pass.ending)
                 }
                 // #616: the pass that sealed a design names it, as the design rows under the stage do.
                 if let sealed = DesignHistory(object).sealedLine(passStartedAtMs: pass.startedAtMs) {

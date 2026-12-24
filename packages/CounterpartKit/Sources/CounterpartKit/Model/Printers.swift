@@ -586,6 +586,12 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var spoolName: String { label != nil ? name : "\(material) \(displayName)" }
     /// "<label> · <name>", both the printer MCP's.
     public var title: String { label.map { "\($0) · \(name)" } ?? spoolName }
+    /// Short slot token without nozzle suffix or rack prefix ("AMS-3H 1 · 0.4 mm Standard" → "1", "8-Ext" → "8-Ext").
+    public var shortSlotLabel: String { SpoolChipWords.shortSlot(from: slotLabel, isExternal: isExternal) }
+    /// Concise top chip line ("1 · PLA", "7 · PETG", "8-Ext · TPU").
+    public var chipSlotMaterial: String { SpoolChipWords.slotMaterial(slotLabel: slotLabel, material: material, isExternal: isExternal) }
+    /// Concise second chip line ("Blue Gray", "Sunflower Yellow", "Pink", "Clear").
+    public var chipColorName: String { SpoolChipWords.colorName(name: name, material: material) }
 
     /// The spool's name without its colour code or a repeated material ("Bambu PLA Basic #FFFFFF" → "Bambu PLA Basic").
     public var displayName: String {

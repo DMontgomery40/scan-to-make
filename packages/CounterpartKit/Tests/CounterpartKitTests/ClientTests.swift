@@ -1724,6 +1724,25 @@ final class NotificationActionsTests: XCTestCase {
         XCTAssertTrue(CompanionClient.draftBody("A clip.", kind: "fit", fit: nil)["fit"] is NSNull)
         XCTAssertEqual((CompanionClient.draftBody("A clip.", kind: "fit", fit: ProjectFit(sizeSource: .scan))["fit"] as? [String: Any])?["sizeSource"] as? String, "scan")
     }
+
+    func testCancelPassUsesCapturesImportScopeAndTreats404AsUnsupported() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
+        XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/cancel-pass"), "captures:import")
+        let object: [String: Any] = ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "failed", "photos": [],
+                                     "passes": [["startedAtMs": 1, "endedAtMs": 2, "status": "cancelled"]]]
+        let fake = FakeTransport { _, _ in json(200, ["object": object]) }
+        let store = PairingStore(store: MemoryStore())
+        try store.save(v2Record(), notify: false)
+        let client = CompanionClient(pairing: PairingClient(store: store, transport: fake), transport: fake,
+                                     cache: FileManager.default.temporaryDirectory.appending(path: "counterpart-tests-\(UUID().uuidString)"))
+        let cancelled = try await client.cancelPass(id)
+        XCTAssertEqual(cancelled.passes.first?.status, "cancelled")
+        XCTAssertEqual(fake.calls.last?.request.httpMethod, "POST")
+        XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(id)/cancel-pass")
+
+        let older = CompanionClient.refusal(HTTPReply(status: 404, body: Data()), path: "/v1/objects/\(id)/cancel-pass")
+        XCTAssertTrue(older.isUnsupported)
+    }
 }
 
 private final class LockTransitionStore: SecureStore, @unchecked Sendable {

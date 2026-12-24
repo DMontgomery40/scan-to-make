@@ -910,8 +910,12 @@ final class LayoutParityUITests: XCTestCase {
         app.buttons["print"].tap()
         let send = app.buttons["print-now"], check = app.switches["print-checked"]
         XCTAssertTrue(check.waitForExistence(timeout: 10), "Done, and the last send may still be printing")
+        XCTAssertEqual(send.label, "Slice to Print")
+        send.tap()
+        let sliced = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "ready"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [sliced], timeout: 10), .completed)
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send)
-        XCTAssertNotEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed, "Print waits for the check, also with its preview shown")
+        XCTAssertNotEqual(XCTWaiter().wait(for: [enabled], timeout: 3), .completed, "Print waits for the check, also with its preview shown")
         let sheet = app.scrollViews.containing(.switch, identifier: "print-checked").firstMatch
         for _ in 0..<8 where !check.isHittable { sheet.swipeUp() }
         // The switch itself, at the end of its row.
@@ -2538,12 +2542,18 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(send.waitForExistence(timeout: 20))
         let ready = { XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: send) }
         XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed)
-        XCTAssertTrue(send.label.contains("P1S"), send.label)
+        XCTAssertEqual(send.label, "Slice to Print")
+        send.tap()
+        let p1sReady = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "P1S"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [p1sReady], timeout: 15), .completed, send.label)
         send.tap()
         let said = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The printer changed after the preview.")).firstMatch
         XCTAssertTrue(said.waitForExistence(timeout: 15))
         let seen = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: said)
         XCTAssertEqual(XCTWaiter().wait(for: [seen], timeout: 10), .completed, "the reason is on screen, not under the preview")
+        let needsSliceAgain = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@ AND isEnabled == true", "Slice to Print"), object: send)
+        XCTAssertEqual(XCTWaiter().wait(for: [needsSliceAgain], timeout: 15), .completed, send.label)
+        send.tap()
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Garage MK4"), object: send)
         XCTAssertEqual(XCTWaiter().wait(for: [moved], timeout: 15), .completed, send.label)
         XCTAssertEqual(XCTWaiter().wait(for: [ready()], timeout: 20), .completed, "its own preview")
@@ -2842,9 +2852,93 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["print-profile-22222222-2222-4222-8222-222222222222"].exists, "no PETG settings for a PLA spool")
         picture(app, "profiles")
         blue.tap()
-        XCTAssertTrue(printable(app, true), "sliced again with its settings")
+        XCTAssertTrue(printable(app, true), "ready to slice with its settings")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "225°C")).firstMatch.exists, "its settings are shown")
+        let action = app.buttons["print-now"]
+        XCTAssertEqual(action.label, "Slice to Print", "changing profile does not auto-slice")
+        action.tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "ready"), object: action)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 10), .completed, "tapping Slice to Print slices once and enables Print")
         picture(app, "print-profile")
+    }
+
+    func testPrintSheetZeroAutoSliceInstantColorPreviewConciseChipsAndCopiesWithProjectsPresent() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("print-ux-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        func estimateRequests() -> Int {
+            let log = folder.appendingPathComponent("served.log")
+            guard let text = try? String(contentsOf: log, encoding: .utf8) else { return 0 }
+            return text.split(separator: "\n").filter { $0.contains("POST ") && $0.contains("/estimate") }.count
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", folder.path, "-CounterpartFixtureSet", "h3c-docks", "-CounterpartScreen", "print-one"]
+        app.launch()
+
+        let action = app.buttons["print-now"]
+        XCTAssertTrue(action.waitForExistence(timeout: 20))
+        XCTAssertTrue(printable(app, true))
+        XCTAssertEqual(action.label, "Slice to Print", "opening Print sheet never auto-slices")
+        XCTAssertEqual(estimateRequests(), 0, "opening Print sheet sends 0 estimate requests")
+        XCTAssertFalse(app.staticTexts["Slicing it to show you…"].exists, "never blanks out to Slicing… on open")
+
+        // Concise 2-line spool chip labels (never truncated "AMS-3H 1 · 0.4 mm Standard").
+        let chip1 = app.buttons["spool-chip-28"]
+        let chip2 = app.buttons["spool-chip-29"]
+        let chip3 = app.buttons["spool-chip-30"]
+        let chip6 = app.buttons["spool-chip-33"]
+        XCTAssertTrue(chip1.waitForExistence(timeout: 10))
+        XCTAssertEqual(chip1.value as? String, "1 · PLA, Black")
+        XCTAssertEqual(chip2.value as? String, "2 · PLA, Sunflower Yellow")
+        XCTAssertEqual(chip3.value as? String, "3 · PETG, Pink")
+        XCTAssertFalse((chip1.value as? String ?? "").contains("0.4 mm"))
+
+        // Tapping 3 different spools updates the live 3D color preview immediately with ZERO estimate requests.
+        let preview = any("print-color-preview", in: app)
+        XCTAssertTrue(preview.exists)
+        let color0 = preview.value as? String
+        chip2.tap()
+        let color1 = preview.value as? String
+        XCTAssertNotEqual(color1, color0, "tapping spool 2 updates 3D preview color immediately")
+        XCTAssertEqual(color1, "#FAC71A·opaque")
+        chip3.tap()
+        let color2 = preview.value as? String
+        XCTAssertEqual(color2, "#F48FB1·translucent", "tapping translucent pink updates 3D preview color & opacity immediately")
+        chip6.tap()
+        let color3 = preview.value as? String
+        XCTAssertEqual(color3, "#C1272D·opaque", "tapping red updates 3D preview color immediately")
+        XCTAssertEqual(action.label, "Slice to Print")
+        XCTAssertFalse(app.staticTexts["Slicing it to show you…"].exists)
+        XCTAssertEqual(estimateRequests(), 0, "tapping 3 different spools sends 0 estimate requests")
+
+        // Copies shows "1", never "From printer profile".
+        let copies = app.steppers["copies"]
+        XCTAssertTrue(scroll(app, to: copies))
+        XCTAssertTrue(copies.label.contains("1"), "Copies displays 1 by default: \(copies.label)")
+        XCTAssertFalse(copies.label.localizedCaseInsensitiveContains("profile"), "Copies never says From printer profile: \(copies.label)")
+
+        // Tapping Slice to Print fires exactly 1 estimate request, displays layers, and switches to Print on ...
+        action.tap()
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "ready"), object: action)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 10), .completed, "tapping Slice to Print completes and switches to Print")
+        XCTAssertTrue(action.label.hasPrefix("Print on "), action.label)
+        XCTAssertEqual(estimateRequests(), 1, "explicit Slice to Print sends exactly 1 estimate request")
+        XCTAssertTrue(app.staticTexts["212 layers"].waitForExistence(timeout: 5), "sliced metrics appear after slicing")
+    }
+
+    func testCancelPassOnActiveProjectWithProjectsPresent() {
+        let app = launch(set: "all")
+        let potato = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Crochet potato")).firstMatch
+        XCTAssertTrue(potato.waitForExistence(timeout: 20))
+        potato.tap()
+        let cancel = app.buttons["cancel-pass"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 15))
+        cancel.tap()
+        let confirm = app.buttons["confirm-cancel-pass"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 10), "active pass cancels cleanly")
     }
 
     func testPrintTogetherOpensFromTheProjectsWhileTheDefaultPrinterIsOfflineWithProjectsPresent() {

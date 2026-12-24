@@ -266,6 +266,72 @@ import CounterpartKit
         XCTAssertNil(MobilePlatePlan.startingPrinter(catalog, preferred: "mk4"))
     }
 
+    func testPrintTogetherAllows3MFAndRepeatedCopiesOfTheSameProject() throws {
+        var multi = Project(id: "m", createdAtMs: 1, updatedAtMs: 100, state: .ready)
+        multi.current = Project.Result(model: "current/model.3mf", renders: [], summary: "multi")
+        XCTAssertTrue(MobilePlatePlan.canUse(multi), "finished 3MF models can join a plate")
+
+        let p = printer("h3c", "ready", plates: true)
+        var plan = MobilePlatePlan(starting: multi, printer: p, library: [multi])
+        XCTAssertEqual(plan.count(of: "m"), 1)
+        plan.addCopy(multi)
+        XCTAssertEqual(plan.count(of: "m"), 2)
+        XCTAssertEqual(plan.items.map(\.id), ["m", "m"])
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2])
+        let entries = plan.entries(for: "m")
+        plan.useColour(forEntry: entries[1].id, matching: entries[0].id)
+        XCTAssertEqual(plan.items.map(\.filament), [1, 1])
+        plan.removeCopy(multi)
+        XCTAssertEqual(plan.count(of: "m"), 1)
+        plan.removeCopy(multi)
+        XCTAssertEqual(plan.count(of: "m"), 1, "pinned project keeps at least one copy")
+
+        let loaded = [
+            spool(28, "AMS-3H 1 · 0.4 mm Standard", material: "PLA"),
+            spool(29, "AMS-3H 2 · 0.4 mm Standard", material: "PETG"),
+        ]
+        XCTAssertEqual(PrintPreviewPresentation.plateGroupDisplay(group: 1, loaded: loaded).spool?.slot, 28)
+        XCTAssertEqual(PrintPreviewPresentation.plateGroupDisplay(group: 2, loaded: loaded).spool?.slot, 29)
+    }
+
+    func testEstimateStateStartsIdleWithoutAutoSlicingAndResetsWhenSettingsChange() throws {
+        var state = EstimateState()
+        XCTAssertEqual(state.shown(for: "spool-1", fallback: nil), .idle, "opening print sheet never enters Slicing… automatically")
+
+        // Changing spools without slicing stays idle.
+        XCTAssertEqual(state.shown(for: "spool-2", fallback: nil), .idle)
+        XCTAssertEqual(state.shown(for: "spool-3", fallback: nil), .idle)
+
+        // Explicit slice transitions idle -> pending -> ready.
+        state.start("spool-3")
+        XCTAssertEqual(state.shown(for: "spool-3", fallback: nil), .pending)
+        let estimate = try JSONDecoder().decode(SliceEstimate.self, from: Data(#"{"destinationId":"h3c","quality":"standard","strength":"standard","seconds":3600,"grams":24,"layers":180,"sliceSha256":"abc"}"#.utf8))
+        state.finish("spool-3", estimate)
+        XCTAssertEqual(state.shown(for: "spool-3", fallback: nil), .ready(seconds: 3600, grams: 24, layers: 180))
+
+        // Changing spool invalidates back to idle (zero auto-slice).
+        XCTAssertEqual(state.shown(for: "spool-4", fallback: nil), .idle)
+        state.forget()
+        XCTAssertEqual(state.shown(for: "spool-3", fallback: nil), .idle)
+    }
+
+    func testCopiesAndSpoolChipFormattingAreReadable() {
+        XCTAssertEqual(PrintPreviewPresentation.copiesDisplay(nil), "1")
+        XCTAssertFalse(PrintPreviewPresentation.copiesDisplay(nil).contains("profile"))
+
+        let dock = PrinterFilament(slot: 28, colour: "#6B7385FF", material: "PLA", name: "Blue Gray PLA Basic",
+                                   filamentId: "GFA00", destinationId: "h3c", label: "AMS-3H 1 · 0.4 mm Standard", feed: "ams")
+        XCTAssertEqual(dock.chipSlotMaterial, "1 · PLA")
+        XCTAssertEqual(dock.chipColorName, "Blue Gray")
+        XCTAssertFalse(dock.chipSlotMaterial.contains("0.4 mm"))
+
+        let first = PrintPreviewPresentation.singleTint(chosenColour: dock.colour, chosenOpacity: dock.resolvedOpacity)
+        let second = PrintPreviewPresentation.singleTint(chosenColour: "#FAC71AFF", chosenOpacity: .opaque)
+        XCTAssertEqual(first?.hex, "#6B7385")
+        XCTAssertEqual(second?.hex, "#FAC71A")
+        XCTAssertNotEqual(first?.token, second?.token)
+    }
+
     // MARK: What's New
 
     func testWhatsNewOpensOnceAfterAnUpdateAndNeverOnAFirstInstall() throws {

@@ -89,6 +89,7 @@ struct GeneralSettings: View {
     @State private var login = LoginRegistrationAction.shownOn(SMAppService.mainApp.status)
     @State private var loginProblem: String?
     @State private var dock = DockIcon.shown
+    @State private var showingWhatsNew = false
     @State private var switches: [NotificationSwitch: Bool] = Dictionary(uniqueKeysWithValues:NotificationSwitch.allCases.map { ($0, NotificationPrefs().isOn($0)) })
     @State private var progress = NotificationPrefs().progress
     /// The shared milestones as the companion has them, once read; nil while unknown or unreachable.
@@ -119,11 +120,23 @@ struct GeneralSettings: View {
             } else {
                 localNotifications
             }
+            Section("About") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Counterpart \(AppVersion.version) (\(AppVersion.build))").font(.body.monospacedDigit())
+                        Text("See what changed in this update.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("What’s New…", systemImage: "sparkles") { showingWhatsNew = true }
+                        .accessibilityIdentifier("whats-new-button")
+                }
+            }
         }
         .formStyle(.grouped)
         .focusEffectDisabled()
-        .frame(height:620)
+        .frame(height:640)
         .task { await readMilestones(); await companion.refresh(force:true) }
+        .sheet(isPresented: $showingWhatsNew) { MacWhatsNewSheet() }
     }
 
     /// The companion's switches: one per event type, the same list your iPhone shows for this Mac (settings.md).
@@ -418,6 +431,8 @@ struct PrintersSettings: View {
                         // Any MCP with counterpart_print_route; the picker shows nothing for one without it.
                         PrintRoutePicker(destinationId:printer.id).padding(.leading, 38)
                         PrinterMcpPicker(printer:printer) { Task { await objects.refresh() } }.padding(.leading, 38)
+                        MacPrinterSpoolsSection(printer: printer, socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
+                            .padding(.leading, 38)
                         if printer.origin == "counterpart" {
                             AddedPrinterActions(printer:printer, models:setup.models(printer.backend)) { Task { await objects.refresh() } }.padding(.leading, 38)
                         }
@@ -433,13 +448,13 @@ struct PrintersSettings: View {
             DefaultPrinterSettings(objects:objects)
             Section {
                 HStack {
-                    Label("Spare filament", systemImage: "swatchpalette")
+                    Label("Filament Library", systemImage: "swatchpalette")
                     Spacer()
                     Button("Filament Library…") { showingFilaments = true }
                         .accessibilityIdentifier("filament-library")
                 }
             } footer: {
-                Text("Tell Counterpart which extra colors and materials you have for new designs.")
+                Text("Start from slicer presets, edit temperatures and flow, apply profiles when printing, or assign spools to non-RFID slots.")
             }
             Section {
                 // Only from a companion that sends it: an older one has no automatic updates.
@@ -488,7 +503,9 @@ struct PrintersSettings: View {
             AddPrinterSheet(setup:setup) { Task { await objects.refresh(); await setup.refresh() } }
         }
         .sheet(isPresented: $showingFilaments) {
-            SpareFilamentLibrary(socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
+            let able = printers.filter { $0.capabilities?.filamentPresets == true }
+            let presetPrinter = (able.first { $0.id == objects.savedDefaultPrinter } ?? able.first)?.id
+            SpareFilamentLibrary(socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)), presetPrinter: presetPrinter)
         }
         .onChange(of:updates.status) { _, status in
             // A download that finished: read the packages (and printers) again.
@@ -957,6 +974,69 @@ struct AdvancedSettings: View {
 }
 
 // MARK: - Shared pieces
+
+/// What's New entry point on macOS (Settings → General and Help menu).
+enum MacWhatsNew {
+    static let version = "2026.12"
+    static let seenKey = "lastSeenWhatsNewVersion"
+    static let openRequest = Notification.Name("counterpart.whatsNew.open")
+}
+
+struct MacWhatsNewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var openFilamentLibrary: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack {
+                Text("What’s New").font(.largeTitle.bold())
+                Spacer()
+                Text("Version \(AppVersion.version)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    item("swatchpalette.fill", "Filament Library",
+                         "Start from a Bambu Studio or OrcaSlicer preset, edit its temperatures, flow, cooling and retraction, and apply it when printing. Translucent and clear filaments show how they print, and any non-RFID slot can be set from your library.",
+                         place: "Settings → Printers → Filament Library")
+                    item("square.stack.3d.up.fill", "Print Together",
+                         "Arrange finished STL and 3MF models — including repeated copies of the same project — on one editable plate, each with its own spool or sharing one.",
+                         place: "Any finished project’s Print sheet → Print Together")
+                    item("circle.grid.3x3.fill", "Every spool, in its place",
+                         "See live loaded spools and AMS-3H docks right in Settings → Printers and the sidebar printer view, and assign non-RFID slots directly from your library.",
+                         place: "Settings → Printers, or Printers in the sidebar")
+                    item("xmark.circle.fill", "Cancel active passes",
+                         "Stop a running design or cleanup pass at any time, or delete a project cleanly while a pass is running.",
+                         place: "On any active project card or sidebar context menu")
+                }
+            }
+            HStack {
+                if let openFilamentLibrary {
+                    Button("Open Filament Library…") { dismiss(); openFilamentLibrary() }
+                }
+                Spacer()
+                Button("Continue") {
+                    UserDefaults.standard.set(MacWhatsNew.version, forKey: MacWhatsNew.seenKey)
+                    dismiss()
+                }
+                .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("whats-new-continue")
+            }
+            .controlSize(.large)
+        }
+        .padding(24).frame(width: 560, height: 500).tint(.filament)
+    }
+
+    private func item(_ symbol: String, _ title: String, _ words: String, place: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(Color.filament).frame(width: 30)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(words).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Label(place, systemImage: "location").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
 
 /// A pairing code needs a white surround to scan, in light and dark alike: only the code gets one.
 struct QRTile<Code: View>: View {

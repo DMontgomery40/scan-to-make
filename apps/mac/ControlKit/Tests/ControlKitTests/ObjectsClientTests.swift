@@ -29,49 +29,158 @@ private func failure(_ request: [String: Any], _ code: String) throws -> Data {
 
 final class ObjectsClientTests: XCTestCase {
     func testFilamentLibraryReadsAddsEditsAndRemovesWithoutAProjectOrPrinter() async throws {
-        let spool: [String: String] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35"]
-        let updated = ["id": id, "material": "Custom blend", "colour": "#334455"]
-        func server(_ method: String, _ params: [String: String], _ result: [[String: String]]) throws -> UnixFixture {
+        let spool: [String: Any] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35", "opacity": "opaque",
+                                    "vendor": "Bambu Lab", "settings": ["nozzleTemp": 220, "maxVolumetricSpeed": 18]]
+        let updated: [String: Any] = ["id": id, "material": "Custom blend", "colour": "#33445580", "opacity": "translucent"]
+        func server(_ method: String, _ check: @escaping ([String: Any]) -> Void, _ result: [[String: Any]]) throws -> UnixFixture {
             try UnixFixture { request in
                 XCTAssertEqual(request["method"] as? String, method)
-                XCTAssertEqual(request["params"] as? [String: String], params)
+                check((request["params"] as? [String: Any]) ?? [:])
                 return [try reply(request, result: ["spools": result])]
             }
         }
-        let list = try server("filaments.list", [:], [])
+        let list = try server("filaments.list", { XCTAssertTrue($0.isEmpty) }, [])
         let initial = try await ControlClient(socketPath: list.path).spareFilaments()
         XCTAssertTrue(initial.isEmpty)
-        let add = try server("filaments.save", spool.filter { $0.key != "id" }, [spool])
+        let add = try server("filaments.save", { params in
+            XCTAssertNil(params["id"])
+            XCTAssertEqual(params["material"] as? String, "PLA Wood")
+            XCTAssertEqual(params["colour"] as? String, "#7C4F35")
+            XCTAssertEqual(params["opacity"] as? String, "opaque")
+            XCTAssertEqual(params["name"] as? String, "Walnut")
+            XCTAssertEqual(params["vendor"] as? String, "Bambu Lab")
+            let settings = params["settings"] as? [String: Any]
+            XCTAssertEqual(settings?["nozzleTemp"] as? Int, 220)
+            XCTAssertEqual(settings?["maxVolumetricSpeed"] as? Double, 18)
+        }, [spool])
         var draft = SpareFilamentForm()
         draft.material = " PLA Wood "
         draft.colour = "7c4f35"
         draft.name = " Walnut "
+        draft.vendor = " Bambu Lab "
+        draft.settings.nozzleTemp = 220
+        draft.settings.maxVolumetricSpeed = 18
         let added = try await ControlClient(socketPath: add.path).saveSpareFilament(draft)
         let saved = try XCTUnwrap(added.first)
         XCTAssertEqual(saved.name, "Walnut")
         XCTAssertEqual(saved.colour, "#7C4F35")
-        let edit = try server("filaments.save", updated, [updated])
+        XCTAssertEqual(saved.vendor, "Bambu Lab")
+        XCTAssertEqual(saved.settings?.nozzleTemp, 220)
+        let edit = try server("filaments.save", { params in
+            XCTAssertEqual(params["id"] as? String, id)
+            XCTAssertEqual(params["material"] as? String, "Custom blend")
+            XCTAssertEqual(params["colour"] as? String, "#33445580")
+            XCTAssertEqual(params["opacity"] as? String, "translucent")
+            XCTAssertNil(params["name"])
+        }, [updated])
         draft = SpareFilamentForm(saved)
         draft.name = "  "
+        draft.vendor = ""
+        draft.settings = .init()
         draft.material = "Custom blend"
+        draft.opacity = .translucent
         draft.colour = "#334455"
         let edited = try await ControlClient(socketPath: edit.path).saveSpareFilament(draft)
         XCTAssertEqual(edited.first?.id, id)
+        XCTAssertEqual(edited.first?.opacity, .translucent)
         XCTAssertNil(edited.first?.name)
-        let remove = try server("filaments.remove", ["id": id], [])
+        let remove = try server("filaments.remove", { XCTAssertEqual($0["id"] as? String, id) }, [])
         let final = try await ControlClient(socketPath: remove.path).removeSpareFilament(id)
         XCTAssertEqual(final, [])
         withExtendedLifetime([list, add, edit, remove]) {}
     }
 
-    func testSpareFilamentNeedsAMaterialAndSixColorDigitsAndBoundsItsOptionalLabel() {
+    func testFilamentPresetsImportPrinterSpoolsSlotAndCancelPassRPCs() async throws {
+        let presetsServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "filaments.presets")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["material"] as? String, "PETG")
+            return [try reply(request, result: [
+                "slicer": "bambu-studio",
+                "presets": [[
+                    "id": "p1", "displayName": "Rose Glass", "vendor": "Bambu Lab", "material": "PETG",
+                    "source": "user", "defaultColour": "#F48FB180", "defaultOpacity": "translucent",
+                    "settings": ["nozzleTemp": 248],
+                ]],
+                "fallbackDefaults": ["PLA": ["nozzleTemp": 220]],
+            ])]
+        }
+        let catalog = try await ControlClient(socketPath: presetsServer.path).filamentPresets(destinationId: "h3c", material: "PETG")
+        XCTAssertEqual(catalog.slicer, "bambu-studio")
+        XCTAssertEqual(catalog.presets.first?.defaultOpacity, .translucent)
+        XCTAssertEqual(catalog.fallbackDefaults["PLA"]?.nozzleTemp, 220)
+
+        let importServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "filaments.import")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            return [try reply(request, result: [
+                "imported": 1,
+                "spools": [["id": id, "material": "PETG", "colour": "#F48FB180", "opacity": "translucent", "name": "Rose Glass"]],
+            ])]
+        }
+        let imported = try await ControlClient(socketPath: importServer.path).importFilamentPresets(destinationId: "h3c")
+        XCTAssertEqual(imported.imported, 1)
+        XCTAssertEqual(imported.spools.first?.opacity, .translucent)
+
+        let filamentsServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.filaments")
+            XCTAssertEqual((request["params"] as? [String: String])?["destinationId"], "h3c")
+            return [try reply(request, result: [
+                "filaments": [[
+                    "slot": 28, "colour": "#F48FB180", "opacity": "translucent", "material": "PETG",
+                    "name": "Rose Glass", "filamentId": "GFG01", "destinationId": "h3c", "label": "AMS-3H 1", "feed": "ams",
+                ]],
+            ])]
+        }
+        let loaded = try await ControlClient(socketPath: filamentsServer.path).printerFilaments(destinationId: "h3c")
+        XCTAssertEqual(loaded.filaments.first?.opacity, .translucent)
+        XCTAssertEqual(loaded.filaments.first?.resolvedOpacity, .translucent)
+
+        let slotServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.setSlot")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["amsId"] as? Int, 32)
+            XCTAssertEqual(params["trayId"] as? Int, 0)
+            XCTAssertEqual(params["libraryFilamentId"] as? String, id)
+            return [try reply(request, result: ["ok": true, "spools": ["filaments": []]])]
+        }
+        let afterSlot = try await ControlClient(socketPath: slotServer.path).setPrinterSlot(destinationId: "h3c", amsId: 32, trayId: 0, libraryFilamentId: id)
+        XCTAssertNotNil(afterSlot)
+
+        let cancelServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.cancelPass")
+            XCTAssertEqual((request["params"] as? [String: String])?["id"], id)
+            return [try objectReply(request, ready.merging(["state": "failed", "passes": [["startedAtMs": 1, "endedAtMs": 2, "status": "cancelled"]]]) { $1 })]
+        }
+        let cancelled = try await ControlClient(socketPath: cancelServer.path).cancelPass(id)
+        XCTAssertEqual(cancelled.passes.first?.status, "cancelled")
+
+        let librarySettings = PrintSettings(libraryFilamentId: id)
+        XCTAssertEqual(librarySettings.params["libraryFilamentId"], .string(id))
+        let multiSettings = PrintSettings(libraryFilamentIds: [nil, id])
+        XCTAssertEqual(multiSettings.params["libraryFilamentIds"], .array([.null, .string(id)]))
+
+        withExtendedLifetime([presetsServer, importServer, filamentsServer, slotServer, cancelServer]) {}
+    }
+
+    func testSpareFilamentNeedsAMaterialAndSixOrEightColorDigitsAndBoundsItsOptionalLabel() {
         var draft = SpareFilamentForm()
         XCTAssertNotNil(draft.problem)
         draft.material = "Custom PLA"
-        for entry in ["#fff", "#ff11aa00", "#11xxxx", "#１２３４５６", "   "] {
+        for entry in ["#fff", "#11xxxx", "#１２３４５６", "   "] {
             draft.colour = entry
             XCTAssertNotNil(draft.problem, entry)
         }
+        draft.opacity = .translucent
+        draft.colour = "#ff11aa80"
+        XCTAssertNil(draft.problem)
+        XCTAssertEqual(draft.hex, "#FF11AA80")
+        draft.opacity = .clear
+        XCTAssertEqual(draft.hex, "#00000000")
+        draft.opacity = .opaque
         draft.colour = "#C0FFEE"
         draft.name = String(repeating: "a", count: 80)
         XCTAssertNil(draft.problem)

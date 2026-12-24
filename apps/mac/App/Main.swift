@@ -168,6 +168,8 @@ struct CounterpartCommands: Commands {
             Button("Add a Phone…") { NSApp.activate(); openWindow(id:"pairing") }
         }
         CommandGroup(replacing: .help) {
+            Button("What’s New…") { NotificationCenter.default.post(name: MacWhatsNew.openRequest, object: nil) }
+            Divider()
             Link("Counterpart Help", destination: CounterpartIdentifiers.helpPage)
             Link("Print the scan rig by Kass 3D", destination: CounterpartIdentifiers.scanRig)
         }

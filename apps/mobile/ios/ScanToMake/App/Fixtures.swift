@@ -1442,7 +1442,18 @@ struct FixtureTransport: HTTPTransport {
         if parts.count >= 3, parts[0] == "v1", parts[1] == "objects" {
             if parts.count == 4 && parts[2] == "printers" { return json(["error": ["code": "not-found"]], 404) }
             let id = parts[2]
-            if parts.count == 3 { return object(id).map { json(["object": $0]) } ?? json(["error": ["code": "not-found"]], 404) }
+            if parts.count == 3 {
+                if method == "DELETE" { return json(["deleted": true]) }
+                return object(id).map { json(["object": $0]) } ?? json(["error": ["code": "not-found"]], 404)
+            }
+            if parts[3] == "cancel-pass", method == "POST", var cancelled = object(id) {
+                let now = Date().timeIntervalSince1970 * 1000
+                cancelled["state"] = "failed"
+                cancelled["failure"] = "Cancelled."
+                cancelled["passes"] = [["startedAtMs": now - 60_000, "endedAtMs": now, "status": "cancelled", "words": "Cancelled"]]
+                cancelled["status"] = ["phase": "failed", "text": "Cancelled", "symbol": "xmark.circle", "tint": "red"]
+                return json(["object": cancelled])
+            }
             if parts[3] == "plate-selection", method == "POST",
                let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
                let index = body["plateIndex"] as? Int, (0..<6).contains(index) {
@@ -1545,6 +1556,7 @@ struct FixtureTransport: HTTPTransport {
                 }
             }
             if parts[3] == "estimate", method == "POST" {
+                Fixtures.logServed("POST \(path)", bytes: request.httpBody?.count ?? 0, in: folder)
                 let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let destination = asked?["destinationId"] as? String ?? printer(of: id)
                 let seconds: Double = destination == "mcp-garage" ? 3900 : destination == "mcp-ender" ? 6480 : 4320
