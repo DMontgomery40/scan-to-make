@@ -22,7 +22,7 @@ export interface ProjectPlate extends PlateProgress {
  * colours, or judged otherwise, is another design, and one design's prints and answers say nothing of the other's plates.
  */
 const key = (plate: PlateIdentity, revision?: string) => `${plate.sha256}:${plate.plateIndex}${revision ? `:${revision}` : ''}`;
-/** Whether a saved row is this plate's, on whichever design of its file. */
+/** Original file and legacy progress keys omit the revision ID. */
 const ofPlate = (id: string, plate: PlateIdentity) => id === key(plate) || id.startsWith(`${key(plate)}:`);
 /** The files whose plates this project prints: its kept originals, or the one 3MF its own design laid out on plates. */
 function plateFiles(object: StmObject): Pick<NonNullable<NonNullable<StmObject['files']>['receipts']>[number], 'sha256' | 'path' | 'name' | 'plates'>[] {
@@ -65,16 +65,66 @@ function printedPlate(object: StmObject): {plate: PlateIdentity; id: string} | u
   return plate && {plate, id: key(plate, kept ? undefined : print!.versionId)};
 }
 
+/** Whether a saved row is kept by file and plate alone: a kept file's, or a design's from before each had its own. */
+const byFile = (id: string) => id.split(':').length === 2;
+/** An interrupted pass can leave an unsealed design on the page. */
+const stoppedPasses = ({passes}: StmObject) => passes.filter(({status, trigger}) =>
+  status && status !== 'done' && status !== 'unchanged' && trigger !== 'locate').map(pass => pass.startedAtMs);
+/** Bounds on when this revision was made. A later seal can lack an originating pass ID. */
+function revisionTimes(object: StmObject, revision: string | undefined): {first: number; last: number} {
+  const versions = object.versions ?? [], at = versions.findIndex(version => version.id === revision), version = versions[at];
+  if (version?.passStartedAtMs !== undefined) return {first: version.passStartedAtMs, last: version.passStartedAtMs};
+  const before = at < 0 ? versions.at(-1) : versions[at - 1], since = before?.passStartedAtMs ?? before?.sealedAtMs ?? 0;
+  const starts = stoppedPasses(object).filter(start => start > since && start < (version?.sealedAtMs ?? Infinity));
+  return {first: starts[0] ?? 0, last: starts.at(-1) ?? 0};
+}
+/** Switching plates used to lose the print ID. Recover the newest matching revision at the time of
+ * the answer, unless an interrupted pass may have changed the displayed model in the meantime. */
+function answeredDesign(object: StmObject, id: string, {acknowledgedAtMs: said}: PlateProgress): string | undefined {
+  if (said === undefined || keptFile(object)) return undefined;
+  const design = object.versions?.filter(version => id.startsWith(`${version.modelSha256}:`) && revisionTimes(object, version.id).last <= said).at(-1);
+  const made = design && revisionTimes(object, design.id).last;
+  return made === undefined || stoppedPasses(object).some(start => start > made && start <= said) ? undefined : design!.id;
+}
+/** Prefer the version linked to the recorded print even if the page now shows a different design. */
+function rowDesign(object: StmObject, id: string, row: PlateProgress): string | undefined {
+  const {print, prints, versions} = object, {printId} = row, last = print?.printId === printId ? printedPlate(object) : undefined;
+  if (last && key(last.plate) === id) return print!.versionId;
+  // Older prints have no id, so a row without one can be the last print's and never an earlier one's.
+  const of = printId === undefined ? undefined : prints?.find(item => item.printId === printId)?.versionId;
+  const file = versions?.find(version => version.id === of)?.modelSha256;
+  return of && (file === undefined || id.startsWith(`${file}:`)) ? of : answeredDesign(object, id, row);
+}
+/** Never apply feedback to a design made after it was recorded. */
+function couldApply(object: StmObject, revision: string | undefined, {acknowledgedAtMs: said}: PlateProgress): boolean {
+  return said === undefined || keptFile(object) || said >= revisionTimes(object, revision).first;
+}
+/** A user answer supersedes the monitor for the same attempt. Preserve any pending printer check. */
+function moveProgress(rows: Record<string, PlateProgress>, id: string, revision: string): void {
+  const row = rows[id]!, to = `${id}:${revision}`, own = rows[to];
+  if (own && (row.uncertain || own.uncertain)) return;
+  delete rows[id];
+  const answered = own?.acknowledgedAtMs !== undefined, answers = row.acknowledgedAtMs !== undefined && row.printId === own?.printId;
+  if (!own || (answers && !answered)) rows[to] = row;
+  else if (!answered && row.completedAtMs !== undefined) rows[to] = {...own, completedAtMs: row.completedAtMs};
+}
+
 /** Save one result per plate of a kept file or a design, never one per attempt. The in-flight print owns its identity. */
 export function retainedPlateProgress(object: StmObject): Record<string, PlateProgress> {
   const saved = {...object.plateProgress};
+  if (!keptFile(object)) for (const [id, row] of Object.entries(saved)) {
+    const design = byFile(id) ? rowDesign(object, id, row) : undefined;
+    if (design) moveProgress(saved, id, design);
+  }
   const print = object.print;
   const id = printedPlate(object)?.id;
   if (!print || !id) return saved;
   const previous = saved[id];
-  if (previous?.acknowledgedAtMs !== undefined && previous.printId === print.printId) return saved;
-  const end = print.monitor?.endState;
   const active = object.state === 'printing';
+  const uncertain = print.uncertain && !active ? {uncertain: true as const} : {};
+  // The answer stands over that print's own report, but it never releases a send still in doubt.
+  if (previous?.acknowledgedAtMs !== undefined && previous.printId === print.printId) return {...saved, [id]: {...previous, ...uncertain}};
+  const end = print.monitor?.endState;
   const status: PlateProgress['status'] = end === 'done' ? 'printed'
     : end === 'cancelled' ? 'cancelled'
     : end === 'failed' || end === 'not-started' || end === 'replaced' ? 'failed'
@@ -85,22 +135,18 @@ export function retainedPlateProgress(object: StmObject): Record<string, PlatePr
     : object.state === 'failed' ? 'failed' : 'unknown';
   const ended = print.monitor?.endedAt ? Date.parse(print.monitor.endedAt) : object.updatedAtMs;
   const completedAtMs = previous?.completedAtMs ?? (status === 'printed' ? (Number.isFinite(ended) ? ended : object.updatedAtMs) : undefined);
-  saved[id] = {status, ...(print.printId ? {printId: print.printId} : {}), ...(completedAtMs !== undefined ? {completedAtMs} : {}),
-    ...(print.uncertain && !active ? {uncertain: true as const} : {})};
+  saved[id] = {status, ...(print.printId ? {printId: print.printId} : {}), ...(completedAtMs !== undefined ? {completedAtMs} : {}), ...uncertain};
   return saved;
 }
 
-/**
- * The project's plate history with the page known to be the design `revision` of the file `sha256`. Rows kept by file alone
- * (a kept file's, or a design's from before the page's design was recorded) are what was said of that design, so they are
- * its own from here: the design a pass makes of the same bytes starts with nothing printed.
- */
+/** Move legacy rows to the design they describe. Two revisions can have identical model bytes. */
 export function progressOf(object: StmObject, revision: string, sha256: string): Pick<StmObject, 'plateProgress'> {
-  const saved = Object.entries(retainedPlateProgress(object)), known = new Set(saved.map(([id]) => id));
-  const plateProgress = Object.fromEntries(saved.flatMap(([id, row]) => {
-    if (id.split(':').length !== 2 || !id.startsWith(`${sha256}:`)) return [[id, row]];
-    return known.has(`${id}:${revision}`) ? [] : [[`${id}:${revision}`, row]];
-  }));
+  const plateProgress = retainedPlateProgress(object), saved = Object.entries(plateProgress);
+  for (const [id, row] of saved) {
+    if (!byFile(id) || !id.startsWith(`${sha256}:`)) continue;
+    const design = rowDesign(object, id, row) ?? (couldApply(object, revision, row) ? revision : undefined);
+    if (design) moveProgress(plateProgress, id, design);
+  }
   return saved.length ? {plateProgress} : {};
 }
 /**
@@ -126,7 +172,8 @@ export function plateChecked(progress: Record<string, PlateProgress>, plate: Pla
  */
 function plateRow(object: StmObject, progress: Record<string, PlateProgress>, plate: PlateIdentity): PlateProgress | undefined {
   const revision = keptFile(object) ? undefined : pageRevision(object);
-  const own = progress[key(plate, revision)] ?? (recordedDesign(object) ? undefined : progress[key(plate)]) ?? (revision ? printedBefore(object, plate, revision) : undefined);
+  const shared = recordedDesign(object) ? undefined : progress[key(plate)];
+  const own = progress[key(plate, revision)] ?? (shared && couldApply(object, revision, shared) ? shared : undefined) ?? (revision ? printedBefore(object, plate, revision) : undefined);
   const doubt = own?.uncertain ? undefined : Object.entries(progress).find(([id, row]) => row.uncertain && ofPlate(id, plate))?.[1];
   return doubt ? {...own, status: 'unknown', ...(doubt.printId ? {printId: doubt.printId} : {}), uncertain: true} : own;
 }
