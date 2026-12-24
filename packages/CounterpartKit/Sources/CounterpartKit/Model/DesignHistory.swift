@@ -1,15 +1,25 @@
 import Foundation
 
-/// The designs a person has, and those they have not printed (#616). Latest is a default, never a stored pointer.
+/// The designs a person has, and those they have not printed (#616).
 public struct DesignHistory: Equatable, Sendable {
     public var project: Project
-    public var latest: Project.DesignVersion? { project.versions?.last }
-    /// Every design that was printed or answered It works, newest first (the latest included: it is printed too).
+    /// The design on the page (`current.designId`), which can be an earlier one. Nil for one not kept yet: that is never the
+    /// newest kept one, whatever its bytes. An older Mac doesn't say, and shows its newest.
+    public var shown: Project.DesignVersion? {
+        guard let id = project.current?.designId else { return project.versions?.last }
+        return project.versions?.first { $0.id == id }
+    }
+    /// Every kept design but the one on the page, oldest first.
+    private var others: [Project.DesignVersion] {
+        let page = shown?.id
+        return (project.versions ?? []).filter { $0.id != page }
+    }
+    /// Every design that was printed or answered It works, newest first (the one on the page included: it is printed too).
     public var have: [Project.DesignVersion] { (project.versions ?? []).reversed().filter { printedAt($0) != nil || $0.outcome == "works" } }
-    /// Sealed designs never printed, newest first, without the latest (the page's hero).
-    public var earlier: [Project.DesignVersion] { (project.versions ?? []).reversed().filter { $0.id != latest?.id && printedAt($0) == nil && $0.outcome != "works" } }
-    /// A project with one design reads exactly as before: no sections.
-    public var showsSections: Bool { (project.versions?.count ?? 0) > 1 }
+    /// Sealed designs never printed, newest first, without the one on the page (its hero).
+    public var earlier: [Project.DesignVersion] { others.reversed().filter { printedAt($0) == nil && $0.outcome != "works" } }
+    /// A project with one design reads exactly as before: no sections. One kept beside a page not kept yet makes two.
+    public var showsSections: Bool { !others.isEmpty }
     public init(_ project: Project) { self.project = project }
     public func attempts(_ version: Project.DesignVersion) -> [Project.PrintAttempt] { (project.prints ?? []).filter { $0.versionId == version.id } }
     public func printedAt(_ version: Project.DesignVersion) -> Double? {
@@ -43,12 +53,13 @@ public struct DesignHistory: Equatable, Sendable {
     public func outcomeLine(_ version: Project.DesignVersion) -> String {
         switch version.outcome { case "works": return "It works"; case "needs-changes": return "Needs changes"; default: return printedAt(version) == nil ? "Ready to print" : "Did it fit?" }
     }
-    /// The one case the list line changes (DESIGN.md §3.1): the newest design is unprinted and unanswered while an
-    /// earlier one was printed. Every other project keeps today's phase and words; Done stays Done.
+    /// The one case the list line changes (DESIGN.md §3.1): the design on the page is unprinted and unanswered while
+    /// another one was printed. Every other project keeps today's phase and words; Done stays Done.
     var twoTruths: Double? {
-        guard let latest, (project.versions?.count ?? 0) > 1, latest.outcome == nil, printedAt(latest) == nil,
+        let page = shown
+        guard page?.outcome == nil, page.flatMap(printedAt) == nil,
               ![.new, .touchingUp, .needsCloseup, .printing, .failed, .sent, .confirmed, .printed].contains(project.state) else { return nil }
-        return (project.versions ?? []).dropLast().compactMap { printedAt($0) }.max()
+        return others.compactMap { printedAt($0) }.max()
     }
     public var phase: ProjectPhase? { twoTruths == nil ? nil : .ready }
     public var line: String? { twoTruths.map { "New one ready · printed \(Self.date($0))" } }
@@ -66,12 +77,22 @@ public struct DesignHistory: Equatable, Sendable {
 }
 
 extension Project {
+    /// Whether two design ids are the same design. Nil when either is missing: an older Mac, or a published file, says nothing.
+    public static func sameDesign(_ one: String?, _ other: String?) -> Bool? {
+        guard let one, let other else { return nil }
+        return one == other
+    }
+
+    /// The design a page shows in place of its own: `id`, chosen from its history, or none when that is the design already on
+    /// the page. A pass stopped at a limit can leave an earlier one there, and it is the project's own, never "earlier".
+    public func otherDesign(_ id: String?) -> String? { Project.sameDesign(id, current?.designId) == true ? nil : id }
+
     /// A view of one sealed design in the existing stage. This value never goes back to the store.
     public func showingDesign(_ id: String?) -> Project {
         guard let id, let version = versions?.first(where: { $0.id == id }) else { return self }
         var view = self
         let history = DesignHistory(self)
-        view.current = version.result; view.picture = version.picture; view.pictures = version.pictures; view.pictureStates = version.pictureStates
+        view.current = version.result; view.current?.designId = version.id; view.picture = version.picture; view.pictures = version.pictures; view.pictureStates = version.pictureStates
         view.outcome = version.outcome; view.status = nil; view.versions = [version]
         view.plates = sealedPlates(version)
         if view.selectedPlate == nil { view.publishedSelection = nil }
@@ -87,13 +108,20 @@ extension Project {
         return view
     }
 
-    /// A sealed design's own plates, by the bytes it was sealed from, never the newest design's: the project's rows for
-    /// that same file, else the plates sealed with the design, else those of the imported original it is. Nil for one with
-    /// none. A row made here names and pictures its plate; choosing, printing and progress read the project's own.
+    /// A sealed design's own plates, by the bytes it was sealed from, never another design's: the project's rows for that
+    /// same file, else the plates sealed with the design, else those of the imported original it is. Nil for one with none.
+    /// The project's rows say what printed and which is chosen for the design on the page: another design of the very same
+    /// file takes only their names and pictures. Choosing, printing and progress read the project's own.
     private func sealedPlates(_ version: DesignVersion) -> [ProjectPlate]? {
         let sha = version.modelSha256
         let listed = (plates ?? []).filter { $0.id.hasPrefix("\(sha):") }
-        if !listed.isEmpty { return listed }
+        if !listed.isEmpty {
+            guard Project.sameDesign(version.id, current?.designId) == false else { return listed }
+            return listed.map { plate in
+                ProjectPlate(id: plate.id, fileIndex: plate.fileIndex, plateIndex: plate.plateIndex, name: plate.name, fileName: plate.fileName,
+                             thumbnail: plate.thumbnail, selected: false, sliced: plate.sliced, status: "not-printed")
+            }
+        }
         var file = version.result.plateFile, fileIndex = 0
         if file?.sha256 != sha {
             let receipts = files?.object?["receipts"]?.array ?? []

@@ -355,6 +355,25 @@ import CounterpartKit
         XCTAssertEqual(older.shown(for: "1#current#standard#standard", fallback: fallback), .ready(seconds: 999, grams: 9, layers: nil), "an older Mac keeps the pass's estimate")
     }
 
+    /// Two designs can be the very same file: another design starts the part spools over, the same one after another pass
+    /// keeps them, and without a design from the Mac the model's version decides, as before.
+    func testPartSpoolsFollowTheDesignAndNotOnlyItsVersion() {
+        func source(_ design: String?, version: Double = 1, plate: String? = "a:0", destination: String = "p1s", published: Bool = true) -> PartSpoolsRequest.Source {
+            .init(canPrepare: true, published: published, plate: plate, destination: destination, version: version, design: design)
+        }
+        XCTAssertNotEqual(PartSpoolsRequest(source: source("a"), retry: 0), PartSpoolsRequest(source: source("b"), retry: 0), "read again for another design")
+        XCTAssertNotEqual(PartSpoolsRequest(source: source("a"), retry: 0), PartSpoolsRequest(source: source("a"), retry: 1), "Read Again")
+        XCTAssertFalse(source("b").keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a", version: 2).keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a").keepsChoices(of: source(nil)), "the Mac was updated: the same model, now named")
+        XCTAssertFalse(source("a", version: 2).keepsChoices(of: source(nil)))
+        XCTAssertTrue(source(nil).keepsChoices(of: source(nil)), "Read Again on an older Mac")
+        XCTAssertFalse(source(nil, version: 2).keepsChoices(of: source(nil)))
+        XCTAssertFalse(source("a", plate: "a:1").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", destination: "h3c").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", published: false).keepsChoices(of: source("a")))
+    }
+
     /// QA on cf2e99a: a paired phone must always reach Home. Every combination the first-run gate can see.
     func testAPairedPhoneAlwaysShowsHome() {
         func step(paired: Bool, welcomed: Bool, justPaired: Bool = false, undecided: Bool? = nil, asked: Bool = false, hold: Bool = false) -> FirstRunStep {

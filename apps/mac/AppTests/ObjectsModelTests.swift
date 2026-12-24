@@ -377,6 +377,26 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(LoadedSpools.slot(keeping: tray(), in: [tray("one", "#7B6341", true)], suggested: 0), 8)
     }
 
+    /// Two designs can be the very same file and version. A part's spool was chosen for one of them; a single spool, from
+    /// what the printer has. Without a design from the Mac, the file and its version decide, as before.
+    func testSpoolChoicesFollowTheDesignAndNotOnlyItsFile() {
+        func source(_ design: String?, version: Double = 1, published: Bool = true, destination: String = "one", plate: String = "a:0") -> PrintInventoryRequest.Source {
+            .init(project: "hook", destination: destination, plate: plate, file: URL(fileURLWithPath: "/tmp/hook/current/model.3mf"), version: version,
+                  published: published, filamentMode: "ams", design: design)
+        }
+        XCTAssertNotEqual(source("a"), source("b"), "the same file as another design is read and previewed again")
+        XCTAssertFalse(source("b").keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a", version: 2).keepsChoices(of: source("a")), "another pass left the same design")
+        XCTAssertTrue(source("a").keepsChoices(of: source(nil)), "the Mac was updated: the same file, now named")
+        XCTAssertFalse(source("a", version: 2).keepsChoices(of: source(nil)))
+        XCTAssertFalse(source(nil, version: 2).keepsChoices(of: source(nil)))
+        XCTAssertTrue(source("b", published: false).keepsChoices(of: source("a", published: false)))
+        XCTAssertFalse(source("b", version: 2, published: false).keepsChoices(of: source("a", published: false)))
+        XCTAssertFalse(source("a", destination: "two").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", plate: "a:1").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", published: false).keepsChoices(of: source("a")))
+    }
+
     private func previewViews() throws -> [[String: Any]] {
         let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2,
             bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
@@ -1930,6 +1950,21 @@ private func project(_ item: [String: Any]) throws -> Project {
         try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false)
     }
 
+    /// The same slice can be two designs': Print names the one its preview was of, also for a project whose page names none.
+    func testMacPrintNamesTheDesignItsPreviewWasOf() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "one")
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, estimated: "one")
+    }
+
+    /// A preview of another design than the page's is never shown as this one's, though its file is the same.
+    func testMacPrintRefusesAnotherDesignsPreview() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "two")
+    }
+
     func testMacPrintWaitsForLateSettingsAndIgnoresPriorPrinterInventoryFailure() async throws {
         let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
                                     "material": "PLA", "colour": "#1A1A1A", "suggested": true]
@@ -2067,11 +2102,14 @@ private func project(_ item: [String: Any]) throws -> Project {
     }
 
     private func checkPreviewAndPrint(result: [String: Any], multi: Bool, delayed: Bool = false,
-                                      destination: String = "p1s", expectedSlots: [Int] = [2, 0]) async throws {
+                                      destination: String = "p1s", expectedSlots: [Int] = [2, 0],
+                                      design: String? = nil, estimated: String? = nil) async throws {
         let companion = FakeObjects()
-        await companion.set([item("clip", "ready", [
-            "printerDestinationId": delayed ? "prior" : destination, "current": ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": []]
-        ]), item("other", "ready")])
+        // `design` is the page's (`current.designId`), `estimated` the preview's; an older companion says neither.
+        let refused = design != nil && estimated != nil && design != estimated
+        var current: [String: Any] = ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": [] as [String]]
+        current["designId"] = design
+        await companion.set([item("clip", "ready", ["printerDestinationId": delayed ? "prior" : destination, "current": current]), item("other", "ready")])
         await companion.enableDiscovery()
         var capabilities = PrinterCapabilities(filaments: "ams")
         if destination == "h3c" { capabilities.plateLayout = true; capabilities.plateFilamentLimit = 9 }
@@ -2087,10 +2125,14 @@ private func project(_ item: [String: Any]) throws -> Project {
         let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
         let source = try OneRequestSocket(reply: result)
         let digest = String(repeating:"a", count:64)
-        let preview = try OneRequestSocket(reply:["destinationId":destination,"quality":"standard","strength":"standard","seconds":48,
-            "sliceSha256":digest, "preview":["sha256":digest, "views":try previewViews()]])
-        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
-        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send.path)
+        let pictures: [String: Any] = ["sha256":digest, "views":try previewViews()]
+        var slice: [String: Any] = ["destinationId":destination,"quality":"standard","strength":"standard","seconds":48,
+            "sliceSha256":digest, "preview":pictures]
+        slice["designId"] = estimated
+        let preview = try OneRequestSocket(reply:slice)
+        // One that is never asked would wait for its request for good.
+        let send: OneRequestSocket? = refused ? nil : try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send?.path ?? "")
         let host = NSHostingView(rootView: PrintSheet(opened:clip, model:model))
         let window = NSPanel(contentRect:NSRect(x:-20000,y:-20000,width:720,height:800), styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
         window.hidesOnDeactivate = false
@@ -2166,12 +2208,21 @@ private func project(_ item: [String: Any]) throws -> Project {
             }
             XCTAssertTrue(choicesReachable(), "Two spools should fit without scrolling, and all nine should be reachable")
         }
+        // Time for a preview that should have been refused to be shown.
+        if refused { try await Task.sleep(for: .milliseconds(300)); host.layoutSubtreeIfNeeded() }
         // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
         let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
         for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
             let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
             window.sendEvent(event)
             await Task.yield()
+        }
+        if refused {
+            try await Task.sleep(for: .milliseconds(200))
+            let sends = await companion.sends
+            XCTAssertEqual(sends, 0)
+            XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .ready)
+            return
         }
         for _ in 0..<60 {
             if model.objects.first(where: { $0.id == clip.id })?.state == .printing { break }
@@ -2183,7 +2234,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         func note(_ slot: Int) -> String? {
             listed.first { $0["slot"] as? Int == slot && $0["destinationId"] as? String == destination }?["manualFeedNote"] as? String
         }
-        for socket in [preview,send] {
+        let sent = try XCTUnwrap(send)
+        for socket in [preview,sent] {
             let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
             if multi {
                 XCTAssertNil(parameters["filament"])
@@ -2199,7 +2251,8 @@ private func project(_ item: [String: Any]) throws -> Project {
                 XCTAssertEqual(spool["manualFeedNote"] as? String, note(0))
             }
             XCTAssertNil(parameters["colour"])
-            if socket === send {
+            XCTAssertEqual(parameters["designId"] as? String, socket === sent ? estimated : nil)
+            if socket === sent {
                 XCTAssertEqual(parameters["sliceSha256"] as? String, digest)
                 // #913: the previewed printer, for a companion that checks it. `delayed` runs against one that doesn't.
                 XCTAssertEqual(parameters["expectedDestinationId"] as? String, delayed ? nil : destination)

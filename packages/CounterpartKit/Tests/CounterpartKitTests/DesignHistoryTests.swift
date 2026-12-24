@@ -29,6 +29,68 @@ final class DesignHistoryTests: XCTestCase {
         return try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: raw["project"]!))
     }
 
+    /// `current.designId` is the design on the page: an earlier one after a pass stopped at a limit, never assumed the newest.
+    func testThePagesOwnDesignIsTheOneTheMacNames() throws {
+        var project = try versions()
+        let ids = project.versions!.map(\.id)
+        project.current?.designId = ids[1]
+        var history = DesignHistory(project)
+        XCTAssertEqual(history.shown?.id, ids[1])
+        XCTAssertEqual(history.have.map(\.id), [ids[0]])
+        XCTAssertEqual(history.earlier.map(\.id), [ids[2]], "the newest is listed; the one on the page is not")
+        XCTAssertEqual(history.twoTruths, history.printedAt(project.versions![0]))
+        // Its own row shows the project itself; any other row shows that design.
+        XCTAssertNil(project.otherDesign(ids[1]))
+        XCTAssertNil(project.otherDesign(nil))
+        XCTAssertEqual(project.otherDesign(ids[2]), ids[2])
+        // The printed one on the page: nothing newer is claimed ready.
+        project.current?.designId = ids[0]
+        history = DesignHistory(project)
+        XCTAssertEqual(history.shown?.id, ids[0])
+        XCTAssertEqual(history.earlier.map(\.id), [ids[2], ids[1]])
+        XCTAssertNil(history.phase)
+        XCTAssertNil(history.line)
+    }
+
+    /// A pass stopped at a limit can leave a work in progress on the page that no version was kept of. The kept ones are all
+    /// others then, also the only one there is and also one of the very same bytes.
+    func testAPageWithNoKeptVersionNeverStandsInForTheNewestKeptOne() throws {
+        var project = try versions()
+        let ids = project.versions!.map(\.id)
+        project.current?.designId = "10000000-0000-4000-8000-000000000009"
+        XCTAssertNil(DesignHistory(project).shown)
+        XCTAssertEqual(DesignHistory(project).earlier.map(\.id), [ids[2], ids[1]])
+        XCTAssertEqual(project.otherDesign(ids[2]), ids[2])
+        project.versions = [project.versions![2]]
+        XCTAssertTrue(DesignHistory(project).showsSections, "the one kept design is not the one on the page")
+        XCTAssertEqual(DesignHistory(project).earlier.map(\.id), [ids[2]])
+        XCTAssertNil(DesignHistory(project).line, "nothing was printed")
+        project.versions = try [versions().versions![0]]
+        let history = DesignHistory(project)
+        XCTAssertEqual(history.twoTruths, history.printedAt(project.versions![0]))
+        XCTAssertNotNil(history.twoTruths)
+    }
+
+    /// An older Mac names no design: its newest is the page's, every row opens, and nothing it sent is written back changed.
+    func testAnOlderMacsPageIsItsNewestDesign() throws {
+        var project = try versions()
+        let ids = project.versions!.map(\.id)
+        XCTAssertNil(project.current?.designId)
+        XCTAssertEqual(DesignHistory(project).shown?.id, ids[2])
+        XCTAssertEqual(project.otherDesign(ids[2]), ids[2])
+        XCTAssertEqual(project.showingDesign(ids[1]).current?.designId, ids[1])
+        XCTAssertNil(Project.sameDesign(nil, nil)); XCTAssertNil(Project.sameDesign(ids[0], nil)); XCTAssertNil(Project.sameDesign(nil, ids[0]))
+        XCTAssertEqual(Project.sameDesign(ids[0], ids[0]), true); XCTAssertEqual(Project.sameDesign(ids[0], ids[1]), false)
+        func written(_ project: Project) throws -> [String: Any] {
+            let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any]
+            return try XCTUnwrap(object?["current"] as? [String: Any])
+        }
+        XCTAssertNil(try written(project)["designId"])
+        project.current?.designId = ids[0]
+        XCTAssertEqual(try written(project)["designId"] as? String, ids[0])
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project)).current?.designId, ids[0])
+    }
+
     /// #616's own complaint, the other way round: what David marked Done must not move back to Ready because the
     /// print that made it Done isn't in the records (the Vernier caliper has one design and no print attempts).
     func testDoneStaysDoneWhateverThePrintRecordsSay() throws {

@@ -206,7 +206,7 @@ private struct ChoosePlateProjects: View {
     }
 }
 
-/// A retry is another read of the same source. A different printer, plate or model starts a new selection.
+/// A retry is another read of the same source. A different printer, plate or design starts a new selection.
 struct PrintInventoryRequest: Equatable {
     struct Source: Equatable {
         let project: String
@@ -216,6 +216,20 @@ struct PrintInventoryRequest: Equatable {
         let version: Double
         let published: Bool
         let filamentMode: String?
+        /// `current.designId`. Another design can be the very same file, and a pass writes its file before the project says
+        /// which design that is.
+        var design: String? = nil
+
+        /// Whether the spools chosen for `earlier` can still stand; the new read then keeps the ones still loaded and, for a
+        /// model's parts, still chosen for this version of it. A part's spool is chosen for its design. A single spool is
+        /// chosen from what the printer has, so another design of the same file keeps it.
+        func keepsChoices(of earlier: Source) -> Bool {
+            guard project == earlier.project, destination == earlier.destination, plate == earlier.plate,
+                  published == earlier.published, filamentMode == earlier.filamentMode else { return false }
+            let sameDesign = Project.sameDesign(design, earlier.design)
+            let sameFile = file == earlier.file && version == earlier.version
+            return published ? (sameDesign ?? sameFile) : (sameFile || sameDesign == true)
+        }
     }
     let source: Source
     let retry: Int
@@ -348,7 +362,7 @@ private struct ProjectPrintSheet: View {
     private var inventoryRequest: PrintInventoryRequest {
         .init(source: .init(project: object.id, destination: model.printDestination(for: object)?.id,
                             plate: object.selectedPlate?.id, file: object.modelURL, version: modelVersion, published: published,
-                            filamentMode: printer?.capabilities?.filaments),
+                            filamentMode: printer?.capabilities?.filaments, design: object.current?.designId),
               retry: inventoryRetry)
     }
 
@@ -440,6 +454,8 @@ private struct ProjectPrintSheet: View {
         .latestTask(id: inventory) { await loadFilaments(inventory) }
         // "I checked the printer" was about the plate it was ticked for.
         .onChange(of: object.selectedPlate?.id) { checked = false }
+        // And about the design it was ticked for, which can be the same plate of the same file.
+        .onChange(of: object.current?.designId) { was, now in if Project.sameDesign(was, now) == false { checked = false } }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
         .onChange(of: object.printsWithOwnSettings) { _, own in
             if own && !qualityPicked { quality = .standard }
@@ -863,13 +879,16 @@ private struct ProjectPrintSheet: View {
 
     private func send() {
         guard canPrint, let request = presentedPreview, let hash = shownSlice, let previewed = estimate?.destinationId else { return }
+        // The estimate's own design, with its slice: the same file can be another design's too.
+        let design = estimate?.designId
         let source = request.inventory.source
         let confirmed = uncertain && checked
         let filament = published ? nil : chosen
         Task {
-            guard canPrint, request == previewRequest, shownSlice == hash else { return }
+            guard canPrint, request == previewRequest, shownSlice == hash, estimate?.designId == design else { return }
             var settings = request.settings
             settings.sliceSha256 = hash
+            settings.designId = design
             let sent: Bool
             if !request.filaments.isEmpty {
                 sent = await model.print(source.project, checked: confirmed, settings: settings,
@@ -885,7 +904,7 @@ private struct ProjectPrintSheet: View {
 
     private func loadFilaments(_ request: PrintInventoryRequest) async {
         guard !Task.isCancelled, request == inventoryRequest else { return }
-        if loadedInventory?.source != request.source {
+        if loadedInventory.map({ request.source.keepsChoices(of: $0.source) }) != true {
             loaded = .init(); slot = nil; mapping = nil; mappingSlots = [:]
         }
         guard let destination = request.source.destination else { filamentState = .idle; return }
@@ -915,6 +934,8 @@ private struct ProjectPrintSheet: View {
         }
     }
 
+    private static let mismatched = "The preview was incomplete or didn’t match the slice. Try creating it again."
+
     private func loadEstimate(_ request: PrintPreviewRequest) async {
         guard !Task.isCancelled, request == previewRequest else { return }
         estimate = nil
@@ -935,8 +956,16 @@ private struct ProjectPrintSheet: View {
                 estimateState = .failed("The preview was for another printer. Check the selected printer and try again.")
                 return
             }
+            guard Project.sameDesign(result.designId, request.inventory.source.design) != false else {
+                // Another design is on the page by now. Reading the project starts the preview again for that one; in a task of
+                // its own, because that new preview cancels this one.
+                _ = await Task { await model.refresh() }.value
+                guard !Task.isCancelled, request == previewRequest else { return }
+                estimateState = .failed(Self.mismatched)
+                return
+            }
             if let preview = result.preview, !PlatePreviewCache.canDisplay(preview, for: result.sliceSha256) {
-                estimateState = .failed("The preview was incomplete or didn’t match the slice. Try creating it again.")
+                estimateState = .failed(Self.mismatched)
                 return
             }
             estimate = result

@@ -265,7 +265,7 @@ private struct ProjectPrintSheet: View {
     /// What the spools, and the mapping below, were read for (`feedSource`, `mappingSource`): another printer's or
     /// plate's never count as read.
     @State private var feedFrom = ""
-    @State private var mappingFrom = ""
+    @State private var mappingFrom: PartSpoolsRequest.Source?
     // A read can finish between two redraws with identical spools. Restart a preview that
     // gave way to that read even if SwiftUI never drew the intermediate loading state.
     @State private var completedReads = 0
@@ -441,6 +441,8 @@ private struct ProjectPrintSheet: View {
         .latestTask(id: feed) { await loadFilaments(for: feed) }
         // "I checked" was about the plate it was ticked for.
         .onChange(of: project?.selectedPlate?.id) { checked = false }
+        // And about the design it was ticked for, which can be the same plate of the same file.
+        .onChange(of: project?.current?.designId) { was, now in if Project.sameDesign(was, now) == false { checked = false } }
     }
 
     /// Another plate, chosen in the sheet: the companion selects it, and the estimate, pictures and colours follow it.
@@ -1103,19 +1105,22 @@ private struct ProjectPrintSheet: View {
     private var feedSource: String { "\(project != nil)#\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(destinationId)" }
     private var feedLoadKey: String { "\(feedSource)#\(feedRetry)" }
 
-    /// What the spool rows are for: this printer, plate and model. The mapping reloads when any of them changes, or on Read Again.
-    private var mappingSource: String { "\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)" }
-    private var mappingLoadKey: String { "\(mappingSource)#\(mappingRetry)" }
+    /// What the spool rows are for: this printer, plate and design. The mapping reloads when any of them changes, or on Read Again.
+    private var mappingSource: PartSpoolsRequest.Source {
+        .init(canPrepare: canPrepare, published: published, plate: project?.selectedPlate?.id, destination: destinationId,
+              version: project?.mediaVersion ?? 0, design: project?.current?.designId)
+    }
+    private var mappingLoadKey: PartSpoolsRequest { .init(source: mappingSource, retry: mappingRetry) }
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
-    private func loadMapping(for key: String) async {
+    private func loadMapping(for key: PartSpoolsRequest) async {
         guard !Task.isCancelled, key == mappingLoadKey else { return }
         guard project != nil, canPrepare else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
         let id = destinationId
-        // Another printer, plate or model starts over; Read Again keeps the choices whose spools are still available.
-        if mappingFrom != mappingSource { mapping = nil; mappingSlots = [:]; mappingFrom = "" }
+        // Another printer, plate or design starts over; Read Again keeps the choices whose spools are still available.
+        if mappingFrom.map({ key.source.keepsChoices(of: $0) }) != true { mapping = nil; mappingSlots = [:]; mappingFrom = nil }
         mappingState = .loading
         do {
             let latest = try await store.mac.colourMapping(projectId)
@@ -1141,9 +1146,10 @@ private struct ProjectPrintSheet: View {
         }
     }
 
-    /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
-    /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown. The design too:
+    /// another one can be the very same plate of the same file. The chosen spools are part of it, so changing one drops the
+    /// old estimate and slices again.
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(project?.current?.designId ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
     private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
@@ -1185,6 +1191,13 @@ private struct ProjectPrintSheet: View {
                 slice.fail(key, "The preview was for another printer. Check the selected printer and try again.")
                 return
             }
+            guard Project.sameDesign(next.designId, project?.current?.designId) != false else {
+                // Another design is on the page by now. Reading the project starts the preview again for that one.
+                await store.reload(projectId)
+                guard !Task.isCancelled, request == estimateLoadKey else { return }
+                slice.fail(key, "The preview was incomplete or didn’t match the slice. Try creating it again.")
+                return
+            }
             slice.finish(key, next)
         } catch let failure as CompanionError {
             guard !Task.isCancelled, request == estimateLoadKey, failure.code != "cancelled" else { return }
@@ -1207,10 +1220,12 @@ private struct ProjectPrintSheet: View {
         busy = "print"; problem = nil
         defer { busy = nil }
         // Whether this Mac checks the previewed printer before it prints: asked again when it hasn't said yet.
-        let previewed = estimateKey
+        let previewed = estimateKey, seen = shownSlice, design = estimate?.designId
         if !store.capabilitiesLoaded { await store.loadCapabilities() }
-        // The printer the preview on screen was made for, taken with its slice: Print never goes to another (#913).
-        guard previewed == estimateKey, let hash = shownSlice, let printerId = estimate?.destinationId else { return }
+        // The printer and design the preview on screen was made for, taken with its slice: Print never goes to another (#913),
+        // and never sends another design's identical file.
+        guard previewed == estimateKey, let hash = shownSlice, hash == seen, estimate?.designId == design,
+              let printerId = estimate?.destinationId else { return }
         let colour = printColour
         // A multi-part model prints from the spool chosen for each colour, bound to the model version
         // those choices were made against; with no complete mapping the companion's own matching applies.
@@ -1222,7 +1237,7 @@ private struct ProjectPrintSheet: View {
                                  pauseBeforeLayers: offersPauses ? pauses : [],
                                  filaments: perColour ?? [],
                                  filamentsModelVersion: perColour != nil ? mapping?.modelVersion : nil,
-                                 sliceSha256: hash)
+                                 sliceSha256: hash, designId: design)
         do {
             let ticket = store.startRequest()
             store.replace(try await store.mac.client.print(projectId, choice: choice, overrideDefaults: true, expectedPlate: project?.selectedPlate?.id,
@@ -1245,6 +1260,30 @@ private struct ProjectPrintSheet: View {
         if let failure = await store.reload(projectId), failure.isUnreachable { return }
         await store.loadPrinters()
     }
+}
+
+/// What a model's part spools are read for. A retry is another read of the same source.
+struct PartSpoolsRequest: Equatable {
+    struct Source: Equatable {
+        var canPrepare: Bool
+        var published: Bool
+        var plate: String?
+        var destination: String
+        /// `mediaVersion`: any finished pass changes it, also one that left the same design.
+        var version: Double
+        /// `current.designId`. Another design can be the very same file, in other colours.
+        var design: String?
+
+        /// Whether the spools chosen for `earlier` can still stand; the new read then keeps the ones still loaded and still
+        /// chosen for this version of the model. Another printer, plate or design starts over.
+        func keepsChoices(of earlier: Source) -> Bool {
+            guard canPrepare == earlier.canPrepare, published == earlier.published, plate == earlier.plate,
+                  destination == earlier.destination else { return false }
+            return Project.sameDesign(design, earlier.design) ?? (version == earlier.version)
+        }
+    }
+    var source: Source
+    var retry: Int
 }
 
 /// One "Pause before layer" row, with an identity of its own so removing or reordering animates the right row.

@@ -13,7 +13,10 @@ struct ProjectDetail: View {
     let object: Project
     @ObservedObject var model: ObjectsModel
     let print: () -> Void
-    @State private var viewingDesign: String?
+    /// The design chosen from the history.
+    @State private var chosenDesign: String?
+    /// That design, unless it is the one on the page.
+    private var viewingDesign: String? { object.otherDesign(chosenDesign) }
     private var stageObject: Project { object.showingDesign(viewingDesign) }
     @State private var note = ""
     @State private var showingSettings = false
@@ -113,10 +116,10 @@ struct ProjectDetail: View {
                             Text(version.label).font(.callout)
                         }
                         Spacer()
-                        Button("Show the newest") { self.viewingDesign = nil; picture = nil }
+                        Button("Show the newest") { chosenDesign = nil; picture = nil }
                     }.padding(.horizontal, 12)
                 }
-                DesignHistoryView(project: object, select: { viewingDesign = $0; picture = nil }, answer: { versionId, status in
+                DesignHistoryView(project: object, select: { chosenDesign = object.otherDesign($0); picture = nil }, answer: { versionId, status in
                     Task { await model.setStatus(status, for: object.id, versionId: versionId) }
                 }, thumbnail: { version in
                     if let path = version.picture ?? version.result.renders.first, let url = object.projectFile(path) {

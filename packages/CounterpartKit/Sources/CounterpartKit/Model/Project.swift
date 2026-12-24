@@ -496,6 +496,10 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     /// A model version.
     public struct Result: Codable, Equatable, Sendable {
+        /// Which design the page shows (`current.designId`): a `versions` entry, not always the newest, or one not kept yet (a
+        /// pass stopped at a limit). Two designs can be the very same bytes, so this says which one it is and the file never
+        /// does. Absent from an older Mac, on a published file, and on a sealed `result`, whose version has the id.
+        public var designId: String?
         public var model: String
         public var renders: [String]
         /// Width × depth × height in millimetres.
@@ -525,14 +529,16 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         /// The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md).
         public var plateFile: PlateFile?
         public init(model: String, renders: [String], sizeMm: [Double]? = nil, summary: String? = nil, changes: [Change]? = nil, ownSettings: Bool? = nil,
-                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil) {
-            self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
+                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil,
+                    designId: String? = nil) {
+            self.designId = designId; self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
             self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
         }
-        private enum CodingKeys: String, CodingKey { case model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile }
+        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            designId = (try? c.decodeIfPresent(String.self, forKey: .designId)) ?? nil
             model = try c.decode(String.self, forKey: .model)
             renders = (try? c.decodeIfPresent([String].self, forKey: .renders)) ?? []
             sizeMm = (try? c.decodeIfPresent([Double].self, forKey: .sizeMm)) ?? nil
@@ -1066,6 +1072,9 @@ public struct SliceEstimate: Codable, Equatable, Sendable {
     public var slicedAt: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintChoice.sliceSha256`) and the Mac prints exactly that file.
     public var sliceSha256: String?
+    /// The design it was sliced from: Print sends it back with `sliceSha256`, since another design can slice to the very same
+    /// file. Absent from an older Mac, and for a published file.
+    public var designId: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
     public var preview: PrintPreviewImages?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.

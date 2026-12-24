@@ -151,9 +151,13 @@ public struct PrintSettings: Sendable, Equatable {
     public var pauseBeforeLayers: [Int]
     /// The sheet's estimate (`PrintEstimate.sliceSha256`): Print sends exactly that sliced file, the one its preview showed.
     public var sliceSha256: String?
-    public init(quality: Quality = .standard, strength: Strength = .standard, colour: Colour? = nil, copies: Int? = nil, pauseBeforeLayers: [Int] = [], sliceSha256: String? = nil) {
+    /// That same estimate's design (`PrintEstimate.designId`), never the project's: sent only with its slice, and only when
+    /// the estimate named one, because an older companion refuses the key.
+    public var designId: String?
+    public init(quality: Quality = .standard, strength: Strength = .standard, colour: Colour? = nil, copies: Int? = nil, pauseBeforeLayers: [Int] = [], sliceSha256: String? = nil,
+                designId: String? = nil) {
         self.quality = quality; self.strength = strength; self.colour = colour; self.copies = copies; self.pauseBeforeLayers = pauseBeforeLayers
-        self.sliceSha256 = sliceSha256
+        self.sliceSha256 = sliceSha256; self.designId = designId
     }
     /// The `objects.print` fields: standard values are left out.
     public var params: [String: JSONValue] {
@@ -171,7 +175,10 @@ public struct PrintSettings: Sendable, Equatable {
         if let copies { params["copies"] = .number(Double(copies)) }
         let pauses = Array(Set(pauseBeforeLayers.filter { $0 >= 2 })).sorted()
         if !pauses.isEmpty { params["pauseBeforeLayers"] = .array(pauses.map { .number(Double($0)) }) }
-        if let sliceSha256 { params["sliceSha256"] = .string(sliceSha256) }
+        if let sliceSha256 {
+            params["sliceSha256"] = .string(sliceSha256)
+            if let designId { params["designId"] = .string(designId) }
+        }
         return params
     }
 }
@@ -194,6 +201,9 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     public let spoolNote: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintSettings.sliceSha256`) and prints exactly that file.
     public let sliceSha256: String?
+    /// The design it was sliced from: Print sends it back with `sliceSha256`, since another design can slice to the very same
+    /// file. Absent from an older companion, and for a published file.
+    public let designId: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
     public let preview: PrintPreview?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.
@@ -201,11 +211,12 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
 
     public init(destinationId: String, quality: String, strength: String, seconds: Double? = nil, grams: Double? = nil, layers: Int? = nil,
                 layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil, spoolNote: String? = nil,
-                sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil) {
+                sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil, designId: String? = nil) {
         self.destinationId = destinationId; self.quality = quality; self.strength = strength; self.seconds = seconds; self.grams = grams
         self.layers = layers; self.layerHeightMm = layerHeightMm; self.infillPercent = infillPercent; self.wallLoops = wallLoops
         self.spoolNote = spoolNote
         self.slicerWarning = slicerWarning; self.sliceSha256 = sliceSha256; self.preview = preview; self.ownSettingsUpdate = ownSettingsUpdate
+        self.designId = designId
     }
 }
 
@@ -250,7 +261,10 @@ public extension Project {
     /// The pass that wrote these notes, never the date of a later print, rename or printer change.
     var designNotesDate: Date? {
         guard let current else { return nil }
-        let version = versions?.last { $0.result.summary == current.summary && $0.result.changes == current.changes }
+        // Two designs can say the same: the one on the page is the one its notes are of.
+        let version = versions?.last {
+            Project.sameDesign($0.id, current.designId) != false && $0.result.summary == current.summary && $0.result.changes == current.changes
+        }
         let pass = passes.last {
             $0.status == "done" && $0.trigger != "locate" && $0.endedAtMs != nil
                 && current.summary?.isEmpty == false && $0.summary == current.summary

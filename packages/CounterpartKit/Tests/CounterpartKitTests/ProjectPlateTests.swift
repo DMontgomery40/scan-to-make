@@ -39,6 +39,39 @@ final class ProjectPlateTests: XCTestCase {
         var printing = rig.switched; printing.state = .printing
         XCTAssertFalse(printing.canSelectPlate)
     }
+    /// Two designs can be the very same file. What printed, what is in doubt and which plate is chosen belong to the one on
+    /// the page; the other shows only that file's plates.
+    func testAnotherDesignOfTheSameFileNeverShowsThisOnesPlateProgress() throws {
+        let sha = String(repeating: "a", count: 64)
+        func decode(design: String?) throws -> Project {
+            var current: [String: Any] = ["model": "current/model.3mf", "renders": []]
+            current["designId"] = design
+            let versions: [[String: Any]] = ["one", "two"].enumerated().map { index, id in
+                ["id": id, "sealedAtMs": index + 1, "modelSha256": sha, "result": ["model": "versions/\(id)/touched.3mf", "renders": []] as [String: Any]]
+            }
+            let plates: [[String: Any]] = [
+                ["id": "\(sha):0", "fileIndex": 0, "plateIndex": 0, "name": "Base", "fileName": "rig.3mf", "thumbnail": "base.png",
+                 "selected": true, "sliced": true, "status": "unknown", "printId": "print", "completedAtMs": 10, "uncertain": true],
+                ["id": "\(sha):1", "fileIndex": 0, "plateIndex": 1, "name": "Arm", "fileName": "rig.3mf", "selected": false, "sliced": false, "status": "printed", "completedAtMs": 12],
+            ]
+            let fields: [String: Any] = ["id": "p", "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "current": current, "versions": versions, "plates": plates]
+            return try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: fields))
+        }
+        let project = try decode(design: "two")
+        let other = project.showingDesign("one")
+        XCTAssertEqual(other.plates?.map(\.id), project.plates?.map(\.id))
+        XCTAssertEqual(other.plates?.map(\.name), ["Base", "Arm"])
+        XCTAssertEqual(other.plates?.first?.thumbnail, "base.png")
+        XCTAssertEqual(other.plates?.first?.sliced, true)
+        XCTAssertEqual(other.plates?.map(\.statusText), ["Not printed", "Not printed"])
+        XCTAssertEqual(other.completedPlateCount, 0)
+        XCTAssertNil(other.selectedPlate)
+        XCTAssertFalse(other.printNeedsCheck)
+        // The design on the page keeps its own, and an older Mac's page reads as before.
+        XCTAssertEqual(project.showingDesign("two").plates, project.plates)
+        let older = try decode(design: nil)
+        XCTAssertEqual(older.showingDesign("one").plates, older.plates)
+    }
     func testPlateSelectionUsesCaptureImportPermission() {
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/00000000-0000-4000-8000-000000000001/plate-selection"), "captures:import")
     }

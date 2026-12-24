@@ -23,7 +23,10 @@ struct ProjectView: View {
     var makeFromScan: (String) -> Void = { _ in }
     /// Another project, from a line that names it (where this scan came from, what else was made from it).
     var openProject: (String) -> Void = { _ in }
-    @State private var viewingDesign: String?
+    /// The design chosen from the history.
+    @State private var chosenDesign: String?
+    /// That design, unless it is the one on the page.
+    private var viewingDesign: String? { object?.otherDesign(chosenDesign) ?? nil }
     /// An earlier design is on the stage: what acts on the project (its cards, Status, the bar) waits for the newest (#616).
     private var earlierShown: Bool { viewingDesign != nil }
     @State private var section = ProjectSection.result
@@ -417,10 +420,10 @@ struct ProjectView: View {
                             Text(version.label).font(.callout)
                         }
                         Spacer()
-                        Button("Show the newest") { self.viewingDesign = nil; arFile = nil }
+                        Button("Show the newest") { chosenDesign = nil; arFile = nil }
                     }.padding(.horizontal, 20).accessibilityElement(children: .contain).accessibilityIdentifier("viewing-earlier-design")
                 }
-                DesignHistoryView(project: object, select: { viewingDesign = $0; arFile = nil }, answer: { versionId, status in
+                DesignHistoryView(project: object, select: { chosenDesign = object.otherDesign($0); arFile = nil }, answer: { versionId, status in
                     act { try await store.mac.client.setStatus(object.id, status == "works" ? .works : .needsChanges, versionId: versionId) }
                 }, thumbnail: { version in
                     if let path = version.picture ?? version.result.renders.first {

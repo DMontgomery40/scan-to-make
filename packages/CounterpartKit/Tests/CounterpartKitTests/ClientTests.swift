@@ -686,6 +686,35 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual((PrintChoice(colour: nil, pauseBeforeLayers: Array(2...40)).body["pauseBeforeLayers"] as? [Int])?.count, PrintChoice.maxPauses)
     }
 
+    /// The same slice can be two designs': Print names the one its preview was of, beside that slice. An older Mac names none
+    /// and refuses the key, so it goes only when the estimate had it.
+    func testPrintNamesItsPreviewsDesignOnlyBesideThatSlice() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11", design = "10000000-0000-4000-8000-000000000001"
+        let slice = String(repeating: "a", count: 64)
+        for named in [design, nil] as [String?] {
+            let fake = FakeTransport { request, _ in
+                guard request.url?.lastPathComponent == "estimate" else {
+                    return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "printing", "photos": []] as [String: Any]])
+                }
+                var reply: [String: Any] = ["destinationId": "p1s", "quality": "standard", "strength": "standard", "seconds": 40, "sliceSha256": slice]
+                reply["designId"] = named
+                return json(200, reply)
+            }
+            let mac = try client(fake)
+            let estimate = try await mac.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard)
+            XCTAssertEqual(estimate.sliceSha256, slice)
+            XCTAssertEqual(estimate.designId, named)
+            _ = try await mac.print(id, choice: PrintChoice(colour: nil, sliceSha256: estimate.sliceSha256, designId: estimate.designId))
+            let bodies = try fake.calls.map { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap($0.request.httpBody)) as? [String: Any]) }
+            XCTAssertEqual(bodies.count, 2)
+            XCTAssertNil(bodies.first?["designId"], "an estimate is always of the design on the page")
+            XCTAssertEqual(bodies.last?["sliceSha256"] as? String, slice)
+            XCTAssertEqual(bodies.last?["designId"] as? String, named)
+            XCTAssertEqual(bodies.last?.keys.contains("designId"), named != nil)
+        }
+        XCTAssertEqual(Set(PrintChoice(colour: nil, designId: design).body.keys), ["checked"], "never without its slice")
+    }
+
     func testSingleSpoolProposalAndSelectionAreDistinctInPreviewAndPrint() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }

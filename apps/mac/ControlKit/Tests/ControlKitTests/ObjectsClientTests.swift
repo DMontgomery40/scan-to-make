@@ -94,6 +94,17 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertEqual(try decode([:]).designNotesDate, Date(timeIntervalSince1970: 0.002))
         XCTAssertNil(try decode(["passes": []]).designNotesDate)
         XCTAssertNil(try decode(["versions": [version], "current": ["model": "other.stl", "renders": [], "summary": "New note."]]).designNotesDate)
+        // Two designs with the same notes: the date is that of the one on the page, or of the newest when an older Mac doesn't say.
+        let later = version.merging(["id": "v2", "sealedAtMs": stamp + 60_000]) { $1 }
+        func page(_ design: String?) throws -> Project {
+            var current = try XCTUnwrap(ready["current"] as? [String: Any])
+            current["designId"] = design
+            return try decode(["versions": [version, later], "current": current])
+        }
+        XCTAssertEqual(try page("v1").designNotesDate, Date(timeIntervalSince1970: stamp / 1_000))
+        XCTAssertEqual(try page("v2").designNotesDate, Date(timeIntervalSince1970: stamp / 1_000 + 60))
+        XCTAssertEqual(try page(nil).designNotesDate, Date(timeIntervalSince1970: stamp / 1_000 + 60))
+        XCTAssertEqual(try page("not-kept").designNotesDate, Date(timeIntervalSince1970: 0.002), "its own pass, never a kept design's date")
     }
 
     func testMakePlateSendsOnlyTheSelectedVersionsAndLogicalFilamentsToTheChosenPrinter() async throws {
