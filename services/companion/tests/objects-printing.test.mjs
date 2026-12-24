@@ -548,6 +548,82 @@ test('each project filament keeps its declared material across plates and object
   }
 });
 
+// The MCP labels a filament with the first part on the plate that uses it, walls included, so the label changes with the
+// order of the plate's copies. Its complete part list says which filament each part is on, in any order.
+test('a declared part keeps its filament whichever copy its plate lists first', async t => {
+  const colours = [{name:'Foot', colour:'#FFD200', material:'PLA'}];
+  const seen = [];
+  for (const bodyFirst of [false,true]) {
+    const f = await plated(t, [{...platedDesign(['Grip','Foot'], {settings:false, extruders:[2,1]}), colours}]);
+    // Body prints its base on #2 and its walls on #1, beside Foot.
+    const parts = [{name:'Foot',filament:1,object:2}, {name:'Body',filament:2,object:3}];
+    if (bodyFirst) parts.reverse();
+    f.deps.print.services.runner.modelPlates = async () => ({plates:[
+      {index:0, name:'Plate 1', objects:['Grip'], sliced:false, filaments:[{index:2,name:'Grip'}], parts:[{name:'Grip',filament:2,object:1}]},
+      {index:1, name:'Plate 2', objects:parts.map(p => p.name), sliced:false,
+        filaments:[{index:1,name:parts[0].name}, {index:2,name:'Body'}], parts},
+    ]});
+    const plates = [];
+    for (const plate of [0,1]) {
+      await f.service.selectPlate(f.object.id, 0, plate);
+      const {filaments} = await f.service.colourMapping(f.object.id);
+      await f.service.estimate(f.object.id);
+      plates.push({rows:filaments.map(({index,colour,material,slot}) => [index,colour,material,slot]), mapping:f.runs.at(-1).estimate.selection.amsMapping});
+    }
+    assert.deepEqual(plates[1].rows[0], [1,'#FFD200','PLA',1], 'Foot is on the first filament');
+    assert.deepEqual([...plates[0].rows, plates[1].rows[1]].map(([index,colour,material]) => [index,colour,material]), [[2,undefined,undefined],[2,undefined,undefined]],
+      'nothing was declared for the second');
+    seen.push(plates);
+  }
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+// Only the plate list knows a filament that no part is based on.
+test('part pictures and Estimate give a filament the same declared colour when another one only prints walls', async t => {
+  const colours = [{name:'Body', colour:'#111111', material:'PETG'}, {colour:'#FFD200', material:'PLA'}];
+  const f = await setup(t), runner = f.deps.print.services.runner;
+  let listings = 0, listing = async () => ({plates:[{index:0, name:'Plate 1', objects:['Body','Foot'], sliced:false,
+    filaments:[{index:1,name:'Body'}, {index:3,name:'Body',colour:'#111111'}], parts:[{name:'Body',filament:3,object:1}, {name:'Foot',filament:3,object:2}]}]});
+  runner.modelPlates = async input => { listings++; return listing(input); };
+  runner.modelParts = async ({outputDir}) => ({skipped:[], parts:await Promise.all(['Body','Foot'].map(async (name, i) => {
+    const stlPath = join(outputDir, `${name}.stl`);
+    await writeFile(stlPath, STL);
+    return {id:`${i+1}/1`, name, filament:3, colour:'#111111', stlPath};
+  }))});
+  f.deps.runTouchup = codePasses(f.root, ['', 'taller', 'wider'].map(mark => ({...platedDesign(['Body','Foot'], {settings:false, extruders:[3,3], mark}), project:undefined, colours})));
+  const correct = async () => { await f.service.correct(f.object.id, 'Change it'); await f.service.settled(f.object.id); await f.service.partsMeshed(); return f.service.get(f.object.id); };
+  const made = await correct();
+  assert.deepEqual(made.current.parts.map(part => [part.name, part.colour]), [['Body','#FFD200'], ['Foot','#FFD200']]);
+  assert.deepEqual(made.versions.at(-1).result.parts.map(part => part.colour), ['#FFD200','#FFD200']);
+  assert.equal((await f.service.colourMapping(f.object.id)).filaments.find(row => row.index === 3).colour, '#FFD200');
+  await f.service.estimate(f.object.id);
+  assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [0,-1,1]);
+  assert.equal(listings, 1, 'both read the one answer');
+
+  // A plate list that fails says nothing about the colours: the parts are made again later, never kept in a guessed one.
+  t.mock.method(console, 'error', () => {});
+  const answer = listing;
+  listing = async () => { throw new Error('offline'); };
+  const failed = await correct();
+  assert.equal(failed.current.parts, undefined);
+  assert.equal(failed.partsChecked.outcome, 'retry');
+  listing = answer;
+  await f.service.resume(); await f.service.partsMeshed();
+  assert.deepEqual((await f.service.get(f.object.id)).current.parts.map(part => part.colour), ['#FFD200','#FFD200']);
+
+  // A file replaced while the MCP reads it: that answer is not kept for the earlier bytes.
+  let swap = true;
+  listing = async input => {
+    if (swap) { swap = false; await writeFile(input.modelPath, 'another file'); }
+    return answer();
+  };
+  const before = listings, replaced = await correct();
+  assert.equal(replaced.current.parts, undefined);
+  await writeFile(join(f.store.dir(f.object.id), replaced.current.model), platedDesign(['Body','Foot'], {settings:false, extruders:[3,3], mark:'wider'}).bytes);
+  await f.service.colourMapping(f.object.id);
+  assert.equal(listings, before + 2);
+});
+
 test('an out-of-order name cannot consume the material of another numbered filament', async t => {
   const colours = [{name:'Body', colour:'#111111', material:'PETG'}, {colour:'#FFD200', material:'PLA'}];
   const f = await plated(t, [{...platedDesign(['Grip','Body'], {settings:false}), colours}]);
@@ -838,6 +914,8 @@ for (const kind of ['single', 'multipart', 'sliced']) {
     const second = await f.service.estimate(id, fresh);
     assert.equal(first.sliceSha256, second.sliceSha256);
     const send = options => f.service.printUnshown(id, {...options, sliceSha256:second.sliceSha256});
+    await assert.rejects(send(seen), /loading changed since the preview/, 'the sheet said to load by hand, which no longer holds');
+    await assert.rejects(f.service.estimate(id, seen), /loading changed\. Reopen Print/);
     note = 'Feed the spool through its guide.';
     await assert.rejects(send(fresh), /loading/i);
     await assert.rejects(send({}), /loading/i);
@@ -2204,6 +2282,16 @@ test('settings changed back while the old slice is still stopping slice again', 
   assert.equal((await againA).seconds, 60);
   await assert.rejects(firstA, {name: 'EstimateSupersededError'});
   await assert.rejects(b, {name: 'EstimateSupersededError'});
+});
+
+test('an estimate that expires while the model is being staged never starts the slicer', async t => {
+  const f = await setup(t, {reports: [status('RUNNING', 10)], sliceArgs: true});
+  f.deps.estimateTimeoutMs = 37;
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => ms === 37 ? AbortSignal.abort(new DOMException('late', 'TimeoutError')) : timeout(ms));
+  const calls = t.mock.method(f.deps.print.services.runner, 'estimate', async () => ({settings:{}}));
+  await assert.rejects(f.service.estimate(f.object.id), /Slicing is taking longer/);
+  assert.equal(calls.mock.callCount(), 0);
 });
 
 test('an estimate that runs out of time, or whose MCP call never finishes, says so plainly, never in the MCP client’s words', async t => {

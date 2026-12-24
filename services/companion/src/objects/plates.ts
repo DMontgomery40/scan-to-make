@@ -109,11 +109,28 @@ export function projectPlates(object: StmObject): ProjectPlate[] {
   return plates;
 }
 
+type Parts = NonNullable<NonNullable<StmObject['current']>['parts']>;
+/**
+ * Clients draw a plate's parts by its place in the displayed list, while a file numbers its own plates, with gaps where
+ * others were removed. With one plate they go by `publishedSelection`, the file's own number, so that one is kept. A part
+ * with no plate is on every plate; one on a plate that isn't displayed has no place.
+ */
+function displayedParts(parts: Parts | undefined, plateIndices: number[]): Parts | undefined {
+  if (!parts || plateIndices.length < 2) return parts;
+  const shown = parts.flatMap(part => {
+    if (part.plate === undefined) return [part];
+    const place = plateIndices.indexOf(part.plate);
+    return place < 0 ? [] : [{...part, plate: place}];
+  });
+  return shown.length ? shown : undefined;
+}
+
 // The gallery indexes the displayed plates across all files. A local plate number (or no number) belongs to
 // one original only. A pre-upgrade record can supply the current file, never its neighbours' meshes.
-export function galleryParts(object: StmObject, plates: ProjectPlate[]) {
+export function galleryParts(object: StmObject, plates: ProjectPlate[]): Parts | undefined {
   const current = object.current, files = object.files?.receipts;
-  if (!current || !keptFile(object) || !files || files.length < 2) return current?.parts;
+  if (!current) return undefined;
+  if (!keptFile(object) || !files || files.length < 2) return displayedParts(current.parts, plates.map(plate => plate.plateIndex));
   const checked = object.partsChecked;
   const parts = plates.flatMap((plate, index) => {
     const file = files[plate.fileIndex];
@@ -121,9 +138,21 @@ export function galleryParts(object: StmObject, plates: ProjectPlate[]) {
     const local = checked?.byFile?.[file.sha256]
       ?? (file.path === current.model && (!checked || checked.model === current.model) ? current.parts : undefined);
     return (local ?? []).filter(part => part.plate === plate.plateIndex || (part.plate === undefined && file.plates.length <= 1))
-      .map(part => ({...part, plate: index, id: index + ':' + part.id}));
+      // The same bytes under two names are one plate: like a file on its own, it keeps its number.
+      .map(part => ({...part, ...(plates.length > 1 ? {plate: index} : {}), id: index + ':' + part.id}));
   });
   return parts.length ? parts : undefined;
+}
+
+/**
+ * A sealed design's parts by their place among its own plates, the ones clients list for it: the project's rows of the
+ * same file, else the plates sealed with it, else those of the original it is.
+ */
+export function sealedParts(object: StmObject, {modelSha256, result}: NonNullable<StmObject['versions']>[number], plates: ProjectPlate[]): Parts | undefined {
+  const listed = plates.filter(plate => plate.id.startsWith(modelSha256 + ':'));
+  if (listed.length) return displayedParts(result.parts, listed.map(plate => plate.plateIndex));
+  const file = result.plateFile?.sha256 === modelSha256 ? result.plateFile : object.files?.receipts?.find(item => item.sha256 === modelSha256);
+  return displayedParts(result.parts, file?.plates.map(plate => plate.index) ?? []);
 }
 
 /** An explicit user acknowledgement, including a part printed outside Counterpart. */

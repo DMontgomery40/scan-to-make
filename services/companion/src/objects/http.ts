@@ -1,5 +1,5 @@
 import {CadSetupRefused} from '../cad-settings.js';
-import {galleryParts, keptFile, projectPlates, type ProjectPlate} from './plates.js';
+import {galleryParts, keptFile, projectPlates, sealedParts, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
 import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
@@ -173,8 +173,13 @@ export function publicObject(stored: StmObject): PublicObject {
     shown.captureDeclared = declared;
   }
   const plates = keptFile(object) || object.current?.plateFile ? projectPlates(object) : undefined;
-  if (plates && shown.current && (object.files?.receipts?.length ?? 0) > 1)
-    shown.current = {...shown.current, parts: galleryParts(object, plates)};
+  if (plates && shown.current) {
+    const parts = galleryParts(object, plates);
+    if (parts !== shown.current.parts) shown.current = {...shown.current, parts};
+  }
+  if (shown.versions?.some(version => version.result.parts))
+    shown.versions = shown.versions.map(version => version.result.parts
+      ? {...version, result: {...version.result, parts: sealedParts(object, version, plates ?? [])}} : version);
   return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.

@@ -394,12 +394,14 @@ function expectedSpool(tray: FilamentChoice, index = 1) {
   return {...chosenIdentity(tray, index), manualFeed: !!tray.manualFeedNote};
 }
 
-// A file hash can be identical before and after loading. Only the sheet knows which instruction it displayed.
+// A file hash can be identical before and after loading. Only the sheet knows which instruction it displayed, so an
+// instruction that has since gone is as much a change as a new one.
 function checkLoading(tray: FilamentChoice | undefined, choice: FilamentChoice | undefined, previewed: boolean) {
-  if (tray?.manualFeedNote && (choice?.slot !== tray.slot || choice.manualFeedNote !== tray.manualFeedNote))
-    throw new InvalidStateError(previewed
-      ? 'Filament loading changed since the preview. Reopen Print and check the spool.'
-      : 'This spool needs manual loading. Reopen Print to see how to load it.');
+  const note = tray?.manualFeedNote;
+  if ((choice?.manualFeedNote || undefined) === note && (!note || choice?.slot === tray?.slot)) return;
+  throw new InvalidStateError(previewed ? 'Filament loading changed since the preview. Reopen Print and check the spool.'
+    : note ? 'This spool needs manual loading. Reopen Print to see how to load it.'
+    : 'Filament loading changed. Reopen Print and check the spool.');
 }
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
@@ -591,16 +593,30 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: Filam
     return once;
   };
   // Several parts can share one filament, and a single part can have different
-  // base and wall filaments. A name must identify the same row in both lists.
-  const summaries = unique(file), details = parts && unique(parts);
+  // base and wall filaments. The file names each filament after the first part that
+  // uses it, which changes with the order of the copies. With a part list, only that
+  // list says which filament a part is on. An empty one matches no name.
+  const named = unique(parts ?? file);
   const byFilament = new Map<number, T | undefined>(), unnumbered = new Map<string, T>();
   for (const [name, entry] of unique(declared)) {
-    const summary = summaries.get(name);
-    if (!entry || !summary || (details && details.get(name)?.index !== summary.index)) continue;
-    if (summary.index) byFilament.set(summary.index, byFilament.has(summary.index) ? undefined : entry);
+    const part = named.get(name);
+    if (!entry || !part) continue;
+    if (part.index) {
+      if (used.includes(part.index)) byFilament.set(part.index, byFilament.has(part.index) ? undefined : entry);
+    }
     else unnumbered.set(name, entry);
   }
   return {count, lookup: (name?: string, index?: number) => index ? byFilament.get(index) : unnumbered.get(key(name) ?? '')};
+}
+/**
+ * What a pass declared for each filament of its design, over all the plates the MCP lists. The print sheet and the part
+ * pictures both read it here: a filament that prints only walls or supports is on the plates' lists and on no part's.
+ */
+function designFilaments<T extends {name?: string}>(declared: T[], {plates, projectFilaments}: McpModelPlates) {
+  // A missing, invalid or truncated list on any plate means only filament order is reliable.
+  const parts = plates.every(plate => plate.parts?.length)
+    ? plates.flatMap(plate => plate.parts!.map(({name, filament}) => ({name, index: filament}))) : [];
+  return declaredFilaments(declared, plates.flatMap(plate => plate.filaments ?? []), projectFilaments?.length ?? 0, parts);
 }
 /** #874 P2-3: a part mesh the printer MCP writes is read only up to these sizes (all of a design's parts or none). */
 const MiB = 1024 * 1024, PART_MESH_LIMIT = 64 * MiB, PART_MESHES_LIMIT = 256 * MiB;
@@ -1551,12 +1567,9 @@ export class ObjectService {
     const declared = object.current?.filaments ?? [];
     // The filaments the design prints with. One a pass made has all its plates', whichever is chosen and whether or not
     // there is a choice: a 3MF that keeps no filament settings (both MCPs write and read one) says how many nowhere else.
-    const plates = madeByPass(object) ? listed?.plates : undefined;
-    const file = plates ? plates.flatMap(item => item.filaments ?? []) : fromFile;
-    // A missing, invalid or truncated list on any plate means only filament order is reliable.
-    const parts = plates && (plates.every(item => item.parts?.length)
-      ? plates.flatMap(item => item.parts!.map(({name, filament}) => ({name, index:filament}))) : []);
-    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0, parts);
+    const generated = madeByPass(object);
+    const {count: slots, lookup} = listed && generated ? designFilaments(declared, listed)
+      : declaredFilaments(declared, fromFile, listed?.projectFilaments?.length ?? 0);
     if (object.current?.arrangedPlate) {
       // A 3MF reader may name only the first of several objects sharing
       // an extruder. Show the whole group, matched by index, never by title.
@@ -1568,9 +1581,11 @@ export class ObjectService {
     if (!fromFile.length) return {filaments: [], slots: 0, version};
     const filaments = fromFile.map(filament => {
       const declaredEntry = lookup(filament.name, filament.index);
+      // Use the same colour as the part mesh for a generated design. A sliced file keeps its own settings.
+      const colour = generated && !plate?.sliced ? declaredEntry?.colour ?? filament.colour : filament.colour ?? declaredEntry?.colour;
       return {index: filament.index,
         ...((filament.name ?? declaredEntry?.name) ? {name: filament.name ?? declaredEntry!.name} : {}),
-        ...((filament.colour ?? declaredEntry?.colour) ? {colour: filament.colour ?? declaredEntry!.colour} : {}),
+        ...(colour ? {colour} : {}),
         ...((filament.material ?? declaredEntry?.material) ? {material: filament.material ?? declaredEntry!.material} : {})};
     });
     return {filaments, slots, version, ...(object.publishedSelection?.sliced ? {slicedProject:{bytes, plateIndex}} : {})};
@@ -1580,10 +1595,11 @@ export class ObjectService {
    * The model's plates with their filaments from the MCP the project prints with (`list_3mf_plates`, no pictures).
    * Undefined when there is no printer MCP to ask; an MCP that lists no filaments per plate is one to update.
    */
-  async #plateFilaments(object: StmObject, bytes: Buffer, override?: {destinationId?: string}): Promise<McpModelPlates | undefined> {
+  async #plateFilaments(object: StmObject, bytes: Buffer, override?: {destinationId?: string},
+      job?: {runner: NonNullable<ObjectServiceDeps['print']>['services']['runner']; signal?: AbortSignal}): Promise<McpModelPlates | undefined> {
     const destinationId = override ? override.destinationId : this.#destinationId(object);
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
-    const runner = services?.runner;
+    const runner = job?.runner ?? services?.runner;
     if (!runner?.modelPlates || !object.current) return undefined;
     // The session's generation is in the key: after an Update or Move the new MCP is asked again. It is read before
     // the call, so a reply from the old process can only fill the old generation's entry, and isn't kept at all
@@ -1592,14 +1608,17 @@ export class ObjectService {
     const key = `${destinationId ?? ''}|${runner.backend}|${generation}|${createHash('sha256').update(bytes).digest('hex')}`;
     const kept = this.#listedPlates.get(key);
     if (kept) return kept;
+    const modelPath = join(this.#deps.store.dir(object.id), object.current.model), timeout = AbortSignal.timeout(60_000);
     let listed: McpModelPlates;
-    try { listed = await runner.modelPlates({modelPath: join(this.#deps.store.dir(object.id), object.current.model), thumbnails: false, signal: AbortSignal.timeout(60_000)}); }
+    try { listed = await runner.modelPlates({modelPath, thumbnails: false, signal: job?.signal ? AbortSignal.any([timeout, job.signal]) : timeout}); }
     catch (error) {
       if (error instanceof PrinterMcpError && error.code === 'plates-unsupported') throw new McpUpdateNeeded(plateFilamentsUnavailable(runner.backend));
       throw new InvalidStateError('Couldn’t read this model’s plates. Check your printer service in Settings → Printers and try again.');
     }
     if (listed.plates.some(plate => !plate.filaments)) throw new McpUpdateNeeded(plateFilamentsUnavailable(runner.backend));
-    if ((runner.session?.generation ?? 0) === generation) this.#listedPlates.set(key, listed);
+    // A pass can replace the file while its parts are being made: what the MCP read must be the bytes this is kept for.
+    const unchanged = !job || await readModelFile(modelPath).then(now => now.equals(bytes), () => false);
+    if (unchanged && (runner.session?.generation ?? 0) === generation) this.#listedPlates.set(key, listed);
     if (this.#listedPlates.size > 32) this.#listedPlates.delete(this.#listedPlates.keys().next().value!);
     return listed;
   }
@@ -3155,9 +3174,18 @@ export class ObjectService {
         sizes.push(info.size);
         if ((total += info.size) > PART_MESHES_LIMIT) throw new Error(`its part meshes are over ${PART_MESHES_LIMIT / MiB} MB in all`);
       }
+      // The colours come from the plates, as the print sheet's do. The meshes alone can't show a filament that prints only
+      // walls. An MCP that can't list them leaves the meshes' own numbers; a failed answer is asked for again, never guessed.
+      const plates = declared?.length && object.current?.model === model
+        ? await this.#plateFilaments(object, bytes, undefined, {runner, ...(stop ? {signal: stop} : {})}).catch(error => {
+          if (error instanceof McpUpdateNeeded) return undefined;
+          throw new PartsFailure(error, checked('retry'));
+        }) : undefined;
+      stop?.throwIfAborted();
+      const {lookup} = plates ? designFilaments(declared!, plates)
+        : declaredFilaments(declared ?? [], listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
       await mkdir(folder, {mode: 0o700});
       const parts: NonNullable<NonNullable<StmObject['current']>['parts']> = [];
-      const {lookup} = declaredFilaments(declared ?? [], listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
       for (const [index, part] of listed.parts.entries()) {
         stop?.throwIfAborted();
         // Snapshot through one bounded, no-follow handle, then validate those exact bytes in our private folder.
@@ -3521,9 +3549,12 @@ export class ObjectService {
         try {
           const stlPath = join(work, object.current!.model.toLowerCase().endsWith('.3mf') ? 'model.3mf' : 'model.stl');
           await writeFile(stlPath, model);
+          const signal = AbortSignal.any([superseded.signal, timeout]);
+          signal.throwIfAborted();
           const {estimate, settings, slicerWarning, sliced: slicedFile, preview, previewSupported} = await runner.estimate!({stlPath,
             ...(recipe.selected ? {selection: recipe.selected} : {}), ...(Object.keys(recipe.sliced).length ? {slicer: recipe.sliced} : {}),
-            signal: AbortSignal.any([superseded.signal, timeout])});
+            signal});
+          signal.throwIfAborted();
           return {destinationId: destinationId ?? 'current', quality, strength, ...(copies ? {copies} : {}),
             ...(estimate?.seconds !== undefined ? {seconds: estimate.seconds} : {}), ...(estimate?.grams !== undefined ? {grams: estimate.grams} : {}),
             ...(settings.layers !== undefined ? {layers: settings.layers} : {}), ...(settings.layerHeightMm !== undefined ? {layerHeightMm: settings.layerHeightMm} : {}),

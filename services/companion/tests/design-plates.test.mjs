@@ -5,6 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
 import {mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
@@ -21,6 +22,14 @@ import {tempDir} from './support/temp.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const NAMES = {plateNames: ['Stand', 'Pads']};
+const {unzipSync, zipSync} = createRequire(new URL('../../printer-handoff/package.json', import.meta.url))('fflate');
+/** The same 3MF with these plate numbers (from 1), as a project keeps them once its other plates are gone. */
+function renumbered(bytes, numbers) {
+  const files = unzipSync(bytes), name = 'Metadata/model_settings.config';
+  let n = 0;
+  files[name] = Buffer.from(Buffer.from(files[name]).toString('utf8').replace(/key="plater_id" value="\d+"/g, () => `key="plater_id" value="${numbers[n++]}"`));
+  return Buffer.from(zipSync(files, {mtime: new Date('2026-01-01T00:00:00Z')}));
+}
 /** A service whose passes leave `designs`, in order, with a printer MCP that lists plates and meshes parts. */
 async function setup(t, designs, {start = true} = {}) {
   const root = await tempDir('design-plates-');
@@ -190,6 +199,35 @@ test('part meshes sharing a name on different plates keep their own colours', as
     assert.deepEqual(f.object.current.parts.map(part => part.colour), expected);
     assert.deepEqual(f.object.versions[0].result.parts.map(part => part.colour), expected);
   }
+});
+
+// Clients draw the parts whose `plate` is the entry's place in the list. A file's own plate numbers can have gaps.
+test('a design whose plates are its file’s third and fourth shows each its own parts, now and once sealed', async t => {
+  const made = platedDesign(['stand','pads'], NAMES), ids = [2,3];
+  const two = {bytes:renumbered(made.bytes, [3,4]), project:{...made.project, plates:made.project.plates.map((plate, i) => ({...plate, index:ids[i]}))}};
+  const f = await setup(t, [two, platedDesign(['one piece'])]);
+  const stored = await f.service.get(f.object.id);
+  assert.deepEqual(stored.current.parts.map(part => part.plate), ids, 'the record keeps the file’s numbers');
+  const shown = await f.shown();
+  assert.deepEqual(shown.plates.map(plate => [plate.id, plate.plateIndex]), ids.map(index => [`${sha256(two.bytes)}:${index}`, index]));
+  assert.deepEqual(shown.current.parts.map(part => [part.id, part.name, part.plate]), [['2/1','stand',0], ['3/1','pads',1]]);
+  assert.deepEqual(shown.versions[0].result.parts.map(part => [part.name, part.plate]), [['stand',0], ['pads',1]]);
+  assert.deepEqual(shown.current.plateFile, stored.current.plateFile);
+  const chosenPlate = publicObject(await f.service.selectPlate(f.object.id, 0, 3));
+  assert.deepEqual(chosenPlate.publishedSelection, {fileIndex:0, plateIndex:3, sliced:false}, 'what slices is still the file’s own number');
+  await assert.rejects(f.service.selectPlate(f.object.id, 0, 1), /Choose a plate in this model/);
+  assert.deepEqual((await f.service.get(f.object.id)).current.parts, stored.current.parts);
+  const routes = createObjectRoutes(f.service);
+  const server = createServer((request, response) => void routes.handle(request, response, async () => {}, () => undefined));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  for (const part of [...shown.current.parts, ...shown.versions[0].result.parts])
+    assert.equal((await fetch(`http://127.0.0.1:${server.address().port}/v1/objects/${f.object.id}/${part.mesh}`)).status, 200, part.mesh);
+
+  const later = publicObject(await f.correct('Make it one piece'));
+  assert.ok(!('plates' in later));
+  assert.deepEqual(later.versions[0].result.parts.map(part => [part.name, part.plate]), [['stand',0], ['pads',1]], 'by the plates sealed with it');
+  assert.deepEqual((await f.service.get(f.object.id)).versions[0].result.parts.map(part => part.plate), ids);
 });
 
 test('a verified receipt for the same bytes fills in the earlier design’s plates only on a matching file', async t => {
