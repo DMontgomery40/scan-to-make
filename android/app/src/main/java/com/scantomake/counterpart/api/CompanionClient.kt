@@ -422,7 +422,7 @@ class CompanionClient(
 
     /** The write may succeed even when the companion could not refresh the printer afterwards. */
     suspend fun setPrinterSlot(destinationId: String, amsId: Int? = null, trayId: Int? = null, external: Boolean = false,
-                               nozzle: String? = null, libraryFilamentId: String? = null, clear: Boolean = false): LoadedSpools? {
+                               nozzle: String? = null, libraryFilamentId: String? = null, clear: Boolean = false): SlotUpdateReply {
         val path = "/v1/objects/printers/$destinationId/slot"
         if (!PRINTER_SLOT.matches(path) || clear == (libraryFilamentId != null) || libraryFilamentId != null && !UUID_PATTERN.matches(libraryFilamentId) ||
             (if (external) amsId != null || trayId != null || nozzle !in listOf(null, "main", "deputy")
@@ -430,7 +430,11 @@ class CompanionClient(
         val reply = request("POST", path, jsonOf(
             "amsId" to amsId, "trayId" to trayId, "external" to external.takeIf { it }, "nozzle" to nozzle,
             "libraryFilamentId" to libraryFilamentId, "clear" to clear.takeIf { it }))
-        return reply["spools"]?.let { WireJson.decodeFromJsonElement<LoadedSpools>(it) }
+        val resultObj = reply["result"].obj
+        val status = resultObj?.get("status").str?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val message = resultObj?.get("message").str?.trim()?.takeIf { it.isNotEmpty() }
+        val spools = reply["spools"]?.let { WireJson.decodeFromJsonElement<LoadedSpools>(it) }
+        return SlotUpdateReply(status = status, message = message, spools = spools)
     }
 
 

@@ -218,9 +218,9 @@ export interface Project {
     seats?: { name?: string; translationMm: number[]; rotationDeg: number[] }[];
     /**
      * #691: each part of a multi-part design as the printer MCP meshed it (packages/contracts/fixtures/project-parts.json):
-     * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate).
+     * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate), `filament` optional 1-based MCP filament index.
      */
-    parts?: { id: string; name?: string; colour?: string; plate?: number; painted?: boolean; mesh: string }[];
+    parts?: { id: string; name?: string; colour?: string; plate?: number; filament?: number; painted?: boolean; mesh: string }[];
     /** The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md). */
     plateFile?: PlateFile;
   };

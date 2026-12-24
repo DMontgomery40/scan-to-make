@@ -1444,6 +1444,54 @@ fieldset.waits:disabled { opacity: 0.6; }
   border-radius: 14px;
   pointer-events: none;
 }
+.preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.preview-header h3 {
+  margin: 0;
+}
+.preview-mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: #e5ebe1;
+}
+.preview-mode-switch button {
+  border: 0;
+  background: transparent;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.preview-mode-switch button.selected {
+  background: white;
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.print-3d-preview {
+  height: 240px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #22242b;
+  margin-bottom: 8px;
+}
+.model-view.compact {
+  min-height: 240px;
+  height: 240px;
+}
+.model-view.compact .canvas {
+  inset: 0 0 42px;
+  min-height: 190px;
+}
+.model-view.compact .orbit-tools {
+  bottom: 8px;
+}
 .spool-rack .swatch {
   width: 24px;
   height: 24px;

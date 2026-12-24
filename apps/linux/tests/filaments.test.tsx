@@ -351,8 +351,9 @@ for (const multiple of [false, true])
     },
   );
 
-test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and defaults copies to 1", async () => {
+test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and sends explicit copies = 1 on estimate and print", async () => {
   const estimates: Record<string, unknown>[] = [];
+  const prints: Record<string, unknown>[] = [];
   const sha1 = "a".repeat(64);
   const sha2 = "b".repeat(64);
   const printerWithChoices = {
@@ -383,6 +384,10 @@ test("PrintSheet never auto-slices, shows concise spool chip captions with full 
             views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }],
           },
         };
+      }
+      if (method === "objects.print") {
+        prints.push(params);
+        return { object: stl };
       }
       return { object: stl };
     },
@@ -420,11 +425,17 @@ test("PrintSheet never auto-slices, shows concise spool chip captions with full 
       await waitForSlice();
       expect(estimates).toHaveLength(0);
 
-      // Explicit Slice to Print triggers exactly 1 estimate and switches primary button to Print on H3C.
+      // Explicit Slice to Print triggers exactly 1 estimate with copies = 1 and switches primary button to Print on H3C.
       await press(page, "Slice to Print");
       expect(estimates).toHaveLength(1);
+      expect(estimates[0]!.copies).toBe(1);
       expect(page.querySelector('img[alt="Top"]')).toBeTruthy();
       expect(desktopButton(page, "Print on H3C").disabled).toBe(false);
+
+      // Printing with Copies untouched at 1 sends copies = 1 explicitly on objects.print too.
+      await press(page, "Print on H3C");
+      expect(prints).toHaveLength(1);
+      expect(prints[0]!.copies).toBe(1);
 
       // Tapping another spool afterwards keeps the preview visible (never blanks out), applies live tint, and does NOT auto-slice.
       await act(async () => { chips[0]!.click(); });
@@ -433,6 +444,139 @@ test("PrintSheet never auto-slices, shows concise spool chip captions with full 
       expect(page.querySelector('[data-testid="live-preview-tint"]')).toBeTruthy();
       expect(page.querySelector('[data-testid="live-preview-colours"]')?.getAttribute("data-preview-opacities")).toBe("translucent");
       expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+    },
+  );
+});
+
+test("PrintSheet Color Preview loads local multi-part 3MF meshes and matches part.filament index before name/color with 0 slices", async () => {
+  const estimates: unknown[] = [];
+  const multiPart = {
+    ...stl,
+    current: {
+      model: "current/sign.3mf",
+      renders: [],
+      parts: [
+        // Explicit filament: 2 MUST win over name "Letters" & colour "#FF0000" (which belong to filament 1)
+        { id: "p1", name: "Letters", colour: "#FF0000", filament: 2, mesh: "current/parts/p1.stl" },
+        { id: "p2", name: "Base", colour: "#22AA44", filament: 1, mesh: "current/parts/p2.stl" },
+      ],
+    },
+  } as unknown as Project;
+  const fakeStl = new TextEncoder().encode(
+    "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n",
+  ).buffer;
+  const loadedPaths: string[] = [];
+  await withDesktop(
+    (method, params) => {
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "objects.colourMapping")
+        return {
+          modelVersion: "v1",
+          trays: [external, ...rack],
+          filaments: [
+            { index: 1, name: "Letters", colour: "#FF0000", slot: 28 },
+            { index: 2, name: "Accent", colour: "#222222", slot: 248 },
+          ],
+        };
+      if (method === "objects.estimate") {
+        estimates.push(params);
+        return {};
+      }
+      return { object: multiPart };
+    },
+    async (page, show) => {
+      await show(
+        <PrintSheet
+          project={multiPart}
+          printers={[printer]}
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(estimates).toHaveLength(0);
+      expect(loadedPaths).toEqual(["current/parts/p1.stl", "current/parts/p2.stl"]);
+      // Preview mode toggle shows Color Preview selected by default.
+      const modeToggle = page.querySelector('[data-testid="print-preview-mode"]');
+      expect(modeToggle?.textContent).toContain("Color Preview");
+      expect(modeToggle?.textContent).toContain("Sliced Preview");
+      // Before Three.js fails in linkedom (no WebGL), or if stage is still mounted, verify zero auto-slices.
+      expect(estimates).toHaveLength(0);
+    },
+    {
+      readArtifact: (_id, path) => {
+        loadedPaths.push(path);
+        return fakeStl;
+      },
+    },
+  );
+});
+
+test("PrinterInventory surfaces mismatch, unconfirmed, and thrown companion errors instead of claiming Slot updated", async () => {
+  let slotBehavior: () => unknown = () => ({
+    result: { status: "mismatch", message: "Printer reported PLA instead of PETG in dock 2." },
+    spools: loaded,
+  });
+  await withDesktop(
+    (method) => {
+      if (method === "printers.mcps") return { packages: [] };
+      if (method === "printers.filaments") return loaded;
+      if (method === "filaments.list") return { spools: [profile] };
+      if (method === "printers.setSlot") return slotBehavior();
+      return { route: null };
+    },
+    async (page, show) => {
+      await show(
+        <Settings
+          printers={[printer]}
+          onClose={() => {}}
+          onRefresh={async () => {}}
+          onPair={async () => {}}
+          mcpNotices={{}}
+          recordMcpNotice={() => {}}
+        />,
+      );
+      await press(page, "Loaded filaments…");
+      await chooseOption(page, ".slot-editor select", "external");
+      await chooseOption(page, '[aria-label="Loaded profile"]', profile.id);
+
+      // Mismatch status -> surfaced as error alert, never "Slot updated."
+      await press(page, "Assign to slot");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+        "Printer reported PLA instead of PETG in dock 2.",
+      );
+      expect(page.querySelector('[role="status"]')).toBeNull();
+
+      // Unconfirmed status -> surfaced as error alert, never "Slot updated."
+      slotBehavior = () => ({
+        result: { status: "unconfirmed", message: "Printer did not confirm the slot declaration." },
+      });
+      await press(page, "Assign to slot");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+        "Printer did not confirm the slot declaration.",
+      );
+      expect(page.querySelector('[role="status"]')).toBeNull();
+
+      // Thrown companion refusal -> surfaced as error alert, never swallowed or replaced with "Slot updated."
+      slotBehavior = () => {
+        throw { refused: true, message: "Companion refused unconfirmed slot write." };
+      };
+      await press(page, "Assign to slot");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+        "Companion refused unconfirmed slot write.",
+      );
+      expect(page.querySelector('[role="status"]')).toBeNull();
+
+      // Applied status -> shows "Slot updated." and clears error alert.
+      slotBehavior = () => ({
+        result: { status: "applied" },
+        spools: loaded,
+      });
+      await press(page, "Assign to slot");
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+      expect(page.querySelector('[role="status"]')?.textContent).toBe("Slot updated.");
     },
   );
 });

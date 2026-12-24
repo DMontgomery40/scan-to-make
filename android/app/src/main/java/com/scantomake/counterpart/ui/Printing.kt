@@ -54,6 +54,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -77,16 +79,24 @@ import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintDesign
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintPauses
+import com.scantomake.counterpart.api.PrintPreview
+import com.scantomake.counterpart.api.PrintPreviewMode
 import com.scantomake.counterpart.api.PrintStrength
 import com.scantomake.counterpart.api.SpareFilament
+import com.scantomake.counterpart.api.StageTint
 import com.scantomake.counterpart.api.PrinterFilament
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectAction
+import com.scantomake.counterpart.api.ProjectGallery
 import com.scantomake.counterpart.api.ProjectWords
 import com.scantomake.counterpart.api.SliceEstimate
 import com.scantomake.counterpart.api.UnavailableSpool
 import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -140,7 +150,6 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var quality by remember { mutableStateOf(PrintQuality.Standard) }
     var strength by remember { mutableStateOf(PrintStrength.Standard) }
     var copies by remember { mutableStateOf(1) }
-    var copiesPicked by remember { mutableStateOf(false) }
     var pauseText by remember { mutableStateOf("") }
     var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
     val colour = chosenSpool?.let { chosen -> filaments?.firstOrNull(chosen::isSameSpool) }?.let { PrintColour.Tray(it) }
@@ -167,12 +176,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var lastPreview by remember(id, destinationId, project.selectedPlate?.id, project.current?.model, project.mediaVersion) {
         mutableStateOf<SliceEstimate?>(null)
     }
+    var previewMode by remember(id, destinationId, project.selectedPlate?.id, project.current?.model, project.mediaVersion) {
+        mutableStateOf(PrintPreviewMode.Color)
+    }
     var estimateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // Another design can be the same plate of the same model file: its preview, its parts' spools and "I checked" start
     // over. The loaded spools, quality, strength, copies and pauses aren't about a design, and stay as chosen.
     val designs = remember { PrintDesign() }
     val designChanges = designs.changes(project.current?.designId, project.current?.model)
-    LaunchedEffect(designChanges) { lastPreview = null }
+    LaunchedEffect(designChanges) { lastPreview = null; previewMode = PrintPreviewMode.Color }
     val estimate = received?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
     val retainedPreview = lastPreview?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
     val wrongDesign = received != null && estimate == null
@@ -199,7 +211,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val offersPauses = !project.slicedOriginal && destination?.capabilities?.layerPauses == true
     val selectedQuality = if (offersQuality) quality else PrintQuality.Standard
     val selectedStrength = if (offersStrength) strength else PrintStrength.Standard
-    val selectedCopies = if (project.slicedOriginal) 1 else if (offersCopies && copiesPicked) copies else null
+    val selectedCopies = PrintPreview.effectiveCopies(project.slicedOriginal, offersCopies, copies)
     val pauseLayers = if (offersPauses) PrintPauses.parse(pauseText, estimate?.layers) else emptyList()
     // Every choice Print makes: the estimate slices exactly these, and Print sends that file (Nov 5). Pauses are
     // checked against the layer count only at Print, so a new count never re-slices.
@@ -315,6 +327,52 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         catch (e: CompanionException) { if (mappingReads.isCurrent(read)) mappingProblem = e.message }
         catch (_: Exception) { if (mappingReads.isCurrent(read)) mappingProblem = "Couldn’t read this model’s colors. Check the connection, then try again." }
     }
+    // Local 3D mesh(es) for instant client-side Color Preview before slicing (zero auto-slices).
+    val plateParts = remember(project.current?.parts, project.plates, project.raw) { PrintPreview.activePlateParts(project) }
+    val singleMeshPath = remember(project.current?.model, project.current?.mergedMesh, project.kind) {
+        if (plateParts.isEmpty()) ProjectGallery.partMesh(project) else null
+    }
+    val meshLoadKey = remember(id, project.mediaVersion, designChanges, plateParts, singleMeshPath) {
+        "$id/${project.mediaVersion}/$designChanges/${if (plateParts.isNotEmpty()) plateParts.joinToString("|") { it.mesh } else singleMeshPath.orEmpty()}"
+    }
+    var localMeshes by remember(meshLoadKey) { mutableStateOf<List<StlMesh>?>(null) }
+    val canLoadMesh = canPrepare && !selectingPrinter
+    var localMeshLoading by remember(meshLoadKey) { mutableStateOf(false) }
+    LaunchedEffect(meshLoadKey, canLoadMesh) {
+        if (!canLoadMesh) {
+            localMeshLoading = false
+            return@LaunchedEffect
+        }
+        if (localMeshes != null) {
+            localMeshLoading = false
+            return@LaunchedEffect
+        }
+        val paths = if (plateParts.isNotEmpty()) plateParts.map { it.mesh } else listOfNotNull(singleMeshPath)
+        if (paths.isEmpty()) {
+            localMeshes = null
+            localMeshLoading = false
+            return@LaunchedEffect
+        }
+        localMeshLoading = true
+        val budget = maxOf(2_000, StlParser.MAX_RENDERED_TRIANGLES / paths.size)
+        val loaded = try {
+            coroutineScope {
+                paths.map { path ->
+                    async(Dispatchers.IO) {
+                        val file = app.companion.download(project, path, revalidate = plateParts.isNotEmpty())
+                        StlParser.parse(file.readBytes(), budget) ?: throw IllegalStateException("unparseable STL")
+                    }
+                }.awaitAll()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        localMeshes = loaded
+        localMeshLoading = false
+    }
+
     // Never auto-slice on open or when tapping spools/settings: changing any choice invalidates the current slice
     // (keeping `lastPreview` visible with live colors) until the user explicitly taps "Slice to Print".
     LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), selectedProfiles, spoolLabels, readyToSlice, project.mediaVersion, plateId, designChanges) {
@@ -324,6 +382,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         received = null
         sliceRefusal = null
         estimating = false
+        if (localMeshes != null) previewMode = PrintPreviewMode.Color
     }
 
     fun sliceNow() {
@@ -344,6 +403,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                     received = answer
                     if (answer.shownSlice != null && (design == null || answer.designId == null || answer.designId == design)) {
                         lastPreview = answer
+                        previewMode = PrintPreviewMode.Sliced
                     }
                 }
             } catch (e: CancellationException) {
@@ -429,9 +489,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             if (offersCopies) {
                 SectionTitle("Copies")
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { copies--; copiesPicked = true }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
+                    TextButton(onClick = { copies-- }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
                     Text("$copies", modifier = Modifier.weight(1f).testTag("copies-value"))
-                    TextButton(onClick = { copies++; copiesPicked = true }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
+                    TextButton(onClick = { copies++ }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
                 }
             }
             if (offersPauses) {
@@ -571,8 +631,37 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                     }
                 }
             }
+            val liveTints = remember(plateParts, mapping, mappingSlots, tray, singleProfile, profiles, library) {
+                if (plateParts.isNotEmpty()) {
+                    val chosenByIndex = buildMap<Int, Pair<String, FilamentOpacity>> {
+                        mapping?.filaments?.forEach { part ->
+                            val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                            val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
+                            when {
+                                override != null -> put(part.index, override.colour to override.resolvedOpacity)
+                                chosen != null -> put(part.index, chosen.colour to chosen.resolvedOpacity)
+                            }
+                        }
+                    }
+                    PrintPreview.resolvePartTints(plateParts, mapping?.filaments.orEmpty(), chosenByIndex)
+                } else {
+                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
+                    listOf(PrintPreview.singleTint(tray, override))
+                }
+            }
             SectionTitle("What will print")
-            WhatWillPrint(estimate, retainedPreview, estimating, liveColours, destination?.backend)
+            WhatWillPrint(
+                estimate = estimate,
+                retainedPreview = retainedPreview,
+                estimating = estimating,
+                liveColours = liveColours,
+                liveTints = liveTints,
+                localMeshes = localMeshes,
+                localMeshLoading = localMeshLoading,
+                previewMode = previewMode,
+                onPreviewModeChange = { previewMode = it },
+                mcp = destination?.backend,
+            )
             GlassCard(Modifier.fillMaxWidth()) {
                 if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Slicing to show you…", color = Palette.secondary) }
                 else estimate?.let { e ->
@@ -696,10 +785,15 @@ private fun SpoolChipGrid(
     }
 }
 
+/** Dark stage background (#22242B) matching the project gallery and other platforms. */
+private val PRINT_PREVIEW_STAGE = floatArrayOf(0x22 / 255f, 0x24 / 255f, 0x2B / 255f)
+
 /**
- * The printer MCP's pictures of the exact sliced file Print sends (Nov 5), never a design render or a thumbnail the
- * file carried along. While tapping spools, keeps showing the last preview with the newly chosen color(s) and opacity
- * applied immediately instead of blanking out.
+ * Two-mode Print Sheet preview:
+ * - Color Preview (default before slicing): renders the actual local 3D STL or multi-part 3MF meshes tinted
+ *   instantaneously with the chosen spool color(s) & opacity — zero slicing required. Gracefully falls back to
+ *   retained preview / swatch card if the local STL hasn't loaded or fails to parse.
+ * - Sliced Preview: the printer MCP's pictures of the exact sliced G-code file Print sends.
  */
 @Composable
 private fun WhatWillPrint(
@@ -707,6 +801,11 @@ private fun WhatWillPrint(
     retainedPreview: SliceEstimate?,
     estimating: Boolean,
     liveColours: List<LivePreviewSwatch>,
+    liveTints: List<StageTint>,
+    localMeshes: List<StlMesh>?,
+    localMeshLoading: Boolean,
+    previewMode: PrintPreviewMode,
+    onPreviewModeChange: (PrintPreviewMode) -> Unit,
     mcp: String?,
 ) {
     val active = estimate?.takeIf { it.shownSlice != null }
@@ -720,6 +819,13 @@ private fun WhatWillPrint(
         }.orEmpty()
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.testTag("print-preview-mode")) {
+            Segmented(
+                PrintPreviewMode.entries.map { it.title },
+                PrintPreviewMode.entries.indexOf(previewMode),
+                enabled = true,
+            ) { onPreviewModeChange(PrintPreviewMode.entries[it]) }
+        }
         if (liveColours.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().testTag("live-preview-colours").semantics(mergeDescendants = true) {},
@@ -740,8 +846,47 @@ private fun WhatWillPrint(
                 }
             }
         }
-        when {
-            preview != null -> {
+        if (previewMode == PrintPreviewMode.Color) {
+            val tintToken = liveTints.joinToString(",") { it.token }
+            if (!localMeshes.isNullOrEmpty()) {
+                val meshKey = localMeshes.joinToString(",") { System.identityHashCode(it).toString() }
+                Box(
+                    Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF22242B))
+                        .testTag("print-color-preview")
+                        .semantics {
+                            contentDescription = "3D color preview"
+                            stateDescription = tintToken
+                        }
+                ) {
+                    key(meshKey) {
+                        val initialRgba = remember(meshKey) { liveTints.map { it.toRgba() } }
+                        AndroidView(
+                            factory = { ctx ->
+                                MeshSurfaceView(ctx, PRINT_PREVIEW_STAGE).also { view ->
+                                    view.showParts(localMeshes.mapIndexed { i, mesh ->
+                                        mesh to (initialRgba.getOrNull(i) ?: floatArrayOf(0.58f, 0.58f, 0.60f, 1f))
+                                    })
+                                }
+                            },
+                            update = { view ->
+                                view.updateColours(liveTints.map { it.toRgba() })
+                            },
+                            modifier = Modifier.fillMaxSize().testTag("print-3d-mesh"),
+                        )
+                    }
+                }
+                Text(
+                    when {
+                        estimating -> "Slicing it to show you…"
+                        active == null -> "Drag to orbit, pinch to zoom. Tap Slice to Print to verify the sliced file."
+                        else -> "Instant 3D color preview. Switch to Sliced Preview to inspect the G-code."
+                    },
+                    color = Palette.secondary,
+                    fontSize = 11.sp,
+                )
+            } else if (preview != null) {
+                // Graceful fallback when local STL is unavailable/unparseable: keep retained preview visible with live tint.
                 val primary = liveColours.firstOrNull()
                 val previewAlpha = when {
                     !pendingTint || primary == null -> 1f
@@ -776,11 +921,56 @@ private fun WhatWillPrint(
                     color = Palette.secondary,
                     fontSize = 11.sp,
                 )
+            } else if (localMeshLoading) {
+                Text("Loading 3D preview…", color = Palette.secondary)
+            } else if (estimating) {
+                Text("Slicing it to show you…", color = Palette.secondary)
+            } else {
+                Text("Choose your filament and settings, then tap Slice to Print.", color = Palette.secondary)
             }
-            estimating -> Text("Slicing it to show you…", color = Palette.secondary)
-            estimate != null -> Text("Update ${mcp?.takeIf { it.isNotBlank() } ?: "your printer service"} in Settings → Printers so Counterpart can show you what will print.",
-                color = Palette.needsYou)
-            else -> Text("Choose your filament and settings, then tap Slice to Print.", color = Palette.secondary)
+        } else {
+            when {
+                preview != null -> {
+                    val primary = liveColours.firstOrNull()
+                    val previewAlpha = when {
+                        !pendingTint || primary == null -> 1f
+                        primary.opacity == FilamentOpacity.CLEAR -> 0.45f
+                        primary.opacity == FilamentOpacity.TRANSLUCENT -> 0.72f
+                        else -> 1f
+                    }
+                    pictures.forEach { (view, image) ->
+                        image?.let {
+                            Box(
+                                Modifier.fillMaxWidth().aspectRatio(view.width.toFloat() / view.height.coerceAtLeast(1))
+                                    .clip(RoundedCornerShape(14.dp)).background(Color.White).testTag("print-preview-image")
+                            ) {
+                                Image(it, view.label, Modifier.fillMaxSize().alpha(previewAlpha), contentScale = ContentScale.Fit)
+                                if (pendingTint && primary != null) {
+                                    Box(
+                                        Modifier.fillMaxSize()
+                                            .background(hexColor(primary.colour).copy(alpha = if (primary.opacity == FilamentOpacity.CLEAR) 0.08f else 0.16f))
+                                            .testTag("live-preview-tint")
+                                    )
+                                }
+                            }
+                        }
+                        Text(view.label, color = Palette.secondary, fontSize = 12.sp)
+                    }
+                    Text(
+                        when {
+                            estimating -> "Slicing it to show you…"
+                            active == null -> "Tap Slice to Print to update the slice for your new choices."
+                            else -> "Drawn from the sliced file Print sends."
+                        },
+                        color = Palette.secondary,
+                        fontSize = 11.sp,
+                    )
+                }
+                estimating -> Text("Slicing it to show you…", color = Palette.secondary)
+                estimate != null -> Text("Update ${mcp?.takeIf { it.isNotBlank() } ?: "your printer service"} in Settings → Printers so Counterpart can show you what will print.",
+                    color = Palette.needsYou)
+                else -> Text("Choose your filament and settings, then tap Slice to Print.", color = Palette.secondary)
+            }
         }
     }
 }
