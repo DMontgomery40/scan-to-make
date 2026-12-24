@@ -189,6 +189,10 @@ test('a print the camera flagged is not "printed" in the project\'s lines; one m
   const base = {id: 'x', title: 'Hook', photos: [], passes: [], createdAtMs: 1, updatedAtMs: 3000, versions: [v1, v2], prints: [flagged]};
   assert.doesNotMatch(objectStatus({...base, state: 'ready'}).text, /printed/);
   assert.doesNotMatch(objectStatus({...base, state: 'touching-up'}).text, /on your desk/);
+  const restored = objectStatus({...base, state: 'ready', current: v1.result, pageDesign: {id: v1.id, model: v1.result.model},
+    versions: [v1, {...v2, printedAtMs: 2100}]});
+  assert.match(restored.text, /^Ready · another design printed /);
+  assert.doesNotMatch(restored.detail, /New design/);
   const real = {...flagged, monitor: {...flagged.monitor, checkSent: undefined, checkMessage: undefined}};
   assert.match(objectStatus({...base, state: 'ready', prints: [real]}).text, /^New one ready · printed /);
   assert.match(objectStatus({...base, state: 'touching-up', prints: [real]}).text, /on your desk is unchanged/);

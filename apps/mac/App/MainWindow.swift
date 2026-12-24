@@ -26,6 +26,7 @@ struct MainWindow: View {
     @State private var openRefusal: String?
     /// "Opened in Blender", for a moment.
     @State private var editorNote: String?
+    @State private var showingWhatsNew = false
 
     var body: some View {
         NavigationSplitView {
@@ -87,13 +88,17 @@ struct MainWindow: View {
             #endif
         }
         .sheet(item: $printing) { object in PrintSheet(opened: object, model: model) }
+        .sheet(isPresented: $showingWhatsNew) { MacWhatsNewSheet() }
+        .onReceive(NotificationCenter.default.publisher(for: MacWhatsNew.openRequest)) { _ in showingWhatsNew = true }
         .confirmationDialog(deleting.map { "Delete “\($0.words.title)”?" } ?? "Delete?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                             titleVisibility: .visible, presenting: deleting) { object in
             Button("Delete", role: .destructive) { Task { await model.delete(object.id) } }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Its scan, photos and model are removed from this Mac. This can’t be undone.")
+        } message: { object in
+            Text(object.state == .touchingUp
+                 ? "Its active pass will be stopped, and its scan, photos and model are removed from this Mac. This can’t be undone."
+                 : "Its scan, photos and model are removed from this Mac. This can’t be undone.")
         }
         .modifier(StopPrintDialog(stopping: $stopping, model: model))
         .overlay(alignment: .top) {
@@ -259,12 +264,17 @@ private struct Sidebar: View {
                         .disabled(model.working.contains(object.id))
                         Divider()
                     }
+                    if object.state == .touchingUp {
+                        Button("Cancel Pass", role: .destructive) { model.selection = object.id; Task { await model.cancelPass(object.id) } }
+                            .disabled(model.working.contains(object.id))
+                        Divider()
+                    }
                     if model.capabilities?.projectSettings == true { ProjectStatusMenu(object: object, model: model) }
                     Button("Show in Finder") { if let folder = object.folderURL { NSWorkspace.shared.activateFileViewerSelecting([folder]) } }
                         .disabled(object.folderURL == nil)
                     Divider()
                     Button("Delete…", role: .destructive) { deleting = object }
-                        .disabled(model.working.contains(object.id))
+                        .disabled(model.working.contains(object.id) || object.state == .printing)
                 }
         }
     }
@@ -606,6 +616,7 @@ private struct SidebarPrinter: View {
             if let printer {
                 HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
                 if let address = printer.address { LabeledContent("Address", value: address) }
+                MacPrinterSpoolsSection(printer: printer, socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
                 let projects = model.projects(forPrinter: printer.id)
                 if projects.isEmpty {
                     Text("No projects have printed on this printer yet.").foregroundStyle(.secondary)

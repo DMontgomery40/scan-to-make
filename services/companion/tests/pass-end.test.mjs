@@ -96,7 +96,7 @@ test('every ending has words, sent to every client with the pass, and a running 
   assert.equal(passWords(running()), undefined);
   const words = Object.fromEntries(PASS_STATUSES.map(status => [status, passWords({endedAtMs: 50, status})]));
   assert.deepEqual(words, {done: 'Finished', unchanged: 'Nothing needed changing', needs_closeup: 'Asked you a question', needs_file: "Asked for the designer's file",
-    capped: 'Stopped at a limit', failed: 'Stopped before it finished', interrupted: 'Stopped when Counterpart restarted'});
+    capped: 'Stopped at a limit', failed: 'Stopped before it finished', interrupted: 'Stopped when Counterpart restarted', cancelled: 'Cancelled'});
   // A limit says which one, in the words the failure uses.
   assert.equal(passWords({endedAtMs: 50, status: 'capped', limit: {kind: 'tool-calls', value: 120}}), 'Stopped at the 120 tool-call limit');
   assert.equal(passWords({endedAtMs: 50}), 'Finished', 'a pass from before statuses were kept');

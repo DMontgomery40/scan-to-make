@@ -15,15 +15,15 @@ const words = (value: string) => value.replace(/&(?:amp|lt|gt|quot|apos);/g, ent
 
 const MiB = 1024 * 1024;
 /**
- * How far a 3MF may inflate when it is read (#858). A file a person brings is held to small limits, because a zip bomb
- * of a few MB can inflate to gigabytes. A file a design pass made on this computer (`counterpart_make_3mf`) carries its
- * whole mesh as XML in `3D/3dmodel.model`, at up to about 190 bytes a triangle (the DAD sign: 14.3 MB for 76,830
- * triangles). 256 MiB holds the largest mesh the companion keeps, a 64 MiB STL of 1.34 million triangles, written that
- * way. The mesh is held once while it is read, never as one string, so the peak is about 256 MiB plus the file, for a
- * moment at Print, which an 8 GB Mac can spare. Every other entry keeps the import limits.
+ * How far a 3MF may inflate when it is read (#858). Real MakerWorld / Bambu Studio 3MF files often carry dense
+ * meshes as XML in `3D/3dmodel.model` (e.g., 72+ MB unpacked), and design passes (`counterpart_make_3mf`) can write
+ * up to 256 MiB for a 64 MiB STL. The mesh is held once while it is read, never decoded as one string: metadata is
+ * read from a bounded 4 MiB prefix and geometry is scanned in 4 MiB sliding windows (`occurs`). Every other entry
+ * keeps the small metadata limits so zip bombs remain refused.
  */
-const LIMITS = {imported: {model: 8 * MiB, total: 16 * MiB}, pass: {model: 256 * MiB, total: 272 * MiB}} as const;
+const LIMITS = {imported: {model: 128 * MiB, total: 256 * MiB}, pass: {model: 256 * MiB, total: 272 * MiB}} as const;
 const OTHER_ENTRY_LIMIT = 8 * MiB, OTHER_TOTAL_LIMIT = 16 * MiB;
+const METADATA_PREFIX_LIMIT = 4 * MiB;
 /** Who made a model file: a person brought it (the default), or a design pass made it on this computer. */
 export type ModelFileOrigin = keyof typeof LIMITS;
 
@@ -63,8 +63,9 @@ export function inspectModelFile(bytes: Buffer, format: 'stl' | '3mf', options: 
     return true;
   }});
   const mesh = files['3D/3dmodel.model'] ?? new Uint8Array();
-  // The model's own metadata comes before its resources (3MF core spec): an import's whole entry is within this.
-  const xml = Buffer.from(mesh.subarray(0, LIMITS.imported.model)).toString('utf8');
+  // The model's own metadata comes before its resources (3MF core spec): read only a bounded 4 MiB prefix as UTF-8,
+  // never decoding a large mesh into a single string. Geometry is scanned below in 4 MiB sliding windows.
+  const xml = Buffer.from(mesh.subarray(0, METADATA_PREFIX_LIMIT)).toString('utf8');
   if (!/<(?:\w+:)?model\b/.test(xml) || !names.has('[Content_Types].xml')) throw new Error('That archive is not a 3MF model.');
   const metadata = new Map([...xml.matchAll(/<metadata\s+name="([^"]+)"[^>]*>([^<]*)<\/metadata>/g)].map(match => [match[1]!, words(match[2]!)]));
   if (metadata.get('Title')) result.title = metadata.get('Title');

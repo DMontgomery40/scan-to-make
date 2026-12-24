@@ -69,59 +69,66 @@ struct ModelMesh: Sendable {
         return true
     }
 
-    /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
-    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool,
-                        maxWorkers: Int = ProcessInfo.processInfo.activeProcessorCount) async -> [Piece]? {
-        guard !Task.isCancelled, urls.count == materials.count else { return nil }
+    static func arrange(_ meshes: [ModelMesh], materials: [Int], opaque: Bool) -> [Piece] {
+        var pieces: [Piece] = zip(meshes, materials).map { (mesh: $0, material: $1) }
+        if opaque, !materials.isEmpty, !materials.allSatisfy({ $0 == materials[0] }),
+           Set(materials).count < materials.count, separated(pieces) {
+            pieces.sort { $0.material < $1.material }
+        }
+        return pieces
+    }
+
+    static func readMeshes(_ urls: [URL], maxWorkers: Int = ProcessInfo.processInfo.activeProcessorCount) async -> [ModelMesh]? {
+        guard !Task.isCancelled else { return nil }
         if urls.isEmpty { return [] }
-        let worker = Task.detached(priority: .userInitiated) { () -> [Piece]? in
+        let worker = Task.detached(priority: .userInitiated) { () -> [ModelMesh]? in
             let limit = min(urls.count, max(1, min(maxWorkers, 8)))
-            var pieces: [Piece]
             if urls.count == 1 {
                 guard let mesh = read(urls[0]) else { return nil }
-                pieces = [(mesh, materials[0])]
-            } else {
-                guard let parsed = await withTaskGroup(of: (Int, ModelMesh?).self, returning: [Piece]?.self, body: { group in
-                    var results = [Piece?](repeating: nil, count: urls.count)
-                    var nextIndex = 0
-                    while nextIndex < limit {
+                return [mesh]
+            }
+            return await withTaskGroup(of: (Int, ModelMesh?).self, returning: [ModelMesh]?.self, body: { group in
+                var results = [ModelMesh?](repeating: nil, count: urls.count)
+                var nextIndex = 0
+                while nextIndex < limit {
+                    let i = nextIndex
+                    let url = urls[i]
+                    nextIndex += 1
+                    group.addTask { (i, read(url)) }
+                }
+                while let (index, mesh) = await group.next() {
+                    guard let mesh else {
+                        group.cancelAll()
+                        return nil
+                    }
+                    results[index] = mesh
+                    if nextIndex < urls.count {
                         let i = nextIndex
                         let url = urls[i]
                         nextIndex += 1
                         group.addTask { (i, read(url)) }
                     }
-                    while let (index, mesh) = await group.next() {
-                        guard let mesh else {
-                            group.cancelAll()
-                            return nil
-                        }
-                        results[index] = (mesh, materials[index])
-                        if nextIndex < urls.count {
-                            let i = nextIndex
-                            let url = urls[i]
-                            nextIndex += 1
-                            group.addTask { (i, read(url)) }
-                        }
-                    }
-                    guard !Task.isCancelled else { return nil }
-                    var ordered: [Piece] = []
-                    ordered.reserveCapacity(urls.count)
-                    for piece in results {
-                        guard let piece else { return nil }
-                        ordered.append(piece)
-                    }
-                    return ordered
-                }) else { return nil }
-                pieces = parsed
-            }
-            if opaque, !materials.isEmpty, !materials.allSatisfy({ $0 == materials[0] }),
-               Set(materials).count < materials.count, separated(pieces) {
-                pieces.sort { $0.material < $1.material }
-            }
-            return pieces
+                }
+                guard !Task.isCancelled else { return nil }
+                var ordered: [ModelMesh] = []
+                ordered.reserveCapacity(urls.count)
+                for mesh in results {
+                    guard let mesh else { return nil }
+                    ordered.append(mesh)
+                }
+                return ordered
+            })
         }
         let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
         return Task.isCancelled ? nil : result
+    }
+
+    /// One cancellable decoding job for all files, one allocation per GPU buffer. Every part must succeed.
+    static func readAll(_ urls: [URL], materials: [Int], opaque: Bool,
+                        maxWorkers: Int = ProcessInfo.processInfo.activeProcessorCount) async -> [Piece]? {
+        guard !Task.isCancelled, urls.count == materials.count else { return nil }
+        guard let meshes = await readMeshes(urls, maxWorkers: maxWorkers), !Task.isCancelled else { return nil }
+        return arrange(meshes, materials: materials, opaque: opaque)
     }
 
     @MainActor func resource() async -> MeshResource? { await Self.resource([(self, 0)]) }
@@ -265,6 +272,7 @@ struct StageVisibility {
     }
 
     private static let cache = ModelEntityCache(limit: 3)
+    private static let parsedMeshes = ParsedMacMeshCache(limit: 6)
     private static let dimensions: NSCache<NSString, NSArray> = {
         let cache = NSCache<NSString, NSArray>()
         cache.countLimit = 16
@@ -275,6 +283,7 @@ struct StageVisibility {
     /// when hidden. Completed CGImages and their small measurements can still serve a reopen.
     static func releaseCachedModels() {
         cache.removeAll()
+        parsedMeshes.removeAll()
         ModelPoster.deferPending()
     }
 
@@ -298,15 +307,19 @@ struct StageVisibility {
         await Self.cache.load(key: modelKey) {
             let model: Entity?
             if !parts.isEmpty {
-                model = await Self.loadSTLs(parts)
+                model = await Self.loadSTLs(parts, useCache: true)
             } else if url.pathExtension.lowercased() == "stl" {
-                model = await Self.loadSTLs([Part(url: url, version: version, tint: tint)])
+                model = await Self.loadSTLs([Part(url: url, version: version, tint: tint)], useCache: true)
             } else { model = try? await Entity(contentsOf: url) }
             return await ModelEntityCache.assembled(model, object: object, seats: seats)
         }
     }
 
     static func loadSTLs(_ parts: [Part]) async -> Entity? {
+        await loadSTLs(parts, useCache: false)
+    }
+
+    static func loadSTLs(_ parts: [Part], useCache: Bool) async -> Entity? {
         guard !Task.isCancelled else { return nil }
         var palette: [NSColor: Int] = [:]
         var materials: [PhysicallyBasedMaterial] = []
@@ -321,8 +334,81 @@ struct StageVisibility {
             return index
         }
         let opaque = palette.keys.allSatisfy { $0.usingColorSpace(.sRGB)?.alphaComponent == 1 }
-        guard let pieces = await ModelMesh.readAll(parts.map(\.url), materials: indices, opaque: opaque),
-              let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
+        if !useCache {
+            guard let pieces = await ModelMesh.readAll(parts.map(\.url), materials: indices, opaque: opaque),
+                  let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
+            return ModelEntity(mesh: resource, materials: materials)
+        }
+        let urls = parts.map(\.url)
+        let meshKey = parts.map { "\($0.url.absoluteString)#\($0.version)" }.joined(separator: "|")
+        let meshes: [ModelMesh]
+        var cachedSingleResource: MeshResource?
+        if let hit = parsedMeshes.lookup(key: meshKey, urls: urls) {
+            meshes = hit.meshes
+            cachedSingleResource = hit.singleResource
+        } else {
+            guard let read = await ModelMesh.readMeshes(urls), !read.isEmpty, !Task.isCancelled else { return nil }
+            meshes = read
+            parsedMeshes.store(key: meshKey, urls: urls, meshes: meshes, singleResource: nil)
+        }
+        if meshes.count == 1, let reusable = cachedSingleResource {
+            return ModelEntity(mesh: reusable, materials: materials)
+        }
+        let pieces = ModelMesh.arrange(meshes, materials: indices, opaque: opaque)
+        guard let resource = await ModelMesh.resource(pieces), !Task.isCancelled else { return nil }
+        if meshes.count == 1 {
+            parsedMeshes.setSingleResource(resource, for: meshKey)
+        }
         return ModelEntity(mesh: resource, materials: materials)
+    }
+}
+
+private struct MacStageFileStamp: Equatable {
+    let inode: UInt64?
+    let size: UInt64?
+    let modified: Date?
+
+    static func of(_ url: URL) -> MacStageFileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return MacStageFileStamp(
+            inode: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+            size: (attrs[.size] as? NSNumber)?.uint64Value,
+            modified: attrs[.modificationDate] as? Date
+        )
+    }
+}
+
+@MainActor private final class ParsedMacMeshCache {
+    struct Entry {
+        let stamps: [MacStageFileStamp]
+        let meshes: [ModelMesh]
+        var singleResource: MeshResource?
+    }
+    private let limit: Int
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+
+    init(limit: Int = 6) { self.limit = max(1, limit) }
+
+    func removeAll() { entries.removeAll(); order.removeAll() }
+
+    func lookup(key: String, urls: [URL]) -> Entry? {
+        guard let entry = entries[key] else { return nil }
+        let current = urls.map(MacStageFileStamp.of)
+        if current.allSatisfy({ $0 != nil }) {
+            guard current.compactMap({ $0 }) == entry.stamps else { return nil }
+        }
+        order.removeAll { $0 == key }; order.append(key)
+        return entry
+    }
+
+    func store(key: String, urls: [URL], meshes: [ModelMesh], singleResource: MeshResource?) {
+        entries[key] = Entry(stamps: urls.compactMap(MacStageFileStamp.of), meshes: meshes, singleResource: singleResource)
+        order.removeAll { $0 == key }; order.append(key)
+        while order.count > limit { entries[order.removeFirst()] = nil }
+    }
+
+    func setSingleResource(_ resource: MeshResource, for key: String) {
+        entries[key]?.singleResource = resource
     }
 }

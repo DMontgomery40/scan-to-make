@@ -4,6 +4,7 @@ import {
   resolvedPrinter,
   AFTER_PRINTING,
   activePrint,
+  activeSpoolText,
   askCaption,
   askAnswerable,
   sizesCarried,
@@ -31,7 +32,7 @@ import {
   draftReasons,
 } from "./domain";
 import { Picture, Stage } from "./Stage";
-import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, sealedLine, showingDesign, viewingLine } from "./designs";
+import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, hasNewerVersion, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
 import { Question } from "./Question";
 import { PrintSheet } from "./PrintSheet";
 import { ReconstructionReviewCard } from "./ReconstructionReview";
@@ -422,7 +423,7 @@ function DesignHistorySection({ project, viewing, select, answer }: {
           )}
         </div>
       ))}
-      {history.earlier.length > 0 && <h3>Earlier designs</h3>}
+      {history.earlier.length > 0 && <h3>{hasNewerVersion(project) ? "Other designs" : "Earlier designs"}</h3>}
       {history.earlier.map((version) => (
         <button key={version.id} className="design-row earlier" data-testid={`design-${version.id}`} aria-pressed={viewing === version.id} onClick={() => select(version.id)}>
           <span className="muted design-date">{designDate(version.sealedAtMs)}</span>
@@ -457,10 +458,13 @@ function InheritedHistoryView({ project, projects, onOpen }: { project: Project;
     </div>
   );
 }
-/** The project page; which design is on the stage is its own state (#616: undefined is the newest). */
+/** The project page; which design is on the stage is its own state (#616: undefined is the page's own). */
 export function ProjectView(props: Omit<Parameters<typeof ProjectPage>[0], "viewing" | "onView">) {
   const [viewing, setViewing] = useState<string>();
   useEffect(() => setViewing(undefined), [props.project.id]);
+  // The design being looked at became the page's own (a pass went back to it): from here the stage follows the page.
+  const page = pageDesign(props.project)?.id;
+  useEffect(() => setViewing((id) => (id === page ? undefined : id)), [page, viewing]);
   return <ProjectPage {...props} viewing={viewing} onView={setViewing} />;
 }
 export function ProjectPage({
@@ -483,7 +487,7 @@ export function ProjectPage({
   onOpenProject?: (id: string) => void;
   /** New, holding this project's scan: "Make something else from this scan". */
   onMakeFromScan?: (p: Project) => void;
-  /** The earlier design on the stage (#616); undefined is the newest. */
+  /** The other design on the stage (#616); undefined is the page's own. */
   viewing?: string;
   onView: (id: string | undefined) => void;
   /** The companion's capabilities (`status.get`): what it keeps decides what the page offers. */
@@ -501,7 +505,8 @@ export function ProjectPage({
   // Mac's `blocked` does. The design rows' own It works / Needs changes, and the running print's controls, stay live.
   const earlier = earlierOnStage(p, viewing);
   const shown = earlier ? showingDesign(p, earlier.id) : p;
-  const waitNewest = earlier ? NEWEST_WAITS : undefined;
+  const restored = hasNewerVersion(p);
+  const waitNewest = earlier ? (restored ? "Show the current design to print it, answer for it or ask for changes." : NEWEST_WAITS) : undefined;
   const waits = !!earlier;
   const [note, setNote] = useState("");
   const [attached, setAttached] = useState<string[]>([]);
@@ -523,6 +528,8 @@ export function ProjectPage({
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
+  const spool = p.print?.live?.activeFilament;
+  const spoolText = activeSpoolText(spool);
 
   return (
     <>
@@ -562,11 +569,11 @@ export function ProjectPage({
                 <small>{viewingLine(p, earlier)}</small>
                 <p>{designHistory(p).label(earlier)}</p>
               </div>
-              <button onClick={() => setViewing(undefined)}>Show the newest</button>
+              <button onClick={() => setViewing(undefined)}>{restored ? "Show current design" : "Show the newest"}</button>
             </div>
           )}
           <DesignHistorySection project={p} viewing={viewing}
-            select={(id) => setViewing(id === p.versions?.at(-1)?.id ? undefined : id)}
+            select={(id) => setViewing(id === pageDesign(p)?.id ? undefined : id)}
             answer={(versionId, status) => mutate("objects.settings.set", designAnswer(p, versionId, status))} />
           <ScanLineageRow project={p} projects={projects} onOpen={onOpenProject} onMake={onMakeFromScan} />
           {fit && !earlier && (
@@ -632,9 +639,9 @@ export function ProjectPage({
               ))}
             </div>
           )}
-          {p.plates && p.plates.length > 0 && (
-            <fieldset className="waits" disabled={waits} title={waitNewest} data-testid="plates-wait">
-            <section className="plates">
+          {/* The page's own plates and what they printed: another design on the stage has neither. */}
+          {!earlier && p.plates && p.plates.length > 0 && (
+            <section className="plates" data-testid="plates">
               <h3>
                 {p.plates.filter((x) => x.status === "printed").length} of{" "}
                 {p.plates.length} plates printed
@@ -684,18 +691,19 @@ export function ProjectPage({
                   ? "Mark selected plate not printed"
                   : "Mark selected plate printed"}
               </Action>
-              <Action
-                disabled={activePrint(p)}
-                run={async () => {
-                  const r = await importFiles(p.id, "model");
-                  if (r.object) apply(r.object);
-                  if (r.errors.length) throw new Error(r.errors.join("\n"));
-                }}
-              >
-                Add original files…
-              </Action>
+              {p.kind === "published" && (
+                <Action
+                  disabled={activePrint(p)}
+                  run={async () => {
+                    const r = await importFiles(p.id, "model");
+                    if (r.object) apply(r.object);
+                    if (r.errors.length) throw new Error(r.errors.join("\n"));
+                  }}
+                >
+                  Add original files…
+                </Action>
+              )}
             </section>
-            </fieldset>
           )}
           <footer className="project-bar">
             <button
@@ -712,6 +720,15 @@ export function ProjectPage({
                 run={() => mutate("objects.start", { id: p.id })}
               >
                 Start making
+              </Action>
+            )}
+            {p.state === "touching-up" && (
+              <Action
+                className="danger"
+                disabled={!!earlier}
+                run={() => mutate("objects.cancelPass", { id: p.id })}
+              >
+                Cancel pass
               </Action>
             )}
             {/* One filled control, the page's main action (`pageActions`): Try again when a pass stopped; Print
@@ -988,6 +1005,15 @@ export function ProjectPage({
                     </p>
                   ))}
                   <p>{pass.summary}</p>
+                  {!pass.endedAtMs && p.state === "touching-up" && (
+                    <Action
+                      className="danger"
+                      disabled={!!earlier}
+                      run={() => mutate("objects.cancelPass", { id: p.id })}
+                    >
+                      Cancel pass
+                    </Action>
+                  )}
                   <Action
                     run={async () => {
                       const r = await call<{
@@ -1033,6 +1059,12 @@ export function ProjectPage({
                   ? duration(p.print.live.job.remainingSec) + " left"
                   : ""}
               </p>
+              {spoolText && (
+                <p className="live-spool">
+                  {spool?.color && <span className="swatch" aria-hidden="true" style={{backgroundColor: spool.color}} />}
+                  {spoolText}
+                </p>
+              )}
               {p.print?.live?.problems.map((problem) => (
                 <p className="notice" key={problem.code}>
                   {problem.message}
@@ -1284,7 +1316,11 @@ function ProjectSettings({
       </div>
       {deleting && (
         <div className="error">
-          <p>Delete this project and all of its retained files?</p>
+          <p>
+            {p.state === "touching-up"
+              ? "Stop the active pass and delete this project and all of its retained files?"
+              : "Delete this project and all of its retained files?"}
+          </p>
           <Action
             className="danger"
             disabled={activePrint(p)}

@@ -29,49 +29,158 @@ private func failure(_ request: [String: Any], _ code: String) throws -> Data {
 
 final class ObjectsClientTests: XCTestCase {
     func testFilamentLibraryReadsAddsEditsAndRemovesWithoutAProjectOrPrinter() async throws {
-        let spool: [String: String] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35"]
-        let updated = ["id": id, "material": "Custom blend", "colour": "#334455"]
-        func server(_ method: String, _ params: [String: String], _ result: [[String: String]]) throws -> UnixFixture {
+        let spool: [String: Any] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35", "opacity": "opaque",
+                                    "vendor": "Bambu Lab", "settings": ["nozzleTemp": 220, "maxVolumetricSpeed": 18]]
+        let updated: [String: Any] = ["id": id, "material": "Custom blend", "colour": "#33445580", "opacity": "translucent"]
+        func server(_ method: String, _ check: @escaping ([String: Any]) -> Void, _ result: [[String: Any]]) throws -> UnixFixture {
             try UnixFixture { request in
                 XCTAssertEqual(request["method"] as? String, method)
-                XCTAssertEqual(request["params"] as? [String: String], params)
+                check((request["params"] as? [String: Any]) ?? [:])
                 return [try reply(request, result: ["spools": result])]
             }
         }
-        let list = try server("filaments.list", [:], [])
+        let list = try server("filaments.list", { XCTAssertTrue($0.isEmpty) }, [])
         let initial = try await ControlClient(socketPath: list.path).spareFilaments()
         XCTAssertTrue(initial.isEmpty)
-        let add = try server("filaments.save", spool.filter { $0.key != "id" }, [spool])
+        let add = try server("filaments.save", { params in
+            XCTAssertNil(params["id"])
+            XCTAssertEqual(params["material"] as? String, "PLA Wood")
+            XCTAssertEqual(params["colour"] as? String, "#7C4F35")
+            XCTAssertEqual(params["opacity"] as? String, "opaque")
+            XCTAssertEqual(params["name"] as? String, "Walnut")
+            XCTAssertEqual(params["vendor"] as? String, "Bambu Lab")
+            let settings = params["settings"] as? [String: Any]
+            XCTAssertEqual(settings?["nozzleTemp"] as? Int, 220)
+            XCTAssertEqual(settings?["maxVolumetricSpeed"] as? Double, 18)
+        }, [spool])
         var draft = SpareFilamentForm()
         draft.material = " PLA Wood "
         draft.colour = "7c4f35"
         draft.name = " Walnut "
+        draft.vendor = " Bambu Lab "
+        draft.settings.nozzleTemp = 220
+        draft.settings.maxVolumetricSpeed = 18
         let added = try await ControlClient(socketPath: add.path).saveSpareFilament(draft)
         let saved = try XCTUnwrap(added.first)
         XCTAssertEqual(saved.name, "Walnut")
         XCTAssertEqual(saved.colour, "#7C4F35")
-        let edit = try server("filaments.save", updated, [updated])
+        XCTAssertEqual(saved.vendor, "Bambu Lab")
+        XCTAssertEqual(saved.settings?.nozzleTemp, 220)
+        let edit = try server("filaments.save", { params in
+            XCTAssertEqual(params["id"] as? String, id)
+            XCTAssertEqual(params["material"] as? String, "Custom blend")
+            XCTAssertEqual(params["colour"] as? String, "#33445580")
+            XCTAssertEqual(params["opacity"] as? String, "translucent")
+            XCTAssertNil(params["name"])
+        }, [updated])
         draft = SpareFilamentForm(saved)
         draft.name = "  "
+        draft.vendor = ""
+        draft.settings = .init()
         draft.material = "Custom blend"
+        draft.opacity = .translucent
         draft.colour = "#334455"
         let edited = try await ControlClient(socketPath: edit.path).saveSpareFilament(draft)
         XCTAssertEqual(edited.first?.id, id)
+        XCTAssertEqual(edited.first?.opacity, .translucent)
         XCTAssertNil(edited.first?.name)
-        let remove = try server("filaments.remove", ["id": id], [])
+        let remove = try server("filaments.remove", { XCTAssertEqual($0["id"] as? String, id) }, [])
         let final = try await ControlClient(socketPath: remove.path).removeSpareFilament(id)
         XCTAssertEqual(final, [])
         withExtendedLifetime([list, add, edit, remove]) {}
     }
 
-    func testSpareFilamentNeedsAMaterialAndSixColorDigitsAndBoundsItsOptionalLabel() {
+    func testFilamentPresetsImportPrinterSpoolsSlotAndCancelPassRPCs() async throws {
+        let presetsServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "filaments.presets")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["material"] as? String, "PETG")
+            return [try reply(request, result: [
+                "slicer": "bambu-studio",
+                "presets": [[
+                    "id": "p1", "displayName": "Rose Glass", "vendor": "Bambu Lab", "material": "PETG",
+                    "source": "user", "defaultColour": "#F48FB180", "defaultOpacity": "translucent",
+                    "settings": ["nozzleTemp": 248],
+                ]],
+                "fallbackDefaults": ["PLA": ["nozzleTemp": 220]],
+            ])]
+        }
+        let catalog = try await ControlClient(socketPath: presetsServer.path).filamentPresets(destinationId: "h3c", material: "PETG")
+        XCTAssertEqual(catalog.slicer, "bambu-studio")
+        XCTAssertEqual(catalog.presets.first?.defaultOpacity, .translucent)
+        XCTAssertEqual(catalog.fallbackDefaults["PLA"]?.nozzleTemp, 220)
+
+        let importServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "filaments.import")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            return [try reply(request, result: [
+                "imported": 1,
+                "spools": [["id": id, "material": "PETG", "colour": "#F48FB180", "opacity": "translucent", "name": "Rose Glass"]],
+            ])]
+        }
+        let imported = try await ControlClient(socketPath: importServer.path).importFilamentPresets(destinationId: "h3c")
+        XCTAssertEqual(imported.imported, 1)
+        XCTAssertEqual(imported.spools.first?.opacity, .translucent)
+
+        let filamentsServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.filaments")
+            XCTAssertEqual((request["params"] as? [String: String])?["destinationId"], "h3c")
+            return [try reply(request, result: [
+                "filaments": [[
+                    "slot": 28, "colour": "#F48FB180", "opacity": "translucent", "material": "PETG",
+                    "name": "Rose Glass", "filamentId": "GFG01", "destinationId": "h3c", "label": "AMS-3H 1", "feed": "ams",
+                ]],
+            ])]
+        }
+        let loaded = try await ControlClient(socketPath: filamentsServer.path).printerFilaments(destinationId: "h3c")
+        XCTAssertEqual(loaded.filaments.first?.opacity, .translucent)
+        XCTAssertEqual(loaded.filaments.first?.resolvedOpacity, .translucent)
+
+        let slotServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "printers.setSlot")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["amsId"] as? Int, 32)
+            XCTAssertEqual(params["trayId"] as? Int, 0)
+            XCTAssertEqual(params["libraryFilamentId"] as? String, id)
+            return [try reply(request, result: ["ok": true, "spools": ["filaments": []]])]
+        }
+        let afterSlot = try await ControlClient(socketPath: slotServer.path).setPrinterSlot(destinationId: "h3c", amsId: 32, trayId: 0, libraryFilamentId: id)
+        XCTAssertNotNil(afterSlot)
+
+        let cancelServer = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.cancelPass")
+            XCTAssertEqual((request["params"] as? [String: String])?["id"], id)
+            return [try objectReply(request, ready.merging(["state": "failed", "passes": [["startedAtMs": 1, "endedAtMs": 2, "status": "cancelled"]]]) { $1 })]
+        }
+        let cancelled = try await ControlClient(socketPath: cancelServer.path).cancelPass(id)
+        XCTAssertEqual(cancelled.passes.first?.status, "cancelled")
+
+        let librarySettings = PrintSettings(libraryFilamentId: id)
+        XCTAssertEqual(librarySettings.params["libraryFilamentId"], .string(id))
+        let multiSettings = PrintSettings(libraryFilamentIds: [nil, id])
+        XCTAssertEqual(multiSettings.params["libraryFilamentIds"], .array([.null, .string(id)]))
+
+        withExtendedLifetime([presetsServer, importServer, filamentsServer, slotServer, cancelServer]) {}
+    }
+
+    func testSpareFilamentNeedsAMaterialAndSixOrEightColorDigitsAndBoundsItsOptionalLabel() {
         var draft = SpareFilamentForm()
         XCTAssertNotNil(draft.problem)
         draft.material = "Custom PLA"
-        for entry in ["#fff", "#ff11aa00", "#11xxxx", "#１２３４５６", "   "] {
+        for entry in ["#fff", "#11xxxx", "#１２３４５６", "   "] {
             draft.colour = entry
             XCTAssertNotNil(draft.problem, entry)
         }
+        draft.opacity = .translucent
+        draft.colour = "#ff11aa80"
+        XCTAssertNil(draft.problem)
+        XCTAssertEqual(draft.hex, "#FF11AA80")
+        draft.opacity = .clear
+        XCTAssertEqual(draft.hex, "#00000000")
+        draft.opacity = .opaque
         draft.colour = "#C0FFEE"
         draft.name = String(repeating: "a", count: 80)
         XCTAssertNil(draft.problem)
@@ -94,6 +203,17 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertEqual(try decode([:]).designNotesDate, Date(timeIntervalSince1970: 0.002))
         XCTAssertNil(try decode(["passes": []]).designNotesDate)
         XCTAssertNil(try decode(["versions": [version], "current": ["model": "other.stl", "renders": [], "summary": "New note."]]).designNotesDate)
+        // Two designs with the same notes: the date is that of the one on the page, or of the newest when an older Mac doesn't say.
+        let later = version.merging(["id": "v2", "sealedAtMs": stamp + 60_000]) { $1 }
+        func page(_ design: String?) throws -> Project {
+            var current = try XCTUnwrap(ready["current"] as? [String: Any])
+            current["designId"] = design
+            return try decode(["versions": [version, later], "current": current])
+        }
+        XCTAssertEqual(try page("v1").designNotesDate, Date(timeIntervalSince1970: stamp / 1_000))
+        XCTAssertEqual(try page("v2").designNotesDate, Date(timeIntervalSince1970: stamp / 1_000 + 60))
+        XCTAssertEqual(try page(nil).designNotesDate, Date(timeIntervalSince1970: stamp / 1_000 + 60))
+        XCTAssertEqual(try page("not-kept").designNotesDate, Date(timeIntervalSince1970: 0.002), "its own pass, never a kept design's date")
     }
 
     func testMakePlateSendsOnlyTheSelectedVersionsAndLogicalFilamentsToTheChosenPrinter() async throws {
@@ -311,6 +431,31 @@ final class ObjectsClientTests: XCTestCase {
         }
     }
 
+    /// Both forms of Print return the answered check with `checked`, and only then. An older companion names none and refuses
+    /// the key.
+    func testEveryPrintReturnsTheAnsweredCheckOnlyWithItsAnswer() async throws {
+        let spool = try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
+            ["slot": 0, "colour": "#000000", "material": "PLA", "name": "Black", "filamentId": "GFA00", "destinationId": "h3c"]))
+        let check = String(repeating: "1", count: 64)
+        for (checked, named) in [(true, check), (true, nil), (false, check)] as [(Bool, String?)] {
+            let settings = PrintSettings(printCheckId: named)
+            XCTAssertNil(settings.params["printCheckId"], "an estimate has no check to answer")
+            for filaments in [[spool], []] {
+                let server = try UnixFixture { request in
+                    let params = request["params"] as! [String: Any]
+                    XCTAssertEqual(params["checked"] as? Bool, checked ? true : nil)
+                    XCTAssertEqual(params["printCheckId"] as? String, checked ? named : nil)
+                    XCTAssertEqual(params.keys.contains("printCheckId"), checked && named != nil)
+                    return [try objectReply(request)]
+                }
+                let client = try ControlClient(socketPath: server.path)
+                if filaments.isEmpty { _ = try await client.printObject(id, checked: checked, settings: settings, overrideDefaults: true) }
+                else { _ = try await client.printObject(id, checked: checked, settings: settings, filaments: filaments) }
+                withExtendedLifetime(server) {}
+            }
+        }
+    }
+
     func testTheSettingsEventSaysWhenTheDefaultPrinterChanged() throws {
         func event(_ type: String, _ data: String) throws -> CounterpartEvent {
             try JSONDecoder().decode(CounterpartEvent.self, from: Data(#"{"v":1,"seq":4,"id":"e4","at":"2026-12-23T10:00:00Z","type":"\#(type)","title":"Settings changed","body":"","notify":"none","data":\#(data)}"#.utf8))
@@ -342,6 +487,86 @@ final class ObjectsClientTests: XCTestCase {
             XCTAssertEqual(mapping.ready(slots: [1: 0, 2: 0]), older, "with a problem, no choice makes it ready")
             withExtendedLifetime((list, map)) {}
         }
+    }
+
+    /// Both lists carry the note for a spool loaded by hand, and the mapping whether one print can mix feeds. An older
+    /// companion sends neither. The rules are the shared kit's (`LoadedSpoolsTests`), from the same replies.
+    func testMixedFeedsAndLoadingNotesArrive() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let replies = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mixed-feeds.json"))) as? [String: Any])
+        let colours = try XCTUnwrap(replies["colours"] as? [String: Any]), spools = try XCTUnwrap(replies["spools"] as? [String: Any])
+        for older in [false, true] {
+            let map = try UnixFixture { [try reply($0, result: older ? colours.filter { $0.key != "mixedFeeds" } : colours)] }
+            let mapping = try await ControlClient(socketPath: map.path).colourMapping(id)
+            XCTAssertEqual(mapping.mixedFeeds, !older)
+            XCTAssertEqual(mapping.ready(slots: [1: 0, 2: 254]), !older)
+            XCTAssertEqual(mapping.mixesFeeds(slots: [1: 0, 2: 254]), older)
+            XCTAssertTrue(mapping.ready(slots: [1: 0, 2: 1]))
+            XCTAssertEqual(mapping.loadingNotes(slots: [1: 0, 2: 254]).map(\.note), ["Load this spool by hand before you print."])
+            withExtendedLifetime(map) {}
+        }
+        let list = try UnixFixture { [try reply($0, result: spools)] }
+        let loaded = try await ControlClient(socketPath: list.path).filaments(id).filaments
+        XCTAssertNil(loaded[0].loadingNote)
+        XCTAssertEqual(loaded[1].loadingNote, .init(slot: 254, spool: "External · Red PLA Basic", note: "Load this spool by hand before you print."))
+        withExtendedLifetime(list) {}
+    }
+
+    /// The companion checks that the loading step a print needs is the one its sheet said: every chosen spool goes back with
+    /// its own note, word for word, in the preview and in the print. An ordinary spool sends no key, as before.
+    func testEstimateAndPrintReturnEachChosenSpoolsOwnLoadingNote() async throws {
+        let words = " Load this spool by hand before you print.\nThen close the lid. "
+        let ordinary: Set<String> = ["slot", "colour", "material", "name", "filamentId", "destinationId"]
+        func spool(_ slot: Int, _ note: String?) throws -> PrinterFilament {
+            var listed: [String: Any] = ["slot": slot, "colour": "#C12E1F", "material": "PLA", "name": "Red PLA Basic", "filamentId": "GFA00", "destinationId": "p1s",
+                                         "label": "Spool \(slot)", "feed": note == nil ? "ams" : "external", "suggested": true]
+            if let note { listed["manualFeedNote"] = note }
+            return try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject: listed))
+        }
+        func sent(_ method: String, _ send: (ControlClient) async throws -> Void) async throws -> [String: Any] {
+            var params: [String: Any] = [:]
+            let estimate = ["destinationId": "p1s", "quality": "standard", "strength": "standard"]
+            let socket = try UnixFixture { request in
+                XCTAssertEqual(request["method"] as? String, method)
+                params = request["params"] as! [String: Any]
+                if method == "objects.estimate" { return [try reply(request, result: estimate)] }
+                return [try objectReply(request)]
+            }
+            try await send(ControlClient(socketPath: socket.path))
+            withExtendedLifetime(socket) {}
+            return params
+        }
+        let parts = [try spool(0, nil), try spool(254, words)]
+        let both = [
+            try await sent("objects.estimate") { _ = try await $0.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard, filaments: parts, modelVersion: "v1") },
+            try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, settings: PrintSettings(), filaments: parts, modelVersion: "v1") }]
+        for params in both {
+            let spools = try XCTUnwrap(params["filaments"] as? [[String: Any]])
+            XCTAssertEqual(spools.map { $0["slot"] as? Int }, [0, 254])
+            XCTAssertEqual(Set(spools[0].keys), ordinary)
+            XCTAssertEqual(Set(spools[1].keys), ordinary.union(["manualFeedNote"]))
+            XCTAssertEqual(spools[1]["manualFeedNote"] as? String, words)
+        }
+        for chosen in parts {
+            let settings = PrintSettings(colour: .tray(chosen))
+            let one = [
+                try await sent("objects.estimate") { _ = try await $0.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard, colour: settings.colour) },
+                try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, settings: settings) },
+                try await sent("objects.print") { _ = try await $0.printObject(id, checked: false, filament: chosen) }]
+            for params in one {
+                let spool = try XCTUnwrap(params["filament"] as? [String: Any])
+                XCTAssertEqual(spool["manualFeedNote"] as? String, chosen.manualFeedNote)
+                XCTAssertEqual(Set(spool.keys), chosen.manualFeedNote == nil ? ordinary : ordinary.union(["manualFeedNote"]))
+            }
+            let encoded = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(chosen)) as? [String: Any])
+            XCTAssertEqual(encoded["manualFeedNote"] as? String, chosen.manualFeedNote, "encoded as it is sent")
+        }
+        // The sheet's preview is for these settings and spools: another note on the same spool isn't the same preview.
+        let quiet = try spool(254, nil), other = try spool(254, "Load it into the right nozzle.")
+        XCTAssertNotEqual(PrintSettings(colour: .tray(parts[1])), PrintSettings(colour: .tray(other)))
+        XCTAssertNotEqual(PrintSettings(colour: .tray(parts[1])), PrintSettings(colour: .tray(quiet)))
+        XCTAssertNotEqual(parts, [parts[0], other])
     }
 
     /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,

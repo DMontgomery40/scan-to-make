@@ -1,18 +1,29 @@
 import { PlatePlanner, planPlate, type PlatePlan } from "./PlatePlanner";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { call } from "./bridge";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { artifact, call, listFilaments } from "./bridge";
+import { ModelStage } from "./Stage";
+import { filePath, partMesh } from "./gallery";
 import {
+  activePlateParts,
   canSelectPlate,
-  plateEligible,
+  opacityFor,
+  resolvePartTints,
+  stageTint,
+  tintedColour,
+  plateEligible, polymerFamily,
   isMonitoring, printerStatus, printDestination,
   resolvedPrinter,
   chosenSpools,
+  loadedByHand,
   mixesFeeds,
   partNote,
+  partSpools,
   proposedSlots,
   spoolTitle,
   unavailableTitle,
+  designChanged,
   duration,
+  otherDesign,
   estimateRequest,
   freezePlate,
   offeredChoices,
@@ -26,11 +37,12 @@ import {
   designerSettingsWords,
   DRAFT_PRINT_NOTE,
 } from "./domain";
-import { Action, Modal } from "./ui";
-import type { ColourMapping, Estimate, Filament, Printer, Project, SpoolLimits } from "./types";
+import { Action, Modal, SpoolRack, Swatch, spoolGroups } from "./ui";
+import type { ColourMapping, Estimate, Filament, Printer, Project, SpareFilament, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
+  createdPlate?: boolean;
   printers: Printer[];
   defaultDestinationId?: string;
   /** The companion's capabilities (`status.get`): one without `defaultPrinter` refuses `expectedDestinationId`. */
@@ -43,7 +55,7 @@ export function PrintSheet(props: PrintProps) {
   const [made, setMade] = useState<Project>();
   const project = made ? props.projects?.find(p => p.id === made.id) ?? made : props.project;
   // A created plate has its own settings, inventory and preview.
-  return <ProjectPrint key={project.id} {...props} project={project} created={!!made}
+  return <ProjectPrint key={project.id} {...props} project={project} created={!!made || !!props.createdPlate}
     onCreated={plate => { props.apply(plate); setMade(plate); }} />;
 }
 
@@ -56,23 +68,61 @@ function SpoolNotes({ problem, unavailable = [], readAgain }: SpoolLimits & { re
       {!!unavailable.length && (
         <>
           <p>Loaded, but not usable for this print:</p>
-          <ul>
-            {unavailable.map((f) => (
-              <li key={f.slot}>
-                {f.colour && <span className="swatch" style={{ backgroundColor: f.colour }} />}
-                <span>{unavailableTitle(f)}<small>{f.reason}</small></span>
-              </li>
-            ))}
-          </ul>
+          {spoolGroups([], unavailable).map(({ label, rows }) => (
+            <div key={label}>
+              {rows[0].feed === "external" && <strong>{label}</strong>}
+              <ul>
+                {rows.map(
+                  (f) =>
+                    "reason" in f && (
+                      <li key={f.slot}>
+                        {f.colour && <Swatch colour={f.colour} opacity={f.opacity} />}
+                        <span>
+                          {unavailableTitle(f)}
+                          <small>{f.reason}</small>
+                        </span>
+                      </li>
+                    ),
+                )}
+              </ul>
+            </div>
+          ))}
         </>
       )}
-      <button type="button" onClick={readAgain}>Read Again</button>
+      <button type="button" onClick={readAgain}>
+        Read Again
+      </button>
     </div>
   );
 }
-const unavailableOptions = (limits: SpoolLimits | undefined) => limits?.unavailable?.map((f) => (
-  <option key={`unavailable-${f.slot}`} value={f.slot} disabled>{unavailableTitle(f)}</option>
-));
+function spoolOptions(trays: Filament[], limits?: SpoolLimits) {
+  const groups = spoolGroups(trays, limits?.unavailable);
+  return groups.map(({ label, rows }) => {
+    const options = rows.map((f) =>
+      "reason" in f ? (
+        <option key={f.slot} value={f.slot} disabled>
+          {unavailableTitle(f)}
+        </option>
+      ) : (
+        <option key={f.slot} value={f.slot}>
+          {spoolTitle(f)}
+        </option>
+      ),
+    );
+    return groups.length > 1 || rows[0].feed === "external" ? (
+      <optgroup key={label} label={label}>
+        {options}
+      </optgroup>
+    ) : (
+      options
+    );
+  });
+}
+
+export function compatibleProfiles(library: SpareFilament[], feed: unknown, spool?: Filament) {
+  if (feed !== "ams") return library;
+  return spool ? library.filter((s) => polymerFamily(s.material) === polymerFamily(spool.material)) : [];
+}
 
 function ProjectPrint({
   project, projects = [], printers, defaultDestinationId, capabilities, apply, onClose, created, onCreated,
@@ -82,6 +132,12 @@ function ProjectPrint({
   // the sheet stale, and the companion checks it again at dispatch.
   const [frozen, setFrozen] = useState(() => freezePlate(project));
   const [frozenModel, setFrozenModel] = useState(() => project.current?.model);
+  const moved = freezePlate(project) !== frozen || project.current?.model !== frozenModel;
+  // And its design, which can be the same plate of the same file. A design the companion names only later is the one the
+  // sheet opened on: nothing is read or sliced again for its name, so the choices made here stay. One it stops naming is
+  // still this one: a slice of any other isn't this sheet's.
+  const frozenDesign = useRef(project.current?.designId);
+  if (!moved) frozenDesign.current ??= project.current?.designId;
   const [choosingPlate, setChoosingPlate] = useState(false);
   const [checked, setChecked] = useState(false);
   const choosePlate = async (id: string) => {
@@ -95,6 +151,8 @@ function ProjectPrint({
         fileIndex: next.fileIndex,
         plateIndex: next.plateIndex,
       });
+      // Another file has a design of its own, which the companion may not have named yet.
+      if (object.current?.model !== frozenModel) frozenDesign.current = object.current?.designId;
       setFrozen(freezePlate(object));
       setFrozenModel(object.current?.model);
       apply(object);
@@ -120,7 +178,7 @@ function ProjectPrint({
     if (ownSettings && !qualityPicked) setQuality("standard");
     if (ownSettings && !strengthPicked) setStrength("standard");
   }, [ownSettings, qualityPicked, strengthPicked]);
-  const [copies, setCopies] = useState(initial.copies ?? 1);
+  const [copies, setCopies] = useState(() => Math.max(1, initial.copies ?? 1));
   const [pauses, setPauses] = useState(
     initial.pauseBeforeLayers?.join(", ") ?? "",
   );
@@ -137,9 +195,19 @@ function ProjectPrint({
   const [mappingProblem, setMappingProblem] = useState("");
   const [mappingLimits, setMappingLimits] = useState<SpoolLimits>();
   const [mappingAttempt, setMappingAttempt] = useState(0);
+  const [library, setLibrary] = useState<SpareFilament[]>([]);
+  const [profiles, setProfiles] = useState<Record<number, string>>({});
+  const [libraryError, setLibraryError] = useState("");
   const [slot, setSlot] = useState("");
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
+  const [estimateKey, setEstimateKey] = useState<string>();
+  const [retainedEstimate, setRetainedEstimate] = useState<Estimate>();
+  const [previewMode, setPreviewMode] = useState<"color" | "sliced">("color");
+  const [meshBytes, setMeshBytes] = useState<Uint8Array>();
+  const [partMeshes, setPartMeshes] = useState<{ bytes: Uint8Array }[]>();
+  const [meshFailed, setMeshFailed] = useState(false);
+  const [meshLoading, setMeshLoading] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
@@ -154,8 +222,7 @@ function ProjectPrint({
   // A 3MF keeps its own filament assignments even when it has no editable colour mapping.
   const published = frozenModel?.toLowerCase().endsWith(".3mf") === true;
   const plate = project.plates?.find((p) => p.id === frozen);
-  const stale =
-    freezePlate(project) !== frozen || project.current?.model !== frozenModel;
+  const stale = moved || designChanged(project, frozenDesign.current);
   const canRead = canPrepare && !changing && !choosingPlate && !stale;
   // Invalidate both pending reads before painting the next selection, even if the same
   // model path was overwritten or the old destination comes back after a disconnect.
@@ -166,7 +233,20 @@ function ProjectPrint({
     setError("");
     setMaterial("");
     setChecked(false);
-  }, [destination, frozen, frozenModel, project.updatedAtMs, canPrepare]);
+    // "I checked" is about the send on screen when it was ticked: any other starts unticked.
+  }, [destination, frozen, frozenModel, project.updatedAtMs, project.printCheckId, canPrepare]);
+  const canUseProfiles = canRead && !plate?.sliced && caps?.customFilaments === true;
+  useLayoutEffect(() => {
+    let live = true;
+    setProfiles({});
+    setLibrary([]);
+    setLibraryError("");
+    if (canUseProfiles) void listFilaments().then(
+      r => { if (live) setLibrary(r.spools ?? []); },
+      () => { if (live) setLibraryError("Couldn’t read the Filament Library. Reopen Print to try again."); },
+    );
+    return () => {live = false;};
+  }, [source, canUseProfiles, mappingAttempt, feedAttempt]);
   // The colours, once the printer is chosen: until they answer, nothing slices or prints. A failure stays a
   // failure (the companion's own words) with Try Again, so a timeout or a since-updated MCP never strands the sheet.
   useLayoutEffect(() => {
@@ -210,6 +290,8 @@ function ProjectPrint({
     setFeedLimits(undefined);
     setSlot("");
     setEstimate(undefined);
+    setEstimateKey(undefined);
+    setRetainedEstimate(undefined);
     if (destination && canRead && !published)
       void call<{ filaments: Filament[] } & SpoolLimits>("objects.filaments", {
         id: project.id,
@@ -267,6 +349,25 @@ function ProjectPrint({
   }
   const offers = (choice: string) => !plate?.sliced && caps?.[choice] === true;
   const selectedSpool = filaments.find((f) => f.destinationId === destination && String(f.slot) === slot);
+  const profileFor = (index: number, spool?: Filament) =>
+    canUseProfiles ? compatibleProfiles(library, caps?.filaments, spool).find(s => s.id === profiles[index]) : undefined;
+  const selectedProfile = profileFor(0,selectedSpool);
+  const profilePicker = (index: number, spool?: Filament, name?: string) => {
+    if (!canUseProfiles || !library.length || (caps?.filaments === "ams" && !spool)) return null;
+    const available = compatibleProfiles(library,caps?.filaments,spool);
+    const profile = profileFor(index,spool);
+    return <label className="field">
+      <span>Filament Library {profile && <Swatch colour={profile.colour} opacity={profile.opacity} />}</span>
+      <select aria-label={name ? "Profile for " + name : "Filament Library profile"} value={profile?.id ?? ""}
+        onChange={e=>{ const id = e.target.value; setProfiles(old=>({...old,[index]:id})); }}>
+        <option value="">Use printer profile</option>
+        {available.map(s=><option key={s.id} value={s.id}>{[s.name,s.material,s.colour].filter(Boolean).join(" · ")}</option>)}
+      </select>
+      {!available.length && <small>No compatible profiles for this spool.</small>}
+    </label>;
+  };
+  const mapped = mapping && chosenSpools(mapping, mappingSlots);
+  const profileIds = mapping?.filaments.map((part,i) => profileFor(part.index,mapped?.[i])?.id ?? null);
   const choices = offeredChoices(
     {
       destinationId: destination,
@@ -274,8 +375,10 @@ function ProjectPrint({
       strength,
       copies,
       ...(mapping
-        ? { spools: chosenSpools(mapping, mappingSlots), modelVersion: mapping.modelVersion }
-        : published ? {} : { filament: selectedSpool, material: material || undefined }),
+        ? { spools: mapped, modelVersion: mapping.modelVersion,
+            libraryFilamentIds: profileIds?.some(Boolean) ? profileIds : undefined }
+        : published ? {} : { filament: selectedSpool, material: selectedProfile ? undefined : material || undefined,
+            libraryFilamentId: selectedProfile?.id }),
       pauseBeforeLayers,
     },
     {
@@ -288,18 +391,123 @@ function ProjectPrint({
   const key = JSON.stringify([source, choices]);
   const currentKey = useRef(key);
   currentKey.current = key;
-  const shown = shownSlice(estimate);
+  const wrongDesign = designChanged(project, estimate?.designId) || otherDesign(frozenDesign.current, estimate?.designId);
+  const currentEstimate = estimateKey === key ? estimate : undefined;
+  const shown = wrongDesign ? undefined : shownSlice(currentEstimate);
+  const retainedValid =
+    retainedEstimate &&
+    !(designChanged(project, retainedEstimate.designId) || otherDesign(frozenDesign.current, retainedEstimate.designId)) &&
+    shownSlice(retainedEstimate)
+      ? retainedEstimate
+      : undefined;
+  const displayedEstimate = shown ? currentEstimate : retainedValid;
+  const plateParts = useMemo(
+    () => activePlateParts(project, frozen),
+    [project.current?.parts, project.plates, project.kind, project.publishedSelection?.plateIndex, frozen],
+  );
+  const singleMeshPath = useMemo(
+    () => (plateParts.length ? undefined : partMesh(project)),
+    [plateParts.length, project.current?.model, project.current?.mergedMesh, project.kind],
+  );
+  const partMeshKey = plateParts.map((p) => p.mesh).join("|");
+  useEffect(() => {
+    let live = true;
+    setMeshBytes(undefined);
+    setPartMeshes(undefined);
+    setMeshFailed(false);
+    if (!canRead) {
+      setMeshLoading(false);
+      return;
+    }
+    if (plateParts.length) {
+      setMeshLoading(true);
+      void Promise.all(plateParts.map((p) => artifact(project.id, p.mesh))).then(
+        (all) => {
+          if (!live) return;
+          setPartMeshes(all.map((bytes) => ({ bytes })));
+          setMeshLoading(false);
+        },
+        () => {
+          if (!live) return;
+          setMeshFailed(true);
+          setMeshLoading(false);
+        },
+      );
+    } else if (singleMeshPath) {
+      setMeshLoading(true);
+      void artifact(project.id, filePath(project, singleMeshPath)).then(
+        (data) => {
+          if (!live) return;
+          setMeshBytes(data);
+          setMeshLoading(false);
+        },
+        () => {
+          if (!live) return;
+          setMeshFailed(true);
+          setMeshLoading(false);
+        },
+      );
+    } else {
+      setMeshLoading(false);
+    }
+    return () => {
+      live = false;
+    };
+  }, [project.id, frozenModel, project.designRevision, partMeshKey, singleMeshPath, canRead]);
+  const hasLocalMesh = !meshFailed && (!!partMeshes?.length || !!meshBytes);
+  const hasLocalMeshRef = useRef(hasLocalMesh);
+  hasLocalMeshRef.current = hasLocalMesh;
+  const livePartTints = useMemo(() => {
+    if (!plateParts.length) return undefined;
+    const chosenByIndex: Record<number, { colour: string; opacity?: import("./types").FilamentOpacity } | undefined> = {};
+    mapping?.filaments.forEach((part, i) => {
+      const chosen = mapped?.[i] ?? mapping.trays.find((t) => t.slot === mappingSlots[part.index]);
+      const override = profileFor(part.index, chosen);
+      if (override) chosenByIndex[part.index] = { colour: override.colour, opacity: override.opacity };
+      else if (chosen) chosenByIndex[part.index] = { colour: chosen.colour, opacity: chosen.opacity };
+    });
+    return resolvePartTints(plateParts, mapping?.filaments ?? [], chosenByIndex).map((t) => ({
+      tint: t.hex,
+      opacity: t.opacity,
+    }));
+  }, [plateParts, mapping, mapped, mappingSlots, library, profiles, canUseProfiles, caps?.filaments]);
+  const liveSingleTint = useMemo(() => {
+    if (selectedProfile) return stageTint(selectedProfile.colour, selectedProfile.opacity);
+    if (selectedSpool) return stageTint(selectedSpool.colour, selectedSpool.opacity);
+    return stageTint();
+  }, [selectedProfile, selectedSpool]);
+  const stageTintSummary = livePartTints
+    ? livePartTints.map((t) => `${t.tint}·${t.opacity}`).join(",")
+    : `${liveSingleTint.hex}·${liveSingleTint.opacity}`;
+  const liveColours = (
+    mapping
+      ? mapping.filaments.flatMap((part, i) => {
+          const chosen = mapped?.[i] ?? mapping.trays.find((t) => t.slot === mappingSlots[part.index]);
+          const override = profileFor(part.index, chosen);
+          if (override)
+            return [{ label: part.name ?? `Part ${part.index}`, colour: override.colour, opacity: opacityFor(override.colour, override.opacity) }];
+          if (chosen)
+            return [{ label: part.name ?? `Part ${part.index}`, colour: chosen.colour, opacity: opacityFor(chosen.colour, chosen.opacity) }];
+          return [];
+        })
+      : selectedProfile
+        ? [{ label: selectedProfile.name || selectedProfile.material, colour: selectedProfile.colour, opacity: opacityFor(selectedProfile.colour, selectedProfile.opacity) }]
+        : selectedSpool
+          ? [{ label: spoolTitle(selectedSpool), colour: selectedSpool.colour, opacity: opacityFor(selectedSpool.colour, selectedSpool.opacity) }]
+          : []
+  );
   const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
   const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
   const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
-    (nothingListed && caps?.filaments === "single"
+    (!selectedProfile && nothingListed && caps?.filaments === "single"
       ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
-  const ensureCurrent = async () => {
+  const ensureCurrent = async (estimatedDesign?: string) => {
     const { object } = await call<{ object: Project }>("objects.get", {
       id: project.id,
     });
     guardPlate(object, frozen);
-    if (object.current?.model !== frozenModel)
+    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current) ||
+        designChanged(object, estimatedDesign) || otherDesign(frozenDesign.current, estimatedDesign))
       throw new Error("The model changed. Reopen Print and review it.");
     if (object.state === "printing")
       throw new Error(
@@ -315,6 +523,8 @@ function ProjectPrint({
     setError("");
     const ticket = ++sequence.current;
     const submittedKey = key;
+    // Keep the last valid preview visible while slicing again; only clear the current-key slice so Print waits.
+    setEstimateKey(undefined);
     setEstimating(true);
     try {
       await ensureCurrent();
@@ -326,14 +536,22 @@ function ProjectPrint({
       if (ticket !== sequence.current || currentKey.current !== submittedKey) return;
       if (value.destinationId && value.destinationId !== destination)
         throw new Error("The preview belongs to another printer. Slice again.");
-      await ensureCurrent();
-      if (ticket === sequence.current && currentKey.current === submittedKey)
+      await ensureCurrent(value.designId);
+      if (ticket === sequence.current && currentKey.current === submittedKey) {
         setEstimate(value);
+        setEstimateKey(submittedKey);
+        if (shownSlice(value)) {
+          setRetainedEstimate(value);
+          setPreviewMode("sliced");
+        }
+      }
     } catch (e) {
       // The sheet moved on to newer settings (the companion stops this slice for them): this answer, a failure
       // included, is no longer the sheet's to show.
       if (ticket !== sequence.current || currentKey.current !== submittedKey)
         return;
+      setEstimate(undefined);
+      setEstimateKey(undefined);
       throw e;
     } finally {
       if (ticket === sequence.current) setEstimating(false);
@@ -347,23 +565,19 @@ function ProjectPrint({
     // The server sends a `problem` only when no choice here can lift it (#912).
     !(mapping || published ? mappingLimits : feedLimits)?.problem &&
     (published || !!mapping || (loadedFor === source && (selectedSpool != null || (nothingListed && caps?.filaments !== "ams")))) &&
-    // A multi-colour model prints only with a spool for every part, from one feed.
+    // A multi-colour model prints only with a spool for every part, from one feed unless the companion says they can mix.
     !(mapping && (!chosenSpools(mapping, mappingSlots) || mixesFeeds(mapping, mappingSlots))) &&
     (!offers("copies") ||
       (Number.isInteger(copies) && copies >= 1 && copies <= 64));
   useLayoutEffect(() => {
-    setEstimate(undefined);
+    // Never auto-slice on open or when tapping spools/settings: invalidate the current slice
+    // (keeping `retainedEstimate` visible with live colors) until the user explicitly clicks Slice to Print.
+    setEstimateKey(undefined);
+    if (!ready) setEstimate(undefined);
+    setError("");
     setEstimating(false);
     sequence.current++;
-    if (!ready) return;
-    const timer = setTimeout(
-      () =>
-        void runEstimate().catch((e) =>
-          setError(e instanceof Error ? e.message : String(e)),
-        ),
-      600,
-    );
-    return () => { clearTimeout(timer); sequence.current++; };
+    if (hasLocalMeshRef.current) setPreviewMode("color");
   }, [key, ready]);
   return (
     <Modal
@@ -390,36 +604,140 @@ function ProjectPrint({
           {/* What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
               design render or a thumbnail the file carried along. */}
           <section className="what-will-print" aria-label="What will print">
-            <h3>What will print</h3>
+            <div className="preview-header">
+              <h3>{previewMode === "sliced" ? "What will print" : "Preview"}</h3>
+              {!offline && !monitoring && (
+                <div className="preview-mode-switch" role="tablist" aria-label="Preview mode" data-testid="print-preview-mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === "color"}
+                    className={previewMode === "color" ? "selected" : ""}
+                    onClick={() => setPreviewMode("color")}
+                  >
+                    Color Preview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === "sliced"}
+                    className={previewMode === "sliced" ? "selected" : ""}
+                    onClick={() => setPreviewMode("sliced")}
+                  >
+                    Sliced Preview
+                  </button>
+                </div>
+              )}
+            </div>
+            {liveColours.length > 0 && !offline && !monitoring && (
+              <div
+                className="live-preview-colours"
+                data-testid="live-preview-colours"
+                data-preview-colours={liveColours.map((c) => c.colour).join(",")}
+                data-preview-opacities={liveColours.map((c) => c.opacity).join(",")}
+              >
+                {liveColours.map((c, idx) => (
+                  <span key={idx}>
+                    <Swatch colour={c.colour} opacity={c.opacity} />{" "}
+                    {c.opacity === "opaque" ? c.label : `${c.label} (${c.opacity})`}
+                  </span>
+                ))}
+              </div>
+            )}
             {offline ? (
               <p className="notice" role="status">{printer.name} is offline. Choose another printer or wait for it to reconnect.</p>
             ) : monitoring ? (
               <p>This connection shows printer status only. Choose another printer to preview or print this model.</p>
-            ) : shown && estimate?.preview ? (
+            ) : previewMode === "color" && hasLocalMesh ? (
               <>
-                {estimate.preview.views.map((view) => (
-                  <figure key={view.name}>
-                    <img
-                      className="print-preview"
-                      src={`data:image/png;base64,${view.png}`}
-                      alt={view.label}
-                      width={view.width}
-                      height={view.height}
+                <div
+                  className="print-3d-preview"
+                  data-testid="print-3d-stage"
+                  data-stage-tints={stageTintSummary}
+                >
+                  {partMeshes?.length ? (
+                    <ModelStage
+                      parts={partMeshes}
+                      partTints={livePartTints}
+                      compact
+                      onError={() => setMeshFailed(true)}
                     />
-                    <figcaption>{view.label}</figcaption>
-                  </figure>
-                ))}
-                <small>Drawn from the sliced file Print sends.</small>
+                  ) : (
+                    <ModelStage
+                      bytes={meshBytes}
+                      tint={liveSingleTint.hex}
+                      opacity={liveSingleTint.opacity}
+                      compact
+                      onError={() => setMeshFailed(true)}
+                    />
+                  )}
+                </div>
+                <small>
+                  {estimating
+                    ? "Slicing it to show you…"
+                    : !shown
+                      ? "Instant 3D color preview. Click Slice to Print to verify the sliced file."
+                      : "Instant 3D color preview. Switch to Sliced Preview to inspect the G-code."}
+                </small>
               </>
+            ) : displayedEstimate?.preview ? (
+              <>
+                {displayedEstimate.preview.views.map((view) => {
+                  const primary = liveColours[0];
+                  const pendingTint = !shown && !!primary;
+                  const imgOpacity =
+                    !pendingTint || !primary
+                      ? 1
+                      : primary.opacity === "clear"
+                        ? 0.45
+                        : primary.opacity === "translucent"
+                          ? 0.72
+                          : 1;
+                  return (
+                    <figure key={view.name}>
+                      <div className="preview-frame">
+                        <img
+                          className="print-preview"
+                          src={`data:image/png;base64,${view.png}`}
+                          alt={view.label}
+                          width={view.width}
+                          height={view.height}
+                          style={imgOpacity === 1 ? undefined : { opacity: imgOpacity }}
+                        />
+                        {pendingTint && primary && (
+                          <span
+                            className="live-preview-tint"
+                            data-testid="live-preview-tint"
+                            style={{
+                              backgroundColor: tintedColour(primary.colour, primary.opacity),
+                              opacity: primary.opacity === "clear" ? 0.08 : 0.16,
+                            }}
+                          />
+                        )}
+                      </div>
+                      <figcaption>{view.label}</figcaption>
+                    </figure>
+                  );
+                })}
+                <small>
+                  {estimating
+                    ? "Slicing it to show you…"
+                    : !shown
+                      ? "Click Slice to Print to update the slice for your new choices."
+                      : "Drawn from the sliced file Print sends."}
+                </small>
+              </>
+            ) : meshLoading && previewMode === "color" ? (
+              <p>Loading 3D preview…</p>
             ) : estimating ? (
               <p>Slicing it to show you…</p>
-            ) : estimate ? (
+            ) : currentEstimate ? (
               <p>
                 Update {printer?.backend || "your printer service"} in Settings
                 → Printers so Counterpart can show you what will print.
               </p>
             ) : (
-              <p>Nothing to show yet.</p>
+              <p>Choose your filament and settings, then click Slice to Print.</p>
             )}
           </section>
           {(project.plates?.length ?? 0) > 1 ? (
@@ -449,14 +767,14 @@ function ProjectPrint({
             </small>
           )}
           <p>
-            {estimate
-              ? `${duration(estimate.seconds)} · ${estimate.grams === undefined ? "Weight unavailable" : `${estimate.grams.toFixed(1)} g`}${estimate.layers ? ` · ${estimate.layers} layers` : ""}`
+            {currentEstimate
+              ? `${duration(currentEstimate.seconds)} · ${currentEstimate.grams === undefined ? "Weight unavailable" : `${currentEstimate.grams.toFixed(1)} g`}${currentEstimate.layers ? ` · ${currentEstimate.layers} layers` : ""}`
               : estimating
                 ? "Slicing with the settings you chose…"
-                : "Choose a printer and settings to slice this plate."}
+                : "Choose your filament and settings, then click Slice to Print."}
           </p>
-          {estimate?.slicerWarning && <p className="notice">{estimate.slicerWarning}</p>}
-          {estimate?.warnings?.map((w) => (
+          {currentEstimate?.slicerWarning && <p className="notice">{currentEstimate.slicerWarning}</p>}
+          {currentEstimate?.warnings?.map((w) => (
             <p className="notice" key={w}>
               {w}
             </p>
@@ -529,32 +847,34 @@ function ProjectPrint({
               onChange={(e) => setCopies(Number(e.target.value))}
             />
           </label>
+          {libraryError && <small className="error">{libraryError}</small>}
+          {mapping && <SpoolRack showReasons={false} filaments={mapping.trays} unavailable={mappingLimits?.unavailable} />}
           {mapping && (
             <fieldset className="field part-colours">
               <legend>Colours</legend>
               {mapping.filaments.map((part) => (
-                <label className="field" key={part.index}>
+                <div key={part.index}>
+                <label className="field">
                   <span>
-                    <span className="swatch" style={{ backgroundColor: part.colour ?? "#808080" }} />{" "}
+                    <Swatch colour={part.colour ?? "#808080"} />{" "}
                     {part.name ?? `Part ${part.index}`}
                   </span>
                   <select
                     aria-label={`Spool for ${part.name ?? `part ${part.index}`}`}
                     value={mappingSlots[part.index] ?? ""}
-                    onChange={(e) =>
-                      setMappingSlots((s) => ({ ...s, [part.index]: Number(e.target.value) }))
-                    }
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setProfiles(old => ({...old,[part.index]:""}));
+                      setMappingSlots(old => ({ ...old, [part.index]: next }));
+                    }}
                   >
                     {mappingSlots[part.index] === undefined && <option value="">Choose a spool</option>}
-                    {mapping.trays.map((t) => (
-                      <option key={t.slot} value={t.slot}>
-                        {spoolTitle(t)}
-                      </option>
-                    ))}
-                    {unavailableOptions(mappingLimits)}
+                    {spoolOptions(mapping.trays, mappingLimits)}
                   </select>
-                  {partNote(mapping, part, mappingSlots) && <small>{partNote(mapping, part, mappingSlots)}</small>}
                 </label>
+                  {profilePicker(part.index, mapping.trays.find(f=>f.slot===mappingSlots[part.index]), part.name ?? "part " + part.index)}
+                  {partNote(mapping, part, mappingSlots) && <small>{partNote(mapping, part, mappingSlots)}</small>}
+                </div>
               ))}
               {mixesFeeds(mapping, mappingSlots) && (
                 <p className="hint">One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.</p>
@@ -563,25 +883,39 @@ function ProjectPrint({
           )}
           {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
+          {selectedSpool && (
+            <div className="selected-spool-header" data-testid="selected-spool-header">
+              <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />
+              <div>
+                <strong>{selectedSpool.label ?? selectedSpool.material}</strong>
+                {selectedSpool.label && <small>{selectedSpool.name}</small>}
+              </div>
+            </div>
+          )}
+          <SpoolRack
+            showReasons={false}
+            filaments={filaments}
+            unavailable={feedLimits?.unavailable}
+            selectedSlot={selectedSpool?.slot}
+            onSelect={(f) => {
+              setSlot(String(f.slot));
+              setProfiles({});
+            }}
+          />
           {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
-            <select value={slot} onChange={(e) => setSlot(e.target.value)}>
+            <select value={slot} onChange={(e) => {setSlot(e.target.value); setProfiles({});}}>
               <option value="">Choose a spool</option>
-              {filaments.map((f) => (
-                <option key={f.slot} value={f.slot}>
-                  {spoolTitle(f)}
-                </option>
-              ))}
-              {unavailableOptions(feedLimits)}
+              {spoolOptions(filaments, feedLimits)}
             </select>
           </label>}
-          {selectedSpool && <div className="swatch" style={{ backgroundColor: selectedSpool.colour }} />}
+          {profilePicker(0, selectedSpool)}
           {spoolNote && <p className="hint">{spoolNote}</p>}
           <SpoolNotes unavailable={feedLimits?.unavailable} readAgain={() => setFeedAttempt((n) => n + 1)}
             problem={feedProblem || feedLimits?.problem ||
               (noneUsable ? "None of the loaded spools can be used for this print."
                 : nothingListed && caps?.filaments === "ams" ? "No loaded spools were reported." : undefined)} />
-          {caps?.materialChoice === true && nothingListed && !feedProblem && caps.filaments !== "ams" && (
+          {!selectedProfile && caps?.materialChoice === true && nothingListed && !feedProblem && caps.filaments !== "ams" && (
             <label className="field">
               What’s loaded?
               <select
@@ -613,17 +947,19 @@ function ProjectPrint({
                   : "This printer MCP has not reported layer-pause support."}
             </small>
           </label>
-          <Action
-            disabled={!ready || estimating}
-            run={runEstimate}
-            onError={setError}
-          >
-            Slice again
-          </Action>
+          {shown && (
+            <Action
+              disabled={!ready || estimating}
+              run={runEstimate}
+              onError={setError}
+            >
+              Slice again
+            </Action>
+          )}
           </>}
         </div>
       </div>
-      {stale && (
+      {(stale || wrongDesign) && (
         <p role="alert" className="error">
           The plate or model changed on another device. Close Print and review
           the current selection.
@@ -653,34 +989,58 @@ function ProjectPrint({
           the printer. I checked: it isn’t already printing this.
         </label>
       )}
+      {/* Beside Print: what to load by hand is read before anything is sent. */}
+      {loadedByHand(mapping ? partSpools(mapping, mappingSlots) : [selectedSpool]).map((f) => (
+        <p className="notice spool-loading" key={f.slot}>
+          <strong>{spoolTitle(f)}</strong>{"\n"}{f.manualFeedNote}
+        </p>
+      ))}
       <div className="dialog-actions">
         <button onClick={onClose}>Cancel</button>
-        <Action
-          className="primary"
-          disabled={
-            !ready ||
-            estimating ||
-            !shown ||
-            project.state === "printing" ||
-            (printNeedsCheck(project) && !checked)
-          }
-          onError={setError}
-          run={async () => {
-            await ensureCurrent();
-            if (offers("layerPauses")) parseLayers(pauses, estimate?.layers);
-            if (!shown || currentKey.current !== key)
-              throw new Error("Open Print to see what will print.");
-            const result = await call<{ object: Project }>(
-              "objects.print",
-              printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
-                capabilities?.defaultPrinter === true ? estimate?.destinationId : undefined),
-            );
-            apply(result.object);
-            onClose();
-          }}
-        >
-          Print on {printer?.name ?? "printer"}
-        </Action>
+        {shown ? (
+          <Action
+            className="primary"
+            disabled={
+              !ready ||
+              estimating ||
+              project.state === "printing" ||
+              (printNeedsCheck(project) && !checked)
+            }
+            onError={setError}
+            run={async () => {
+              // Everything as it is on screen at this press, the checked send too: what is read next never replaces it.
+              const request = shown && printRequest(project.id, choices, shown, frozen, printNeedsCheck(project) && checked,
+                capabilities?.defaultPrinter === true ? currentEstimate?.destinationId : undefined, currentEstimate?.designId, project.printCheckId);
+              await ensureCurrent(currentEstimate?.designId);
+              if (offers("layerPauses")) parseLayers(pauses, currentEstimate?.layers);
+              if (!request || currentKey.current !== key)
+                throw new Error("Open Print to see what will print.");
+              const result = await call<{ object: Project }>("objects.print", request);
+              apply(result.object);
+              onClose();
+            }}
+          >
+            Print on {printer?.name ?? "printer"}
+          </Action>
+        ) : (
+          <button
+            className="primary"
+            disabled={
+              !ready ||
+              estimating ||
+              stale ||
+              wrongDesign ||
+              project.state === "printing"
+            }
+            onClick={() =>
+              void runEstimate().catch((e) =>
+                setError(e instanceof Error ? e.message : String(e)),
+              )
+            }
+          >
+            {estimating ? "Slicing…" : "Slice to Print"}
+          </button>
+        )}
       </div>
     </Modal>
   );

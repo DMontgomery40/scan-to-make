@@ -686,6 +686,53 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual((PrintChoice(colour: nil, pauseBeforeLayers: Array(2...40)).body["pauseBeforeLayers"] as? [Int])?.count, PrintChoice.maxPauses)
     }
 
+    /// The same slice can be two designs': Print names the one its preview was of, beside that slice. An older Mac names none
+    /// and refuses the key, so it goes only when the estimate had it.
+    func testPrintNamesItsPreviewsDesignOnlyBesideThatSlice() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11", design = "10000000-0000-4000-8000-000000000001"
+        let slice = String(repeating: "a", count: 64)
+        for named in [design, nil] as [String?] {
+            let fake = FakeTransport { request, _ in
+                guard request.url?.lastPathComponent == "estimate" else {
+                    return json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "printing", "photos": []] as [String: Any]])
+                }
+                var reply: [String: Any] = ["destinationId": "p1s", "quality": "standard", "strength": "standard", "seconds": 40, "sliceSha256": slice]
+                reply["designId"] = named
+                return json(200, reply)
+            }
+            let mac = try client(fake)
+            let estimate = try await mac.estimate(id, destinationId: "p1s", quality: .standard, strength: .standard)
+            XCTAssertEqual(estimate.sliceSha256, slice)
+            XCTAssertEqual(estimate.designId, named)
+            _ = try await mac.print(id, choice: PrintChoice(colour: nil, sliceSha256: estimate.sliceSha256, designId: estimate.designId))
+            let bodies = try fake.calls.map { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap($0.request.httpBody)) as? [String: Any]) }
+            XCTAssertEqual(bodies.count, 2)
+            XCTAssertNil(bodies.first?["designId"], "an estimate is always of the design on the page")
+            XCTAssertEqual(bodies.last?["sliceSha256"] as? String, slice)
+            XCTAssertEqual(bodies.last?["designId"] as? String, named)
+            XCTAssertEqual(bodies.last?.keys.contains("designId"), named != nil)
+        }
+        XCTAssertEqual(Set(PrintChoice(colour: nil, designId: design).body.keys), ["checked"], "never without its slice")
+    }
+
+    /// The answered check goes back with `checked`, as the sheet showed it. Nothing without that answer, and no key where the
+    /// Mac named none: an older one refuses it.
+    func testPrintReturnsTheAnsweredCheckOnlyWithItsAnswer() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11", check = String(repeating: "1", count: 64), slice = String(repeating: "a", count: 64)
+        for (checked, named) in [(true, check), (true, nil), (false, check), (false, nil)] as [(Bool, String?)] {
+            let fake = FakeTransport { _, _ in
+                // The reply already names the next send's check: the one that was answered is what was sent.
+                json(200, ["object": ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "failed", "photos": [], "printCheckId": String(repeating: "2", count: 64)] as [String: Any]])
+            }
+            _ = try await client(fake).print(id, choice: PrintChoice(colour: nil, checked: checked, sliceSha256: slice, printCheckId: named), overrideDefaults: true,
+                                             expectedPlate: "\(slice):0", expectedDestinationId: "p1s")
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(fake.calls.last?.request.httpBody)) as? [String: Any])
+            XCTAssertEqual(body["checked"] as? Bool, checked)
+            XCTAssertEqual(body["printCheckId"] as? String, checked ? named : nil)
+            XCTAssertEqual(body.keys.contains("printCheckId"), checked && named != nil)
+        }
+    }
+
     func testSingleSpoolProposalAndSelectionAreDistinctInPreviewAndPrint() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
@@ -1333,6 +1380,18 @@ final class CompanionClientTests: XCTestCase {
 }
 
 final class DecodingTests: XCTestCase {
+    func testActiveSpoolNamesRequireAnExplicitSource() throws {
+        func spool(_ extra: String = "") throws -> PrintLive.Filament {
+            let json = ##"{"slot":"34","material":"PETG","color":"#F9C1BD"\##(extra)}"##
+            return try JSONDecoder().decode(PrintLive.Filament.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try spool().displayText, "34 · PETG")
+        XCTAssertEqual(try spool(#","name":"Beige""#).spoolName, "PETG")
+        XCTAssertEqual(try spool(#","label":"AMS-3H 7","name":"Translucent Pink PETG","nameSource":"rfid""#).displayText,
+                       "AMS-3H 7 · Translucent Pink PETG")
+        XCTAssertEqual(try spool(#","name":"Deveyn’s pink","nameSource":"manual""#).spoolName, "Deveyn’s pink")
+    }
+
     func testObjectsFromTheCompanion() throws {
         struct List: Decodable { var objects: [Project] }
         let objects = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects
@@ -1664,6 +1723,25 @@ final class NotificationActionsTests: XCTestCase {
         XCTAssertTrue(CompanionClient.draftBody("Copy this.", kind: "copy", fit: ProjectFit(sizeSource: .scan))["fit"] is NSNull)
         XCTAssertTrue(CompanionClient.draftBody("A clip.", kind: "fit", fit: nil)["fit"] is NSNull)
         XCTAssertEqual((CompanionClient.draftBody("A clip.", kind: "fit", fit: ProjectFit(sizeSource: .scan))["fit"] as? [String: Any])?["sizeSource"] as? String, "scan")
+    }
+
+    func testCancelPassUsesCapturesImportScopeAndTreats404AsUnsupported() async throws {
+        let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
+        XCTAssertEqual(CompanionClient.scope("POST", "/v1/objects/\(id)/cancel-pass"), "captures:import")
+        let object: [String: Any] = ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "failed", "photos": [],
+                                     "passes": [["startedAtMs": 1, "endedAtMs": 2, "status": "cancelled"]]]
+        let fake = FakeTransport { _, _ in json(200, ["object": object]) }
+        let store = PairingStore(store: MemoryStore())
+        try store.save(v2Record(), notify: false)
+        let client = CompanionClient(pairing: PairingClient(store: store, transport: fake), transport: fake,
+                                     cache: FileManager.default.temporaryDirectory.appending(path: "counterpart-tests-\(UUID().uuidString)"))
+        let cancelled = try await client.cancelPass(id)
+        XCTAssertEqual(cancelled.passes.first?.status, "cancelled")
+        XCTAssertEqual(fake.calls.last?.request.httpMethod, "POST")
+        XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(id)/cancel-pass")
+
+        let older = CompanionClient.refusal(HTTPReply(status: 404, body: Data()), path: "/v1/objects/\(id)/cancel-pass")
+        XCTAssertTrue(older.isUnsupported)
     }
 }
 

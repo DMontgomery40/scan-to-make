@@ -70,11 +70,22 @@ private actor FakeObjects: ObjectsCompanion {
         return try await SocketObjects(path: printPaths.inventory).filaments(id)
     }
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength,
-                  copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate {
+                  copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int],
+                  libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate {
         guard let printPaths else { throw ControlClientError.unavailable }
         defer { previewReady = true }
         return try await SocketObjects(path: printPaths.preview).estimate(id, destinationId:destinationId, quality:quality, strength:strength,
-            copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers)
+            copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers,
+            libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds)
+    }
+    func cancelPass(_ id: String) async throws -> Project {
+        calls.append("cancelPass:\(id)")
+        if let actionError { throw actionError }
+        guard let index = items.firstIndex(where: { $0["id"] as? String == id }) else { throw ControlRemoteError(code: "not-found", message: "") }
+        items[index]["state"] = "failed"
+        items[index]["failure"] = "Cancelled."
+        items[index]["passes"] = [["startedAtMs": 1, "endedAtMs": 2, "status": "cancelled", "words": "Cancelled"]]
+        return try project(items[index])
     }
     func print(_ id: String, checked: Bool, settings: PrintSettings, expectedPlate: String?, expectedDestinationId: String?) async throws -> Project {
         sends += 1
@@ -348,6 +359,123 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(requests, [plan.items])
     }
 
+    func testPrintTogetherAccepts3MFAndRepeatedCopiesOfTheSameProject() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data("3mf-fixture".utf8).write(to: directory.appendingPathComponent("part.3mf"))
+        let fields: [String: Any] = ["directory": directory.path, "current": ["model": "part.3mf", "renders": []]]
+        let companion = FakeObjects()
+        await companion.set([item("a", "ready", fields)])
+        var cap = PrinterCapabilities()
+        cap.plateLayout = true
+        cap.plateFilamentLimit = 4
+        let printer = PrinterDestination(id: "current", name: "Workshop", backend: "test", capabilities: cap)
+        await companion.enableDiscovery()
+        await companion.setPrinters([printer])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        let only = try XCTUnwrap(model.objects.first)
+        XCTAssertTrue(PlatePlan.canUse(only), "finished 3MF models can be placed on a shared plate")
+
+        var plan = PlatePlan(starting: only, printer: printer, library: [only], busy: [])
+        XCTAssertEqual(plan.items.count, 1)
+        plan.addCopy(only)
+        XCTAssertEqual(plan.count(of: only.id), 2)
+        XCTAssertEqual(plan.items.map(\.id), ["a", "a"])
+        XCTAssertEqual(plan.items.map(\.filament), [1, 2])
+        let entries = plan.entries(for: only.id)
+        plan.useColour(forEntry: entries[1].id, matching: entries[0].id)
+        XCTAssertEqual(plan.items.map(\.filament), [1, 1])
+        let plate = try await model.makePlate(plan)
+        XCTAssertEqual(model.selection, plate.id)
+        let requests = await companion.plateRequests
+        XCTAssertEqual(requests, [plan.items])
+        plan.removeCopy(only)
+        XCTAssertEqual(plan.count(of: only.id), 1)
+        plan.removeCopy(only)
+        XCTAssertEqual(plan.count(of: only.id), 1, "starting project stays on the plate")
+    }
+
+    func testCancelPassAndDeleteWhileRunning() async throws {
+        let companion = FakeObjects()
+        await companion.set([
+            item("running", "touching-up", ["passes": [["startedAtMs": 1]]]),
+            item("other", "touching-up", ["passes": [["startedAtMs": 1]]]),
+        ])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        let cancelled = await model.cancelPass("running")
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(model.objects.first(where: { $0.id == "running" })?.passes.first?.status, "cancelled")
+        let deleted = await model.delete("other")
+        XCTAssertTrue(deleted)
+        XCTAssertNil(model.objects.first(where: { $0.id == "other" }))
+        let calls = await companion.calls
+        XCTAssertTrue(calls.contains("cancelPass:running"))
+        XCTAssertTrue(calls.contains("delete:other"))
+    }
+
+    func testMacFilamentWordsDraftAndSlotAddress() throws {
+        XCTAssertEqual(FilamentWords.family("PLA Wood"), "PLA")
+        XCTAssertEqual(FilamentWords.family("PLA-CF"), "PLA-CF")
+        var draft = FilamentDraft(.init())
+        draft.form.material = "PETG"
+        draft.form.colour = "#F48FB1"
+        draft.setOpacity(.translucent)
+        XCTAssertEqual(draft.saved.hex, "#F48FB180")
+        draft.setOpacity(.clear)
+        XCTAssertEqual(draft.saved.hex, "#00000000")
+        let preset = FilamentPreset(id: "p1", displayName: "Rose Glass", vendor: "Bambu Lab", material: "PETG", source: "user",
+                                    defaultColour: "#F48FB180", defaultOpacity: .translucent, settings: .init(nozzleTemp: 248))
+        draft.apply(preset)
+        XCTAssertEqual(draft.saved.settings.nozzleTemp, 248)
+        XCTAssertEqual(draft.saved.vendor, "Bambu Lab")
+        let rack = SpoolPlaces(.init(filaments: [
+            .init(slot: 28, colour: "#F48FB180", material: "PETG", name: "Rose", filamentId: "G1", destinationId: "h3c", label: "AMS-3H 1 · 0.4 mm Standard", feed: "ams"),
+            .init(slot: 248, colour: "#FFFFFF", material: "PLA", name: "White", filamentId: "G2", destinationId: "h3c", label: "8-Ext", feed: "external"),
+        ]))
+        let addr = try XCTUnwrap(MacSpoolSlotAddress(slot: 28, in: rack))
+        XCTAssertEqual(addr.amsId, 32)
+        XCTAssertEqual(addr.trayId, 0)
+        XCTAssertFalse(addr.external)
+        XCTAssertNil(addr.nozzle)
+        XCTAssertNil(MacSpoolSlotAddress(slot: 248, in: rack))
+    }
+
+    func testMacPrintSheetChipLabelsCopiesAndInstantPreviewColorPresentation() {
+        let dock = PrinterFilament(slot: 28, colour: "#6B7385FF", material: "PLA", name: "Blue Gray PLA Basic",
+                                   filamentId: "GFA00", destinationId: "h3c", label: "AMS-3H 1 · 0.4 mm Standard", feed: "ams")
+        let ext = PrinterFilament(slot: 248, colour: "#7C4F35FF", material: "TPU", name: "Brown TPU 85A",
+                                  filamentId: "GFU00", destinationId: "h3c", label: "8-Ext", feed: "external")
+        XCTAssertEqual(dock.chipSlotMaterial, "1 · PLA")
+        XCTAssertEqual(dock.chipColorName, "Blue Gray")
+        XCTAssertEqual(ext.chipSlotMaterial, "8-Ext · TPU")
+        XCTAssertEqual(ext.chipColorName, "Brown")
+        XCTAssertFalse(dock.chipSlotMaterial.contains("0.4 mm"))
+
+        XCTAssertEqual(PrintPreviewPresentation.copiesDisplay(nil), "1")
+        XCTAssertFalse(PrintPreviewPresentation.copiesDisplay(nil).localizedCaseInsensitiveContains("profile"))
+        let explicitCopies = PrintPreviewPresentation.resolvedCopies(
+            slicedOriginal: false,
+            offersCopies: true,
+            copies: 1,
+            hasSavedDefaultCopies: false
+        )
+        XCTAssertEqual(explicitCopies, 1)
+        XCTAssertEqual(PrintSettings(copies: explicitCopies).params["copies"], .number(1))
+
+        let blueTint = PrintPreviewPresentation.singleTint(chosenColour: dock.colour, chosenOpacity: dock.resolvedOpacity)
+        let yellowTint = PrintPreviewPresentation.singleTint(chosenColour: "#FAC71AFF", chosenOpacity: .opaque)
+        XCTAssertEqual(blueTint?.hex, "#6B7385")
+        XCTAssertEqual(yellowTint?.hex, "#FAC71A")
+        XCTAssertNotEqual(blueTint?.token, yellowTint?.token)
+
+        let group1 = PrintPreviewPresentation.plateGroupDisplay(group: 1, loaded: [dock.counterpartFilament, ext.counterpartFilament])
+        XCTAssertEqual(group1.title, "1 · Blue Gray")
+        XCTAssertEqual(group1.spool?.slot, 28)
+    }
+
     func testMissingSavedDestinationNeedsAnExplicitSelection() async throws {
         let companion = FakeObjects()
         await companion.enableDiscovery()
@@ -375,6 +503,26 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertThrowsError(try request.validate(.init(filaments: [], trays: [tray(), tray()])))
         XCTAssertNil(LoadedSpools.slot(keeping: tray(), in: [tray("one", "#ffffff")], suggested: 8))
         XCTAssertEqual(LoadedSpools.slot(keeping: tray(), in: [tray("one", "#7B6341", true)], suggested: 0), 8)
+    }
+
+    /// Two designs can be the very same file and version. A part's spool was chosen for one of them; a single spool, from
+    /// what the printer has. Without a design from the Mac, the file and its version decide, as before.
+    func testSpoolChoicesFollowTheDesignAndNotOnlyItsFile() {
+        func source(_ design: String?, version: Double = 1, published: Bool = true, destination: String = "one", plate: String = "a:0") -> PrintInventoryRequest.Source {
+            .init(project: "hook", destination: destination, plate: plate, file: URL(fileURLWithPath: "/tmp/hook/current/model.3mf"), version: version,
+                  published: published, filamentMode: "ams", design: design)
+        }
+        XCTAssertNotEqual(source("a"), source("b"), "the same file as another design is read and previewed again")
+        XCTAssertFalse(source("b").keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a", version: 2).keepsChoices(of: source("a")), "another pass left the same design")
+        XCTAssertTrue(source("a").keepsChoices(of: source(nil)), "the Mac was updated: the same file, now named")
+        XCTAssertFalse(source("a", version: 2).keepsChoices(of: source(nil)))
+        XCTAssertFalse(source(nil, version: 2).keepsChoices(of: source(nil)))
+        XCTAssertTrue(source("b", published: false).keepsChoices(of: source("a", published: false)))
+        XCTAssertFalse(source("b", version: 2, published: false).keepsChoices(of: source("a", published: false)))
+        XCTAssertFalse(source("a", destination: "two").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", plate: "a:1").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", published: false).keepsChoices(of: source("a")))
     }
 
     private func previewViews() throws -> [[String: Any]] {
@@ -766,7 +914,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         let printers = try XCTUnwrap(settings.range(of: "struct PrintersSettings: View {"))
         let view = settings[printers.upperBound...].components(separatedBy: "\n}\n").first ?? ""
         let control = try XCTUnwrap(view.range(of: "\n            DefaultPrinterSettings(objects:objects)\n"), "at the form's own level")
-        XCTAssertLessThan(control.lowerBound, try XCTUnwrap(view.range(of: "Spare filament")).lowerBound)
+        XCTAssertLessThan(control.lowerBound, try XCTUnwrap(view.range(of: "Filament Library")).lowerBound)
     }
 
     func testAPrinterThatOnlyShowsItsStatusIsNeverSentAsTheDefault() async throws {
@@ -856,13 +1004,17 @@ private func project(_ item: [String: Any]) throws -> Project {
             window.sendEvent(event)
             await Task.yield()
         }
+        func hasEditableField(_ view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.isEditable { return true }
+            return view.subviews.contains(where: hasEditableField)
+        }
         for _ in 0..<60 {
             host.layoutSubtreeIfNeeded()
-            if scrollView(host) == nil && host.fittingSize.height < size.height { break }
+            if host.fittingSize.height > size.height && hasEditableField(host) { break }
             try await Task.sleep(for: .milliseconds(30))
         }
-        XCTAssertNil(scrollView(host), "The editor replaces the spare list")
-        XCTAssertLessThan(host.fittingSize.height, size.height)
+        XCTAssertTrue(hasEditableField(host), "The slicer-backed editor replaces the spare list")
+        XCTAssertGreaterThan(host.fittingSize.height, size.height)
         XCTAssertEqual(socket.request?["method"] as? String, "filaments.list")
     }
 
@@ -1910,6 +2062,71 @@ private func project(_ item: [String: Any]) throws -> Project {
         try await checkPreviewAndPrint(result: result, multi: true)
     }
 
+    /// The companion's reply for a printer that can use an AMS spool and an external one in one print.
+    private func mixedFeeds() throws -> [String: Any] {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { root.deleteLastPathComponent() }
+        let file = try Data(contentsOf: root.appendingPathComponent("packages/contracts/fixtures/mixed-feeds.json"))
+        return try XCTUnwrap((JSONSerialization.jsonObject(with: file) as? [String: Any])?["colours"] as? [String: Any])
+    }
+
+    /// The loading note stands between the options and Print here, which still takes the click.
+    func testMacPrintSendsSpoolsFromTwoFeedsWhenTheCompanionSaysItCan() async throws {
+        try await checkPreviewAndPrint(result: mixedFeeds(), multi: true, expectedSlots: [0, 254])
+    }
+
+    /// The printer's one proposal is a spool loaded by hand: it is chosen already, and goes back with its note.
+    func testMacPrintReturnsTheLoadingNoteOfTheOneProposedSpool() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "label": "External", "feed": "external", "filamentId": "GFA00", "name": "Black PLA Basic",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true, "manualFeedNote": "Load this spool by hand before you print."]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false)
+    }
+
+    /// The same slice can be two designs': Print names the one its preview was of, also for a project whose page names none.
+    func testMacPrintNamesTheDesignItsPreviewWasOf() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "one")
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, estimated: "one")
+    }
+
+    /// A preview of another design than the page's is never shown as this one's, though its file is the same.
+    func testMacPrintRefusesAnotherDesignsPreview() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "two")
+        // Nor when the project comes back without its design's name: the open sheet stays on the one it knew.
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "two", losesName: true)
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, design: "one", estimated: "one", losesName: true)
+    }
+
+    /// A Done project whose last send the companion still names: Print does nothing until that is answered. Settled at the
+    /// printer, the same click prints, and no answer is made up for it.
+    func testMacPrintWaitsForTheNamedCheckOnADoneProject() async throws {
+        let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
+                                    "material": "PLA", "colour": "#1A1A1A", "suggested": true]
+        try await checkPreviewAndPrint(result: ["filaments": [spool]], multi: false, check: String(repeating: "1", count: 64))
+    }
+
+    /// One answered check goes with its own Print, by the id the sheet showed, whatever the project names by then.
+    func testTheAnsweredCheckIsSentAsItWasShown() async throws {
+        let shown = String(repeating: "1", count: 64), next = String(repeating: "2", count: 64)
+        let companion = FakeObjects()
+        await companion.enableDiscovery()
+        await companion.setCapabilities(.init(printSettings: true, defaultPrinter: true))
+        await companion.set([item("clip", "confirmed", ["printCheckId": next])])
+        let model = ObjectsModel(companion: companion)
+        await model.refresh()
+        XCTAssertEqual(model.objects.first?.printCheckId, next)
+        let send = try OneRequestSocket(reply: ["object": item("clip", "printing")])
+        await companion.spoolReplies(inventory: "", preview: "", send: send.path)
+        let sent = await model.print("clip", checked: true, settings: PrintSettings(printCheckId: shown), filament: nil)
+        XCTAssertTrue(sent)
+        let parameters = try XCTUnwrap(send.request?["params"] as? [String: Any])
+        XCTAssertEqual(parameters["checked"] as? Bool, true)
+        XCTAssertEqual(parameters["printCheckId"] as? String, shown)
+    }
+
     func testMacPrintWaitsForLateSettingsAndIgnoresPriorPrinterInventoryFailure() async throws {
         let spool: [String: Any] = ["destinationId": "p1s", "slot": 0, "filamentId": "GFA00", "name": "Black PLA",
                                     "material": "PLA", "colour": "#1A1A1A", "suggested": true]
@@ -1962,16 +2179,23 @@ private func project(_ item: [String: Any]) throws -> Project {
         try await checkPreviewAndPrint(result: parts, multi: true, destination: "h3c")
     }
 
-    /// All blocked, a part whose suggested spool is blocked, or a mapping the companion refuses: the sheet asks for no preview, and Print does nothing.
+    /// All blocked, a part whose suggested spool is blocked, a mapping the companion refuses, or two feeds it doesn't say
+    /// can mix: the sheet asks for no preview, and Print does nothing.
     func testNothingIsPreviewedOrPrintedWhileASpoolIsUnresolved() async throws {
         let rows: [String: Any] = ["modelVersion": "v1", "filaments": [["index": 1, "slot": 0], ["index": 2, "slot": 6]]]
+        // A companion that doesn't say `mixedFeeds`: one print feeds from one source, as before.
+        var twoFeeds = docks(free: 9, key: "trays").merging(rows) { $1 }
+        var trays = try XCTUnwrap(twoFeeds["trays"] as? [[String: Any]])
+        trays[6]["feed"] = "external"
+        twoFeeds["trays"] = trays
         let cases: [(String, [String: Any], Bool)] = [
             ("one color, all blocked", docks(free: 0, key: "filaments").merging(["problem": "No loaded spool can print this now."]) { $1 }, false),
             ("parts, all blocked", docks(free: 0, key: "trays").merging(rows) { $1 }, true),
             ("parts, one blocked", docks(free: 4, key: "trays").merging(rows) { $1 }, true),
             ("parts, each with a spool, refused", docks(free: 4, key: "trays").merging(["modelVersion": "v1", "problem": "No loaded spool suits the letters.",
                 "filaments": [["index": 1, "slot": 0], ["index": 2, "slot": 2]]]) { $1 }, true),
-            ("no named parts, all blocked", docks(free: 0, key: "trays").merging(["filaments": [[String: Any]]()]) { $1 }, true)]
+            ("no named parts, all blocked", docks(free: 0, key: "trays").merging(["filaments": [[String: Any]]()]) { $1 }, true),
+            ("parts, two feeds", twoFeeds, true)]
         // Every sheet at once, so they share the one wait below.
         var sheets: [(name: String, companion: FakeObjects, model: ObjectsModel, window: NSPanel, source: OneRequestSocket)] = []
         defer { for sheet in sheets { sheet.window.contentView = nil; sheet.window.close() } }
@@ -2040,11 +2264,20 @@ private func project(_ item: [String: Any]) throws -> Project {
     }
 
     private func checkPreviewAndPrint(result: [String: Any], multi: Bool, delayed: Bool = false,
-                                      destination: String = "p1s", expectedSlots: [Int] = [2, 0]) async throws {
+                                      destination: String = "p1s", expectedSlots: [Int] = [2, 0],
+                                      design: String? = nil, estimated: String? = nil, losesName: Bool = false, check: String? = nil) async throws {
         let companion = FakeObjects()
-        await companion.set([item("clip", "ready", [
-            "printerDestinationId": delayed ? "prior" : destination, "current": ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": []]
-        ]), item("other", "ready")])
+        // `design` is the page's (`current.designId`), `estimated` the preview's; an older companion says neither.
+        let refused = design != nil && estimated != nil && design != estimated
+        var current: [String: Any] = ["model": multi ? "current/model.3mf" : "current/model.stl", "renders": [] as [String]]
+        current["designId"] = design
+        let state = check == nil ? "ready" : "confirmed"
+        func page(_ current: [String: Any], check: String? = nil) -> [[String: Any]] {
+            var fields: [String: Any] = ["printerDestinationId": delayed ? "prior" : destination, "current": current]
+            fields["printCheckId"] = check
+            return [item("clip", state, fields), item("other", "ready")]
+        }
+        await companion.set(page(current, check: check))
         await companion.enableDiscovery()
         var capabilities = PrinterCapabilities(filaments: "ams")
         if destination == "h3c" { capabilities.plateLayout = true; capabilities.plateFilamentLimit = 9 }
@@ -2058,12 +2291,22 @@ private func project(_ item: [String: Any]) throws -> Project {
         let model = ObjectsModel(companion:companion, now: { clock })
         await model.refresh()
         let clip = try XCTUnwrap(model.objects.first { $0.id == "clip" })
+        if losesName {
+            await companion.set(page(current.filter { $0.key != "designId" }))
+            await model.refresh()
+            XCTAssertEqual(clip.current?.designId, design)
+            XCTAssertNil(model.objects.first { $0.id == clip.id }?.current?.designId)
+        }
         let source = try OneRequestSocket(reply: result)
         let digest = String(repeating:"a", count:64)
-        let preview = try OneRequestSocket(reply:["destinationId":destination,"quality":"standard","strength":"standard","seconds":48,
-            "sliceSha256":digest, "preview":["sha256":digest, "views":try previewViews()]])
-        let send = try OneRequestSocket(reply:["object":item(clip.id,"printing")])
-        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send.path)
+        let pictures: [String: Any] = ["sha256":digest, "views":try previewViews()]
+        var slice: [String: Any] = ["destinationId":destination,"quality":"standard","strength":"standard","seconds":48,
+            "sliceSha256":digest, "preview":pictures]
+        slice["designId"] = estimated
+        let preview = try OneRequestSocket(reply:slice)
+        // One that is never asked would wait for its request for good.
+        let send: OneRequestSocket? = refused ? nil : try OneRequestSocket(reply:["object":item(clip.id,"printing")])
+        await companion.spoolReplies(inventory:source.path, preview:preview.path, send:send?.path ?? "")
         let host = NSHostingView(rootView: PrintSheet(opened:clip, model:model))
         let window = NSPanel(contentRect:NSRect(x:-20000,y:-20000,width:720,height:800), styleMask:[.borderless,.nonactivatingPanel], backing:.buffered, defer:false)
         window.hidesOnDeactivate = false
@@ -2095,16 +2338,40 @@ private func project(_ item: [String: Any]) throws -> Project {
             await companion.setCapabilities(.init(printSettings: true))
             await model.refresh()
         }
+        for _ in 0..<60 {
+            if await companion.inventoryReady { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let inventoryLoaded = await companion.inventoryReady
+        XCTAssertTrue(inventoryLoaded)
+        // Opening the Print sheet MUST NOT auto-slice (zero objects.estimate requests until user clicks Slice to Print).
+        try await Task.sleep(for: .milliseconds(120))
+        let autoSliced = await companion.previewReady
+        XCTAssertFalse(autoSliced, "opening the Print sheet never auto-slices")
+        host.layoutSubtreeIfNeeded()
+        // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
+        func pressPrimary() async throws {
+            let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
+            for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
+                window.sendEvent(event)
+                await Task.yield()
+            }
+        }
+        // Stage 1: click "Slice to Print" explicitly to trigger a single estimate request.
+        try await pressPrimary()
         for _ in 0..<100 {
             if await companion.previewReady { break }
             try await Task.sleep(for:.milliseconds(50))
         }
-        let estimated = await companion.previewReady
-        XCTAssertTrue(estimated)
+        let asked = await companion.previewReady
+        XCTAssertTrue(asked)
         if delayed {
             await companion.finishInventory()
             try await Task.sleep(for: .milliseconds(100))
         }
+        // Let the slice response settle and switch the primary button to "Print on ...".
+        try await Task.sleep(for: .milliseconds(120))
         await Task.yield()
         host.layoutSubtreeIfNeeded()
         let blocked = !(result["unavailable"] as? [Any] ?? []).isEmpty
@@ -2112,12 +2379,17 @@ private func project(_ item: [String: Any]) throws -> Project {
             // Wait for the preview and the measured height of the choices to settle.
             // A working Print button alone didn't catch a clipped second spool.
             func choices(in view: NSView) -> NSScrollView? {
-                if let scroll = view as? NSScrollView,
-                   scroll.convert(scroll.bounds, to: host).midX > host.bounds.midX { return scroll }
-                for child in view.subviews {
-                    if let match = choices(in: child) { return match }
+                var matches: [NSScrollView] = []
+                func collect(_ current: NSView) {
+                    if let scroll = current as? NSScrollView,
+                       scroll.convert(scroll.bounds, to: host).midX > host.bounds.midX {
+                        matches.append(scroll)
+                    }
+                    for child in current.subviews { collect(child) }
                 }
-                return nil
+                collect(view)
+                // Ignore the horizontal spool strip (short single-row height) when looking for the vertical list.
+                return matches.last(where: { $0.contentSize.height >= 90 }) ?? matches.last
             }
             func choicesReachable() -> Bool {
                 host.layoutSubtreeIfNeeded()
@@ -2139,33 +2411,58 @@ private func project(_ item: [String: Any]) throws -> Project {
             }
             XCTAssertTrue(choicesReachable(), "Two spools should fit without scrolling, and all nine should be reachable")
         }
-        // The sheet is a fixed 720 points wide. Press its trailing button in this test window only.
-        let point = host.convert(NSPoint(x:host.bounds.maxX - 96, y:host.isFlipped ? host.bounds.maxY - 44 : 44), to:nil)
-        for kind in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1))
-            window.sendEvent(event)
-            await Task.yield()
+        // Time for a preview that should have been refused to be shown.
+        if refused { try await Task.sleep(for: .milliseconds(300)); host.layoutSubtreeIfNeeded() }
+        // Stage 2: click "Print on Workshop" to send the verified slice.
+        try await pressPrimary()
+        if check != nil {
+            try await Task.sleep(for: .milliseconds(200))
+            let sends = await companion.sends
+            XCTAssertEqual(sends, 0, "nothing is sent before the check is answered")
+            await companion.set(page(current))
+            await model.refresh()
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+            try await pressPrimary()
+        }
+        if refused {
+            try await Task.sleep(for: .milliseconds(200))
+            let sends = await companion.sends
+            XCTAssertEqual(sends, 0)
+            XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .ready)
+            return
         }
         for _ in 0..<60 {
             if model.objects.first(where: { $0.id == clip.id })?.state == .printing { break }
             try await Task.sleep(for:.milliseconds(50))
         }
         XCTAssertEqual(model.objects.first(where: { $0.id == clip.id })?.state, .printing)
-        for socket in [preview,send] {
+        // Each spool goes back with the loading note it was listed with, and none when it had none.
+        let listed = (result["trays"] ?? result["filaments"]) as? [[String: Any]] ?? []
+        func note(_ slot: Int) -> String? {
+            listed.first { $0["slot"] as? Int == slot && $0["destinationId"] as? String == destination }?["manualFeedNote"] as? String
+        }
+        let sent = try XCTUnwrap(send)
+        for socket in [preview,sent] {
             let parameters = try XCTUnwrap(socket.request?["params"] as? [String:Any])
             if multi {
                 XCTAssertNil(parameters["filament"])
                 let spools = try XCTUnwrap(parameters["filaments"] as? [[String:Any]])
                 XCTAssertEqual(spools.compactMap { $0["slot"] as? Int }, expectedSlots)
                 XCTAssertEqual(spools.compactMap { $0["destinationId"] as? String }, Array(repeating: destination, count: expectedSlots.count))
+                XCTAssertEqual(spools.map { $0["manualFeedNote"] as? String }, expectedSlots.map { note($0) })
                 XCTAssertEqual(parameters["filamentsModelVersion"] as? String, "fixture-sign-v1")
             } else {
                 let spool = try XCTUnwrap(parameters["filament"] as? [String:Any])
                 XCTAssertEqual(spool["slot"] as? Int, 0)
                 XCTAssertEqual(spool["filamentId"] as? String, "GFA00")
+                XCTAssertEqual(spool["manualFeedNote"] as? String, note(0))
             }
             XCTAssertNil(parameters["colour"])
-            if socket === send {
+            XCTAssertEqual(parameters["designId"] as? String, socket === sent ? estimated : nil)
+            if socket === sent {
+                XCTAssertNil(parameters["checked"])
+                XCTAssertNil(parameters["printCheckId"])
                 XCTAssertEqual(parameters["sliceSha256"] as? String, digest)
                 // #913: the previewed printer, for a companion that checks it. `delayed` runs against one that doesn't.
                 XCTAssertEqual(parameters["expectedDestinationId"] as? String, delayed ? nil : destination)

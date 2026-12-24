@@ -212,6 +212,13 @@ export interface StmObject {
   /** What the Mac is doing right now, in words, while it is longer than a moment (building a handheld scan). */
   progress?: string;
   passes: ObjectPass[];
+  /**
+   * Which design `current` is, while its model is still `model`: the `versions` entry it was kept as, or the id it will be
+   * kept under. A pass stopped at a limit keeps no version, so the design on the page can be an earlier one, or one not
+   * kept yet. Its previews, prints, answers and printed plates are that design's. Absent on a project saved before this
+   * was recorded, and on an imported file until it prints. Store only: never sent to clients.
+   */
+  pageDesign?: {id: string; model: string; /** Exact re-export from a pass that left the design unchanged. */ reexportSha256?: string};
   current?: {model: string; renders: string[]; sizeMm?: [number, number, number]; summary?: string;
     /** #769: the merged mesh beside a multi-part design's 3MF (`current/model.stl`, or a sealed design's
      * `versions/<id>/model.stl`), listed only while that file is there (read from disk as the project is read). */
@@ -225,8 +232,18 @@ export interface StmObject {
     /** A design in several colours: the colour (and material, when named) each of the 3MF's filaments
      * belongs in, in filament order, as the pass declared them. The 3MF itself carries none. */
     filaments?: {name?: string; colour?: string; material?: string}[];
+    /** The material explicitly declared by a code design's receipt (`purpose.material_declared === true`). */
+    material?: string;
     /** A plate made from separate local projects. Each named group owns exactly one 3MF filament index. */
     arrangedPlate?: true;
+    /**
+     * A design laid out on more than one plate: the plates of this `model`, as the design engine's receipt gave them and
+     * its file confirmed, with that file's SHA-256. `publishedSelection` (file 0) is the one that prints. One plate is
+     * kept only when its number isn't the first (an edit removed the others), and never sent to clients: it is no choice.
+     * Absent for a first plate on its own, and for a design from an MCP that didn't say: those print as they always have.
+     * A designer's kept file has its plates in `files.receipts` instead, which a design never changes.
+     */
+    plateFile?: import('../touchup/code-engine.js').DesignPlates;
     /**
      * #691: a multi-part 3MF's parts as the printer MCP meshed them (`counterpart_part_meshes`), each its own STL in the
      * 3MF's build frame, so they line up drawn together (`current/parts/part-<n>.stl`, or a sealed design's
@@ -235,7 +252,7 @@ export interface StmObject {
      * the part carries painting (its colour is then the base filament's). Absent when the MCP doesn't mesh parts:
      * the design is then drawn as its merged mesh, in the neutral material.
      */
-    parts?: {id: string; name?: string; colour?: string; plate?: number; painted?: true; mesh: string}[];
+    parts?: {id: string; name?: string; colour?: string; filament?: number; plate?: number; painted?: true; mesh: string}[];
 
     /** What changed, each tagged (PRD §4 Result). */
     changes?: TouchupChange[];

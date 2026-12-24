@@ -1,11 +1,13 @@
+import filamentFields from "./filament-fields.json";
 import { twoTruthsLine } from "./designs";
-import { filePath, picturePath } from "./gallery";
+import { drawnColour, filePath, picturePath } from "./gallery";
 import type {
+  ActiveFilament,
   Estimate,
   Field,
   Plate,
   PlateLayoutItem,
-  SpareFilamentDraft,
+  SpareFilamentDraft, FilamentOpacity, FilamentPreset, FilamentSlicerSettings,
   Filament,
   PrintOptions,
   Project,
@@ -22,6 +24,13 @@ import type {
   Pass,
   Ask,
 } from "./types";
+
+export function activeSpoolText(spool?: ActiveFilament): string {
+  if (!spool) return "";
+  const named = spool.nameSource === "manual" || spool.nameSource === "rfid";
+  return [spool.label ?? spool.slot, (named && spool.name) || spool.material].filter(Boolean).join(" · ");
+}
+
 /** Issue tickets before reads AND mutations. Late reads cannot roll the UI back. */
 export class ReadOrder {
   private issued = 0;
@@ -48,6 +57,14 @@ export function guardPlate(project: Project, frozen: string | undefined) {
     );
   if (project.kind === "published" && !frozen)
     throw new Error("Choose a plate before printing.");
+}
+/** Two different designs. One the companion doesn't name is no other. */
+export function otherDesign(a: string | undefined, b: string | undefined) {
+  return a !== undefined && b !== undefined && a !== b;
+}
+/** Whether the page shows another design than `design`. One the companion doesn't name, now or then, is no change. */
+export function designChanged(project: Project, design: string | undefined) {
+  return otherDesign(project.current?.designId, design);
 }
 /**
  * Whether Home lists the starters (PRD §5.11). They follow the view, never the project count: on the Mac and iPad
@@ -365,7 +382,7 @@ export const plateStatusText = (plate: Pick<Plate, "status" | "completedAtMs">) 
   })[plate.status] ?? (plate.completedAtMs === undefined ? "Not printed" : "Printed");
 /** Print asks "I checked the printer" first: the last send, or the chosen plate's, may have reached it (the companion's rule). */
 export const printNeedsCheck = (p: Project) =>
-  !!p.print?.uncertain || p.plates?.find((x) => x.selected)?.uncertain === true;
+  p.printCheckId !== undefined || !!p.print?.uncertain || p.plates?.find((x) => x.selected)?.uncertain === true;
 export const duration = (seconds?: number) =>
   seconds === undefined
     ? "Time unavailable"
@@ -496,6 +513,8 @@ export interface PrintChoices {
   pauseBeforeLayers: number[];
   /** A multi-colour model: one spool per part, in the model's order, and the model version they were chosen for. */
   spools?: Filament[];
+  libraryFilamentId?: string;
+  libraryFilamentIds?: (string | null)[];
   modelVersion?: string;
 }
 /**
@@ -519,14 +538,17 @@ export function offeredChoices(
     copies: printer.sliced
       ? 1
       : offers("copies")
-        ? c.copies
+        ? Math.max(1, c.copies ?? 1)
         : printer.savedCopies
           ? 1
           : undefined,
     pauseBeforeLayers: offers("layerPauses") ? c.pauseBeforeLayers : [],
   };
 }
-/** `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. */
+/**
+ * `objects.estimate`: every choice Print makes, so the file it slices is the one Print sends. Spools go back whole, as the
+ * companion listed them, loading note included.
+ */
 export function estimateRequest(id: string, c: PrintChoices) {
   return {
     id,
@@ -534,6 +556,8 @@ export function estimateRequest(id: string, c: PrintChoices) {
     quality: c.quality,
     strength: c.strength,
     ...(c.copies !== undefined ? { copies: c.copies } : {}),
+    ...(c.libraryFilamentId ? { libraryFilamentId: c.libraryFilamentId } : {}),
+    ...(c.libraryFilamentIds?.some(Boolean) ? { libraryFilamentIds: c.libraryFilamentIds } : {}),
     ...(c.spools?.length
       ? { filaments: c.spools, filamentsModelVersion: c.modelVersion }
       : c.filament
@@ -555,13 +579,18 @@ export function printRequest(
   checked?: boolean,
   /** The printer that preview was sliced for: the companion refuses the print if the project now goes to another (#913). */
   expectedDestinationId?: string,
+  /** That same estimate's design, never the project's: another design can slice to the very same file. */
+  designId?: string,
+  /** The send the person checked, as the sheet showed it; none from a companion that doesn't name it. */
+  printCheckId?: string,
 ) {
   const { destinationId: _destination, ...choices } = estimateRequest(id, c);
   return {
     ...choices,
     ...(expectedPlate ? { expectedPlate } : {}),
-    ...(checked ? { checked: true } : {}),
+    ...(checked ? { checked: true, ...(printCheckId !== undefined ? { printCheckId } : {}) } : {}),
     ...(expectedDestinationId ? { expectedDestinationId } : {}),
+    ...(designId ? { designId } : {}),
     sliceSha256,
   };
 }
@@ -719,23 +748,33 @@ export function proposedSlots(mapping: Mapping): Record<number, number> {
     ),
   );
 }
+/** Each part's spool, in the model's order; undefined for a part without one. */
+export function partSpools(mapping: Mapping, slots: Record<number, number>) {
+  return mapping.filaments.map((f) => mapping.trays.find((t) => t.slot === slots[f.index]));
+}
+/** The chosen spools that are loaded by hand, once each: the print sheet says how beside Print. */
+export function loadedByHand(chosen: (import("./types").Filament | undefined)[]) {
+  return [...new Set(chosen)].filter((f) => f !== undefined).filter((f) => f.manualFeedNote?.trim());
+}
 /** The chosen spool for every part, in the model's order; undefined until every part has one. */
 export function chosenSpools(
   mapping: Mapping,
   slots: Record<number, number>,
 ): import("./types").Filament[] | undefined {
-  const spools = mapping.filaments.map((f) =>
-    mapping.trays.find((t) => t.slot === slots[f.index]),
-  );
+  const spools = partSpools(mapping, slots);
   return mapping.filaments.length && spools.every((t) => t)
     ? (spools as import("./types").Filament[])
     : undefined;
 }
-/** The chosen spools come from more than one of the MCP's feeds: one print feeds from one. */
+/**
+ * The chosen spools come from more than one of the MCP's feeds, and this print can't take that: one print feeds from
+ * one, unless the companion says otherwise (`mixedFeeds`).
+ */
 export function mixesFeeds(
   mapping: Mapping,
   slots: Record<number, number>,
 ): boolean {
+  if (mapping.mixedFeeds === true) return false;
   const feeds = new Set(
     Object.values(slots).flatMap((slot) => {
       const feed = mapping.trays.find((t) => t.slot === slot)?.feed;
@@ -759,6 +798,21 @@ export function partNote(
 /** A spool as a person reads it: the MCP's label and name ("A2 · Sunflower Yellow PLA Basic"). */
 export function spoolTitle(f: import("./types").Filament): string {
   return f.label ? `${f.label} · ${f.name}` : `${f.material} · ${f.name || f.colour}`;
+}
+/** Concise short slot + material/name caption under compact spool circles (e.g. "1 · PLA", "7 · PETG", "8-Ext · PETG"),
+ *  never truncating long H3C nozzle labels like "AMS-3H 1 · 0.4 mm Standard". */
+export function shortSpoolCaption(
+  f: Pick<Partial<import("./types").Filament>, "label" | "material" | "name">,
+): string {
+  const head = f.label?.split("·")[0]?.trim() ?? "";
+  const match = /^(?:AMS(?:-[A-Za-z0-9]+)?|Dock)\s+([A-Za-z0-9-]+)$/i.exec(head);
+  const shortSlot = match
+    ? match[1]!
+    : /^External\b/i.test(head)
+      ? "Ext"
+      : head;
+  const body = f.material?.trim() || f.name?.trim() || "";
+  return [shortSlot, body].filter(Boolean).join(" · ");
 }
 /** A blocked spool by what the printer reported, and nothing it didn't: its place alone when that is all there is (#912). */
 export function unavailableTitle(f: import("./types").UnavailableFilament): string {
@@ -1102,6 +1156,7 @@ export function passWords(pass: Pick<Pass, "words" | "endedAtMs" | "status">): s
   if (pass.words) return pass.words;
   if (pass.status === "needs_closeup") return "Asked you a question";
   if (pass.status === "interrupted") return "Stopped when Counterpart restarted";
+  if (pass.status === "cancelled") return "Cancelled";
   if (!pass.status || pass.status === "done") return "Finished";
   return pass.status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
@@ -1119,7 +1174,7 @@ export function requestedChange(pass: Pick<Pass, "note" | "trigger">): string | 
 export function passEnding(pass: Pick<Pass, "endedAtMs" | "status">): "finished" | "asked" | "stopped" | undefined {
   if (!pass.endedAtMs) return undefined;
   if (pass.status === "needs_closeup" || pass.status === "needs_file") return "asked";
-  if (pass.status === "capped" || pass.status === "failed" || pass.status === "interrupted") return "stopped";
+  if (pass.status === "capped" || pass.status === "failed" || pass.status === "interrupted" || pass.status === "cancelled") return "stopped";
   return "finished";
 }
 
@@ -1304,26 +1359,286 @@ export function makeFromScanParams(id: string, kind: "fit" | "copy", instruction
   return { id, kind, ...(words ? { instructions: words } : {}), ...(fit ? { fit } : {}) };
 }
 
-export function spareProblem({material, colour, name}: SpareFilamentDraft) {
-  const invalid = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-  if (!material.trim() || material.trim().length > 48 || invalid.test(material.trim()))
-    return "Enter a material with 1–48 printable characters.";
-  if (!/^#[0-9a-f]{6}$/i.test(colour)) return "Enter a color as #RRGGBB.";
-  if (name && (name.trim().length > 80 || invalid.test(name.trim())))
-    return "Use up to 80 printable characters for the name.";
+export const spoolLabels = {
+  material: ["Material", 48],
+  name: ["Spool name", 80],
+  vendor: ["Vendor", 64],
+  finish: ["Finish", 48],
+  basePreset: ["Base preset", 200],
+  filamentId: ["Filament ID", 32],
+  notes: ["Notes", 240],
+} as const;
+export function spareProblem(draft: SpareFilamentDraft) {
+  for (const key of Object.keys(spoolLabels) as (keyof typeof spoolLabels)[]) {
+    const value = draft[key]?.trim() ?? "";
+    const [label, max] = spoolLabels[key];
+    if (
+      (key === "material" && !value) ||
+      value.length > max ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+    )
+      return `Enter 1–${max} printable characters for ${label.toLowerCase()}.`;
+    if (key === "filamentId" && value && !/^[A-Za-z0-9_-]+$/.test(value))
+      return "Use letters, numbers, hyphens or underscores for the filament ID.";
+  }
+  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(draft.colour))
+    return "Enter a color as #RRGGBB or #RRGGBBAA.";
+  if (draft.opacity !== undefined && !["opaque", "translucent", "clear"].includes(draft.opacity))
+    return "Choose an opacity.";
+  if (draft.source !== undefined && !["manual", "preset", "slicer-import"].includes(draft.source))
+    return "Unknown profile source.";
+  const s = draft.settings;
+  if (!s) return;
+  for (const [key, value] of Object.entries(s)) {
+    if (value === undefined) continue;
+    if (key === "wipe") {
+      if (value !== null && typeof value !== "boolean") return "Choose a wipe setting.";
+      continue;
+    }
+    if (!Object.hasOwn(filamentFields, key)) return "Unknown slicer setting.";
+    const rule = filamentFields[key as keyof typeof filamentFields];
+    if (value === null && "nullable" in rule) continue;
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < rule.min ||
+      value > rule.max ||
+      ("integer" in rule && !Number.isInteger(value))
+    )
+      return `${rule.label} must be ${"integer" in rule ? "a whole number " : ""}between ${rule.min} and ${rule.max}.`;
+  }
+  if (
+    s.nozzleTempMax !== undefined &&
+    [s.nozzleTempMin, s.nozzleTempInitial, s.nozzleTemp].some(
+      (n) => n !== undefined && n > s.nozzleTempMax!,
+    )
+  )
+    return "Minimum and printing temperatures cannot exceed the maximum nozzle temperature.";
+  if (s.fanMinSpeed !== undefined && s.fanMaxSpeed !== undefined && s.fanMinSpeed > s.fanMaxSpeed)
+    return "Minimum fan speed cannot exceed maximum fan speed.";
+}
+
+export function opacityFor(colour: string, explicit?: FilamentOpacity): FilamentOpacity {
+  const alpha = colour.length === 9 ? parseInt(colour.slice(7), 16) : 255;
+  return explicit ?? (alpha === 0 ? "clear" : alpha < 240 ? "translucent" : "opaque");
+}
+export function tintedColour(colour: string, opacity: FilamentOpacity) {
+  if (opacity === "clear") return "#00000000";
+  const rgb = /^#[0-9a-f]{6}/i.test(colour) ? colour.slice(0, 7) : "#808080";
+  return (
+    opacity === "opaque" ? rgb : opacityFor(colour) === "translucent" ? colour : rgb + "80"
+  ).toUpperCase();
+}
+export function fromPreset(p: FilamentPreset): SpareFilamentDraft {
+  return {
+    name: p.displayName.slice(0, 80),
+    vendor: p.vendor.slice(0, 64),
+    material: p.material,
+    opacity: p.defaultOpacity,
+    colour: tintedColour(p.defaultColour ?? "#808080", p.defaultOpacity),
+    source: "preset",
+    basePreset: p.id,
+    filamentId: p.filamentId,
+    settings: { ...p.settings },
+  };
+}
+export function slicerSummary(s?: FilamentSlicerSettings) {
+  if (!s) return "";
+  const bed =
+    s.bedTempTextured ??
+    s.bedTempSmooth ??
+    s.bedTempCool ??
+    s.bedTempSuperTack ??
+    s.bedTempEng ??
+    s.bedTempTexturedInitial;
+  const temps = [s.nozzleTemp ?? s.nozzleTempInitial, bed]
+    .filter((n) => n !== undefined)
+    .map((n) => n + "°C")
+    .join(" / ");
+  return [temps, s.maxVolumetricSpeed && s.maxVolumetricSpeed + " mm³/s"].filter(Boolean).join(" · ");
+}
+
+// Mirror the companion's polymer families for display. It checks the live spool again at dispatch.
+export function polymerFamily(material: string) {
+  const name = material.trim().toUpperCase().replace(/\s+/g, " ");
+  const composite = /^(PLA|PETG|ABS|ASA|PA(?:6|12|HT)?)[- ]?(CF|GF)\b/.exec(name);
+  if (composite) return (composite[1].startsWith("PA") ? "PA" : composite[1]) + "-CF";
+  if (/^(PA|PA6|PA12|PAHT|NYLON)\b/.test(name)) return "PA";
+  return /^(PLA|PETG|TPU|ABS|ASA|PC|PVA|BVOH|HIPS|PP)\b/.exec(name)?.[1] ?? name;
 }
 
 export function plateEligible(project: Project) {
+  const model = project.current?.model;
+  const lower = model?.toLowerCase();
   return ["ready", "printed", "confirmed", "sent", "failed"].includes(project.state)
     && !project.current?.draft && !printNeedsCheck(project)
-    && project.current?.model?.toLowerCase().endsWith(".stl") === true;
+    && (lower?.endsWith(".stl") === true || lower?.endsWith(".3mf") === true)
+    && !model!.startsWith("/")
+    && !model!.split("/").some((part) => !part || part === "." || part === "..");
 }
 
-// Map insertion order is pick order. A group's identity survives removing its first member.
-export function plateItems(selection: Map<Project, symbol>, shared: boolean): PlateLayoutItem[] {
+export interface PlatePick {
+  key: number;
+  project: Project;
+  group: symbol;
+}
+
+// Pick order sets color numbering. A group's identity survives removing its first member.
+export function plateItems(
+  selection: Map<Project, symbol> | readonly PlatePick[],
+  shared: boolean,
+): PlateLayoutItem[] {
   const numbers = new Map<symbol, number>();
-  return Array.from(selection, ([{ id, updatedAtMs }, group]) => {
+  const entries =
+    selection instanceof Map
+      ? Array.from(selection, ([project, group]) => ({ project, group }))
+      : selection;
+  return entries.map(({ project: { id, updatedAtMs }, group }) => {
     if (!numbers.has(group)) numbers.set(group, numbers.size + 1);
     return { id, updatedAtMs, filament: shared ? 1 : numbers.get(group)! };
   });
+}
+
+export interface StageTint {
+  hex: string;
+  alpha: number;
+  opacity: FilamentOpacity;
+}
+
+const NEUTRAL_STAGE_HEX = "#94949A";
+
+function normalizedSixHex(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const match = /^#?([0-9a-fA-F]{6})/.exec(raw.trim());
+  return match ? match[1]!.toUpperCase() : undefined;
+}
+
+/** Converts a spool or library colour + opacity into a visible 3D stage tint (frosted crystal for clear, dark-floored for opaque/translucent). */
+export function stageTint(colour?: string, opacity?: FilamentOpacity): StageTint {
+  const resolved = colour ? opacityFor(colour, opacity) : (opacity ?? "opaque");
+  if (resolved === "clear") {
+    return { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" };
+  }
+  const six = normalizedSixHex(colour);
+  if (!six) return { hex: NEUTRAL_STAGE_HEX, alpha: 1, opacity: "opaque" };
+  const hex = drawnColour(`#${six}`);
+  return { hex, alpha: resolved === "translucent" ? 0.62 : 1, opacity: resolved };
+}
+
+/** The multi-part meshes belonging to the currently selected plate (0-based plate matching). */
+export function activePlateParts(
+  project: Project,
+  frozenPlateId?: string,
+): NonNullable<NonNullable<Project["current"]>["parts"]> {
+  const all: unknown = project.current?.parts;
+  if (!Array.isArray(all) || !all.length) return [];
+  const readable = (
+    part: unknown,
+  ): part is NonNullable<NonNullable<Project["current"]>["parts"]>[number] => {
+    if (!part || typeof part !== "object") return false;
+    const { mesh, plate } = part as { mesh?: unknown; plate?: unknown };
+    return (
+      typeof mesh === "string" &&
+      !!mesh &&
+      !mesh.startsWith("/") &&
+      !mesh.split("/").includes("..") &&
+      (plate === undefined || (typeof plate === "number" && Number.isInteger(plate)))
+    );
+  };
+  if (!all.every(readable)) return [];
+  const plates = project.plates ?? [];
+  const platePos =
+    plates.length > 1
+      ? (() => {
+          const idx = frozenPlateId
+            ? plates.findIndex((p) => p.id === frozenPlateId)
+            : plates.findIndex((p) => p.selected);
+          return idx >= 0 ? idx : undefined;
+        })()
+      : project.kind === "published"
+        ? project.publishedSelection?.plateIndex
+        : undefined;
+  return all.filter((part) => platePos === undefined || part.plate === undefined || part.plate === platePos);
+}
+
+/**
+ * Resolves which colour-mapping filament index drives a 3MF part:
+ * 1. Explicit MCP `part.filament` index FIRST
+ * 2. Trimmed case-insensitive `part.name` match
+ * 3. Normalized 6-hex `part.colour` match
+ * 4. Positional fallback within `filaments`
+ */
+export function matchPartFilamentIndex(
+  part: { name?: string; colour?: string; filament?: number },
+  orderIndex: number,
+  filaments: import("./types").ColourMapping["filaments"],
+): number | undefined {
+  if (typeof part.filament === "number" && Number.isInteger(part.filament)) {
+    const exact = filaments.find((f) => f.index === part.filament);
+    return exact ? exact.index : part.filament;
+  }
+  if (!filaments.length) return undefined;
+  const partName = part.name?.trim().toLowerCase();
+  if (partName) {
+    const byName = filaments.find((f) => f.name?.trim().toLowerCase() === partName);
+    if (byName) return byName.index;
+  }
+  const partHex = normalizedSixHex(part.colour);
+  if (partHex) {
+    const byColour = filaments.find((f) => normalizedSixHex(f.colour) === partHex);
+    if (byColour) return byColour.index;
+  }
+  return filaments[Math.min(orderIndex, filaments.length - 1)]?.index;
+}
+
+/** Resolves instantaneous per-part 3D stage tints from active colour mapping + chosen spools/profiles. */
+export function resolvePartTints(
+  parts: readonly { name?: string; colour?: string; filament?: number }[],
+  filaments: import("./types").ColourMapping["filaments"],
+  chosenByFilamentIndex: Record<number, { colour: string; opacity?: FilamentOpacity } | undefined>,
+): StageTint[] {
+  return parts.map((part, orderIndex) => {
+    const matched = matchPartFilamentIndex(part, orderIndex, filaments);
+    const chosen = matched !== undefined ? chosenByFilamentIndex[matched] : undefined;
+    if (chosen) return stageTint(chosen.colour, chosen.opacity);
+    if (part.colour) return stageTint(part.colour);
+    return { hex: NEUTRAL_STAGE_HEX, alpha: 1, opacity: "opaque" };
+  });
+}
+
+/**
+ * Inspects the companion's `printers.setSlot` reply: only reports success when `result.status` is
+ * "applied", "unchanged", or absent (older mocks). Surfaces `result.message` as an error/warning
+ * when `status` is "mismatch", "unconfirmed", or any other non-confirmed state.
+ */
+export function slotUpdateOutcome(reply: { result?: unknown; spools?: unknown }): {
+  ok: boolean;
+  text: string;
+} {
+  const res =
+    reply.result && typeof reply.result === "object"
+      ? (reply.result as { status?: unknown; message?: unknown })
+      : undefined;
+  const status = typeof res?.status === "string" ? res.status.trim().toLowerCase() : undefined;
+  const msg = typeof res?.message === "string" && res.message.trim() ? res.message.trim() : undefined;
+  if (!status || status === "applied" || status === "unchanged") {
+    return {
+      ok: true,
+      text: reply.spools ? "Slot updated." : "Slot updated. Refresh to verify the reported spools.",
+    };
+  }
+  if (msg) return { ok: false, text: msg };
+  if (status === "mismatch") {
+    return {
+      ok: false,
+      text: "The printer reported a different spool than requested. Check the slot and try again.",
+    };
+  }
+  if (status === "unconfirmed") {
+    return {
+      ok: false,
+      text: "The printer didn’t confirm the slot update. Refresh to check the slot.",
+    };
+  }
+  return { ok: false, text: "Couldn’t confirm the slot update." };
 }

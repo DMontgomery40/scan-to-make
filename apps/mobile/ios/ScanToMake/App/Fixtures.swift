@@ -639,7 +639,9 @@ enum Fixtures {
             }
             return [project]
         }
-        if set == "plates" {
+        // `plates-earlier`: the same plates as a design marked Done, with an earlier design kept beside it, and a last send
+        // the Mac still names for "I checked the printer".
+        if set == "plates" || set == "plates-earlier" {
             let now = now.timeIntervalSince1970 * 1000
             let sha = String(repeating: "ab", count: 32)
             let plates: [[String: Any]] = (0..<6).map { i in
@@ -648,6 +650,18 @@ enum Fixtures {
                     "status": i == 0 ? "printed" : "not-printed", "thumbnail": "renders/plate-\(i + 1).png"]
                 if i == 0 { plate["completedAtMs"] = now - 60_000 }
                 return plate
+            }
+            if set == "plates-earlier" {
+                let designs = [("50000000-0000-4000-8000-000000000001", "cd"), ("50000000-0000-4000-8000-000000000002", "ab")]
+                return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "confirmed",
+                    "title": "Six-plate design", "kind": "fit", "photos": [], "messages": [], "passes": [],
+                    "settings": ["status": "works"], "outcome": "works", "printCheckId": String(repeating: "1", count: 64),
+                    "current": ["designId": designs[1].0, "model": "current/model.3mf", "renders": []],
+                    "versions": designs.enumerated().map { i, design in
+                        ["id": design.0, "sealedAtMs": now - 110_000 + Double(i) * 10_000, "modelSha256": String(repeating: design.1, count: 32),
+                         "printedAtMs": now - 60_000, "outcome": "works",
+                         "result": ["model": "versions/\(design.0)/model.3mf", "renders": []]] as [String: Any]
+                    }, "plates": plates]]
             }
             return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "ready",
                 "title": "Six-plate UI fixture", "kind": "published", "photos": [], "messages": [], "passes": [],
@@ -696,7 +710,9 @@ enum Fixtures {
                                 "job": ["name": "clip", "progress": 42, "remainingSec": 2280, "layer": 84, "totalLayers": 212, "stage": "Printing"],
                                 "endsAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(2280)),
                                 "temps": ["nozzle": ["actual": 220, "target": 220], "bed": ["actual": 55, "target": 55]],
-                                "activeFilament": ["slot": "A1", "material": "PLA", "color": "#141414"], "problems": []],
+                                "activeFilament": Fixtures.set == "h3c-docks"
+                                    ? ["slot": "34", "label": "AMS-3H 7", "material": "PLA", "color": "#2E6FBBFF", "name": "Blue PLA Basic", "nameSource": "rfid"]
+                                    : ["slot": "0", "label": "A1", "material": "PETG", "color": "#F9C1BD", "name": "Translucent Pink PETG", "nameSource": "rfid"], "problems": []],
                        "monitor": ["phase": "watching", "milestonesSent": [], "firstLayerSent": true]]],
             ["id": ids.plush, "createdAtMs": ago(30), "updatedAtMs": ago(12), "state": "needs-closeup", "title": "Plush, underside",
              "instructions": "Copy this plush, including the bottom.", "scan": "scan.usdz", "photos": [], "capture": ["potato.jpg"],
@@ -875,7 +891,7 @@ enum Fixtures {
             ["id": "current", "name": "P1S", "backend": p1sBackend, "model": "p1s", "source": "current", "state": "ready",
              "mcps": [["backend": p1sBackend, "destinationId": "current"], ["backend": p1sBackend == "bambu-printer-mcp" ? "mcp-3d-printer-server" : "bambu-printer-mcp", "destinationId": "current"]],
              "capabilities": ["progress": true, "layers": true, "camera": "bambu-tcp", "filaments": "ams", "pause": true, "resume": true, "cancel": true,
-                              "quality": true, "strength": true, "multiColour": false, "copies": true, "layerPauses": true, "missing": [],
+                              "quality": true, "strength": true, "multiColour": false, "copies": true, "layerPauses": true, "filamentPresets": true, "customFilaments": true, "missing": [],
                               "server": ["name": "bambu-printer-mcp", "version": "1.1.48"]]],
             ["id": "mcp-garage", "name": "Garage MK4", "backend": "mcp-3d-printer-server", "model": "Prusa MK4S", "source": "mcp-profile", "origin": "claude-code", "state": "ready",
              "capabilities": ["progress": true, "layers": false, "camera": "none", "filaments": "single", "pause": true, "resume": true, "cancel": true,
@@ -910,6 +926,20 @@ enum Fixtures {
             var catalog = Fixtures.catalog
             var rows = catalog["destinations"] as! [[String: Any]]
             rows[0]["state"] = "offline"
+            catalog["destinations"] = rows
+            return catalog
+        }
+        if ["h3c-docks", "plate-offline-default"].contains(Fixtures.set) {
+            var catalog = Fixtures.catalog
+            var rows = catalog["destinations"] as! [[String: Any]]
+            if Fixtures.set == "h3c-docks" { rows[0]["name"] = "H3C" }
+            else {
+                // The default printer is off, and another one can lay out a plate.
+                rows[0]["state"] = "offline"
+                var caps = rows[1]["capabilities"] as! [String: Any]
+                caps["plateLayout"] = true; caps["plateFilamentLimit"] = 9
+                rows[1]["name"] = "H3C"; rows[1]["capabilities"] = caps
+            }
             catalog["destinations"] = rows
             return catalog
         }
@@ -954,6 +984,7 @@ enum Fixtures {
     /// `-CounterpartFixtureSet spools-nine|spools-blocked|spools-none|spools-back` (#912): the P1S's place taken by a printer
     /// with nine loaded docks. All usable; five not usable now, the last only sensed; none usable; none while a `blocked`
     /// file is in the folder, then all nine. With `-colors` the mic mount has two colours, each with a spool of its own.
+    /// `spools-external`: the second is an external spool loaded by hand, and one print can use it beside the docks.
     static var spoolSet: String? { Fixtures.set.hasPrefix("spools-") ? Fixtures.set.split(separator: "-").dropFirst().first.map(String.init) : nil }
 
     /// What that printer has loaded, its choices under `key`.
@@ -968,11 +999,49 @@ enum Fixtures {
         }
         var usable = Array(all[..<free])
         if !usable.isEmpty { usable[0]["suggested"] = true }
+        if spoolSet == "external" {
+            usable[1].merge(["label": "External", "feed": "external", "manualFeedNote": "Load this spool by hand before you print."]) { $1 }
+        }
         var blocked = all[free...].map { $0.merging(["reason": "The printer hasn’t verified this dock’s hotend."]) { $1 } }
         // Sensed, with no details: only what the companion always sends.
         if free == 4 { blocked[4] = ["slot": 8, "label": "Dock 9", "feed": "ams", "destinationId": "current", "reason": "The printer senses a spool here but can’t say what it is."] }
         var reply: [String: Any] = [key: usable, "unavailable": blocked]
         if free == 0 { reply["problem"] = "No loaded spool can print this now." }
+        if spoolSet == "external", key == "trays" { reply["mixedFeeds"] = true }
+        return reply
+    }
+
+    /// `-CounterpartFixtureSet h3c-docks`: nine AMS-3H docks with mixed nozzles, translucent and clear spools among them, one
+    /// not usable now, and a separate external feed, in bambu-printer-mcp's words.
+    static let h3cDocks: [String: Any] = {
+        let spools: [(String, String, String)] = [
+            ("#141414FF", "PLA", "Black PLA Basic"), ("#FAC71AFF", "PLA", "Sunflower Yellow PLA Basic"), ("#F48FB180", "PETG", "Translucent Pink PETG Translucent"),
+            ("#BFEBDB80", "PETG", "Translucent Teal PETG Translucent"), ("#00000000", "PETG", "Clear PETG Translucent"), ("#C1272DFF", "PLA", "Red PLA Basic"),
+            ("#2E6FBBFF", "PLA", "Blue PLA Basic"), ("#F4F4F4FF", "ASA", "White ASA"), ("#3E8E41FF", "PLA", "Green PLA Basic"),
+        ]
+        var usable: [[String: Any]] = spools.enumerated().map { index, spool in
+            ["slot": 28 + index, "colour": spool.0, "material": spool.1, "name": spool.2, "filamentId": spool.1 == "PLA" ? "GFA00" : "GFG01", "destinationId": "current",
+             "label": "AMS-3H \(index + 1) · \([2, 5].contains(index) ? "0.6 mm High Flow" : "0.4 mm Standard")", "feed": "ams"]
+        }
+        let blocked = usable.remove(at: 7).merging(["reason": "This dock’s hotend is unverified. Re-read it in Bambu Studio, then refresh the spools."]) { $1 }
+        usable[0]["suggested"] = true
+        usable.append(["slot": 248, "colour": "#7C4F35FF", "material": "TPU", "name": "Brown TPU 85A", "filamentId": "GFU00", "destinationId": "current", "label": "8-Ext", "feed": "external"])
+        return ["filaments": usable, "unavailable": [blocked]]
+    }()
+
+    /// What a printer reports loaded, with the slots declared on this run in place of what was there.
+    static func loaded(_ destination: String, declared: [Int: [String: Any]?]) -> [String: Any] {
+        var reply: [String: Any] = Fixtures.set == "h3c-docks" && destination == "current" ? h3cDocks
+            : spoolSet != nil && destination == "current" ? docks("filaments") : ["filaments": filaments(for: destination)]
+        for (slot, spool) in declared {
+            for key in ["filaments", "unavailable"] {
+                reply[key] = (reply[key] as? [[String: Any]])?.compactMap { row -> [String: Any]? in
+                    guard row["slot"] as? Int == slot else { return row }
+                    guard let spool else { return nil }
+                    return row.merging(["colour": spool["colour"] ?? "", "material": spool["material"] ?? "", "name": spool["name"] ?? spool["material"] ?? ""]) { $1 }
+                }
+            }
+        }
         return reply
     }
 
@@ -1088,17 +1157,24 @@ actor FixtureMcpCopyState {
 
 actor FixtureSpareState {
     private var spools: [[String: Any]] = [
-        ["id": "11111111-1111-4111-8111-111111111111", "material": "PLA Wood", "colour": "#3F231C", "name": "Walnut"],
+        ["id": "11111111-1111-4111-8111-111111111111", "material": "PLA Wood", "colour": "#3F231C", "opacity": "opaque", "name": "Walnut", "source": "manual"],
+        ["id": "22222222-2222-4222-8222-222222222222", "material": "PETG", "colour": "#F48FB180", "opacity": "translucent", "name": "Rose Glass", "vendor": "Bambu Lab",
+         "finish": "Translucent", "settings": ["nozzleTemp": 248, "bedTempTextured": 72, "maxVolumetricSpeed": 6], "source": "slicer-import"] as [String: Any],
+        ["id": "33333333-3333-4333-8333-333333333333", "material": "PETG", "colour": "#00000000", "opacity": "clear", "name": "Window Clear", "vendor": "Polymaker",
+         "settings": ["nozzleTemp": 250, "bedTempTextured": 75, "maxVolumetricSpeed": 5.5], "source": "manual"] as [String: Any],
+        ["id": "44444444-4444-4444-8444-444444444444", "material": "PLA", "colour": "#2E6FBB", "opacity": "opaque", "name": "Fast Blue", "vendor": "Elegoo",
+         "settings": ["nozzleTemp": 225, "bedTempTextured": 60, "maxVolumetricSpeed": 21], "source": "preset"] as [String: Any],
     ]
+    /// The slots declared on this run, by printer; nil for a cleared one.
+    private var slots: [String: [Int: [String: Any]?]] = [:]
+
     func list() -> [[String: Any]] { spools }
+    /// Keeps everything it is sent, as the companion does.
     func save(_ body: [String: Any]) -> [[String: Any]] {
         let id = (body["id"] as? String) ?? UUID().uuidString.lowercased()
-        var entry: [String: Any] = [
-            "id": id,
-            "material": body["material"] as? String ?? "PLA",
-            "colour": (body["colour"] as? String ?? "#808080").uppercased(),
-        ]
-        if let name = body["name"] as? String, !name.isEmpty { entry["name"] = name }
+        var entry = body
+        entry["id"] = id
+        entry["colour"] = (body["colour"] as? String ?? "#808080").uppercased()
         if let idx = spools.firstIndex(where: { ($0["id"] as? String) == id }) { spools[idx] = entry }
         else { spools.append(entry) }
         return spools
@@ -1106,6 +1182,46 @@ actor FixtureSpareState {
     func remove(_ id: String) -> [[String: Any]] {
         spools.removeAll { ($0["id"] as? String)?.lowercased() == id.lowercased() }
         return spools
+    }
+
+    static let presets: [[String: Any]] = [
+        ["id": "Bambu PLA Basic @BBL H3C", "displayName": "Bambu PLA Basic", "vendor": "Bambu Lab", "material": "PLA", "source": "system", "filamentId": "GFA00", "defaultOpacity": "opaque",
+         "settings": ["nozzleTempInitial": 220, "nozzleTemp": 220, "nozzleTempMin": 190, "nozzleTempMax": 240, "bedTempTexturedInitial": 55, "bedTempTextured": 55, "maxVolumetricSpeed": 21, "flowRatio": 0.98, "fanMinSpeed": 100, "fanMaxSpeed": 100] as [String: Any]],
+        ["id": "Bambu PETG Translucent @BBL H3C", "displayName": "Bambu PETG Translucent", "vendor": "Bambu Lab", "material": "PETG", "source": "system", "filamentId": "GFG01", "defaultOpacity": "translucent",
+         "settings": ["nozzleTempInitial": 245, "nozzleTemp": 245, "nozzleTempMin": 230, "nozzleTempMax": 260, "bedTempTextured": 70, "maxVolumetricSpeed": 8, "flowRatio": 0.95] as [String: Any]],
+        ["id": "My Teal PETG @H3C", "displayName": "My Teal PETG", "vendor": "Overture", "material": "PETG", "source": "user", "inherits": "Generic PETG", "filamentId": "P1a2b3c4", "defaultColour": "#2FB5A080", "defaultOpacity": "translucent",
+         "settings": ["nozzleTempInitial": 250, "nozzleTemp": 248, "nozzleTempMin": 230, "nozzleTempMax": 270, "bedTempTexturedInitial": 75, "bedTempTextured": 72, "maxVolumetricSpeed": 6, "flowRatio": 0.95,
+                      "fanMinSpeed": 20, "fanMaxSpeed": 40, "retractionLength": 0.8, "zHop": 0.4, "wipe": true, "dryingTemp": 65, "dryingHours": 8] as [String: Any]],
+    ]
+    static let fallbackDefaults: [String: [String: Any]] = [
+        "PLA": ["nozzleTempInitial": 220, "nozzleTemp": 220, "nozzleTempMin": 190, "nozzleTempMax": 240, "bedTempTextured": 55, "maxVolumetricSpeed": 15],
+        "PETG": ["nozzleTempInitial": 250, "nozzleTemp": 245, "nozzleTempMin": 230, "nozzleTempMax": 270, "bedTempTextured": 70, "maxVolumetricSpeed": 10],
+        "PETG TRANSLUCENT": ["nozzleTempInitial": 250, "nozzleTemp": 248, "nozzleTempMin": 230, "nozzleTempMax": 270, "bedTempTextured": 72, "maxVolumetricSpeed": 6],
+        "ABS": ["nozzleTempInitial": 260, "nozzleTemp": 260, "nozzleTempMin": 240, "nozzleTempMax": 280, "bedTempTextured": 90, "maxVolumetricSpeed": 15],
+    ]
+
+    /// Your own slicer presets that aren't in the library yet.
+    func bringIn() -> (spools: [[String: Any]], imported: Int) {
+        let known = Set(spools.compactMap { $0["basePreset"] as? String })
+        let fresh = Self.presets.filter { $0["source"] as? String == "user" && !known.contains($0["id"] as? String ?? "") }
+        for preset in fresh {
+            _ = save(["material": preset["material"] ?? "PLA", "colour": preset["defaultColour"] ?? "#808080", "opacity": preset["defaultOpacity"] ?? "opaque", "name": preset["displayName"] ?? "",
+                      "vendor": preset["vendor"] ?? "", "basePreset": preset["id"] ?? "", "settings": preset["settings"] ?? [:], "source": "slicer-import"])
+        }
+        return (spools, fresh.count)
+    }
+
+    func declared(_ destination: String) -> [Int: [String: Any]?] { slots[destination] ?? [:] }
+    /// Sets or clears a slot; the MCP's words when it won't.
+    func declare(_ destination: String, _ body: [String: Any]) -> String? {
+        if body["external"] as? Bool == true { return "This printer takes no declaration for an external spool." }
+        guard let unit = body["amsId"] as? Int, let tray = body["trayId"] as? Int else { return "Choose a slot." }
+        let slot = unit == 32 ? 28 + tray : unit * 4 + tray
+        if slot == (Fixtures.set == "h3c-docks" ? 28 : 0) { return "This slot holds a Bambu spool with a tag. The printer keeps what it read from it." }
+        if body["clear"] as? Bool == true { slots[destination, default: [:]][slot] = .some(nil); return nil }
+        guard let spool = spools.first(where: { $0["id"] as? String == body["libraryFilamentId"] as? String }) else { return "Choose a filament from your Filament Library first." }
+        slots[destination, default: [:]][slot] = .some(spool)
+        return nil
     }
 }
 
@@ -1148,13 +1264,28 @@ struct FixtureTransport: HTTPTransport {
         // The printer a project prints on, as the companion resolves it: its own, else the default.
         func printer(of id: String) -> String { object(id)?["printerDestinationId"] as? String ?? Fixtures.defaultPrinter }
         let parts = path.split(separator: "/").map(String.init)
-        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "defaultPrinter": Fixtures.set != "default-older", "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
+        if path == "/healthz" { return json(["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["genericConfirmations": Fixtures.macAnswers, "fitFields": true, "mcpUpdates": true, "mcpCopies": ["mcp-profile-copies.json", "mcp-printer-software.json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: $0).path) }, "projectSettings": true, "projectRename": true, "makeFromScan": true, "makePlate": true, "filamentLibrary": true, "filamentPresets": true, "filamentProfiles": true, "printerFilaments": true, "printerSlotDeclare": true, "projectPreferences": true, "printCopies": true, "printLayerPauses": true, "printerChoices": true, "defaultPrinter": Fixtures.set != "default-older", "objectCaptureImages": true, "captureForget": true, "captureOnAsk": true, "printerAdd": FileManager.default.fileExists(atPath: folder.appending(path: "printer-setup-phone.json").path)]]) }
         if path == "/v1/filaments" {
             if method == "GET" { return json(["spools": await fixtureSpares.list()]) }
             if method == "POST" || method == "PUT", let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) {
                 return json(["spools": await fixtureSpares.save(body)])
             }
             return json(["error": ["code": "invalid-request"]], 400)
+        }
+        if path == "/v1/filaments/presets", method == "GET" {
+            return json(["slicer": "bambu-studio", "model": "h3c", "nozzleDiameter": "0.4", "presets": FixtureSpareState.presets, "fallbackDefaults": FixtureSpareState.fallbackDefaults])
+        }
+        if path == "/v1/filaments/import", method == "POST" {
+            let result = await fixtureSpares.bringIn()
+            return json(["spools": result.spools, "imported": result.imported])
+        }
+        if path.hasPrefix("/v1/objects/printers/"), parts.count == 5, parts[4] == "filaments" || parts[4] == "slot" {
+            if parts[4] == "slot" {
+                let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                if let refusal = await fixtureSpares.declare(parts[3], body) { return json(["error": ["code": "conflict", "message": refusal]], 409) }
+            }
+            let spools = Fixtures.loaded(parts[3], declared: await fixtureSpares.declared(parts[3]))
+            return json(parts[4] == "slot" ? ["ok": true, "spools": spools] : spools)
         }
         if path.hasPrefix("/v1/filaments/"), method == "DELETE" {
             let id = String(path.dropFirst("/v1/filaments/".count))
@@ -1311,7 +1442,18 @@ struct FixtureTransport: HTTPTransport {
         if parts.count >= 3, parts[0] == "v1", parts[1] == "objects" {
             if parts.count == 4 && parts[2] == "printers" { return json(["error": ["code": "not-found"]], 404) }
             let id = parts[2]
-            if parts.count == 3 { return object(id).map { json(["object": $0]) } ?? json(["error": ["code": "not-found"]], 404) }
+            if parts.count == 3 {
+                if method == "DELETE" { return json(["deleted": true]) }
+                return object(id).map { json(["object": $0]) } ?? json(["error": ["code": "not-found"]], 404)
+            }
+            if parts[3] == "cancel-pass", method == "POST", var cancelled = object(id) {
+                let now = Date().timeIntervalSince1970 * 1000
+                cancelled["state"] = "failed"
+                cancelled["failure"] = "Cancelled."
+                cancelled["passes"] = [["startedAtMs": now - 60_000, "endedAtMs": now, "status": "cancelled", "words": "Cancelled"]]
+                cancelled["status"] = ["phase": "failed", "text": "Cancelled", "symbol": "xmark.circle", "tint": "red"]
+                return json(["object": cancelled])
+            }
             if parts[3] == "plate-selection", method == "POST",
                let body = request.httpBody.flatMap({ try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }),
                let index = body["plateIndex"] as? Int, (0..<6).contains(index) {
@@ -1361,7 +1503,7 @@ struct FixtureTransport: HTTPTransport {
                     return json(["error": ["code": "invalid-state", "message": "Couldn't read the loaded spools."]], 409)
                 }
                 if Fixtures.spoolSet != nil, printer(of: id) == "current" { return json(Fixtures.docks("filaments")) }
-                return json(["filaments": Fixtures.filaments(for: printer(of: id))])
+                return json(Fixtures.loaded(printer(of: id), declared: await fixtureSpares.declared(printer(of: id))))
             }
             if parts[3] == "colour-mapping" {
                 if Fixtures.set == "parts-sign" {
@@ -1399,7 +1541,22 @@ struct FixtureTransport: HTTPTransport {
                     return json(["error": ["code": "conflict", "message": "The printer changed after the preview. Check the new preview, then print."]], 409)
                 }
             }
+            // `spools-external`: as the companion does, a preview or print whose spools don't come back with the loading note
+            // they were listed with is refused.
+            if Fixtures.spoolSet == "external", ["estimate", "print"].contains(parts[3]), method == "POST" {
+                let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                var sent = asked?["filaments"] as? [[String: Any]] ?? []
+                if let one = asked?["filament"] as? [String: Any] { sent.append(one) }
+                let listed = Fixtures.docks("trays")["trays"] as? [[String: Any]] ?? []
+                for spool in sent {
+                    let tray = listed.first { $0["slot"] as? Int == spool["slot"] as? Int }
+                    guard spool["manualFeedNote"] as? String == tray?["manualFeedNote"] as? String else {
+                        return json(["error": ["code": "invalid-state", "message": "How a chosen spool loads changed. Check the preview again."]], 409)
+                    }
+                }
+            }
             if parts[3] == "estimate", method == "POST" {
+                Fixtures.logServed("POST \(path)", bytes: request.httpBody?.count ?? 0, in: folder)
                 let asked = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let destination = asked?["destinationId"] as? String ?? printer(of: id)
                 let seconds: Double = destination == "mcp-garage" ? 3900 : destination == "mcp-ender" ? 6480 : 4320

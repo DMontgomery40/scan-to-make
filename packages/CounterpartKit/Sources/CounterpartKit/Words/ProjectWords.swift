@@ -188,8 +188,8 @@ public struct ProjectWords: Equatable, Sendable {
         phase = Self.phase(project, sending: sending)
         let made: [ProjectAction] = project.current == nil ? [] : [project.printNeedsCheck ? .printChecked : .print, .correct]
         var line: String
-        // Done: print another any time, with no uncertain-print check (it printed, and it works).
-        let again: [ProjectAction] = project.current == nil ? [] : [.print, .correct]
+        // Done: print another any time (it printed, and it works), checked first only for a send the Mac still names.
+        let again: [ProjectAction] = project.current == nil ? [] : [project.printCheckId != nil ? .printChecked : .print, .correct]
         // Marked Works by hand on a ready or sent project: Done, in the same words.
         if phase == .confirmed && project.state != .confirmed {
             (status, busy, actions) = ("It works.", false, again)

@@ -156,7 +156,11 @@ export const PrintLiveSchema = z.strictObject({
     bed: z.strictObject({ actual: z.number(), target: z.number() }).optional(),
     chamber: z.number().optional(),
   }).optional(),
-  activeFilament: z.strictObject({ slot: text(32).optional(), material: text(64).optional(), color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional() }).optional(),
+  activeFilament: z.strictObject({
+    slot: text(32).optional(), label: text(64).optional(), material: text(64).optional(),
+    name: text(128).optional(), nameSource: z.enum(['rfid', 'manual']).optional(),
+    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  }).optional(),
   problems: z.array(PrintProblemSchema).max(32),
 });
 export type PrintLive = z.infer<typeof PrintLiveSchema>;
@@ -222,6 +226,8 @@ export const PrintEstimateSchema = z.strictObject({
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it, in its own words. */
   ownSettingsUpdate: text(500).optional(),
   slicedAt: iso,
+  /** The design shown by this estimate. A previous design can have the very same slice. */
+  designId: z.string().min(1).max(128).optional(),
   /** The SHA-256 of this estimate's sliced file. Print sends it as `sliceSha256` and prints exactly that file. */
   sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   /**
@@ -556,6 +562,7 @@ export const DesignPartSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().max(128).optional(),
   colour: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  filament: z.number().int().min(1).max(64).optional(),
   plate: z.number().int().min(0).max(999).optional(),
   painted: z.literal(true).optional(),
   mesh: relativePath,

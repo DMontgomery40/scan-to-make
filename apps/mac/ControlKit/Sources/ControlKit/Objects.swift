@@ -3,6 +3,11 @@ import CounterpartKit
 
 public typealias SpareFilament = CounterpartKit.SpareFilament
 public typealias SpareFilamentForm = CounterpartKit.SpareFilamentForm
+public typealias FilamentOpacity = CounterpartKit.FilamentOpacity
+public typealias FilamentSlicerSettings = CounterpartKit.FilamentSlicerSettings
+public typealias FilamentPreset = CounterpartKit.FilamentPreset
+public typealias FilamentPresetsCatalog = CounterpartKit.FilamentPresetsCatalog
+public typealias PrintChoice = CounterpartKit.PrintChoice
 public typealias PlateLayoutItem = CounterpartKit.PlateLayoutItem
 
 public extension ControlClient {
@@ -13,13 +18,29 @@ public extension ControlClient {
         return result.spools
     }
 
+    func filamentPresets(destinationId: String? = nil, material: String? = nil, query: String? = nil) async throws -> FilamentPresetsCatalog {
+        var params: [String: JSONValue] = [:]
+        if let destinationId, !destinationId.isEmpty { params["destinationId"] = .string(destinationId) }
+        if let material, !material.isEmpty { params["material"] = .string(material) }
+        if let query, !query.isEmpty { params["query"] = .string(query) }
+        return try await call("filaments.presets", params)
+    }
+
+    func importFilamentPresets(destinationId: String? = nil, presetIds: [String]? = nil) async throws -> (spools: [SpareFilament], imported: Int) {
+        struct ImportReply: Decodable { let spools: [SpareFilament]; let imported: Int }
+        var params: [String: JSONValue] = [:]
+        if let destinationId, !destinationId.isEmpty { params["destinationId"] = .string(destinationId) }
+        if let presetIds { params["presetIds"] = .array(presetIds.map(JSONValue.string)) }
+        let reply: ImportReply = try await call("filaments.import", params)
+        return (reply.spools, reply.imported)
+    }
+
     func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] {
-        guard form.problem == nil, let hex = form.hex else {
+        guard form.problem == nil, form.hex != nil else {
             throw ControlRemoteError(code: "invalid-request", message: form.problem ?? "Choose a color.")
         }
-        var params: [String: JSONValue] = ["material": .string(form.trimmedMaterial), "colour": .string(hex)]
-        if let id = form.id { params["id"] = .string(id) }
-        if !form.trimmedName.isEmpty { params["name"] = .string(form.trimmedName) }
+        let encoded = try JSONSerialization.data(withJSONObject: form.jsonBody)
+        let params = try JSONDecoder().decode([String: JSONValue].self, from: encoded)
         let result: SpareReply = try await call("filaments.save", params)
         return result.spools
     }
@@ -28,32 +49,60 @@ public extension ControlClient {
         let result: SpareReply = try await call("filaments.remove", ["id": .string(id)])
         return result.spools
     }
+
+    /// Reads live spools directly for a printer without needing a project (`printers.filaments`).
+    func printerFilaments(destinationId: String) async throws -> LoadedSpools {
+        try await call("printers.filaments", ["destinationId": .string(destinationId)])
+    }
+
+    /// Declares a non-RFID AMS or external slot from a Filament Library entry, or clears it (`printers.setSlot`).
+    func setPrinterSlot(destinationId: String, amsId: Int? = nil, trayId: Int? = nil, external: Bool = false,
+                        nozzle: String? = nil, libraryFilamentId: String? = nil, clear: Bool = false) async throws -> LoadedSpools? {
+        struct SlotReply: Decodable { let spools: LoadedSpools? }
+        var params: [String: JSONValue] = ["destinationId": .string(destinationId)]
+        if external { params["external"] = .bool(true) }
+        if let amsId { params["amsId"] = .number(Double(amsId)) }
+        if let trayId { params["trayId"] = .number(Double(trayId)) }
+        if let nozzle { params["nozzle"] = .string(nozzle) }
+        if let libraryFilamentId { params["libraryFilamentId"] = .string(libraryFilamentId) }
+        if clear { params["clear"] = .bool(true) }
+        let reply: SlotReply = try await call("printers.setSlot", params)
+        return reply.spools
+    }
 }
 
 public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, LoadedSpool {
     public let slot: Int
     public let colour: String, material: String, name: String, filamentId: String, destinationId: String
+    public let opacity: FilamentOpacity?
     /// The printer service’s proposed spool and its explanation.
     public let suggested: Bool?
     public let suggestion: String?
     /// Where the spool sits and which spools feed one print together, in the printer MCP's own words.
     public let label: String?, feed: String?
+    /// What to do by hand to load it, in the companion's words. Shown, and sent back exactly with this spool: that is how the
+    /// companion knows the step was on the sheet.
+    public let manualFeedNote: String?
     public var id: Int { slot }
     public var external: Bool { feed == "external" }
+    public var resolvedOpacity: FilamentOpacity { opacity ?? .infer(colour: colour, name: "\(name) \(material)") }
     /// "<label> · <name>", both the printer MCP's (its name already says the material); from an older companion, material and name.
     public var title: String { label.map { "\($0) · \(name)" } ?? "\(material) \(name)" }
     public init(slot: Int, colour: String, material: String, name: String, filamentId: String, destinationId: String, suggested: Bool? = nil,
-                label: String? = nil, feed: String? = nil) {
-        self.slot = slot; self.colour = colour; self.material = material; self.name = name
+                label: String? = nil, feed: String? = nil, manualFeedNote: String? = nil, opacity: FilamentOpacity? = nil) {
+        self.slot = slot; self.colour = colour; self.opacity = opacity; self.material = material; self.name = name
         self.filamentId = filamentId; self.destinationId = destinationId; self.suggested = suggested; self.suggestion = nil; self.label = label; self.feed = feed
+        self.manualFeedNote = manualFeedNote
     }
-    // label and feed are display: Print sends a tray back with only the identity the companion checks.
-    private enum CodingKeys: String, CodingKey { case slot, colour, material, name, filamentId, destinationId }
+    // label and feed are display: Estimate and Print send a tray back with the identity the companion checks, and its loading
+    // note when it has one.
+    private enum CodingKeys: String, CodingKey { case slot, colour, opacity, material, name, filamentId, destinationId, manualFeedNote }
     private enum DisplayKeys: String, CodingKey { case label, feed, suggestion }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         slot = try values.decode(Int.self, forKey: .slot)
         colour = try values.decode(String.self, forKey: .colour)
+        opacity = try? values.decodeIfPresent(FilamentOpacity.self, forKey: .opacity)
         material = try values.decode(String.self, forKey: .material)
         name = try values.decode(String.self, forKey: .name)
         filamentId = try values.decode(String.self, forKey: .filamentId)
@@ -63,8 +112,28 @@ public struct PrinterFilament: Codable, Sendable, Identifiable, Equatable, Loade
         suggestion = try? display?.decodeIfPresent(String.self, forKey: .suggestion)
         label = try? display?.decodeIfPresent(String.self, forKey: .label)
         feed = try? display?.decodeIfPresent(String.self, forKey: .feed)
+        manualFeedNote = try? values.decodeIfPresent(String.self, forKey: .manualFeedNote)
     }
     private enum SuggestedKey: String, CodingKey { case suggested }
+
+    /// Convert to CounterpartKit's `PrinterFilament` for shared layout views (`SpoolPlaces`).
+    public var counterpartFilament: CounterpartKit.PrinterFilament {
+        .init(slot: slot, colour: colour, material: material, name: name, filamentId: filamentId,
+              destinationId: destinationId, suggested: suggested, label: label, feed: feed,
+              manualFeedNote: manualFeedNote, opacity: opacity)
+    }
+
+    public var isExternal: Bool { feed == "external" }
+    public var slotLabel: String { label ?? material }
+    public var shortSlotLabel: String { SpoolChipWords.shortSlot(from: slotLabel, isExternal: isExternal) }
+    public var chipSlotMaterial: String { SpoolChipWords.slotMaterial(slotLabel: slotLabel, material: material, isExternal: isExternal) }
+    public var chipColorName: String { SpoolChipWords.colorName(name: name, material: material) }
+}
+
+public extension SpoolReport where Spool == PrinterFilament {
+    var counterpartReport: CounterpartKit.LoadedSpools {
+        .init(filaments: filaments.map(\.counterpartFilament), unavailable: unavailable, problem: problem)
+    }
 }
 
 /// What a printer has loaded (`objects.filaments`): the spools to choose from, and the ones it can't use now.
@@ -108,19 +177,21 @@ public struct ColourMapping: Decodable, Sendable, Equatable, SpoolMapping {
     public let problem: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
+    public let mixedFeeds: Bool
     public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
-                unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+                unavailable: [UnavailableSpool] = [], problem: String? = nil, mixedFeeds: Bool = false) {
         let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
         self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
-        self.unavailable = loaded.unavailable; self.problem = loaded.problem
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.mixedFeeds = mixedFeeds
     }
-    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem }
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, mixedFeeds }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
                       modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
-                      problem: values.decodeIfPresent(String.self, forKey: .problem))
+                      problem: values.decodeIfPresent(String.self, forKey: .problem),
+                      mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false)
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {
@@ -143,9 +214,21 @@ public struct PrintSettings: Sendable, Equatable {
     public var pauseBeforeLayers: [Int]
     /// The sheet's estimate (`PrintEstimate.sliceSha256`): Print sends exactly that sliced file, the one its preview showed.
     public var sliceSha256: String?
-    public init(quality: Quality = .standard, strength: Strength = .standard, colour: Colour? = nil, copies: Int? = nil, pauseBeforeLayers: [Int] = [], sliceSha256: String? = nil) {
+    /// That same estimate's design (`PrintEstimate.designId`), never the project's: sent only with its slice, and only when
+    /// the estimate named one, because an older companion refuses the key.
+    public var designId: String?
+    /// The printer check the person answered (`PrinterCheck.id`), as the sheet showed it. Not one of `params`: a print sends
+    /// it only with `checked`, and only when the companion named one, because an older companion refuses the key.
+    public var printCheckId: String?
+    /// Optional Filament Library profile override for a single-spool / fixed-feed print.
+    public var libraryFilamentId: String?
+    /// Optional positional Filament Library profile overrides for a multi-part print.
+    public var libraryFilamentIds: [String?]?
+    public init(quality: Quality = .standard, strength: Strength = .standard, colour: Colour? = nil, copies: Int? = nil, pauseBeforeLayers: [Int] = [], sliceSha256: String? = nil,
+                designId: String? = nil, printCheckId: String? = nil, libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) {
         self.quality = quality; self.strength = strength; self.colour = colour; self.copies = copies; self.pauseBeforeLayers = pauseBeforeLayers
-        self.sliceSha256 = sliceSha256
+        self.sliceSha256 = sliceSha256; self.designId = designId; self.printCheckId = printCheckId
+        self.libraryFilamentId = libraryFilamentId; self.libraryFilamentIds = libraryFilamentIds
     }
     /// The `objects.print` fields: standard values are left out.
     public var params: [String: JSONValue] {
@@ -163,7 +246,14 @@ public struct PrintSettings: Sendable, Equatable {
         if let copies { params["copies"] = .number(Double(copies)) }
         let pauses = Array(Set(pauseBeforeLayers.filter { $0 >= 2 })).sorted()
         if !pauses.isEmpty { params["pauseBeforeLayers"] = .array(pauses.map { .number(Double($0)) }) }
-        if let sliceSha256 { params["sliceSha256"] = .string(sliceSha256) }
+        if let sliceSha256 {
+            params["sliceSha256"] = .string(sliceSha256)
+            if let designId { params["designId"] = .string(designId) }
+        }
+        if let libraryFilamentId { params["libraryFilamentId"] = .string(libraryFilamentId) }
+        if let libraryFilamentIds, libraryFilamentIds.contains(where: { $0 != nil }) {
+            params["libraryFilamentIds"] = .array(libraryFilamentIds.map { $0.map(JSONValue.string) ?? .null })
+        }
         return params
     }
 }
@@ -186,6 +276,9 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
     public let spoolNote: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintSettings.sliceSha256`) and prints exactly that file.
     public let sliceSha256: String?
+    /// The design it was sliced from: Print sends it back with `sliceSha256`, since another design can slice to the very same
+    /// file. Absent from an older companion, and for a published file.
+    public let designId: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
     public let preview: PrintPreview?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.
@@ -193,11 +286,12 @@ public struct PrintEstimate: Decodable, Sendable, Equatable {
 
     public init(destinationId: String, quality: String, strength: String, seconds: Double? = nil, grams: Double? = nil, layers: Int? = nil,
                 layerHeightMm: Double? = nil, infillPercent: Double? = nil, wallLoops: Int? = nil, slicerWarning: String? = nil, spoolNote: String? = nil,
-                sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil) {
+                sliceSha256: String? = nil, preview: PrintPreview? = nil, ownSettingsUpdate: String? = nil, designId: String? = nil) {
         self.destinationId = destinationId; self.quality = quality; self.strength = strength; self.seconds = seconds; self.grams = grams
         self.layers = layers; self.layerHeightMm = layerHeightMm; self.infillPercent = infillPercent; self.wallLoops = wallLoops
         self.spoolNote = spoolNote
         self.slicerWarning = slicerWarning; self.sliceSha256 = sliceSha256; self.preview = preview; self.ownSettingsUpdate = ownSettingsUpdate
+        self.designId = designId
     }
 }
 
@@ -242,7 +336,10 @@ public extension Project {
     /// The pass that wrote these notes, never the date of a later print, rename or printer change.
     var designNotesDate: Date? {
         guard let current else { return nil }
-        let version = versions?.last { $0.result.summary == current.summary && $0.result.changes == current.changes }
+        // Two designs can say the same: the one on the page is the one its notes are of.
+        let version = versions?.last {
+            Project.sameDesign($0.id, current.designId) != false && $0.result.summary == current.summary && $0.result.changes == current.changes
+        }
         let pass = passes.last {
             $0.status == "done" && $0.trigger != "locate" && $0.endedAtMs != nil
                 && current.summary?.isEmpty == false && $0.summary == current.summary
@@ -333,6 +430,10 @@ public extension ControlClient {
     func startObject(_ id: String) async throws -> Project {
         let result: ObjectReply = try await call("objects.start", ["id": .string(id)]); return result.object
     }
+    /// Cancels an active or queued design/cleanup pass (`objects.cancelPass`).
+    func cancelPass(_ id: String) async throws -> Project {
+        let result: ObjectReply = try await call("objects.cancelPass", ["id": .string(id)]); return result.object
+    }
     /// Sends a correction back to the touch-up; the object returns to touching up. `photos` are absolute paths on
     /// this Mac, sent only to a companion with `objectsCreate` (it copies them into the project).
     /// `messageId` (this note's own id) only to a companion with `messageIds`; an older one refuses the field.
@@ -403,7 +504,10 @@ public extension ControlClient {
         // As the settings send does: Standard is a choice too, never the saved default in disguise.
         params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue)
         params["id"] = .string(id)
-        if checked { params["checked"] = .bool(true) }
+        if checked {
+            params["checked"] = .bool(true)
+            if let check = settings.printCheckId { params["printCheckId"] = .string(check) }
+        }
         params["filaments"] = .array(filaments.map(Self.value))
         if let expectedPlate { params["expectedPlate"] = .string(expectedPlate) }
         if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
@@ -411,9 +515,13 @@ public extension ControlClient {
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }
+    /// The chosen spool for Estimate and Print. No `manualFeedNote` or `opacity` key for one that has none: an older companion refuses unknown keys.
     fileprivate static func value(_ filament: PrinterFilament) -> JSONValue {
-        .object(["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
-            "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)])
+        var tray: [String: JSONValue] = ["slot":.number(Double(filament.slot)), "colour":.string(filament.colour),
+            "material":.string(filament.material), "name":.string(filament.name), "filamentId":.string(filament.filamentId), "destinationId":.string(filament.destinationId)]
+        if let opacity = filament.opacity { tray["opacity"] = .string(opacity.rawValue) }
+        if let note = filament.manualFeedNote { tray["manualFeedNote"] = .string(note) }
+        return .object(tray)
     }
     /// Prints with the sheet's settings (`capabilities.printSettings`). A deadline after sending has an unknown outcome.
     func printObject(_ id: String, checked: Bool, settings: PrintSettings, overrideDefaults: Bool = false, expectedPlate: String? = nil,
@@ -423,15 +531,21 @@ public extension ControlClient {
         if let expectedDestinationId { params["expectedDestinationId"] = .string(expectedDestinationId) }
         if overrideDefaults { params["quality"] = .string(settings.quality.rawValue); params["strength"] = .string(settings.strength.rawValue) }
         params["id"] = .string(id)
-        if checked { params["checked"] = .bool(true) }
+        if checked {
+            params["checked"] = .bool(true)
+            if let check = settings.printCheckId { params["printCheckId"] = .string(check) }
+        }
         let result: ObjectReply = try await call("objects.print", params)
         return result.object
     }
     /// Slices the current model as a Print with these settings would, without printing. Up to 180 s.
-    /// It takes every choice Print takes (the colour and layer pauses too): its sliced file is the one Print sends.
+    /// It takes every choice Print takes (the colour, library profile and layer pauses too): its sliced file is the one Print sends.
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int? = nil,
-                  filaments: [PrinterFilament] = [], modelVersion: String? = nil, colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = []) async throws -> PrintEstimate {
-        var params = PrintSettings(colour: colour, pauseBeforeLayers: pauseBeforeLayers).params
+                  filaments: [PrinterFilament] = [], modelVersion: String? = nil, colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = [],
+                  libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) async throws -> PrintEstimate {
+        var params = PrintSettings(colour: colour, pauseBeforeLayers: pauseBeforeLayers,
+                                   libraryFilamentId: filaments.isEmpty ? libraryFilamentId : nil,
+                                   libraryFilamentIds: filaments.isEmpty ? nil : libraryFilamentIds).params
         params["id"] = .string(id); params["quality"] = .string(quality.rawValue); params["strength"] = .string(strength.rawValue)
         if let destinationId { params["destinationId"] = .string(destinationId) }
         if let copies { params["copies"] = .number(Double(copies)) }
@@ -587,7 +701,8 @@ public extension ControlClient {
         case "printers.installMcp", "printers.discover": return 25 // 15 s on the companion (npm lookup 7 s; discovery about 4 s)
         case "printers.check": return 70 // 60 s on the companion: it starts the MCP, then reads status and the camera
         case "printers.obtain": return 70 // 60 s on the companion: it starts the MCP, or waits about 20 s for the person's answer
-        case "printers.add", "printers.remove", "printers.chooseMcp", "printers.completeSettings": return 40 // 30 s on the companion
+        case "printers.add", "printers.remove", "printers.chooseMcp", "printers.completeSettings",
+             "printers.filaments", "printers.setSlot", "filaments.presets", "filaments.import": return 40 // 30 s on the companion
         default: return 30
         }
     }
@@ -716,6 +831,8 @@ public struct PrinterCapabilities: Decodable, Sendable, Equatable {
     /// The printer service can lay out different projects on one plate.
     public var plateLayout: Bool? = nil
     public var plateFilamentLimit: Int? = nil
+    public var filamentPresets: Bool? = nil
+    public var customFilaments: Bool? = nil
     /// This printer's MCP can put several on the plate (`slice_stl` `repetitions`, KAN-214 PR 8b).
     public let copies: Bool?
     /// slice_stl takes pause_at_layers: the print sheet offers Pause before a layer.

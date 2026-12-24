@@ -244,6 +244,11 @@ final class ObjectWordsTests: XCTestCase {
                                "print": ["bundleId": "b1", "uncertain": true]]).words
         XCTAssertEqual(uncertain.actions, [.printChecked, .correct])
         XCTAssertEqual(ready(["print": ["bundleId": "b1"]]).words.actions, [.print, .correct])
+        // The companion names the send it still asks about, on a Done project too.
+        let check = String(repeating: "1", count: 64)
+        for state in ["ready", "confirmed"] {
+            XCTAssertEqual(ready(["state": state, "printCheckId": check]).words.actions, [.printChecked, .correct], state)
+        }
     }
 
     func testBusyStatesKeepThePageUpToDate() {
@@ -286,6 +291,20 @@ final class PrintSettingsTests: XCTestCase {
         XCTAssertEqual(PrintSettings(colour: .external).params["colour"], .object(["external": .bool(true)]))
         XCTAssertNil(PrintSettings().params["copies"], "untouched Copies: the printer profile's own count")
         XCTAssertEqual(PrintSettings(copies: 1).params["copies"], .number(1), "one picked overrides a profile set to three")
+    }
+
+    /// The same slice can be two designs': Print names the one its preview was of, beside that slice and never alone.
+    func testThePreviewsDesignIsSentOnlyBesideItsSlice() throws {
+        let slice = String(repeating: "a", count: 64)
+        func estimate(_ design: String) throws -> PrintEstimate {
+            try JSONDecoder().decode(PrintEstimate.self, from: Data(#"{"destinationId":"current","quality":"standard","strength":"standard","seconds":40,"sliceSha256":"\#(slice)"\#(design)}"#.utf8))
+        }
+        let named = try estimate(#","designId":"v1""#), older = try estimate("")
+        XCTAssertEqual(named.designId, "v1")
+        XCTAssertNil(older.designId)
+        XCTAssertEqual(PrintSettings(sliceSha256: named.sliceSha256, designId: named.designId).params, ["sliceSha256": .string(slice), "designId": .string("v1")])
+        XCTAssertEqual(PrintSettings(sliceSha256: older.sliceSha256, designId: older.designId).params, ["sliceSha256": .string(slice)])
+        XCTAssertEqual(PrintSettings(designId: "v1").params, [:])
     }
 
     /// Print Another (PRD §5.4) opens with what the last print was sent with.

@@ -14,6 +14,12 @@ export interface Plate {
   /** Its last send may have reached the printer: printing it again asks "I checked the printer". */
   uncertain?: boolean;
 }
+/** A file's own plates, bound to its bytes: a design's (`current.plateFile`) or an imported original's (`files.receipts`). */
+export interface PlateFile {
+  sha256: string;
+  name?: string;
+  plates: { index: number; name: string; sliced?: boolean; thumbnail?: string }[];
+}
 export interface Field {
   name: string;
   title: string;
@@ -151,6 +157,15 @@ export interface PrintOptions {
     material?: string;
   };
 }
+export interface ActiveFilament {
+  slot?: string;
+  label?: string;
+  name?: string;
+  nameSource?: "rfid" | "manual";
+  material?: string;
+  color?: string;
+}
+
 export interface Project {
   /**
    * Client-only (#691): how many times an event said this project's design files changed in place (`project.updated`
@@ -180,6 +195,11 @@ export interface Project {
   passes: Pass[];
   completion?: { note: string; atMs: number; undone?: boolean };
   current?: {
+    /**
+     * The design on the page: one of `versions`, not always the newest, or one not kept there yet (a pass stopped at its
+     * limit). Two designs can be the very same file. Absent from an older companion, and until the design is recorded.
+     */
+    designId?: string;
     model: string;
     renders: string[];
     /** #769: the merged mesh beside a multi-part design's 3MF, listed by the computer only while the file is there. */
@@ -198,9 +218,11 @@ export interface Project {
     seats?: { name?: string; translationMm: number[]; rotationDeg: number[] }[];
     /**
      * #691: each part of a multi-part design as the printer MCP meshed it (packages/contracts/fixtures/project-parts.json):
-     * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate).
+     * `mesh` a project path in the 3MF's build frame, `plate` 0-based (absent: on every plate), `filament` optional 1-based MCP filament index.
      */
-    parts?: { id: string; name?: string; colour?: string; plate?: number; painted?: boolean; mesh: string }[];
+    parts?: { id: string; name?: string; colour?: string; plate?: number; filament?: number; painted?: boolean; mesh: string }[];
+    /** The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md). */
+    plateFile?: PlateFile;
   };
   scan?: string;
   /** A designer's file and plate the person chose (the companion's `publishedSelection`). */
@@ -212,8 +234,10 @@ export interface Project {
   pictures?: { part?: string; scan?: string; together?: string; photo?: string };
   /** A picture the computer has not drawn, by role: drawing now, or failed (none is coming until what it shows changes). */
   pictureStates?: { part?: "drawing" | "failed"; scan?: "drawing" | "failed"; together?: "drawing" | "failed"; photo?: "drawing" | "failed" };
-  files?: { original: string[] };
+  files?: { original: string[]; current?: string; receipts?: PlateFile[] };
   plates?: Plate[];
+  /** The send in doubt that Print asks about, on any state of the project. Print sends back the one the person checked. An older companion doesn't name it. */
+  printCheckId?: string;
   ask?: Ask;
   reconstructionReview?: ReconstructionReview;
   question?: { closeup: string };
@@ -264,7 +288,7 @@ export interface Project {
         stage?: string;
       };
       problems: { code: string; message: string }[];
-      activeFilament?: { slot?: string; material?: string; color?: string };
+      activeFilament?: ActiveFilament;
     };
     events?: { atMs: number; message: string }[];
     /** The spools this print uses (PRD §5.4). */
@@ -305,13 +329,89 @@ export interface PrinterCatalog {
   defaultDestinationId?: string;
   destinations: Printer[];
 }
+export type FilamentOpacity = "opaque" | "translucent" | "clear";
+export interface FilamentSlicerSettings {
+  nozzleTempInitial?: number;
+  nozzleTemp?: number;
+  nozzleTempMin?: number;
+  nozzleTempMax?: number;
+  bedTempTexturedInitial?: number;
+  bedTempTextured?: number;
+  bedTempSmoothInitial?: number;
+  bedTempSmooth?: number;
+  bedTempCoolInitial?: number;
+  bedTempCool?: number;
+  bedTempSuperTackInitial?: number;
+  bedTempSuperTack?: number;
+  bedTempEngInitial?: number;
+  bedTempEng?: number;
+  chamberTemp?: number;
+  softeningTemp?: number;
+  flowRatio?: number;
+  maxVolumetricSpeed?: number;
+  pressureAdvance?: number | null;
+  diameterMm?: number;
+  density?: number;
+  shrinkagePct?: number;
+  costPerKg?: number;
+  fanMinSpeed?: number;
+  fanMaxSpeed?: number;
+  noCoolingFirstLayers?: number;
+  fullFanSpeedLayer?: number;
+  slowDownLayerTime?: number;
+  slowDownMinSpeed?: number;
+  overhangFanSpeed?: number;
+  auxFanSpeed?: number;
+  exhaustFanSpeed?: number;
+  retractionLength?: number | null;
+  retractionSpeed?: number | null;
+  zHop?: number | null;
+  wipe?: boolean | null;
+  wipeDistance?: number | null;
+  dryingTemp?: number | null;
+  dryingHours?: number | null;
+  requiredNozzleHrc?: number | null;
+}
+export interface FilamentPreset {
+  id: string;
+  displayName: string;
+  vendor: string;
+  material: string;
+  source: "user" | "system";
+  inherits?: string;
+  filamentId?: string;
+  defaultColour?: string;
+  defaultOpacity: FilamentOpacity;
+  settings: FilamentSlicerSettings;
+}
+export interface FilamentCatalog {
+  slicer?: string;
+  model?: string;
+  nozzleDiameter?: string;
+  presets: FilamentPreset[];
+  fallbackDefaults: Record<string, FilamentSlicerSettings>;
+}
 export interface SpareFilament {
+  opacity?: FilamentOpacity;
+  vendor?: string;
+  finish?: string;
+  basePreset?: string;
+  filamentId?: string;
+  settings?: FilamentSlicerSettings;
+  notes?: string;
+  source?: "manual" | "preset" | "slicer-import";
   id: string;
   material: string;
   colour: string;
   name?: string;
 }
-export type SpareFilamentDraft = Omit<SpareFilament, "id"> & { id?: string };
+export type SpareFilamentForm = Omit<SpareFilament, "id"> & { id?: string };
+export type SpareFilamentDraft = SpareFilamentForm;
+export type SlotDeclaration = { destinationId: string } & (
+  { external: true; nozzle?: "main" | "deputy" } | { amsId: number; trayId: number }
+) &
+  ({ libraryFilamentId: string } | { clear: true });
+
 export interface PlateLayoutItem {
   id: string;
   updatedAtMs: number;
@@ -328,6 +428,8 @@ export interface Printer {
   folder?: string;
   mcpId?: string;
   capabilities?: Record<string, unknown> & {
+    filamentPresets?: boolean;
+    customFilaments?: boolean;
     plateLayout?: boolean;
     plateFilamentLimit?: number;
   };
@@ -337,6 +439,7 @@ export interface Printer {
   incomplete?: { missing: string[]; fill: Record<string, string> };
 }
 export interface Filament {
+  opacity?: FilamentOpacity;
   slot: number;
   colour: string;
   material: string;
@@ -349,6 +452,8 @@ export interface Filament {
   feed?: string;
   suggested?: boolean;
   suggestion?: string;
+  /** What to do by hand to load it, in the companion's words: shown, and sent back with the spool so it knows it was. */
+  manualFeedNote?: string;
 }
 /**
  * A loaded spool this print can't use, and why in the server's words (#912): shown, never a choice or a suggestion.
@@ -356,7 +461,7 @@ export interface Filament {
  */
 export interface UnavailableFilament
   extends Pick<Filament, "slot" | "destinationId">,
-    Partial<Pick<Filament, "name" | "material" | "colour" | "filamentId">> {
+    Partial<Pick<Filament, "opacity" | "name" | "material" | "colour" | "filamentId">> {
   label: string;
   feed: string;
   reason: string;
@@ -382,6 +487,8 @@ export interface ColourMapping extends SpoolLimits {
   }[];
   trays: Filament[];
   modelVersion?: string;
+  /** One print here can use spools from different feeds. An older companion doesn't say, and it can't. */
+  mixedFeeds?: boolean;
 }
 export interface Estimate {
   destinationId: string;
@@ -394,6 +501,8 @@ export interface Estimate {
   copies?: number;
   /** The sliced file this estimate made; Print sends it as `sliceSha256` (packages/contracts PrintEstimateSchema). */
   sliceSha256?: string;
+  /** The design it was sliced from: Print sends it back as it came, with `sliceSha256`. Absent from an older companion. */
+  designId?: string;
   /** The printer MCP's pictures of that exact file's G-code. Absent when the installed MCP can't draw them. */
   preview?: {
     sha256: string;
@@ -412,6 +521,8 @@ export interface Estimate {
   slicerWarning?: string;
 }
 export interface HostStatus {
+  buildId?: string | null;
+  appliedBuildId?: string | null;
   configured: boolean;
   running: boolean;
   stateDir: string;

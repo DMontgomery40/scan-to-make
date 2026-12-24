@@ -86,12 +86,14 @@ class CompanionClient(
         private val GET_OBJECT_FILE = Pattern("$ONE/(model\\.stl|reconstruction-preview\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|current/parts/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures|parts)/)?[^/]+)")
         private val GET_OBJECT_PRINTER = Pattern("$ONE/(filaments|colour-mapping|camera\\.jpg)")
         private val GET_PRINTER_CAMERA = Pattern("/v1/objects/printers/[^/]+/camera\\.jpg")
+        private val PRINTER_FILAMENTS = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/filaments")
+        private val PRINTER_SLOT = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/slot")
         private val PRINTER_ROUTE = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route")
         private val PATCH_SETTINGS = Pattern("$ONE/settings")
         private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
         private val PUT_SCAN = Pattern("$ONE/scan")
         private val POST_BLENDER = Pattern("/v1/blender/(check|update)")
-        private val POST_IMPORT = Pattern("$ONE/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
+        private val POST_IMPORT = Pattern("$ONE/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
         private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
@@ -110,7 +112,8 @@ class CompanionClient(
                     if (path == "/v1/objects" || path == "/v1/objects/printers" || ONE_PATTERN.matches(path) || GET_PASS_ACTIVITY.matches(path)) return "projects:read"
                     if (path == "/healthz") return "generation:health"
                     if (path == "/v1/events" || path == "/v1/settings" || path == "/v1/settings/cad" || path == "/v1/devices") return "projects:read"
-                    if (path == "/v1/filaments") return "projects:read"
+                    if (path == "/v1/filaments" || path == "/v1/filaments/presets") return "projects:read"
+                    if (PRINTER_FILAMENTS.matches(path)) return "printer-handoff:use"
                     if (GET_OBJECT_FILE.matches(path)) return "projects:read"
                     if (GET_OBJECT_PRINTER.matches(path) || GET_PRINTER_CAMERA.matches(path)) return "printer-handoff:use"
                     if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
@@ -130,6 +133,7 @@ class CompanionClient(
                     if (path == "/v1/filaments") return "projects:write"
                 }
                 "POST" -> {
+                    if (path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
                     if (POST_BLENDER.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
                     // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
@@ -158,7 +162,7 @@ class CompanionClient(
                 path.endsWith("/estimate") || path.contains("/asks/") || path.startsWith("/v1/devices") || path.endsWith("/settings") ||
                 path.startsWith("/v1/printers/") || path.startsWith("/v1/objects/printers/") ||
                 path.endsWith("/capture-camera") || path.endsWith("/reconstruction") || path.contains("/reconstruction-preview") ||
-                path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
+                path.endsWith("/cancel-pass") || path == "/v1/objects/plate" || path == "/v1/filaments" || path.startsWith("/v1/filaments/")
             return when {
                 reply.status == 401 || reply.status == 403 -> CompanionException("pairing", "Connect to your computer again.")
                 // #827: only a companion from before the fix refuses the project list, and it does so when no printer is set up.
@@ -199,6 +203,8 @@ class CompanionClient(
                      limit: Int = JSON_LIMIT, timeoutMs: Long = 90_000, ifNoneMatch: String? = null): HttpReply {
         val scope = scope(method, path.substringBefore("?")) ?: throw CompanionException.transport("invalid-request")
         var attempt = record(scope)
+        if (method == "POST" && PRINTER_SLOT.matches(path.substringBefore("?")) && !attempt.has("printer-handoff:use"))
+            throw CompanionException.transport("scope-denied")
         for (retry in 0..1) {
             val base = attempt.requestBaseURL
             val token = attempt.token
@@ -276,6 +282,9 @@ class CompanionClient(
 
     suspend fun start(id: String, captureManifest: JsonObject? = null): Project =
         one(request("POST", "/v1/objects/$id/start", if (captureManifest != null) jsonOf("captureManifest" to captureManifest) else JsonObject(emptyMap())))
+    /** Stops an active or queued pass for this project (`POST /v1/objects/:id/cancel-pass`). */
+    suspend fun cancelPass(id: String): Project =
+        one(request("POST", "/v1/objects/$id/cancel-pass", JsonObject(emptyMap())))
     /** Ask for changes: a new pass with your text. Upload new photos first. */
     /** [messageId] is this note's own id ([NoteAttempt]): the Mac records a note once per id. */
     suspend fun correct(id: String, note: String, photoNames: List<String>? = null, messageId: String? = null): Project =
@@ -394,7 +403,41 @@ class CompanionClient(
         try { WireJson.decodeFromJsonElement<List<SpareFilament>>(it) } catch (_: Exception) { null }
     } ?: throw invalid()
 
-    /** The spare spools the computer keeps for designs. */
+    suspend fun filamentPresets(destinationId: String? = null, material: String? = null, query: String? = null): FilamentPresetsCatalog {
+        val params = listOf("destinationId" to destinationId, "material" to material, "query" to query)
+            .filterNot { it.second.isNullOrBlank() }.joinToString("&") { (key, value) -> "$key=${encodeURIComponent(value.orEmpty())}" }
+        val path = "/v1/filaments/presets" + if (params.isEmpty()) "" else "?$params"
+        return WireJson.decodeFromJsonElement(request("GET", path))
+    }
+
+    suspend fun importFilamentPresets(destinationId: String? = null, presetIds: List<String>? = null): FilamentImport =
+        WireJson.decodeFromJsonElement(request("POST", "/v1/filaments/import",
+            jsonOf("destinationId" to destinationId, "presetIds" to presetIds)))
+
+    suspend fun printerFilaments(destinationId: String): LoadedSpools {
+        val path = "/v1/objects/printers/$destinationId/filaments"
+        if (!PRINTER_FILAMENTS.matches(path)) throw CompanionException.transport("invalid-request")
+        return WireJson.decodeFromJsonElement(request("GET", path))
+    }
+
+    /** The write may succeed even when the companion could not refresh the printer afterwards. */
+    suspend fun setPrinterSlot(destinationId: String, amsId: Int? = null, trayId: Int? = null, external: Boolean = false,
+                               nozzle: String? = null, libraryFilamentId: String? = null, clear: Boolean = false): SlotUpdateReply {
+        val path = "/v1/objects/printers/$destinationId/slot"
+        if (!PRINTER_SLOT.matches(path) || clear == (libraryFilamentId != null) || libraryFilamentId != null && !UUID_PATTERN.matches(libraryFilamentId) ||
+            (if (external) amsId != null || trayId != null || nozzle !in listOf(null, "main", "deputy")
+             else amsId !in 0..135 || trayId !in 0..8 || nozzle != null)) throw CompanionException.transport("invalid-request")
+        val reply = request("POST", path, jsonOf(
+            "amsId" to amsId, "trayId" to trayId, "external" to external.takeIf { it }, "nozzle" to nozzle,
+            "libraryFilamentId" to libraryFilamentId, "clear" to clear.takeIf { it }))
+        val resultObj = reply["result"].obj
+        val status = resultObj?.get("status").str?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val message = resultObj?.get("message").str?.trim()?.takeIf { it.isNotEmpty() }
+        val spools = reply["spools"]?.let { WireJson.decodeFromJsonElement<LoadedSpools>(it) }
+        return SlotUpdateReply(status = status, message = message, spools = spools)
+    }
+
+
     suspend fun spareFilaments(): List<SpareFilament> = spools(request("GET", "/v1/filaments"))
 
     /** Adds a spool (no id) or changes one; the reply is the whole library. Checked first, as the companion checks it. */

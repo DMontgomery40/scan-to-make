@@ -1,13 +1,13 @@
 import { FilamentLibrary } from "./FilamentLibrary";
-import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
+import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, slotUpdateOutcome, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { mcpUpdateNotice, mcpPhase, type McpPhase } from "./domain";
-import { call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware, uncertainWrite, writeMessage } from "./bridge";
-import type { ObtainStep } from "./types";
+import { listFilaments, printerFilaments, setPrinterSlot, type PrinterFilaments, call, host, storeCredential, openLink, exportDiagnostics, readPrinterSoftware, uncertainWrite, writeMessage } from "./bridge";
+import type { ObtainStep, SpareFilament } from "./types";
 import { invoke } from "@tauri-apps/api/core";
-import { Action, Modal } from "./ui";
+import { Action, Modal, SpoolRack, Swatch } from "./ui";
 import type {
   CompanionSettings,
   HostStatus,
@@ -88,6 +88,7 @@ export interface DefaultPrinterControl {
   reload: () => Promise<PrinterCatalog>;
 }
 export function Settings({
+  onWhatsNew,
   printers,
   defaultPrinter,
   onClose,
@@ -97,6 +98,7 @@ export function Settings({
   settingsVersion = 0,
   recordMcpNotice,
 }: {
+  onWhatsNew?: () => void;
   printers: Printer[];
   defaultPrinter?: DefaultPrinterControl;
   onClose: () => void;
@@ -147,6 +149,7 @@ export function Settings({
               >
                 Open guide
               </Action>
+              {onWhatsNew && <button onClick={onWhatsNew}>What’s New</button>}
               <Diagnostics />
               <p>
                 Scan rig by Kass 3D. Vernier caliper by 3D Print Masters
@@ -940,12 +943,17 @@ function DefaultPrinter({ printers, control }: { printers: Printer[]; control: D
         : writeMessage(e));
     }
   };
+  const displayed = phase === "saving" ? printers.find(p=>p.id===asked) : current;
   // While nobody can say which printer is the default, none is shown as it.
   const value = phase === "saving" ? asked : phase === "unconfirmed" ? "" : current?.id ?? "";
   return (
     <div className="default-printer">
       <label className="field">
         Default printer
+        <span aria-hidden="true" className="default-selection">
+          {value && displayed ? displayed.name + " · " + printerStatus(displayed) : phase === "unconfirmed" ? "Not confirmed" : "Choose a printer…"}
+          <span>⌄</span>
+        </span>
         <select aria-label="Default printer" aria-describedby="default-printer-help" value={value} disabled={phase === "saving" || phase === "unconfirmed"}
           onChange={(e) => void choose(e.target.value)}>
           {!value && <option value="" disabled>{phase === "unconfirmed" ? "Not confirmed" : "Choose a printer…"}</option>}
@@ -980,6 +988,7 @@ function PrinterRow({
   options?: SetupOptions;
   refresh: () => Promise<void>;
 }) {
+  const [inventory, showInventory] = useState(false);
   const [route, setRoute] = useState<Route | null>();
   const [model, setModel] = useState(p.model ?? "");
   const [message, setMessage] = useState("");
@@ -1009,6 +1018,8 @@ function PrinterRow({
       <p>
         {[p.address, p.backend].filter(Boolean).join(" · ")}
       </p>
+      {!isMonitoring(p) && <button disabled={p.state === "offline"} onClick={()=>showInventory(true)}>Loaded filaments…</button>}
+      {inventory && <PrinterInventory printer={p} close={()=>showInventory(false)} />}
       {p.mcps && p.mcps.length > 1 && (
         <label className="field">
           Printer MCP
@@ -1467,6 +1478,182 @@ function AddPrinter({
         >
           Add printer
         </Action>
+      </div>
+    </Modal>
+  );
+}
+
+function PrinterInventory({ printer, close }: { printer: Printer; close: () => void }) {
+  const [inventory, setInventory] = useState<PrinterFilaments>();
+  const [library, setLibrary] = useState<SpareFilament[]>([]);
+  const [profile, setProfile] = useState("");
+  const [ams, setAms] = useState("");
+  const [tray, setTray] = useState("");
+  const [target, setTarget] = useState("ams");
+  const [busy, setBusy] = useState(false);
+  const [reload, refresh] = useState(0);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let live = true;
+    setInventory(undefined);
+    setError("");
+    setMessage("");
+    setLibrary([]);
+    setProfile("");
+    setBusy(true);
+    void Promise.allSettled([printerFilaments(printer.id), listFilaments()]).then(
+      ([loaded, profiles]) => {
+        if (!live) return;
+        if (loaded.status === "fulfilled") setInventory(loaded.value);
+        else setError(writeMessage(loaded.reason));
+        if (profiles.status === "fulfilled") setLibrary(profiles.value.spools);
+        else setMessage("Couldn’t read the Filament Library.");
+        setBusy(false);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [printer.id, reload]);
+  const selected = library.find((s) => s.id === profile);
+  const valid = target !== "ams" || (/^\d+$/.test(ams) && Number(ams) <= 135 && /^[0-8]$/.test(tray));
+  async function declare() {
+    if (busy || !valid || !selected) return;
+    setBusy(true);
+    setMessage("");
+    setError("");
+    try {
+      // A tray's absolute slot is not the AMS unit/tray address. Never infer either from a display label.
+      const address =
+        target === "ams"
+          ? { amsId: Number(ams), trayId: Number(tray) }
+          : {
+              external: true as const,
+              ...(target === "external" ? {} : { nozzle: target as "main" | "deputy" }),
+            };
+      const reply = await setPrinterSlot({
+        destinationId: printer.id,
+        ...address,
+        libraryFilamentId: selected.id,
+      });
+      if (reply.spools) setInventory(reply.spools);
+      const outcome = slotUpdateOutcome(reply);
+      if (outcome.ok) {
+        setMessage(outcome.text);
+        setProfile("");
+      } else {
+        setError(outcome.text);
+      }
+    } catch (e) {
+      if (uncertainWrite(e)) {
+        setInventory(undefined);
+        const detail = writeMessage(e).trim();
+        setError(
+          detail && detail !== "[object Object]"
+            ? `${detail} Refresh to check the slot before trying again.`
+            : "Couldn’t confirm the change. Refresh to check the slot before trying again.",
+        );
+      } else setError(writeMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Modal
+      title={printer.name + " · Loaded filaments"}
+      onClose={() => {
+        if (!busy || !inventory) close();
+      }}
+    >
+      {inventory && (
+        <>
+          <SpoolRack {...inventory} />
+          {inventory.problem && <p className="notice">{inventory.problem}</p>}
+          {!inventory.filaments.length && !inventory.unavailable?.length && <p>No spools reported.</p>}
+          {printer.capabilities?.filaments !== "single" &&
+            printer.capabilities?.filaments !== "none" && (
+              <details className="slot-editor">
+                <summary>Declare a non-RFID spool</summary>
+                <p>
+                  Match the address to the loaded spool. This changes the printer’s stored filament
+                  information.
+                </p>
+                <fieldset className="profile-editor" disabled={busy}>
+                  <label className="field">
+                    Feed
+                    <select value={target} onChange={(e) => setTarget(e.target.value)}>
+                      <option value="ams">AMS</option>
+                      <option value="external">External spool</option>
+                      <option value="main">External spool · Main nozzle</option>
+                      <option value="deputy">External spool · Deputy nozzle</option>
+                    </select>
+                  </label>
+                  {target === "ams" && (
+                    <div className="profile-grid">
+                      <label className="field">
+                        AMS unit ID
+                        <input
+                          type="number"
+                          min={0}
+                          max={135}
+                          value={ams}
+                          onInput={(e) => setAms(e.currentTarget.value)}
+                        />
+                      </label>
+                      <label className="field">
+                        Tray ID (0–8)
+                        <input
+                          type="number"
+                          min={0}
+                          max={8}
+                          value={tray}
+                          onInput={(e) => setTray(e.currentTarget.value)}
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <label className="field">
+                    Filament Library
+                    <select
+                      aria-label="Loaded profile"
+                      value={profile}
+                      onChange={(e) => setProfile(e.target.value)}
+                    >
+                      <option value="">Choose a profile…</option>
+                      {library.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {[s.name, s.material, s.colour].filter(Boolean).join(" · ")}
+                        </option>
+                      ))}
+                    </select>
+                    {selected && <Swatch colour={selected.colour} opacity={selected.opacity} />}
+                  </label>
+                  {!library.length && <p>Add a profile in the Filament Library first.</p>}
+                  <button
+                    disabled={!valid || !selected || printer.state === "offline"}
+                    onClick={() => void declare()}
+                  >
+                    Assign to slot
+                  </button>
+                </fieldset>
+              </details>
+            )}
+        </>
+      )}
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {message && <p role="status">{message}</p>}
+      <div className="dialog-actions">
+        <button disabled={busy} onClick={() => refresh((n) => n + 1)}>
+          {busy ? "Working…" : "Refresh"}
+        </button>
+        <button disabled={busy && !!inventory} onClick={close}>
+          Done
+        </button>
       </div>
     </Modal>
   );

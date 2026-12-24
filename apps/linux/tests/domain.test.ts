@@ -1,15 +1,17 @@
+import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow, waitForSlice } from "./desktop";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ar, canLocate, gallery, partMesh, drawnColour, drawnParts, pictureFor, photoPicture, still, filePath, stageStill, pictureClock, PICTURE_PATIENCE_MS, NOT_DRAWN_LINE } from "../src/gallery";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ProjectPage } from "../src/ProjectView";
-import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designThumbnail, inheritedConversation, sealedLine, showingDesign, twoTruthsLine, viewingLine } from "../src/designs";
+import { ProjectPage, ProjectView } from "../src/ProjectView";
+import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designThumbnail, inheritedConversation, pageDesign, sealedLine, showingDesign, twoTruthsLine, viewingLine } from "../src/designs";
 import {
   MAKE_FROM_SCAN, FIT_CHOICE, COPY_CHOICE, USE_EXISTING_SCAN, canMakeFromScan, scanLineage, scansToReuse, scannedLine,
   FIT_SIZE_SOURCES, fitSizeDetail, fitMissing, makeFromScanParams, newFitChoice, newProjectParams,
   pageActions,
+  activeSpoolText,
   projectPage,
   codeEngineRow,
   passEnding,
@@ -35,6 +37,10 @@ import {
   offeredChoices,
   printRequest,
   shownSlice,
+  stageTint,
+  matchPartFilamentIndex,
+  resolvePartTints,
+  slotUpdateOutcome,
   guardPlate,
   parseLayers,
   searchProject,
@@ -97,7 +103,11 @@ test("a project's picture is the object alone on the stage, never a photo of the
 test("every client derives the same pictures from the shared gallery cases", () => {
   const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
   assert.ok(doc.cases.length >= 8);
-  for (const item of doc.cases) {
+  // `designs`: a sealed design shown from its history has its own pictures, never the newest design's.
+  const shownCases = doc.cases.flatMap((item: { name: string; project: Project; designs?: Record<string, unknown[]> }) => [item,
+    ...Object.entries(item.designs ?? {}).map(([id, entries]) => ({ name: `${item.name}, design ${id}`, project: showingDesign(item.project, id), entries }))]);
+  assert.ok(shownCases.length > doc.cases.length);
+  for (const item of shownCases) {
     const entries = gallery(item.project as Project);
     assert.deepEqual(entries.map((e) => e.id), item.entries.map((e: { id: string }) => e.id), item.name);
     if (item.photoPicture) assert.equal(photoPicture(item.project as Project), item.photoPicture, item.name);
@@ -125,6 +135,37 @@ test("every client derives the same pictures from the shared gallery cases", () 
   }
   const many = doc.cases.find((c: { name: string }) => c.name.includes("six plates"));
   assert.equal(gallery(many.project).length, 6, "a designer's six plates: six labelled entries");
+});
+
+test("an earlier design never carries the newest design's plates or plate choice", () => {
+  const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
+  const p = doc.cases.find((c: { name: string }) => c.name.startsWith("a fit laid out on two plates")).project as Project;
+  const [onePiece, threePlates, newest] = p.versions!.map((v) => showingDesign(p, v.id));
+  assert.equal(onePiece!.plates, undefined);
+  assert.equal(onePiece!.publishedSelection, undefined);
+  assert.deepEqual(threePlates!.plates!.map((plate) => [plate.plateIndex, plate.name, plate.selected]), [[0, "Cradle", false], [1, "Feet", false], [2, "Clips", false]]);
+  assert.equal(threePlates!.publishedSelection, undefined);
+  assert.deepEqual(newest!.plates, p.plates, "the same file: its plates as they are, with what printed and which is chosen");
+  assert.deepEqual(newest!.publishedSelection, p.publishedSelection);
+  assert.equal(p.plates!.length, 2, "the project itself is untouched");
+});
+
+test("two designs of the very same file: only the page's own has the plates' progress and choice", () => {
+  const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
+  const p = doc.cases.find((c: { name: string }) => c.name.startsWith("a fit laid out on two plates")).project as Project;
+  const newest = p.versions!.at(-1)!;
+  const again = { ...newest, id: "again", sealedAtMs: newest.sealedAtMs + 1 };
+  const page = { ...p, versions: [...p.versions!, again], current: { ...p.current!, designId: again.id },
+    plates: p.plates!.map((plate, i) => ({ ...plate, selected: i === 0, status: "printed", completedAtMs: 5, uncertain: true })) } as Project;
+  const own = showingDesign(page, again.id), other = showingDesign(page, newest.id);
+  assert.deepEqual(own.plates, page.plates);
+  assert.deepEqual(own.publishedSelection, page.publishedSelection);
+  assert.deepEqual(other.plates!.map((plate) => [plate.id, plate.name, plate.thumbnail]), page.plates!.map((plate) => [plate.id, plate.name, plate.thumbnail]));
+  assert.ok(other.plates!.every((plate) => !plate.selected && plate.status === "not-printed" && !("completedAtMs" in plate) && !("uncertain" in plate)));
+  assert.equal(other.publishedSelection, undefined);
+  assert.equal(other.current?.designId, newest.id);
+  // An older companion doesn't say whose the rows are: they stay with their file.
+  assert.deepEqual(showingDesign({ ...page, current: p.current }, newest.id).plates, page.plates);
 });
 
 test("a finished print asks Did it fit? until it's answered, as the other clients do", () => {
@@ -266,6 +307,14 @@ test("search includes conversation but excludes paths and identifiers", () => {
     true,
   );
 });
+test("an active spool uses a declared or tagged name and keeps the location and swatch separate", () => {
+  const slot = {slot: "34", material: "PETG", color: "#F9C1BD"};
+  assert.equal(activeSpoolText(slot), "34 · PETG");
+  assert.equal(activeSpoolText({...slot, name: "Beige"}), "34 · PETG");
+  assert.equal(activeSpoolText({...slot, label: "AMS-3H 7", name: "Translucent Pink PETG", nameSource: "rfid"}), "AMS-3H 7 · Translucent Pink PETG");
+  assert.equal(activeSpoolText({...slot, name: "My pink", nameSource: "manual"}), "34 · My pink");
+});
+
 test("layer pauses use exact integers within the estimate, unique and sorted", () => {
   assert.deepEqual(parseLayers("5, 2, 5", 6), [2, 5]);
   for (const s of ["1", "2.5", "2oops", "9", "-4"])
@@ -379,6 +428,11 @@ test("the print sheet's estimate slices exactly what Print sends, and Print send
   assert.deepEqual((estimateRequest("o1", plain) as { colour?: unknown }).colour, { material: "PETG" });
   assert.equal("pauseBeforeLayers" in estimateRequest("o1", plain), false);
   assert.equal("expectedPlate" in printRequest("o1", plain, sha), false);
+  // The design goes back with its slice, and only in Print: the companion's estimate takes no such field.
+  assert.deepEqual(printRequest("o1", choices, sha, "plate-1", false, undefined, "design-1"),
+    { ...same, expectedPlate: "plate-1", designId: "design-1", sliceSha256: sha });
+  assert.equal("designId" in printRequest("o1", plain, sha), false);
+  assert.equal("designId" in same, false);
   // Only an estimate whose pictures are of its own sliced file can be printed.
   const views = [
     { name: "top", label: "From above", png: "iVBORw0KGgo=", width: 400, height: 400 },
@@ -871,7 +925,7 @@ test("a pass that stopped to ask or stopped short never reads as all ticks", () 
   assert.deepEqual(marks("unchanged"), ["✓", "✓"]);
   assert.deepEqual(marks("needs_closeup"), ["✓", "?"]);
   assert.deepEqual(marks("needs_file"), ["✓", "?"]);
-  for (const status of ["capped", "failed", "interrupted"]) assert.deepEqual(marks(status), ["✓", "✕"], status);
+  for (const status of ["capped", "failed", "interrupted", "cancelled"]) assert.deepEqual(marks(status), ["✓", "✕"], status);
   assert.equal(passEnding({ status: "failed" }), undefined, "a running pass has not ended");
   assert.deepEqual(stages.map((_, i) => stageMark({ stages: [stages[0], { id: "working", words: "Designing it" }] }, i)), ["✓", "◌"]);
 });
@@ -1207,6 +1261,64 @@ test("a design that went to the printer is never called unprinted, and Activity 
   assert.equal(sealedLine({ ...sent, versions: [sent.versions![1]!] }, 1793836000000), undefined, "one design: no mark");
 });
 
+test("the page's design is the one the computer names: an earlier one, or one not kept yet, never just the last", () => {
+  const showing = (designId: string | undefined, more: object = {}) => ({ ...hanger, ...more, current: { ...hanger.current!, designId } }) as Project;
+  const ids = (list: { id: string }[]) => list.map((v) => v.id);
+  // The page went back to the wider rest: the newest is listed and opens, and the wider one is the page itself.
+  const back = showing(widerDesign!.id);
+  assert.equal(pageDesign(back)?.id, widerDesign!.id);
+  assert.deepEqual(ids(designHistory(back).have), [firstDesign!.id]);
+  assert.deepEqual(ids(designHistory(back).earlier), [newestDesign!.id]);
+  assert.equal(earlierOnStage(back, newestDesign!.id)?.id, newestDesign!.id);
+  assert.equal(earlierOnStage(back, widerDesign!.id), undefined);
+  assert.equal(twoTruthsLine(back, "UTC"), "Ready · another design printed Nov 4");
+  assert.match(viewingLine(back, newestDesign!, "UTC"), /^Saved design · /);
+  // The page's own design was printed, or answered: there is no new one.
+  assert.equal(twoTruthsLine(showing(firstDesign!.id)), undefined);
+  // A pass stopped at its limit: nothing kept is the page's, even with one kept design of the very same file.
+  const capped = showing("not-kept", { versions: [firstDesign!] });
+  assert.equal(pageDesign(capped), undefined);
+  assert.ok(designHistory(capped).showsSections);
+  assert.deepEqual(ids(designHistory(capped).have), [firstDesign!.id]);
+  assert.equal(earlierOnStage(capped, firstDesign!.id)?.id, firstDesign!.id);
+  assert.equal(twoTruthsLine(capped, "UTC"), versionsDoc.expected.line);
+  const unprinted = showing("not-kept", { versions: [newestDesign!], prints: [] });
+  assert.deepEqual(ids(designHistory(unprinted).earlier), [newestDesign!.id]);
+  assert.equal(twoTruthsLine(unprinted), undefined);
+  assert.equal(sealedLine({ ...unprinted, versions: [{ ...newestDesign!, passStartedAtMs: 7 }] }, 7, "UTC"), "This became the Nov 6 design");
+  // Named as the newest, or not named at all (an older companion): as before.
+  for (const p of [showing(newestDesign!.id), hanger]) {
+    assert.equal(pageDesign(p)?.id, newestDesign!.id);
+    assert.deepEqual(ids(designHistory(p).earlier), versionsDoc.expected.earlier);
+    assert.equal(earlierOnStage(p, newestDesign!.id), undefined);
+  }
+  assert.equal(designHistory(showing(newestDesign!.id, { versions: [newestDesign!] })).showsSections, false);
+});
+
+test("a design being looked at that becomes the page's own hands the stage back to the page, and it stays there", async () => {
+  const at = (designId: string, updatedAtMs: number) => ({ ...hanger, updatedAtMs, current: { ...hanger.current!, designId } }) as Project;
+  await withDesktop(() => new Promise(() => {}), async (page, show) => {
+    const view = (p: Project) => createElement(ProjectView, {
+      project: p, printers: [], apply() {}, mutate: async () => ({}), onBack() {},
+      changes: { queue: [], loaded: true, error: "", enqueue: async () => {}, discard: async () => {}, retry: async () => {} } as never,
+      capabilities: { projectSettings: true }, projects: [p], onOpenProject() {},
+    });
+    const looking = () => !!page.querySelector('[data-testid="viewing-earlier-design"]');
+    await show(view(at(newestDesign!.id, 1)));
+    assert.ok(!looking());
+    const row = [...page.querySelectorAll('[data-testid="design-history"] button')].find((b) => b.textContent!.includes("A wider rest."));
+    assert.ok(row);
+    await act(async () => { (row as HTMLButtonElement).click(); });
+    assert.ok(looking());
+    await show(view(at(newestDesign!.id, 2)));
+    assert.ok(looking(), "another read of the same design keeps the one being looked at");
+    await show(view(at(widerDesign!.id, 3)));
+    assert.ok(!looking());
+    await show(view(at(newestDesign!.id, 4)));
+    assert.ok(!looking(), "a later design is not covered by the one looked at before");
+  });
+});
+
 // #613: a project made from another shows what was asked and answered there.
 test("inherited-history.json: a made project shows its source's conversation, read-only, with projects present", () => {
   const [source, made] = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/inherited-history.json", import.meta.url), "utf8")) as Project[];
@@ -1295,6 +1407,8 @@ test("the project page with other projects present: designs under the stage, an 
   const quiet = { ...page, ask: undefined } as Project;
   const live = pageOf(page, undefined, projects, queue), quietLive = pageOf(quiet, undefined, projects, queue);
   const viewing = pageOf(page, firstDesign!.id, projects, queue), quietViewing = pageOf(quiet, firstDesign!.id, projects, queue);
+  assert.doesNotMatch(pageOf({ ...page, kind: "fit" }, undefined, projects), /Add original files/);
+  assert.match(pageOf({ ...page, kind: "published" }, undefined, projects), /Add original files/);
   assert.equal(disabled(/<button[^>]*data-testid="print"[^>]*>/.exec(quietViewing)![0]), true, "Print waits while an earlier design is on the stage");
   assert.equal(disabled(/<button[^>]*data-testid="print"[^>]*>/.exec(quietLive)![0]), false, "Print works with the newest on the stage");
   for (const html of [live, viewing]) {
@@ -1316,11 +1430,15 @@ test("the project page with other projects present: designs under the stage, an 
     ["Retry saved request (objects.correct)", (h) => buttonTag(h, "Retry saved request")],
     ["a queued change's retry", (h) => buttonTag(h, "I checked the conversation; retry")],
     ["the open question", (h) => fieldsetTag(h, "ask-wait")],
-    ["the plates", (h) => fieldsetTag(h, "plates-wait")],
   ];
   for (const [name, tag] of paths) {
     assert.equal(disabled(tag(viewing)), true, `${name} waits while an earlier design is on the stage`);
     assert.equal(disabled(tag(live)), false, `${name} works with the newest on the stage`);
+  }
+  // The page's plates, their controls and how many printed are about the page's own design, never another one's.
+  for (const words of [/data-testid="plates"/, /0 of 1 plates printed/, /Mark selected plate printed/]) {
+    assert.match(live, words);
+    assert.doesNotMatch(viewing, words);
   }
   // The question's own controls sit inside the waiting card.
   const ask = viewing.slice(viewing.indexOf('data-testid="ask-wait"'));
@@ -1374,57 +1492,6 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 });
 
 // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
-// Exercise the real React controls. Only Tauri IPC and the native dialog are replaced.
-async function withDesktop(
-  answer: (method: string, params: Record<string, unknown>) => unknown,
-  exercise: (page: HTMLElement, show: (element: import("react").ReactElement) => Promise<void>) => Promise<void>,
-  companion: { capabilities?: Record<string, unknown>; events?: () => Promise<unknown> } = {},
-) {
-  const { parseHTML } = await import("linkedom");
-  const { act } = await import("react");
-  const { mockIPC, clearMocks } = await import("@tauri-apps/api/mocks");
-  const { window } = parseHTML("<!doctype html><html><body><main></main></body></html>");
-  const undo: (() => void)[] = [];
-  const install = (key: string, value: unknown) => {
-    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
-    undo.push(() => {
-      if (previous) Object.defineProperty(globalThis, key, previous);
-      else Reflect.deleteProperty(globalThis, key);
-    });
-    Object.defineProperty(globalThis, key, { value, configurable: true });
-  };
-  install("window", window);
-  install("document", window.document);
-  install("IS_REACT_ACT_ENVIRONMENT", true);
-  const dialog = Object.getPrototypeOf(window.document.createElement("dialog"));
-  dialog.showModal = function () { this.setAttribute("open", ""); };
-  dialog.close = function () { this.removeAttribute("open"); };
-  const page = window.document.querySelector("main")!;
-  const { createRoot } = await import("react-dom/client");
-  const root = createRoot(page);
-  mockIPC(async (command, args) => {
-    if (command === "host_action") return { configured: true, running: true };
-    if (command === "load_change_queue") return [];
-    if (command === "save_change_queue") return;
-    assert.equal(command, "control");
-    const { method, params } = args as {method: string; params: Record<string, unknown>};
-    if (method === "events.wait") return companion.events?.() ?? new Promise(() => {});
-    if (method === "confirmations.list") return {items: []};
-    if (method === "settings.get") return {settings: {}};
-    if (method === "status.get") return {capabilities: companion.capabilities ?? {}};
-    return answer(method, params);
-  });
-  try {
-    await exercise(page, async element => { await act(async () => { root.render(element); }); });
-  } finally {
-    await act(async () => { root.unmount(); });
-    clearMocks();
-    delete dialog.showModal;
-    delete dialog.close;
-    for (const restore of undo.reverse()) restore();
-  }
-}
-
 test("#778: with a saved project, retry an unanswered version lookup in Settings without installing", async () => {
   const { act } = await import("react");
   const { App } = await import("../src/App.tsx");
@@ -1759,8 +1826,8 @@ test("#892: a busy monitor with a saved project has no spool or preview request 
       choice.dispatchEvent(new window.Event("change", {bubbles: true}));
     });
     assert.doesNotMatch(page.textContent!, /shows printer status only/);
-    assert.match(page.textContent!, /Print on Office/);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 650)); });
+    assert.match(page.textContent!, /Slice to Print/);
+    await sliceNow(page);
     assert.match(page.textContent!, /Office sample preview/);
     assert.equal(requests[0], "objects.selectPrinter");
     assert.deepEqual(requests.slice(1).sort(), [
@@ -1810,13 +1877,15 @@ test("#631: the print sheet explains the proposed spool and re-slices with the c
   }, async (page,show) => {
     await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
     assert.match(page.textContent!,/Black PLA is feeding the printer now/);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.deepEqual(seen,[]);
+    await sliceNow(page);
     const option = [...page.querySelectorAll<HTMLOptionElement>("option")].find(el => el.textContent?.includes("Teal PETG"))!;
     await act(async () => {
       option.selected = true;
       option.closest("select")!.dispatchEvent(new window.Event("change",{bubbles:true}));
     });
-    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.deepEqual(seen,["GFA00"]);
+    await sliceNow(page);
     assert.doesNotMatch(page.textContent!,/Black PLA is feeding the printer now/);
     assert.deepEqual(seen,["GFA00","GFG01"]);
     assert.match(page.textContent!,/The preview uses the selected spool/);
@@ -1854,7 +1923,8 @@ test("#858: show both part names and send the same ordered choices as the previe
     assert.ok(base && letters);
     assert.match(letters.closest("label")!.textContent!, /Letters and inscription/);
     assert.match(letters.textContent!, /A1 · Matte Charcoal Black PLA Basic/);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 680)); });
+    assert.equal(requests.length, 0);
+    await sliceNow(page);
     const send = [...page.querySelectorAll("button")].find(el => el.textContent === "Print on Studio");
     assert.ok(send && !send.disabled);
     await act(async () => { send.click(); });
@@ -1896,7 +1966,8 @@ test("#631: the fixed-feed sheet waits for a successful read and shows the MCP's
     assert.ok(retry);
     await act(async () => { retry.click(); });
     assert.match(page.textContent!,/Check the loaded spool/);
-    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
+    assert.equal(estimates,0);
+    await sliceNow(page);
     assert.equal(estimates,1);
     assert.match(page.textContent!,/Check the loaded spool against the preset/);
   });
@@ -1961,9 +2032,10 @@ test("#631: a 3MF without editable mappings previews without requesting or overr
     return {object:saved};
   }, async (page,show) => {
     await show(createElement(PrintSheet,{project:saved,printers,apply(){},onClose(){}}));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve,650)); });
     assert.ok(calls.includes("objects.colourMapping"));
     assert.ok(!calls.includes("objects.filaments"));
+    assert.deepEqual(estimates,[]);
+    await sliceNow(page);
     assert.deepEqual(estimates,[[undefined,undefined,undefined,undefined]]);
     assert.doesNotMatch(page.textContent!, /loaded spool|Loaded filament|Choose a spool|What.s loaded/i);
     assert.match(page.textContent!, /Review this plate/);
@@ -1986,36 +2058,12 @@ function pendingReply() {
   return {promise, resolve, reject};
 }
 
-function desktopButton(page: HTMLElement, text: string) {
-  const button = [...page.querySelectorAll("button")].find(b => b.textContent?.trim() === text);
-  assert.ok(button, "Missing button " + text);
-  return button;
-}
-async function press(page: HTMLElement, text: string) {
-  await act(async () => { desktopButton(page, text).click(); });
-}
-async function fillInput(page: HTMLElement, selector: string, value: string) {
-  const input = page.querySelector<HTMLInputElement>(selector)!;
-  await act(async () => {
-    input.value = value;
-    input.dispatchEvent(new window.Event("input", {bubbles:true}));
-  });
-}
-async function chooseOption(page: HTMLElement, selector: string, value: string) {
-  const select = page.querySelector<HTMLSelectElement>(selector)!;
-  await act(async () => {
-    select.querySelector<HTMLOptionElement>(`option[value="${value}"]`)!.selected = true;
-    select.dispatchEvent(new window.Event("change", {bubbles:true}));
-  });
-}
-const waitForSlice = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 660)); });
-
 test("Filament Library validates labels and RGB without treating a spare as a loaded tray", () => {
   const spare = {material:"PLA", colour:"#12ab56"};
   assert.equal(spareProblem(spare), undefined);
   assert.equal(spareProblem({...spare, material:"m".repeat(48), name:"n".repeat(80)}), undefined);
   for (const material of [" ", "m".repeat(49), "A\nB", "A\u200bB"]) assert.ok(spareProblem({...spare, material}));
-  for (const colour of ["red", "FFFFFF", "#FFFFF", "#FFFFFF88", "#GABCDE"]) assert.ok(spareProblem({...spare, colour}));
+  for (const colour of ["red", "FFFFFF", "#FFFFF", "#FFFFFF8", "#GABCDE"]) assert.ok(spareProblem({...spare, colour}));
   assert.ok(spareProblem({...spare, name:"n".repeat(81)}));
 });
 
@@ -2029,6 +2077,7 @@ test("Settings with projects present opens Filament Library, searches, adds, edi
     if (method === "objects.printers") return { destinations: [] };
     if (method === "jobs.active") return {items: []};
     if (method === "printers.mcps") return {packages:[]};
+    if (method === "filaments.presets") return {presets:[],fallbackDefaults:{}};
     if (method === "filaments.list") return {spools:[old]};
     writes.push([method,params]);
     return {spools:method === "filaments.remove" ? [old] : [old,{id:"new", ...params}]};
@@ -2071,6 +2120,7 @@ test("an uncertain spare save requires a reload and the 256-spool cap only block
   const { FilamentLibrary } = await import("../src/FilamentLibrary");
   let reads = 0, writes = 0;
   await withDesktop(method => {
+    if (method === "filaments.presets") return {presets:[],fallbackDefaults:{}};
     if (method === "filaments.list") return {spools: ++reads === 1 ? [] :
       Array.from({length:256}, (_, i) => ({id:String(i),material:"PLA",colour:"#EEFFFF"}))};
     writes++;
@@ -2130,11 +2180,14 @@ const bracket = {...stl,id:"b",title:"Bracket",updatedAtMs:2};
 const foot = {...stl,id:"f",title:"Foot",updatedAtMs:3};
 const dock = {destinationId:"h3c",slot:0,material:"PLA",name:"Black",colour:"#000000",filamentId:"one",label:"Dock 1 · 0.4 mm · Standard flow",suggested:true};
 
-test("Print Together only offers finished STLs and numbers groups in pick order after removal", () => {
+test("Print Together offers finished STLs and 3MFs and numbers groups in pick order after removal", () => {
   for (const state of ["ready","printed","confirmed","sent","failed"]) assert.ok(plateEligible({...stl,state}));
   for (const state of ["new","printing","touching-up","waiting"]) assert.ok(!plateEligible({...stl,state}));
   assert.ok(!plateEligible({...stl,current:{...stl.current,draft:{}}}));
-  assert.ok(!plateEligible({...stl,current:{...stl.current,model:"current/plate.3mf"}}));
+  assert.ok(plateEligible({...stl,current:{...stl.current,model:"current/plate.3mf"}}));
+  assert.ok(plateEligible({...stl,current:{...stl.current,model:"current/plate.3MF"}}));
+  assert.ok(!plateEligible({...stl,current:{...stl.current,model:"../escape.3mf"}}));
+  assert.ok(!plateEligible({...stl,current:{...stl.current,model:"current/part.obj"}}));
   assert.ok(!plateEligible({...stl,print:{...stl.print,uncertain:true}} as Project));
   assert.ok(!plateEligible({...stl,plates:stl.plates!.map(p => ({...p,uncertain:true}))}));
   const group = Symbol();
@@ -2144,6 +2197,125 @@ test("Print Together only offers finished STLs and numbers groups in pick order 
   picks.set(bracket,Symbol());
   assert.deepEqual(plateItems(picks,false).map(i => i.filament),[1,2,3]);
   assert.deepEqual(plateItems(picks,true).map(i => i.filament),[1,1,1]);
+  // Repeated copies of the same project keep distinct or shared filament slots.
+  const copyGroup = Symbol();
+  const repeated = [
+    { key: 1, project: stl, group: copyGroup },
+    { key: 2, project: stl, group: Symbol() },
+    { key: 3, project: stl, group: copyGroup },
+  ];
+  assert.deepEqual(plateItems(repeated, false), [
+    { id: stl.id, updatedAtMs: stl.updatedAtMs, filament: 1 },
+    { id: stl.id, updatedAtMs: stl.updatedAtMs, filament: 2 },
+    { id: stl.id, updatedAtMs: stl.updatedAtMs, filament: 1 },
+  ]);
+  assert.deepEqual(plateItems(repeated, true).map((i) => i.filament), [1, 1, 1]);
+});
+
+test("Print Together allows 3MF models and repeated copies of the same project", async () => {
+  const { PlatePlanner, planPlate } = await import("../src/PlatePlanner");
+  const threeMf = { ...stl, id: "m3", title: "Clip", updatedAtMs: 7, current: { model: "current/clip.3mf", renders: [] } };
+  const writes: unknown[] = [];
+  let finished: Project | undefined;
+  const made = { ...threeMf, id: "made-plate", title: "Clip plate" };
+  await withDesktop((method, params) => {
+    if (method === "objects.makePlate") {
+      writes.push(params);
+      return { object: made };
+    }
+    return {};
+  }, async (page, show) => {
+    await show(createElement(PlatePlanner, {
+      plan: planPlate(livePrinter, threeMf, [threeMf]),
+      printers: [livePrinter],
+      finish: (p) => { finished = p; },
+    }));
+    assert.ok(desktopButton(page, "Create Plate").disabled, "one copy alone cannot create a plate");
+    const addBtn = page.querySelector<HTMLButtonElement>('[aria-label="Add another copy of Clip"]')!;
+    const removeBtn = page.querySelector<HTMLButtonElement>('[aria-label="Remove a copy of Clip"]')!;
+    assert.ok(removeBtn.disabled, "anchored project keeps at least one copy");
+    await act(async () => { addBtn.click(); });
+    assert.equal(desktopButton(page, "Create Plate").disabled, false);
+    assert.match(page.textContent!, /2 selected · 2 colors/);
+    // Third copy exceeds 2-color limit until it shares a spool with copy 1.
+    await act(async () => { addBtn.click(); });
+    assert.match(page.textContent!, /supports up to 2 colors/);
+    assert.ok(desktopButton(page, "Create Plate").disabled);
+    await chooseOption(page, 'select[aria-label="Color for Clip (3)"]', "m3");
+    assert.equal(desktopButton(page, "Create Plate").disabled, false);
+    assert.match(page.textContent!, /3 selected · 2 colors/);
+    await press(page, "Create Plate");
+    assert.deepEqual(writes, [{
+      destinationId: "h3c",
+      items: [
+        { id: "m3", updatedAtMs: 7, filament: 1 },
+        { id: "m3", updatedAtMs: 7, filament: 2 },
+        { id: "m3", updatedAtMs: 7, filament: 1 },
+      ],
+    }]);
+    assert.equal(finished?.id, "made-plate");
+  });
+});
+
+test("ProjectView cancels active passes, displays cancelled pass status, and allows deleting active/queued projects", async () => {
+  const { ProjectView } = await import("../src/ProjectView");
+  const { passWords } = await import("../src/domain");
+  assert.equal(passWords({ endedAtMs: 2, status: "cancelled" }), "Cancelled");
+  const calls: [string, object | undefined][] = [];
+  const running: Project = {
+    ...project,
+    state: "touching-up",
+    passes: [{ startedAtMs: 1, stages: [{ id: "working", words: "Designing it" }] }],
+  };
+  const afterCancel: Project = {
+    ...running,
+    state: "ready",
+    passes: [{ startedAtMs: 1, endedAtMs: 2, status: "cancelled", words: "Cancelled" }],
+  };
+  let deleted = false;
+  const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
+  await withDesktop(() => ({}), async (page, show) => {
+    const mutate = async (method: string, params?: object) => {
+      calls.push([method, params]);
+      if (method === "objects.cancelPass") return { object: afterCancel };
+      return {};
+    };
+    await show(createElement(ProjectView, {
+      project: running,
+      printers: [livePrinter],
+      apply: () => {},
+      mutate,
+      onBack: () => { deleted = true; },
+      changes,
+    }));
+    await press(page, "Cancel pass");
+    assert.deepEqual(calls[0], ["objects.cancelPass", { id: running.id }]);
+
+    // Activity tab shows Cancel pass for running pass and Cancelled after it ends.
+    await press(page, "Activity");
+    assert.ok(desktopButton(page, "Cancel pass"), "Activity tab shows Cancel pass on the running pass");
+
+    // Project settings allows deleting an active/queued project (not blocked like active print).
+    await press(page, "Project settings");
+    await press(page, "Delete…");
+    assert.match(page.textContent!, /Stop the active pass and delete/);
+    assert.equal(desktopButton(page, "Delete project").disabled, false);
+    await press(page, "Delete project");
+    assert.deepEqual(calls[1], ["objects.delete", { id: running.id }]);
+    assert.equal(deleted, true);
+
+    // Cancelled pass displays cleanly in Activity tab.
+    await show(createElement(ProjectView, {
+      project: afterCancel,
+      printers: [livePrinter],
+      apply: () => {},
+      mutate,
+      onBack: () => {},
+      changes,
+    }));
+    await press(page, "Activity");
+    assert.match(page.textContent!, /Pass 1 · Cancelled/);
+  });
 });
 
 async function togglePart(page: HTMLElement, name: string) {
@@ -2192,8 +2364,9 @@ test("Print Together searches, enforces the color limit, groups selected STLs an
     assert.deepEqual(applied,[made]);
     assert.match(page.textContent!, /Combined projects/);
     assert.match(page.textContent!, /Combined base.*Dock 1 · 0.4 mm · Standard flow/);
-    assert.doesNotMatch(page.textContent!, /Print Together|Loaded filament/);
-    await waitForSlice();
+    assert.doesNotMatch(page.textContent!, /Loaded filament/);
+    assert.deepEqual(estimates,[]);
+    await sliceNow(page);
     assert.deepEqual(estimates,["made"]);
   });
 });
@@ -2236,13 +2409,13 @@ test("offline defaults and pinned aliases stay offline with no reads until an ex
       await show(createElement(PrintSheet,{project:{...saved,printerDestinationId},projects:[stl,foot],printers,defaultDestinationId,apply(){},onClose(){}}));
       assert.match(page.textContent!,/P1S is offline. Choose another printer or wait for it to reconnect\./);
       assert.doesNotMatch(page.textContent!,/Print Together/);
-      assert.ok(desktopButton(page,"Print on P1S").disabled);
+      assert.ok(desktopButton(page,"Slice to Print").disabled);
       assert.equal(calls.length,0);
     }
     await chooseOption(page,"select","h3c");
     assert.equal(calls[0],"objects.selectPrinter");
     assert.match(page.textContent!,/Dock 1/);
-    await waitForSlice();
+    await sliceNow(page);
     assert.match(page.textContent!,/Fresh preview/);
     assert.doesNotMatch(page.textContent!,/P1S is offline/);
   });
@@ -2262,7 +2435,7 @@ test("a reconnected catalog default loads inventory without pinning a project", 
     await show(sheet("offline"));
     assert.equal(calls.length,0);
     await show(sheet("ready"));
-    await waitForSlice();
+    await sliceNow(page);
     assert.match(page.textContent!,/Reconnected preview/);
     assert.doesNotMatch(page.textContent!,/Print Together/);
     assert.ok(!calls.includes("objects.selectPrinter"));
@@ -2301,13 +2474,13 @@ test("a late P1S inventory error and mapping never replace the H3C dock selectio
       oldRevision.resolve({filaments:[{...dock,label:"Stale spool"}]});
     });
     assert.doesNotMatch(page.textContent!,/Late P1S error|Old P1S part|Stale spool/);
-    await waitForSlice();
+    await sliceNow(page);
     const option = [...page.querySelectorAll("option")].find(o => o.textContent?.includes("Dock 2"))!;
     await act(async () => {
       option.selected = true;
       option.closest("select")!.dispatchEvent(new window.Event("change",{bubbles:true}));
     });
-    await waitForSlice();
+    await sliceNow(page);
     assert.deepEqual(requests,profiles);
   });
 });
@@ -2327,9 +2500,9 @@ test("a late failed estimate cannot overwrite a different printer’s successful
     return {object:saved};
   }, async (page,show) => {
     await show(createElement(PrintSheet,{project:saved,printers:[{...offlinePrinter,state:"ready"},livePrinter],apply(){},onClose(){}}));
-    await waitForSlice();
+    await sliceNow(page);
     await chooseOption(page,"select","h3c");
-    await waitForSlice();
+    await sliceNow(page);
     await act(async () => { old.reject(new Error("Old preview failed")); });
     assert.deepEqual(estimates,["p1s","h3c"]);
     assert.match(page.textContent!,/H3C preview/);
@@ -2541,9 +2714,9 @@ test("#913: Print names the printer its preview was sliced for, only to a compan
         defaultDestinationId,capabilities,apply(){},onClose(){}});
       // The project follows the default, saved under the printer's other id; it changes while the first printer slices.
       await show(sheet("old"));
-      await waitForSlice();
+      await sliceNow(page);
       await show(sheet("h3c"));
-      await waitForSlice();
+      await sliceNow(page);
       await act(async () => { old.resolve(slice("p1s","a")); });
       assert.deepEqual(sliced,["p1s","h3c"]);
       assert.ok(page.querySelector('img[alt="h3c from above"]'));
@@ -2576,6 +2749,7 @@ const range = (from: number, to: number) => Array.from({length:to - from},(_,i) 
 const reasons = (page: HTMLElement) => [...page.querySelectorAll(".spool-notes li small")].map(e => e.textContent);
 async function pickSpool(select: HTMLSelectElement, slot: number) {
   await act(async () => {
+    select.querySelectorAll("option[selected]").forEach((o) => o.removeAttribute("selected"));
     select.querySelector<HTMLOptionElement>(`option[value="${slot}"]`)!.selected = true;
     select.dispatchEvent(new window.Event("change",{bubbles:true}));
   });
@@ -2604,7 +2778,8 @@ test("#912: all nine usable spools are choices, and a reply without unavailable 
     await withSpools(() => ({filaments:spools(0,9).map(f => ({...f,suggested:f.slot === 8})),...extra}), async (page,sent) => {
       assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,9),blocked:[]});
       assert.ok(!page.querySelector(".spool-notes"));
-      await waitForSlice();
+      assert.deepEqual(sent,[],"never auto-slices on open");
+      await sliceNow(page);
       assert.deepEqual(sent,[8]);
     });
 });
@@ -2615,11 +2790,11 @@ test("#912: four usable and five blocked spools all show, each blocked one with 
     assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,4),blocked:range(4,9)});
     assert.deepEqual(reasons(page),blocked.map(f => f.reason));
     assert.match(page.textContent!,/B1 · Spool 5Slot 5 can’t reach this nozzle\./);
-    await waitForSlice();
     assert.deepEqual(sent,[],"a blocked spool's suggestion chooses nothing");
-    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
     await pickSpool(spoolSelect(page)!,2);
-    await waitForSlice();
+    assert.deepEqual(sent,[],"picking a spool never auto-slices");
+    await sliceNow(page);
     assert.deepEqual(sent,[2]);
     assert.equal(reasons(page).length,5);
   });
@@ -2634,9 +2809,8 @@ test("#912: with every spool blocked nothing is sent, and Read Again recovers wi
       assert.doesNotMatch(page.textContent!,/No loaded spools were reported|What’s loaded|Check the loaded spool/);
       assert.deepEqual(offered(spoolSelect(page)!),{usable:[],blocked:range(0,9)});
       assert.equal(reasons(page).length,9);
-      await waitForSlice();
       assert.deepEqual(sent,[]);
-      assert.ok(desktopButton(page,"Slice again").disabled);
+      assert.ok(desktopButton(page,"Slice to Print").disabled);
 
       reply = {filaments:[],unavailable:cannot(spools(0,9,"p1s"))};
       await press(page,"Read Again");
@@ -2650,7 +2824,7 @@ test("#912: with every spool blocked nothing is sent, and Read Again recovers wi
       assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,9),blocked:[]});
       assert.ok(!page.querySelector(".spool-notes"));
       await pickSpool(spoolSelect(page)!,7);
-      await waitForSlice();
+      await sliceNow(page);
       assert.deepEqual(sent,[7]);
     }, printer);
   }
@@ -2678,14 +2852,13 @@ test("#912: a refresh or another printer clears the chosen spool and the last pr
   }, async (page,show) => {
     await show(createElement(PrintSheet,{project:stl,projects:[stl,bracket],printers:[amsPrinter,other],apply(){},onClose(){}}));
     await pickSpool(spoolSelect(page)!,2);
-    await waitForSlice();
+    await sliceNow(page);
     assert.deepEqual(sent,[2]);
     await press(page,"Read Again");
     assert.equal(spoolSelect(page)!.value,"");
     assert.deepEqual(offered(spoolSelect(page)!),{usable:[3],blocked:[0,1,2,4,5,6,7,8]});
-    await waitForSlice();
     assert.deepEqual(sent,[2],"nothing slices until a usable spool is chosen again");
-    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
 
     await press(page,"Read Again");
     await chooseOption(page,"select","p1s");
@@ -2713,26 +2886,25 @@ test("#912: a multi-colour model shows blocked spools once, never fills a part w
     assert.match(page.textContent!,/No loaded spool suits these colours\./);
     assert.deepEqual(offered(part("Base")),{usable:[],blocked:range(0,9)});
     assert.equal(reasons(page).length,9,"once, not once per part");
-    await waitForSlice();
     assert.deepEqual(sent,[]);
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
 
     reply = {modelVersion:"v",filaments:colours,trays:spools(0,4),unavailable:cannot(spools(4,9))};
     await press(page,"Read Again");
     assert.doesNotMatch(page.textContent!,/No loaded spool suits/);
     assert.equal(part("Base").value,"0");
     assert.equal(part("Letters").value,"","a proposal for a blocked spool is left to the person");
-    await waitForSlice();
     assert.deepEqual(sent,[]);
-    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
     await pickSpool(part("Letters"),3);
-    await waitForSlice();
+    await sliceNow(page);
     assert.deepEqual(sent,[[0,3]]);
 
     reply = {modelVersion:"v",filaments:colours,trays:spools(0,9).map(f => ({...f,feed:"one"}))};
     await press(page,"Read Again");
     assert.deepEqual(offered(part("Letters")),{usable:range(0,9),blocked:[]});
     assert.equal(part("Letters").value,"6","recovered: the proposal stands and the old choice is gone");
-    await waitForSlice();
+    await sliceNow(page);
     assert.deepEqual(sent,[[0,3],[0,6]]);
   });
 });
@@ -2750,11 +2922,12 @@ test("#912: a 3MF with no colours to map waits while the server says nothing loa
     await show(createElement(PrintSheet,{project:plate,printers:[amsPrinter],apply(){},onClose(){}}));
     assert.match(page.textContent!,/The plate needs PETG\./);
     assert.equal(reasons(page).length,2);
-    await waitForSlice();
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
     assert.equal(slices,0);
     reply = {filaments:[],trays:[],unavailable:cannot(spools(0,2))};
     await press(page,"Read Again");
-    await waitForSlice();
+    assert.equal(desktopButton(page,"Slice to Print").disabled,false);
+    await sliceNow(page);
     assert.equal(slices,1);
     assert.equal(reasons(page).length,2);
   });
@@ -2779,7 +2952,7 @@ test("#912: a blocked spool the printer knows nothing about shows its place and 
   await withSpools(() => ({filaments:spools(0,4),unavailable}), async (page,sent) => {
     check(page,spoolSelect(page)!);
     await pickSpool(spoolSelect(page)!,1);
-    await waitForSlice();
+    await sliceNow(page);
     assert.deepEqual(sent,[1]);
   });
   const { PrintSheet } = await import("../src/PrintSheet");
@@ -2804,14 +2977,440 @@ test("#912: a problem no choice can lift holds Print even after every part has a
     const letters = () => page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters"]')!;
     await show(createElement(PrintSheet,{project:twoColour,printers:[amsPrinter],apply(){},onClose(){}}));
     await pickSpool(letters(),2);
-    await waitForSlice();
     assert.equal(slices,0);
     assert.match(page.textContent!,/No loaded spool can print Letters\./);
-    assert.ok(desktopButton(page,"Slice again").disabled);
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
     problem = undefined;
     await press(page,"Read Again");
     await pickSpool(letters(),2);
-    await waitForSlice();
+    await sliceNow(page);
     assert.equal(slices,1);
   });
+});
+
+// A printer whose external spool is loaded by hand. The companion says whether one print can use it beside the AMS.
+const mixedFeedReplies = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/mixed-feeds.json", import.meta.url), "utf8"));
+const HAND_NOTE = "External · Red PLA Basic\nLoad this spool by hand before you print.";
+const loadingNotes = (page: HTMLElement) => [...page.querySelectorAll(".spool-loading")].map(e => e.textContent);
+
+test("mixed feeds: spools from two feeds print together only when the companion says so, each sent back with its own loading note", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const { mixesFeeds } = await import("../src/domain.ts");
+  const parts = {...stl,printerDestinationId:"p1s",current:{model:"current/model.3mf",renders:[]}};
+  const digest = "a".repeat(64);
+  const { mixedFeeds: _said, ...silent } = mixedFeedReplies.colours;
+  for (const [reply,allowed] of [[mixedFeedReplies.colours,true],[silent,false],[{...silent,mixedFeeds:false},false]] as const) {
+    assert.equal(mixesFeeds(reply,{1:0,2:254}),!allowed);
+    const sent: Array<[string, Record<string, unknown>]> = [];
+    await withDesktop((method,params) => {
+      if (method === "objects.colourMapping") return reply;
+      if (method === "objects.estimate" || method === "objects.print") sent.push([method,params]);
+      if (method === "objects.estimate") return {destinationId:"p1s",sliceSha256:digest,
+        preview:{sha256:digest,views:[{name:"top",label:"Top",png:"",width:1,height:1}]}};
+      return {object:parts};
+    }, async (page,show) => {
+      await show(createElement(PrintSheet,{project:parts,printers:[{...readyP1S,capabilities:{filaments:"ams"}}],apply(){},onClose(){}}));
+      assert.equal(/One print feeds from one source/.test(page.textContent!),!allowed);
+      assert.equal(desktopButton(page,"Slice to Print").disabled,!allowed);
+      assert.deepEqual(loadingNotes(page),[HAND_NOTE],"what to do by hand is said either way");
+      assert.match(page.textContent!,/#FF0000 isn’t loaded\. Closest loaded/,"beside the printer MCP's own note");
+      if (allowed) {
+        await sliceNow(page);
+        await press(page,`Print on ${readyP1S.name}`);
+        assert.deepEqual(sent.map(([method]) => method),["objects.estimate","objects.print"]);
+        for (const [,params] of sent) {
+          const spools = params.filaments as Record<string, unknown>[];
+          assert.deepEqual(spools,[silent.trays[0],silent.trays[2]],"as the companion listed them");
+          assert.deepEqual(spools.map(spool => spool.manualFeedNote),[undefined,"Load this spool by hand before you print."]);
+          assert.ok(!("manualFeedNote" in spools[0]),"no key for a spool that is only loaded");
+        }
+        return;
+      }
+      assert.deepEqual(sent,[]);
+      // One feed for every part prints as before.
+      await pickSpool(page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters"]')!,1);
+      await sliceNow(page);
+      assert.equal(sent.length,1);
+      assert.doesNotMatch(page.textContent!,/One print feeds from one source/);
+      assert.deepEqual(loadingNotes(page),[],"nothing chosen needs loading by hand");
+      // Both parts on the external spool: one spool to load, said once.
+      await pickSpool(page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters"]')!,254);
+      await pickSpool(page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Base"]')!,254);
+      assert.deepEqual(loadingNotes(page),[HAND_NOTE]);
+    });
+  }
+});
+
+test("a one-colour model says how to load the chosen spool beside Print, and sends that note back with it", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const single = {...stl,printerDestinationId:"p1s"};
+  const [black,external] = mixedFeedReplies.spools.filaments;
+  // Another spool's note says nothing here.
+  const list = [black,external];
+  const sent: Record<string, unknown>[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return {filaments:list};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") { sent.push(params.filament as Record<string, unknown>); return {destinationId:"p1s"}; }
+    return {object:single};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:single,printers:[{...readyP1S,capabilities:{filaments:"ams"}}],apply(){},onClose(){}}));
+    await sliceNow(page);
+    assert.match(page.textContent!,/Black PLA is feeding the printer now\./);
+    assert.deepEqual(loadingNotes(page),[]);
+    await pickSpool(spoolSelect(page)!,254);
+    assert.deepEqual(loadingNotes(page),[HAND_NOTE],"at once, before the preview");
+    await sliceNow(page);
+    assert.deepEqual(sent,[black,external]);
+    assert.ok(!("manualFeedNote" in sent[0]));
+    const note = page.querySelector(".spool-loading")!;
+    assert.ok(note.nextElementSibling!.classList.contains("dialog-actions"),"right above Print");
+    await pickSpool(spoolSelect(page)!,0);
+    assert.deepEqual(loadingNotes(page),[]);
+  });
+});
+
+test("the one proposed spool goes back with its loading note, and a reread that changes the note invalidates the slice", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const single = {...stl,printerDestinationId:"p1s"};
+  const digest = "b".repeat(64);
+  // Words go back as they came. The blocked spool is only here for Read Again.
+  let note: string | undefined = " Feed it until it stops.\nThen close the lid. ";
+  const listed = () => ({...mixedFeedReplies.spools.filaments[1],suggested:true,...(note ? {manualFeedNote:note} : {manualFeedNote:undefined})});
+  const sent: Array<[string, Record<string, unknown>]> = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return JSON.parse(JSON.stringify({filaments:[listed()],unavailable:cannot(spools(4,5)).map(s => ({...s,destinationId:"p1s"}))}));
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate" || method === "objects.print") sent.push([method,params.filament as Record<string, unknown>]);
+    if (method === "objects.estimate") return {destinationId:"p1s",sliceSha256:digest,
+      preview:{sha256:digest,views:[{name:"top",label:"Top",png:"",width:1,height:1}]}};
+    return {object:single};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:single,printers:[{...readyP1S,capabilities:{filaments:"ams"}}],apply(){},onClose(){}}));
+    await sliceNow(page);
+    assert.deepEqual(sent.map(([method,spool]) => [method,spool.manualFeedNote]),[["objects.estimate",note]]);
+    for (const next of ["Load it into the right nozzle.",undefined]) {
+      note = next;
+      await press(page,"Read Again");
+      assert.equal(desktopButton(page,"Slice to Print").disabled,false,"the slice on screen was made for other words");
+      await sliceNow(page);
+      assert.equal(sent.at(-1)![1].manualFeedNote,next);
+      assert.equal("manualFeedNote" in sent.at(-1)![1],next !== undefined);
+      assert.equal(loadingNotes(page).length,next ? 1 : 0);
+    }
+    assert.equal(sent.length,3);
+    note = "Load it into the right nozzle.";
+    await press(page,"Read Again");
+    await sliceNow(page);
+    await act(async () => { desktopButton(page,`Print on ${readyP1S.name}`).click(); });
+    assert.deepEqual(sent.slice(-2).map(([method,spool]) => [method,spool.manualFeedNote]),[["objects.estimate",note],["objects.print",note]]);
+  });
+});
+
+// The same plate of the same file can be another design (Forester phone holder, Dec 23): every reply here has the same
+// path, plate, times and slice bytes, so only the design tells them apart.
+const slicedDigest = "d".repeat(64);
+const designSlice = (designId?: string) => ({destinationId:"h3c",sliceSha256:slicedDigest,...(designId ? {designId} : {}),
+  preview:{sha256:slicedDigest,views:[{name:"top",label:"Top",png:"",width:1,height:1}]}});
+const ofDesign = (designId?: string) => ({...stl,current:{...stl.current,...(designId ? {designId} : {})}}) as Project;
+async function designSheet(
+  first: string | undefined, slicedAs: () => string | undefined,
+  exercise: (sheet: {page: HTMLElement; sent: [string, Record<string, unknown>][]; become: (designId?: string, shown?: boolean) => Promise<void>}) => Promise<void>,
+) {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let now = ofDesign(first);
+  const sent: [string, Record<string, unknown>][] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.get") return {object:now};
+    sent.push([method,params]);
+    if (method === "objects.filaments") return {filaments:spools(0,3).map(f => ({...f,suggested:f.slot === 0}))};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice(slicedAs());
+    return {object:now};
+  }, async (page,show) => {
+    const printers = [{...amsPrinter,capabilities:{...amsPrinter.capabilities,quality:true}}];
+    const sheet = () => createElement(PrintSheet,{project:now,printers,apply(){},onClose(){}});
+    await show(sheet());
+    await exercise({page,sent,become: async (designId,shown = true) => { now = ofDesign(designId); if (shown) await show(sheet()); }});
+  });
+}
+const methodsOf = (sent: [string, unknown][]) => sent.map(([method]) => method);
+
+test("another design of the same plate and slice never prints from the last design's preview, and the choices stay", async () => {
+  let slicedAs = "one";
+  await designSheet("one",() => slicedAs,async ({page,sent,become}) => {
+    const quality = [...page.querySelectorAll<HTMLSelectElement>("label.field select")].find(s => s.closest("label")!.textContent!.startsWith("Quality"))!;
+    await act(async () => {
+      quality.querySelector<HTMLOptionElement>('option[value="fine"]')!.selected = true;
+      quality.dispatchEvent(new window.Event("change",{bubbles:true}));
+    });
+    await sliceNow(page);
+    assert.ok(!desktopButton(page,"Print on H3C").disabled);
+    slicedAs = "two";
+    await become("two");
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
+    assert.match(page.textContent!,/The plate or model changed on another device\./);
+    slicedAs = "one";
+    await become("one");
+    await sliceNow(page);
+    assert.doesNotMatch(page.textContent!,/changed on another device/);
+    assert.equal(quality.value,"fine");
+    await press(page,"Print on H3C");
+    const [method,print] = sent.at(-1)!;
+    assert.equal(method,"objects.print");
+    assert.equal(print.designId,"one");
+    assert.equal(print.sliceSha256,slicedDigest);
+    assert.equal(print.quality,"fine");
+    assert.equal(sent.filter(([m]) => m === "objects.print").length,1);
+    assert.ok(sent.every(([m,params]) => m !== "objects.estimate" || !("designId" in params)));
+  });
+});
+
+test("a design the sheet hasn't heard of yet stops Print at the last check", async () => {
+  await designSheet("one",() => "one",async ({page,sent,become}) => {
+    await sliceNow(page);
+    await become("two",false);
+    await press(page,"Print on H3C");
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+    assert.match(page.textContent!,/The model changed\. Reopen Print and review it\./);
+  });
+});
+
+test("naming the design the sheet already shows reads and slices nothing again, and keeps the chosen spool", async () => {
+  await designSheet(undefined,() => "one",async ({page,sent,become}) => {
+    await pickSpool(spoolSelect(page)!,2);
+    await sliceNow(page);
+    const before = methodsOf(sent);
+    await become("one");
+    assert.deepEqual(methodsOf(sent),before);
+    assert.equal(spoolSelect(page)!.value,"2");
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![1].designId,"one");
+    // From here it is the sheet's design, so the next one is another.
+    await become("two");
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
+  });
+});
+
+test("a slice from a different design cannot be printed, even if the model and slice bytes match", async () => {
+  await designSheet("one",() => "two", async ({page, sent}) => {
+    await sliceNow(page);
+    assert.match(page.textContent!, /The model changed/);
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+  });
+  await designSheet(undefined,() => "one", async ({page, sent, become}) => {
+    await sliceNow(page);
+    await become("two");
+    assert.ok(desktopButton(page,"Slice to Print").disabled);
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+  });
+});
+
+test("Print sends back the design its preview was sliced from, as it came", async () => {
+  // Older companions may omit the identifier from either response.
+  for (const [shown,slicedAs] of [["one","one"],[undefined,"one"],["one",undefined],[undefined,undefined]] as const)
+    await designSheet(shown,() => slicedAs,async ({page,sent}) => {
+      await sliceNow(page);
+      await press(page,"Print on H3C");
+      const [method,print] = sent.at(-1)!;
+      assert.equal(method,"objects.print");
+      assert.equal(print.designId,slicedAs);
+      assert.equal("designId" in print,slicedAs !== undefined);
+    });
+});
+
+test("a design the companion stops naming is still the sheet's: a slice of another one, byte for byte the same, is never printed", async () => {
+  let slicedAs = "one";
+  await designSheet("one",() => slicedAs,async ({page,sent,become}) => {
+    await sliceNow(page);
+    await become(undefined);
+    assert.ok(!desktopButton(page,"Print on H3C").disabled,"no other design was named");
+    slicedAs = "two";
+    await press(page,"Slice again");
+    assert.equal(methodsOf(sent).filter(m => m === "objects.estimate").length,2);
+    assert.match(page.textContent!,/The model changed\. Reopen Print and review it\./);
+    slicedAs = "one";
+    await sliceNow(page);
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![0],"objects.print");
+    assert.equal(sent.at(-1)![1].designId,"one");
+    assert.equal(methodsOf(sent).filter(m => m === "objects.print").length,1);
+  });
+});
+
+test("a plate of another file chosen in the sheet prints that file's design, named only by its slice", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const plate = (file: number, selected: boolean) => ({id:`${file ? "b" : "a"}`.repeat(64) + ":1",fileIndex:file,plateIndex:1,name:`Part ${file + 1}`,
+    fileName:`${file}.3mf`,selected,sliced:false,status:"not-printed"});
+  const on = (file: number) => ({...stl,kind:"published",plates:[plate(0,file === 0),plate(1,file === 1)],
+    current:{model:`original/${file}.3mf`,renders:[],...(file ? {} : {designId:"one"})}}) as Project;
+  let now = on(0);
+  const prints: Record<string, unknown>[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.selectPlate") now = on(params.fileIndex as number);
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice(now.plates![0].selected ? "one" : "two");
+    if (method === "objects.print") prints.push(params);
+    return {object:now};
+  }, async (page,show) => {
+    const sheet = (project: Project) => createElement(PrintSheet,{project,printers:[amsPrinter],apply(){},onClose(){}});
+    await show(sheet(now));
+    await sliceNow(page);
+    const before = now;
+    await chooseOption(page,"select",plate(1,true).id);
+    // The page may draw once more before it hears of the choice: that is no return to the first file's design.
+    await show(sheet(before));
+    await show(sheet(now));
+    await sliceNow(page);
+    assert.doesNotMatch(page.textContent!,/changed on another device|The model changed/);
+    await press(page,"Print on H3C");
+    assert.equal(prints.length,1);
+    assert.equal(prints[0].designId,"two");
+    assert.equal(prints[0].expectedPlate,plate(1,true).id);
+  });
+});
+
+// "I checked the printer" answers for one send, the one the companion names (`printCheckId`), whatever the project's state.
+const checkId = (letter: string) => letter.repeat(64);
+const checkBox = (page: HTMLElement) => page.querySelector<HTMLInputElement>('label.notice input[type="checkbox"]');
+const tickCheck = (page: HTMLElement) => act(async () => { const box = checkBox(page)!; box.checked = !box.checked; box.click(); });
+async function checkSheet(
+  first: Partial<Project>,
+  exercise: (sheet: {page: HTMLElement; sent: [string, Record<string, unknown>][]; become: (next: Partial<Project>) => Promise<void>;
+    beforeRead: (hold: () => Promise<unknown>) => void; refreshed: (next: Partial<Project>) => void}) => Promise<void>,
+) {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let now = {...stl,...first} as Project;
+  let hold: () => Promise<unknown> = async () => {};
+  const sent: [string, Record<string, unknown>][] = [];
+  await withDesktop(async (method,params) => {
+    if (method === "objects.get") { await hold(); return {object:now}; }
+    sent.push([method,params]);
+    if (method === "objects.filaments") return {filaments:spools(0,1).map(f => ({...f,suggested:true}))};
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") return designSlice();
+    return {object:now};
+  }, async (page,show) => {
+    const sheet = () => createElement(PrintSheet,{project:now,printers:[amsPrinter],apply(){},onClose(){}});
+    await show(sheet());
+    await sliceNow(page);
+    await exercise({page,sent,become: async next => { now = {...stl,...next} as Project; await show(sheet()); },
+      beforeRead: next => { hold = next; }, refreshed: next => { now = {...stl,...next} as Project; }});
+  });
+}
+
+test("a named send in doubt is checked before Print in every state, and the tick is for that send alone", async () => {
+  for (const state of ["ready","confirmed","printed","failed"])
+    await checkSheet({state,printCheckId:checkId("a")},async ({page,sent,become}) => {
+      assert.ok(desktopButton(page,"Print on H3C").disabled,`${state} waits for the check`);
+      await tickCheck(page);
+      assert.ok(!desktopButton(page,"Print on H3C").disabled);
+      // Another send, then the first again: neither was checked.
+      for (const next of ["b","a"]) {
+        await become({state,printCheckId:checkId(next)});
+        assert.equal(checkBox(page)!.checked,false);
+        assert.ok(desktopButton(page,"Print on H3C").disabled);
+      }
+      await tickCheck(page);
+      await press(page,"Print on H3C");
+      const [method,print] = sent.at(-1)!;
+      assert.equal(method,"objects.print");
+      assert.equal(print.checked,true);
+      assert.equal(print.printCheckId,checkId("a"));
+      assert.ok(sent.every(([m,params]) => m === "objects.print" || !("printCheckId" in params)));
+    });
+  assert.ok(!plateEligible({...stl,printCheckId:checkId("a")} as Project),"Print Together never takes a project with a send in doubt");
+});
+
+test("Print sends the check that was on screen when it was pressed, never one read afterwards", async () => {
+  await checkSheet({state:"confirmed",printCheckId:checkId("a")},async ({page,sent,beforeRead,refreshed}) => {
+    await tickCheck(page);
+    const reading = pendingReply();
+    beforeRead(() => reading.promise);
+    await press(page,"Print on H3C");
+    refreshed({state:"confirmed",printCheckId:checkId("b")});
+    await act(async () => { reading.resolve({}); });
+    const prints = sent.filter(([m]) => m === "objects.print");
+    assert.equal(prints.length,1);
+    assert.equal(prints[0][1].checked,true);
+    assert.equal(prints[0][1].printCheckId,checkId("a"));
+  });
+});
+
+test("a companion that names no send is told only that it was checked, and nothing when there is no doubt", async () => {
+  await checkSheet({print:{uncertain:true}},async ({page,sent}) => {
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    await tickCheck(page);
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![1].checked,true);
+    assert.ok(!("printCheckId" in sent.at(-1)![1]));
+  });
+  await checkSheet({},async ({page,sent}) => {
+    assert.equal(checkBox(page),null);
+    await press(page,"Print on H3C");
+    assert.equal(sent.at(-1)![0],"objects.print");
+    assert.ok(!("checked" in sent.at(-1)![1]) && !("printCheckId" in sent.at(-1)![1]));
+  });
+});
+
+test("explicit copies = 1 is sent on both estimate and print when the printer supports copies", () => {
+  const choices = offeredChoices(
+    { destinationId: "h3c", quality: "standard", strength: "standard", copies: 1, pauseBeforeLayers: [] },
+    { capabilities: { copies: true }, sliced: false, savedCopies: false },
+  );
+  assert.equal(choices.copies, 1);
+  assert.equal(estimateRequest("o1", choices).copies, 1);
+  assert.equal(printRequest("o1", choices, "a".repeat(64)).copies, 1);
+  // Even undefined or 0 copies normalizes to explicit 1 when printer offers copies.
+  const normalized = offeredChoices(
+    { destinationId: "h3c", quality: "standard", strength: "standard", copies: undefined, pauseBeforeLayers: [] },
+    { capabilities: { copies: true }, sliced: false, savedCopies: false },
+  );
+  assert.equal(normalized.copies, 1);
+  assert.equal(estimateRequest("o1", normalized).copies, 1);
+  assert.equal(printRequest("o1", normalized, "a".repeat(64)).copies, 1);
+});
+
+test("multi-part 3D preview matches part.filament index first before name/colour and handles opaque/translucent/clear", () => {
+  const filaments = [
+    { index: 1, name: "Letters", colour: "#FF0000" },
+    { index: 2, name: "Accent", colour: "#222222" },
+    { index: 3, name: "Trim", colour: "#0000FF" },
+  ];
+  const parts = [
+    // Explicit `filament: 2` MUST take priority even though name & colour match filament 1!
+    { id: "p1", name: "Letters", colour: "#FF0000", filament: 2, mesh: "current/parts/p1.stl" },
+    { id: "p2", name: "Trim", colour: "#0000FF", mesh: "current/parts/p2.stl" },
+    { id: "p3", name: "Other", colour: "#FF0000", mesh: "current/parts/p3.stl" },
+  ];
+  assert.equal(matchPartFilamentIndex(parts[0]!, 0, filaments), 2);
+  assert.equal(matchPartFilamentIndex(parts[1]!, 1, filaments), 3);
+  assert.equal(matchPartFilamentIndex(parts[2]!, 2, filaments), 1);
+
+  const tints = resolvePartTints(parts, filaments, {
+    1: { colour: "#1188CC80", opacity: "translucent" },
+    2: { colour: "#00000000", opacity: "clear" },
+    3: { colour: "#22AA44", opacity: "opaque" },
+  });
+  assert.deepEqual(tints[0], { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" });
+  assert.deepEqual(tints[1], { hex: "#22AA44", alpha: 1, opacity: "opaque" });
+  assert.deepEqual(tints[2], { hex: "#1188CC", alpha: 0.62, opacity: "translucent" });
+  assert.deepEqual(stageTint("#00000000", "clear"), { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" });
+});
+
+test("slotUpdateOutcome confirms applied/unchanged/absent and surfaces mismatch/unconfirmed messages as errors", () => {
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "applied" }, spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "unchanged" }, spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "applied" } }), { ok: true, text: "Slot updated. Refresh to verify the reported spools." });
+  assert.deepEqual(
+    slotUpdateOutcome({ result: { status: "mismatch", message: "Printer still reports PLA in dock 2." }, spools: { filaments: [] } }),
+    { ok: false, text: "Printer still reports PLA in dock 2." },
+  );
+  assert.deepEqual(
+    slotUpdateOutcome({ result: { status: "unconfirmed", message: "Printer did not confirm the slot write." } }),
+    { ok: false, text: "Printer did not confirm the slot write." },
+  );
+  assert.equal(slotUpdateOutcome({ result: { status: "mismatch" } }).ok, false);
+  assert.equal(slotUpdateOutcome({ result: { status: "unconfirmed" } }).ok, false);
 });

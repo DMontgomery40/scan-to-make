@@ -117,7 +117,7 @@ import CounterpartKit
     @ObservationIgnored let mcpWaits = MCPUpdateWaits()
     /// Each Use Counterpart’s pressed this session, by install, with its package: how it ended stays on that MCP's row (#775).
     var attemptedMcpMoves: [String: String] = [:]
-    /// What each printer last reported loaded, from a print sheet (the Mac reports spools per project).
+    /// What each printer last reported loaded.
     var spools: [String: LoadedSpools] = [:]
     /// The Mac serves `/v1/events`; false after it answered "not supported".
     var events: Bool?
@@ -166,17 +166,42 @@ import CounterpartKit
                      projectSettings: projectSettings)
     }
 
-    /// Spools for the printers, read fresh each time (spools get swapped): the Mac reports them for a project's
-    /// printer, so ask through a project that uses each one. A printer no project uses yet shows its spools
-    /// after its first print sheet.
-    func loadSpools() async {
-        for destination in catalog?.destinations ?? [] where destination.capabilities?.filaments != "none" {
-            guard let project = projects.first(where: { catalog?.printerId(for: $0.printerDestinationId) == destination.id }),
-                  let reported = try? await mac.filaments(project.id) else { continue }
-            // The default may have changed while this read ran: another printer's spools are never this one's. What this
-            // printer reports now replaces what it reported before, also when nothing can be chosen (#912).
-            if let loaded = try? reported.checked(for: destination.id) { spools[destination.id] = loaded }
+    /// Why a printer's spools couldn't be read, in the Mac's words, until a read works.
+    private(set) var spoolProblems: [String: String] = [:]
+    /// The newest spool read started for each printer: an older one that ends later is dropped.
+    @ObservationIgnored private var spoolReads: [String: Int] = [:]
+
+    /// Spools for the printers (or one of them), read fresh each time: spools get swapped. A Mac with `printerFilaments`
+    /// reads the printer itself, with no project needed. An older one reports them for a project's printer, so this asks
+    /// through a project that uses each one. A printer that is off answers nothing, so it isn't asked.
+    func loadSpools(only id: String? = nil) async {
+        let direct = macCapabilities.contains("printerFilaments")
+        for destination in catalog?.destinations ?? [] where destination.capabilities?.filaments != "none" && !destination.isOffline {
+            guard id == nil || destination.id == id else { continue }
+            let project = direct ? nil : projects.first { catalog?.printerId(for: $0.printerDestinationId) == destination.id }
+            guard direct || project != nil else { continue }
+            let read = (spoolReads[destination.id] ?? 0) + 1
+            spoolReads[destination.id] = read
+            do {
+                let reported = if let project { try await mac.filaments(project.id) } else { try await mac.printerFilaments(destination.id) }
+                guard !Task.isCancelled else { return }
+                // The default may have changed while this read ran: another printer's spools are never this one's. What this
+                // printer reports now replaces what it reported before, also when nothing can be chosen (#912).
+                guard spoolReads[destination.id] == read, let loaded = try? reported.checked(for: destination.id) else { continue }
+                spools[destination.id] = loaded; spoolProblems[destination.id] = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                if spoolReads[destination.id] == read { spoolProblems[destination.id] = (error as? CompanionError ?? .unreachable).message }
+            }
         }
+    }
+
+    /// Tells a printer what is in a slot it can't read by itself: a Filament Library filament, or nothing (`nil`).
+    func declareSlot(_ address: SpoolSlotAddress, on printer: String, library: String?) async throws {
+        let reported = try await mac.setPrinterSlot(printer, address, library: library)
+        spoolReads[printer, default: 0] += 1
+        if let loaded = try? reported?.checked(for: printer) { spools[printer] = loaded; spoolProblems[printer] = nil }
+        else { await loadSpools(only: printer) }
     }
 
     /// The project printing (or getting ready) on this printer, if any.
@@ -544,7 +569,7 @@ import CounterpartKit
         printerReads.supersede(); defaultPrinterChange = .init()
         models.reset()
         known = nil; heard = [:]
-        projects = []; loaded = false; listedFromMac = false; error = nil; catalog = nil; printerProblem = nil; link = .checking; events = nil; spools = [:]; macCapabilities = []; capabilitiesLoaded = false; mcpUpdates = [:]; mcpWaits.forget(); attemptedMcpMoves = [:]; mcpCopies = nil; mcpCopiesProblem = nil
+        projects = []; loaded = false; listedFromMac = false; error = nil; catalog = nil; printerProblem = nil; link = .checking; events = nil; spools = [:]; spoolProblems = [:]; for id in spoolReads.keys { spoolReads[id, default: 0] += 1 }; macCapabilities = []; capabilitiesLoaded = false; mcpUpdates = [:]; mcpWaits.forget(); attemptedMcpMoves = [:]; mcpCopies = nil; mcpCopiesProblem = nil
         stoppedScans = [:]; readyScans = []; sendFailures = [:]; recoveringScans = [:]
         restoredUnconfirmed = false
         // A pairing reset shows nothing from before it. The next load restores this Mac's own copy, if it has one, and

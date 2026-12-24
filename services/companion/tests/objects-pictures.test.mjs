@@ -71,6 +71,24 @@ test("a design's parts are drawn in their colours; a copy's Together is the part
   assert.deepEqual(pictureSpecs(kit).part.parts, [{mesh: 'current/parts/part-2.stl', colour: '#FFFFFF'}], "a designer's kit: the chosen plate's parts");
 });
 
+test('Together uses the fit mesh for that design, even if the printer laid its parts out on separate plates', async () => {
+  const fixture = JSON.parse(await readFile(new URL('../../../packages/contracts/fixtures/project-gallery.json', import.meta.url), 'utf8'));
+  const fits = fixture.cases.map(c => c.project).filter(p => p.current?.plateFile && p.kind === 'fit' && p.current.seats?.length);
+  assert.ok(fits.some(p => p.current.parts?.length) && fits.some(p => !p.current.parts));
+  const earlier = fits.flatMap(p => (p.versions ?? []).filter(v => v.result.plateFile).map(v => ({...p, current:v.result})));
+  assert.ok(earlier.length);
+  for (const fit of [...fits, ...earlier]) {
+    const {together} = pictureSpecs(fit);
+    assert.equal(together?.model, fit.current.mergedMesh);
+    assert.equal(together.object, 'scan/scan.usdz');
+    assert.equal(together.seats.length, fit.current.seats.length);
+    assert.equal(together.parts, undefined);
+    for (const mergedMesh of [undefined, '../other.stl', 'current/unrelated.stl'])
+      assert.equal(pictureSpecs({...fit, current:{...fit.current, mergedMesh}}).together, undefined);
+    assert.equal(pictureSpecs({...fit, kind:'copy'}).together, undefined);
+  }
+});
+
 // Nov 10: a 3MF with four objects (the bottle holder and three fit rings, e4d404f2) had no picture, and David couldn't
 // tell what the project was. Every model file gets one; a designer's file with its own plate pictures keeps them.
 test('every model file is drawn, a 3MF like an STL, in the project\'s first colour; a designer\'s own plate pictures are kept', () => {

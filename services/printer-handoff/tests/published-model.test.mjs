@@ -32,7 +32,9 @@ test('already sliced original requires matching inspection receipt and never run
  const f=await fixture(t,true);await f.runner.run({stlPath:f.path,print:false});assert.deepEqual(f.calls.map(x=>x.name),['inspect_print_file']);const bad=await fixture(t,true,{badReceipt:true});await assert.rejects(bad.runner.run({stlPath:bad.path}),e=>e.code==='published-inspection-required');assert.ok(!bad.calls.some(x=>x.name==='print_3mf'));
 });
 test('malformed and oversized package metadata is refused',()=>{
- assert.throws(()=>inspectModelFile(Buffer.from('PK invalid'),'3mf'));const bomb=Buffer.from(zipSync({'[Content_Types].xml':strToU8('<Types/>'),'3D/3dmodel.model':new Uint8Array(9*1024*1024)}));assert.throws(()=>inspectModelFile(bomb,'3mf'),/too large/);
+ assert.throws(()=>inspectModelFile(Buffer.from('PK invalid'),'3mf'));
+ const metaBomb=Buffer.from(zipSync({'[Content_Types].xml':strToU8('<Types/>'),'3D/3dmodel.model':strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),'Metadata/model_settings.config':new Uint8Array(9*1024*1024)}));
+ assert.throws(()=>inspectModelFile(metaBomb,'3mf'),/too large/);
 });
 
 test('already sliced originals refuse overrides before anything is sliced or sent',async t=>{

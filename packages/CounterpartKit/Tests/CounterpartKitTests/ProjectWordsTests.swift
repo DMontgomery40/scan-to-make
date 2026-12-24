@@ -304,6 +304,11 @@ final class ProjectWordsTests: XCTestCase {
         // Done prints another with no uncertain-print check.
         let doneUncertain = ready(["state": "confirmed", "settings": ["status": "works"], "print": ["bundleId": "b", "uncertain": true]])
         XCTAssertEqual(ProjectWords(doneUncertain).actions, [.print, .correct])
+        // Until the Mac names the send it still asks about: Done stays Done, and Print asks first.
+        let doneNamed = ready(["state": "confirmed", "settings": ["status": "works"], "printCheckId": String(repeating: "1", count: 64)])
+        XCTAssertEqual(ProjectWords(doneNamed).phase, .confirmed)
+        XCTAssertEqual(ProjectWords(doneNamed).actions, [.printChecked, .correct])
+        XCTAssertEqual(ProjectWords(doneNamed).page.printWords, "Print Another")
         // Archive is apart from the status: a Done project archived stays Done, and Unarchive knows what was under it.
         let archivedDone = ready(["state": "confirmed", "settings": ["status": "archived"], "outcome": "works", "archived": true])
         XCTAssertTrue(archivedDone.isArchived)
@@ -398,6 +403,8 @@ final class ProjectWordsTests: XCTestCase {
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"capped","words":"Stopped at the 120 tool-call limit"}"#).endingWords, "Stopped at the 120 tool-call limit")
         XCTAssertNil(try pass(#"{"startedAtMs":1,"status":"done","words":"Finished"}"#).endingWords, "a running pass has not ended")
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"needs_closeup"}"#).endingWords, "Asked you a question")
+        XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"cancelled"}"#).endingWords, "Cancelled")
+        XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"cancelled","words":"Cancelled by you"}"#).endingWords, "Cancelled by you")
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"done"}"#).endingWords, "Finished")
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2}"#).endingWords, "Finished")
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"needs_file"}"#).endingWords, "Needs File")
@@ -409,9 +416,10 @@ final class ProjectWordsTests: XCTestCase {
         func pass(_ json: String) throws -> Project.Pass { try JSONDecoder().decode(Project.Pass.self, from: Data(json.utf8)) }
         XCTAssertNil(try pass(#"{"startedAtMs":1,"status":"failed"}"#).ending, "still running")
         for (status, ending) in [("done", Project.Pass.Ending.finished), ("unchanged", .finished), ("needs_closeup", .asked), ("needs_file", .asked),
-                                 ("capped", .stopped), ("failed", .stopped), ("interrupted", .stopped)] {
+                                 ("capped", .stopped), ("failed", .stopped), ("interrupted", .stopped), ("cancelled", .stopped)] {
             XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"\#(status)"}"#).ending, ending, status)
         }
+        XCTAssertTrue(try pass(#"{"startedAtMs":1,"endedAtMs":2,"status":"cancelled"}"#).failed)
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2}"#).ending, .finished)
         XCTAssertEqual(try pass(#"{"startedAtMs":1,"endedAtMs":2,"trigger":"changes","note":"  make it thicker "}"#).requestedChange, "make it thicker")
         XCTAssertNil(try pass(#"{"startedAtMs":1,"endedAtMs":2,"trigger":"ask-answer","note":"Answer to \"Q?\": yes"}"#).requestedChange, "an answer is not a change")

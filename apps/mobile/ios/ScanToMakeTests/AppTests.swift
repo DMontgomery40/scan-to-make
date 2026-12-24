@@ -342,17 +342,36 @@ import CounterpartKit
         XCTAssertEqual(state.shown(for: "1#current#standard#standard", fallback: fallback), .pending, "slicing: never the pass's old numbers")
         state.finish("1#current#standard#standard", estimate)
         XCTAssertEqual(state.shown(for: "1#current#standard#standard", fallback: fallback), .ready(seconds: 4320, grams: 22, layers: 212))
-        XCTAssertEqual(state.shown(for: "1#current#fine#standard", fallback: fallback), .pending, "other settings: pending, not the last slice")
+        XCTAssertEqual(state.shown(for: "1#current#fine#standard", fallback: fallback), .idle, "other settings: idle until sliced, not the last slice")
         state.start("1#current#fine#standard")
         state.finish("1#current#standard#standard", estimate)
         XCTAssertEqual(state.shown(for: "1#current#fine#standard", fallback: fallback), .pending, "a late reply for old settings never lands")
         state.fail("1#current#fine#standard", "The printer's slicer stopped.")
         XCTAssertEqual(state.shown(for: "1#current#fine#standard", fallback: fallback), .failed("The printer's slicer stopped."))
-        XCTAssertEqual(state.shown(for: "2#current#fine#standard", fallback: fallback), .pending, "a new model is a new slice")
+        XCTAssertEqual(state.shown(for: "2#current#fine#standard", fallback: fallback), .idle, "a new model is idle until sliced")
         var older = EstimateState()
         older.start("1#current#standard#standard")
         older.unsupported("1#current#standard#standard")
         XCTAssertEqual(older.shown(for: "1#current#standard#standard", fallback: fallback), .ready(seconds: 999, grams: 9, layers: nil), "an older Mac keeps the pass's estimate")
+    }
+
+    /// Two designs can be the very same file: another design starts the part spools over, the same one after another pass
+    /// keeps them, and without a design from the Mac the model's version decides, as before.
+    func testPartSpoolsFollowTheDesignAndNotOnlyItsVersion() {
+        func source(_ design: String?, version: Double = 1, plate: String? = "a:0", destination: String = "p1s", published: Bool = true) -> PartSpoolsRequest.Source {
+            .init(canPrepare: true, published: published, plate: plate, destination: destination, version: version, design: design)
+        }
+        XCTAssertNotEqual(PartSpoolsRequest(source: source("a"), retry: 0), PartSpoolsRequest(source: source("b"), retry: 0), "read again for another design")
+        XCTAssertNotEqual(PartSpoolsRequest(source: source("a"), retry: 0), PartSpoolsRequest(source: source("a"), retry: 1), "Read Again")
+        XCTAssertFalse(source("b").keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a", version: 2).keepsChoices(of: source("a")))
+        XCTAssertTrue(source("a").keepsChoices(of: source(nil)), "the Mac was updated: the same model, now named")
+        XCTAssertFalse(source("a", version: 2).keepsChoices(of: source(nil)))
+        XCTAssertTrue(source(nil).keepsChoices(of: source(nil)), "Read Again on an older Mac")
+        XCTAssertFalse(source(nil, version: 2).keepsChoices(of: source(nil)))
+        XCTAssertFalse(source("a", plate: "a:1").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", destination: "h3c").keepsChoices(of: source("a")))
+        XCTAssertFalse(source("a", published: false).keepsChoices(of: source("a")))
     }
 
     /// QA on cf2e99a: a paired phone must always reach Home. Every combination the first-run gate can see.
@@ -1282,6 +1301,42 @@ private actor HeldDownload {
             XCTAssertNil(witness.entity, "Retained RealityKit model from visit \(n)")
             XCTAssertNil(witness.renderer, "Retained turn renderer from visit \(n)")
         }
+    }
+
+    func testModelStageColorSwapReusesParsedMeshEvenAfterDiskFileRotates() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "swap-\(UUID().uuidString).stl")
+        try Self.boxSTL().write(to: file)
+        defer {
+            ModelStage.releaseCachedModels()
+            try? FileManager.default.removeItem(at: file)
+        }
+        ModelStage.releaseCachedModels()
+
+        let firstEntity = await ModelStage.load(file, tint: .red, twoTone: false)
+        let first = try XCTUnwrap(firstEntity as? ModelEntity)
+        // Simulate disk cache rotation removing the old STL file while PrintSheet stays open.
+        try FileManager.default.removeItem(at: file)
+
+        let secondEntity = await ModelStage.load(file, tint: .blue, twoTone: false)
+        let thirdEntity = await ModelStage.load(file, tint: .green, twoTone: false)
+        let second = try XCTUnwrap(secondEntity as? ModelEntity)
+        let third = try XCTUnwrap(thirdEntity as? ModelEntity)
+
+        func tintRGB(_ entity: ModelEntity) -> (CGFloat, CGFloat, CGFloat) {
+            let color = (entity.model?.materials.first as? PhysicallyBasedMaterial)?.baseColor.tint ?? .clear
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (r, g, b)
+        }
+        let c1 = tintRGB(first), c2 = tintRGB(second), c3 = tintRGB(third)
+        XCTAssertGreaterThan(c1.0, c1.2, "first tint is red")
+        XCTAssertGreaterThan(c2.2, c2.0, "second tint is blue")
+        XCTAssertGreaterThan(c3.1, c3.0, "third tint is green")
+
+        // Clearing caches drops the parsed mesh fallback too.
+        ModelStage.releaseCachedModels()
+        let afterRelease = await ModelStage.load(file, tint: .yellow, twoTone: false)
+        XCTAssertNil(afterRelease)
     }
 
     /// #691 (#866 at 08415f69): parts arrive after the project is ready, in a `project.updated`. The same page then wants
@@ -2644,7 +2699,7 @@ extension AppTests {
         let building = makeProject("f", state: .touchingUp, model: "current/f.stl")
 
         var plan = MobilePlatePlan(starting: stlA, printer: h3c, library: [stlA, stlB, stlC, draftSTL, model3mf, building])
-        XCTAssertEqual(plan.projects.map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(plan.projects.map(\.id), ["a", "b", "c", "e"])
         XCTAssertEqual(plan.items.count, 1)
         XCTAssertNil(plan.exceededSpoolLimit)
 

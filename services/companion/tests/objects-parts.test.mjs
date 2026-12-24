@@ -142,8 +142,8 @@ test('a published 3MF yields its parts, with their plates', async t => {
   assert.equal(done.current.model, done.files.original[0]);
   assert.deepEqual(tool.asked, [join(f.store.dir(object.id), done.files.original[0])], 'the designer\'s own file is meshed, as it is');
   assert.deepEqual(done.current.parts, [
-    {id: '1/1', name: 'Body', colour: '#FF0000', plate: 0, mesh: 'current/parts/part-1.stl'},
-    {id: '2/1', name: 'Depth gauge', colour: '#FFFFFF', plate: 1, mesh: 'current/parts/part-2.stl'},
+    {id: '1/1', name: 'Body', colour: '#FF0000', filament: 1, plate: 0, mesh: 'current/parts/part-1.stl'},
+    {id: '2/1', name: 'Depth gauge', colour: '#FFFFFF', filament: 2, plate: 1, mesh: 'current/parts/part-2.stl'},
   ]);
   assert.ok(existsSync(join(f.store.dir(object.id), 'current', 'parts', 'part-2.stl')));
 });
@@ -370,6 +370,28 @@ test('#874 re-check P2-2: closing stops a part-mesh job and waits for it, with n
   assert.ok(!logged.some(line => line.includes('couldn’t keep this design’s parts')), 'stopping is not a failure');
   assert.deepEqual((await readdir(join(f.store.dir(object.id), 'current'))).filter(name => name.startsWith('.parts-')), []);
   assert.equal((await f.store.get(object.id)).current.parts, undefined);
+});
+
+test('closing also stops a job that is reading the design’s plates, and the next start makes its parts', async t => {
+  const logged = [];
+  t.mock.method(console, 'error', line => { logged.push(String(line)); });
+  let reading;
+  const asked = new Promise(resolve => { reading = resolve; });
+  const f = await setup(t, {runner: {...partsTool(DAD), modelPlates: ({signal}) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+    reading();
+  })}});
+  const object = await f.service.create('A replica of this DAD desk thing', 'copy');
+  await f.service.start(object.id);
+  await f.service.settled(object.id);
+  await promptly(asked, 'the plate list');
+  await promptly(f.service.close(), 'closing');
+  assert.equal((await f.store.get(object.id)).current.parts, undefined);
+  assert.deepEqual((await readdir(join(f.store.dir(object.id), 'current'))).filter(name => name.startsWith('.parts-')), []);
+  assert.deepEqual(logged, []);
+  const again = await f.restart(partsTool(DAD));
+  await again.resume(); await again.partsMeshed();
+  assert.deepEqual((await again.get(object.id)).current.parts.map(part => part.colour), ['#B0855D', '#111111']);
 });
 
 test('#874 re-check P2-2: at start, a stopped job\'s folders are swept and a 3MF design with no parts is meshed again', async t => {
@@ -601,6 +623,36 @@ test('#882: two retained revisions with the same filename and plate label still 
   assert.deepEqual(plates.map(p => p.name), ['File 1 · Plate 1','File 2 · Plate 1']);
   assert.deepEqual(galleryParts(first,plates).map(p => p.plate), [0], 'before a rebuild only the right source has an AR entry');
   assert.deepEqual(projectPlates({...first, publishedSelection:{fileIndex:1,plateIndex:0}}).map(p => p.name), plates.map(p => p.name));
+});
+
+test('one original’s plates 2 and 3 are drawn by their place in the list, and a plate on its own by its number', async () => {
+  const {projectPlates, galleryParts} = await import('../dist/objects/plates.js');
+  const mesh = n => `current/parts/part-${n}.stl`, sha = 'a'.repeat(64), other = 'b'.repeat(64), path = 'original/a.3mf';
+  const part = (n, plate) => ({id:`${n}/1`, name:`Part ${n}`, mesh:mesh(n), ...(plate === undefined ? {} : {plate})});
+  const parts = [part(1,2), part(2,3), part(3), part(4,0)];
+  const receipt = (sha256, indexes) => ({path, sha256, name:'kit.3mf', plates:indexes.map(index => ({index, name:`Plate ${index+1}`, sliced:false}))});
+  const kit = (indexes, extra = {}) => ({kind:'published', state:'ready', passes:[], photos:[], updatedAtMs:1, files:{current:path, receipts:[receipt(sha, indexes)]},
+    current:{model:path, renders:[], parts}, publishedSelection:{fileIndex:0, plateIndex:indexes[0], sliced:false}, ...extra});
+  const places = list => list.map(item => [item.id, item.plate]);
+  const sealed = (modelSha256, extra = {}) => ({id:modelSha256, sealedAtMs:1, modelSha256, result:{model:`versions/${modelSha256}/kit.3mf`, renders:[], parts, ...extra}});
+  const expected = [['1/1',0], ['2/1',1], ['3/1',undefined]];
+
+  const two = kit([2,3], {versions:[sealed(sha), sealed(other, {plateFile:{sha256:other, plates:receipt(other,[0,3]).plates}}), sealed('c'.repeat(64))]});
+  const shown = publicObject(two);
+  assert.deepEqual(shown.plates.map(plate => [plate.id, plate.plateIndex, plate.selected]), [[`${sha}:2`,2,true], [`${sha}:3`,3,false]]);
+  assert.deepEqual(places(shown.current.parts), expected, 'a part on a plate that isn’t listed never lands on another one’s place');
+  assert.deepEqual(shown.versions.map(version => places(version.result.parts)),
+    [expected, [['2/1',1], ['3/1',undefined], ['4/1',0]], places(parts)], 'each design by its own plates, or as it is with none');
+  assert.deepEqual(two.current.parts, parts, 'the record is untouched');
+
+  // With one plate, clients pick its parts by the plate that prints.
+  const one = kit([2]);
+  assert.equal(publicObject(one).publishedSelection.plateIndex, 2);
+  assert.deepEqual(places(publicObject(one).current.parts), places(parts));
+  // Two names for the same bytes are one plate on the list.
+  const twice = {...one, files:{current:path, receipts:[receipt(sha,[2]), {...receipt(sha,[2]), name:'again.3mf'}]}};
+  assert.deepEqual(galleryParts(twice, projectPlates(twice)).map(item => item.plate), [2,undefined]);
+  assert.ok(!('parts' in publicObject(kit([2,3], {current:{model:path, renders:[]}})).current));
 });
 
 test('#845: a plate with no mesh does not hide the other file’s valid AR model', async t => {

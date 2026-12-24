@@ -52,7 +52,7 @@ extension Project {
         if let size = current?.sizeMm { values += size.map { $0.formatted(.number.grouping(.never)) } }
         values += [print?.destination?.name, print?.jobName, print?.printerStatus?.job,
                    print?.live?.job?.name, print?.live?.job?.stage, print?.live?.activeFilament?.material,
-                   print?.live?.activeFilament?.color, printConfirmation?.message].compactMap { $0 }
+                   print?.live?.activeFilament?.color, print?.live?.activeFilament?.displayText, printConfirmation?.message].compactMap { $0 }
         values += (print?.events ?? []).map(\.message)
         values += (print?.live?.problems ?? []).map(\.message)
         if let settings = print?.settings, let bytes = try? JSONEncoder().encode(settings), let json = JSONValue.object(from: bytes) {

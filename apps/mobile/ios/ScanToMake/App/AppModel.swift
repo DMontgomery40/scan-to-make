@@ -26,6 +26,10 @@ import CounterpartKit
     var pendingLink: String?
     /// A screen to open (from a notification or a link), consumed by the root view.
     var route: AppRoute?
+    /// A screen to open from What's New, consumed by the projects screen.
+    var jump: AppJump?
+    /// An update brought news that hasn't been shown yet.
+    var whatsNewDue = false
     /// Debug builds: which project section a screenshot opens on.
     var debugSection: String?
     /// DEBUG: the printer whose page `-CounterpartScreen printer` opens.
@@ -38,6 +42,13 @@ import CounterpartKit
     private var observer: NSObjectProtocol?
 
     init(store: SecureStore = KeychainStore()) {
+        // First: everything after this may write what tells an update from a first install.
+        #if DEBUG
+        // The canned Mac names itself on every launch, so UI tests ask for the update with `-CounterpartWhatsNew YES`.
+        whatsNewDue = Fixtures.folder != nil ? UserDefaults.standard.bool(forKey: "CounterpartWhatsNew") : WhatsNew.isDue()
+        #else
+        whatsNewDue = WhatsNew.isDue()
+        #endif
         let (pairing, companion, transport) = Self.clients(store: store)
         self.pairing = pairing
         self.companion = companion

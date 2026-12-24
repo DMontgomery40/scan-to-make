@@ -1,4 +1,4 @@
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join} from 'node:path';
 import type {ElicitResult, Tool} from '@modelcontextprotocol/sdk/types.js';
@@ -29,6 +29,8 @@ export interface PrintRunInput {
   onProgress?: (update: PrintProgress) => Promise<void>;
   /** Persist a non-replayable intent before sending the print tool call. */
   beforePrint?: () => Promise<void>;
+  /** Spools verified by the proposal, indexed by project filament, for the printer's final live check. */
+  expectedSpools?: {index: number; slot: number; colour: string; material: string; filamentId: string; manualFeed?: boolean}[];
   /** Save backend scratch outputs while the MCP is alive; dispatch uses the returned durable paths. */
   persistOutput?: (output: {slicedPath: string; orientedStlPath: string}) => Promise<{slicedPath: string; orientedStlPath: string}>;
   stlPath: string;
@@ -199,7 +201,7 @@ export function dispatchIdentity(printed: unknown, slicedPath: string): Dispatch
 function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlicer | undefined, threeMf: boolean): PrinterSlicer {
   const slicer: PrinterSlicer = {...configured, ...requested};
   if (threeMf) {
-    for (const key of ['loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
+    for (const key of ['loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
       if (requested?.[key] === undefined) delete slicer[key];
     }
   }
@@ -207,7 +209,7 @@ function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlic
 }
 
 type BundleRunOptions = {print?: boolean; signal?: AbortSignal; slicer?: PrinterSlicer; onProgress?: PrintRunInput['onProgress']; beforePrint?: PrintRunInput['beforePrint']; ask?: PrintAsk;
-    presliced?: PrintRunInput['presliced']; expectedSha256?: string};
+    presliced?: PrintRunInput['presliced']; expectedSha256?: string; expectedSpools?: PrintRunInput['expectedSpools']};
 
 export class PrinterHandoffRunner {
   static readonly #runningBundles = new Set<string>();
@@ -325,18 +327,49 @@ export class PrinterHandoffRunner {
       const properties = session.hasTool(tool) && session.getTool(tool).inputSchema.properties;
       if (!properties || !['parts','layout','out_path'].every(key => Object.hasOwn(properties, key)) || !session.hasTool('list_3mf_plates'))
         throw new PrinterMcpError('plates-unsupported', undefined, 'This printer cannot arrange projects on one plate.');
-      const parts = input.parts.map(({path, name, filament}) => ({stl_path:path, name, filament}));
-      const result = await call(session, tool, {parts, layout:'plate', out_path:input.outPath}, options);
-      const receipt = plateReceipt.safeParse(result.structuredContent);
-      const count = Math.max(...parts.map(p => p.filament));
-      const invalid = () => new PrinterMcpError('plate-layout-invalid', undefined, 'The arranged plate did not match all the selected projects and spool choices. Nothing was saved.');
-      if (!receipt.success || receipt.data.path !== input.outPath || receipt.data.objects !== parts.length ||
-          receipt.data.filaments !== count || receipt.data.parts.length !== parts.length ||
-          receipt.data.parts.some((part, i) => part.name !== parts[i]!.name || part.stl_path !== parts[i]!.stl_path || part.filament !== parts[i]!.filament))
-        throw invalid();
-      const listed = arrangedParts(await listPlates(session, input.outPath, this.#config.backend, options), count);
-      if (listed?.length !== parts.length ||
-          listed.some((part,i) => part.name !== parts[i]!.name || part.filament !== parts[i]!.filament)) throw invalid();
+      const has3mf = input.parts.some(p => p.path.toLowerCase().endsWith('.3mf'));
+      if (has3mf && !session.hasTool(PART_MESHES_TOOL))
+        throw new PrinterMcpError('plates-unsupported', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to arrange 3MF projects on one plate.`);
+      const extractWork = has3mf ? await mkdtemp(join(tmpdir(), 'counterpart-plate-3mf-')) : undefined;
+      try {
+        const extractedBySource = new Map<string, string>();
+        const parts: {stl_path: string; name: string; filament: number}[] = [];
+        for (const [i, part] of input.parts.entries()) {
+          let stlPath = part.path;
+          if (part.path.toLowerCase().endsWith('.3mf')) {
+            const cached = extractedBySource.get(part.path);
+            if (cached) {
+              stlPath = cached;
+            } else {
+              const outDir = join(extractWork!, `part-${i + 1}`);
+              await mkdir(outDir, {recursive: true, mode: 0o700});
+              const extractedResult = await call(session, PART_MESHES_TOOL, {three_mf_path: part.path, out_dir: outDir}, options);
+              const read = modelPartsFrom(extractedResult.structuredContent, outDir);
+              const extracted = read && await confinedParts(read.parts, read.folder, outDir);
+              if (!read || !extracted || read.skipped.length > 0 || extracted.length === 0)
+                throw new PrinterMcpError('plate-layout-invalid', undefined, `Couldn’t read printable geometry from ${part.name}. Check its 3MF file and try again.`);
+              if (extracted.length > 1)
+                throw new PrinterMcpError('plate-layout-invalid', undefined, `${part.name} has multiple parts. Print Together supports single-part 3MF and STL models.`);
+              stlPath = extracted[0]!.stlPath;
+              extractedBySource.set(part.path, stlPath);
+            }
+          }
+          parts.push({stl_path: stlPath, name: part.name, filament: part.filament});
+        }
+        const result = await call(session, tool, {parts, layout:'plate', out_path:input.outPath}, options);
+        const receipt = plateReceipt.safeParse(result.structuredContent);
+        const count = Math.max(...parts.map(p => p.filament));
+        const invalid = () => new PrinterMcpError('plate-layout-invalid', undefined, 'The arranged plate did not match all the selected projects and spool choices. Nothing was saved.');
+        if (!receipt.success || receipt.data.path !== input.outPath || receipt.data.objects !== parts.length ||
+            receipt.data.filaments !== count || receipt.data.parts.length !== parts.length ||
+            receipt.data.parts.some((part, i) => part.name !== parts[i]!.name || part.stl_path !== parts[i]!.stl_path || part.filament !== parts[i]!.filament))
+          throw invalid();
+        const listed = arrangedParts(await listPlates(session, input.outPath, this.#config.backend, options), count);
+        if (listed?.length !== parts.length ||
+            listed.some((part,i) => part.name !== parts[i]!.name || part.filament !== parts[i]!.filament)) throw invalid();
+      } finally {
+        if (extractWork) await rm(extractWork, {recursive: true, force: true});
+      }
     });
   }
 
@@ -387,6 +420,38 @@ export class PrinterHandoffRunner {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
       const args = this.#filamentArgs(session, 'get_printer_filaments');
       return resultValue(await call(session, 'get_printer_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
+    });
+  }
+
+  /** Read installed slicer system and user filament presets with editable defaults (`counterpart_filament_presets`). */
+  async filamentPresets(input: {material?: string; query?: string} = {}, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast: shared});
+      if (!session.hasTool('counterpart_filament_presets')) fail('filament-presets-unavailable');
+      const selection = this.#config.selection;
+      const args = {
+        ...defined(routeArgs(this.#config)),
+        bambu_model: selection?.model,
+        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
+        ...(input.material ? {material: input.material} : {}),
+        ...(input.query ? {query: input.query} : {}),
+      };
+      return resultValue(await call(session, 'counterpart_filament_presets', args, {...(signal ? {signal} : {}), failFast: shared}));
+    });
+  }
+
+  /** Declare a non-RFID AMS or external slot on the printer (`set_ams_slot`). */
+  async setAmsSlot(input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast: shared});
+      if (!session.hasTool('set_ams_slot')) fail('slot-declare-unsupported');
+      const selection = this.#config.selection;
+      const args = {
+        ...defined(routeArgs(this.#config)),
+        bambu_model: selection?.model,
+        ...input,
+      };
+      return resultValue(await call(session, 'set_ams_slot', args, {...(signal ? {signal} : {}), failFast: shared}));
     });
   }
 
@@ -545,9 +610,11 @@ export class PrinterHandoffRunner {
     const alreadySliced = plate?.sliced === true;
     if (alreadySliced && slicer.pauseAtLayers?.length)
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced, so its layer pauses are the ones it was sliced with. Share the designer’s editable 3MF to add a pause.');
-    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
+    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced. Share the designer’s editable 3MF to change its slicing settings or copies.');
     if (slicer.filamentNozzles && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'filament_nozzles')))
+      fail('filament-selection-unsupported');
+    if (slicer.customFilaments && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'custom_filaments')))
       fail('filament-selection-unsupported');
     if (slicer.filamentColours) {
       const sliceProperties = session.getTool('slice_stl').inputSchema.properties ?? {};
@@ -589,6 +656,7 @@ export class PrinterHandoffRunner {
       slicer_profile: slicer.profile,
       filament_profile: slicer.filamentProfile,
       load_filaments: slicer.loadFilaments,
+      custom_filaments: slicer.customFilaments,
       filament_colours: slicer.filamentColours,
       filament_nozzles: slicer.filamentNozzles,
       template_name: slicer.templateName,
@@ -703,6 +771,8 @@ export class PrinterHandoffRunner {
         use_ams: selection.useAms,
         ams_slots: selection.amsSlots,
         ams_mapping: selection.amsMapping,
+        ...(Object.hasOwn(session.getTool('print_3mf').inputSchema.properties ?? {}, 'expected_spools')
+          ? {expected_spools: input.expectedSpools} : {}),
         auto_match_ams: selection.autoMatchAms,
         bed_leveling: printOptions.bedLeveling,
         flow_calibration: printOptions.flowCalibration,
@@ -762,6 +832,7 @@ export class PrinterHandoffRunner {
       // Once the tool has replied, parsing or reporting progress can still throw.
       const result = await this.#use((session, shared) => this.#run(session, shared, {stlPath: inputStl, selection: manifest.selection, slicer: options.slicer, print: options.print, signal: options.signal, bundleId: id, onProgress: options.onProgress,
         ...(options.ask ? {ask: options.ask} : {}),
+        ...(options.expectedSpools ? {expectedSpools: options.expectedSpools} : {}),
         ...(options.presliced ? {presliced: options.presliced} : {}), ...(options.expectedSha256 !== undefined ? {expectedSha256: options.expectedSha256} : {}),
         persistOutput: async output => {
           // MCP backends may delete scratch files on close. Save both artifacts

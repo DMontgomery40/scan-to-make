@@ -13,7 +13,10 @@ struct ProjectDetail: View {
     let object: Project
     @ObservedObject var model: ObjectsModel
     let print: () -> Void
-    @State private var viewingDesign: String?
+    /// The design chosen from the history.
+    @State private var chosenDesign: String?
+    /// That design, unless it is the one on the page.
+    private var viewingDesign: String? { object.otherDesign(chosenDesign) }
     private var stageObject: Project { object.showingDesign(viewingDesign) }
     @State private var note = ""
     @State private var showingSettings = false
@@ -25,6 +28,7 @@ struct ProjectDetail: View {
     @State private var dropProblem: String?
     @State private var targeted = false
     @State private var stopping = false
+    @State private var cancellingPass = false
     /// The gallery entry shown (PRD §5.4 Pictures); nil is the first.
     @State private var picture: String?
     @State private var measured: [String: [Double]] = [:]
@@ -109,14 +113,14 @@ struct ProjectDetail: View {
                 if let viewingDesign, let version = object.versions?.first(where: { $0.id == viewingDesign }) {
                     HStack {
                         VStack(alignment: .leading) {
-                            Text("Earlier design · \(DesignHistory(object).printedLine(version))").font(.caption).foregroundStyle(.secondary)
+                            Text(DesignHistory(object).viewingLine(version)).font(.caption).foregroundStyle(.secondary)
                             Text(version.label).font(.callout)
                         }
                         Spacer()
-                        Button("Show the newest") { self.viewingDesign = nil; picture = nil }
+                        Button(DesignHistory(object).returnTitle) { chosenDesign = nil; picture = nil }
                     }.padding(.horizontal, 12)
                 }
-                DesignHistoryView(project: object, select: { viewingDesign = $0; picture = nil }, answer: { versionId, status in
+                DesignHistoryView(project: object, select: { chosenDesign = object.otherDesign($0); picture = nil }, answer: { versionId, status in
                     Task { await model.setStatus(status, for: object.id, versionId: versionId) }
                 }, thumbnail: { version in
                     if let path = version.picture ?? version.result.renders.first, let url = object.projectFile(path) {
@@ -124,7 +128,7 @@ struct ProjectDetail: View {
                     } else { Image(systemName: "cube").font(.largeTitle).foregroundStyle(.secondary) }
                 })
                 scanLineage
-                if (object.plates?.count ?? 0) > 1 {
+                if object.showsPlates(viewing: chosenDesign) {
                     ProjectPlatesView(project: object, busy: blocked, thumbnail: { plate in
                         if let url = plate.thumbnail.flatMap(object.projectFile) {
                             FillImage(url: url, version: object.updatedAtMs)
@@ -234,10 +238,7 @@ struct ProjectDetail: View {
                 : stageObject.picture(for: entry).flatMap(stageObject.projectFile)
             switch entry.drawing {
             case .model(let path):
-                // A design's own mesh (an earlier design's touched.stl, a multi-part design's merged model.stl, #769) only when
-                // it is on this Mac: a designed 3MF a pass made before merged meshes were kept keeps its picture.
-                if let url = path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.blenderModelURL)
-                    : stageObject.projectFile(path).flatMap({ FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }) {
+                if let url = mesh(path) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(entry.label). Drag to turn it, scroll to zoom.",
                                poster: poster, posterVersion: stageObject.updatedAtMs, posterLabel: entry.label,
@@ -245,8 +246,8 @@ struct ProjectDetail: View {
                                measured: { measured[entry.id] = $0 })
                     .id(entry.id)
                 } else { still(entry) }
-            case .assembly(_, let scan, let seats):
-                if let url = stageObject.blenderModelURL, let scanURL = stageObject.projectFile(scan),
+            case .assembly(let part, let scan, let seats):
+                if let url = mesh(part), let scanURL = stageObject.projectFile(scan),
                    let scanVersion = FileVersion.existing(scanURL, projectVersion: stageObject.updatedAtMs) {
                     ModelStage(url: url, version: FileVersion.of(url, else: stageObject.updatedAtMs), fit: 0.15,
                                accessibilityText: "\(words.title) with what you scanned in place. Drag to turn it, scroll to zoom.",
@@ -281,6 +282,14 @@ struct ProjectDetail: View {
             StageStill(still: words.busy ? .waiting : .notAvailable, file: nil, version: stageObject.updatedAtMs, label: words.title,
                        unavailableLine: "Nothing to show yet.")
         }
+    }
+
+    /// A design's own mesh (an earlier design's touched.stl, a multi-part design's merged model.stl, #769) only when it is on
+    /// this Mac: a designed 3MF a pass made before merged meshes were kept keeps its picture. Together's part too: an earlier
+    /// design's seats never hold the newest design's mesh.
+    private func mesh(_ path: String) -> URL? {
+        path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.blenderModelURL)
+            : stageObject.projectFile(path).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 
     /// An entry's still (`StageStill`, the stage's one still picture): its picture, or that one is coming, or that none
@@ -417,9 +426,19 @@ struct ProjectDetail: View {
                 Text("You can leave this. Counterpart tells you when it’s ready.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if object.state == .touchingUp {
+                Button("Cancel Pass…", role: .destructive) { cancellingPass = true }
+                    .buttonStyle(.glass).disabled(blocked)
+                    .accessibilityIdentifier("cancel-pass")
+            }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .confirmationDialog("Cancel this pass?", isPresented: $cancellingPass, titleVisibility: .visible) {
+            Button("Cancel Pass", role: .destructive) { Task { await model.cancelPass(object.id) } }
+                .accessibilityIdentifier("confirm-cancel-pass")
+            Button("Keep Working", role: .cancel) {}
+        } message: { Text("Counterpart stops the current design pass. Your scan, photos and earlier designs are kept.") }
     }
 
     private var printingCard: some View {
@@ -430,6 +449,12 @@ struct ProjectDetail: View {
                 Spacer()
             }
             if let progress = words.progress { ProgressView(value: progress).tint(.okGreen) }
+            if let spool = object.print?.live?.activeFilament, !spool.displayText.isEmpty {
+                HStack(spacing: 6) {
+                    if let hex = spool.color { SpoolDot(hex: hex, size: 14) }
+                    Text(spool.displayText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if model.capabilities?.printControl == true { printControls }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)

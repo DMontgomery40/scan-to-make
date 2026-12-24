@@ -1,6 +1,6 @@
 import {copyFile, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {basename, dirname, extname, join, resolve} from 'node:path';
-import {toolResultJson, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
+import {toolResultJson, type ModelFileInfo, type PrinterMcpClient} from '@scan-to-make/printer-handoff';
 import type {TouchupPass} from './inputs.js';
 
 /**
@@ -113,12 +113,16 @@ interface CadReceipt {
   final_refused?: unknown;
   /** Engine round 4, optional: what the part is for, compiled into requirements (`pass`, `fail`, `not_modelled`). */
   purpose?: unknown;
+  /** Engine round 4, optional: whether the engine would let it be final. */
+  ready?: unknown;
   /** #790, optional: what the run is, `design` or `check` (the worker measuring a pose, a diagnostic). Absent: a design. */
   role?: unknown;
   /** #790, optional: why a run that isn't final is a draft, as the MCP says it; first among the reasons. */
   draft_reasons?: unknown;
   /** Optional: the 3MF project the run wrote when its build() returned project_3mf(), one part per colour (#858). */
   three_mf?: unknown;
+  /** Optional: what that project holds (`plate_count`, and `plates` as list_3mf_plates numbers them), written with it. */
+  three_mf_project?: unknown;
 }
 interface CadRun {dir: string; receipt: CadReceipt; manifest: string; stl: string; script: string; parameters: string; completedAt: string}
 
@@ -168,7 +172,7 @@ async function validRuns(cadDir: string, validStl: StlCheck): Promise<CadRun[]> 
  * Nothing the worker made is changed.
  */
 export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' | 'checkpointsDir'>, validStl: StlCheck,
-  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true}> {
+  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string}> {
   const valid = await validRuns(passCadDir(pass), validStl);
   const selected = valid.filter(run => run.receipt.final === true);
   // #788: with no final run, a pass the worker answered as done keeps its last valid run as a draft, never nothing.
@@ -186,6 +190,10 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
   for (const [view, path] of Object.entries(renders)) { const file = inside(model.dir, path); if (file && await isFile(file)) views.push({view, file}); }
   views.sort((a, b) => Number(b.view === 'contact') - Number(a.view === 'contact') || a.view.localeCompare(b.view));
   const touched = join(pass.outDir, 'touched.stl'), parts = inside(model.dir, model.receipt.three_mf);
+  const declaredThreeMf = (model.receipt.three_mf !== undefined && model.receipt.three_mf !== null)
+    || (model.receipt.three_mf_project !== undefined && model.receipt.three_mf_project !== null);
+  const material = declaredMaterial(model.receipt);
+  let project: {project?: unknown} = {};
   try {
     await mkdir(pass.checkpointsDir, {recursive: true});
     for (const [index, run] of runs.entries()) await copyFile(run.stl, join(pass.checkpointsDir, `${String(index + 1).padStart(3, '0')}.stl`));
@@ -193,15 +201,122 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     await copyFile(model.stl, touched);
     // #858, #859 fix 5: a run whose build() returned project_3mf() made its colour parts with the model, in one run.
     // Its 3MF is the pass's multi-part file, beside the merged mesh it was written with (the STL in the same run).
-    if (parts && await isFile(parts)) await copyFile(parts, join(pass.outDir, 'touched.3mf'));
+    // Never silently drop a declared 3MF to a single STL: if the receipt declared a 3MF, it must exist inside the run folder.
+    if (parts && await isFile(parts)) {
+      await copyFile(parts, join(pass.outDir, 'touched.3mf'));
+      if (model.receipt.three_mf_project !== undefined) project = {project: model.receipt.three_mf_project};
+    } else if (declaredThreeMf) {
+      throw new Error('The multi-part 3MF declared by this design run is missing or unreadable.');
+    }
   } catch (error) {
     // Nothing half-kept: without its design source the model is not offered either.
     await rm(touched, {force: true}).catch(() => undefined);
+    await rm(join(pass.outDir, 'touched.3mf'), {force: true}).catch(() => undefined);
     throw error;
   }
-  if (!draft) return {design, final: true};
+  if (!draft) return {design, final: true, ...project, ...(material ? {material} : {})};
   const reasons = draftReasons(draft.receipt);
-  return {design, draft: reasons.length ? {reasons} : {}};
+  return {design, draft: reasons.length ? {reasons} : {}, ...project, ...(material ? {material} : {})};
+}
+
+/**
+ * The material explicitly declared by a code run's `purpose` (`material_declared: true` + non-empty `material`),
+ * or a legacy non-PLA material from a receipt written before `material_declared` existed (e.g. `tpu 90a`, `petg`).
+ * Never inferred when `material_declared` is false or for a legacy generic `pla` fallback.
+ */
+export function declaredMaterial(receipt: Pick<CadReceipt, 'purpose'>): string | undefined {
+  const purpose = receipt.purpose && typeof receipt.purpose === 'object' && !Array.isArray(receipt.purpose)
+    ? receipt.purpose as Record<string, unknown> : undefined;
+  if (purpose?.material_declared === false) return undefined;
+  const material = typeof purpose?.material === 'string' ? purpose.material.trim() : '';
+  if (!material) return undefined;
+  if (purpose?.material_declared !== true && /^pla$/i.test(material)) return undefined;
+  return material.slice(0, 64);
+}
+
+/**
+ * What a kept code design was asked to be and what the engine found of it, read from its own parameters and receipt.
+ * Two designs can have the same mesh and still differ here: another material, a heavier phone, another use.
+ */
+export interface CodeStanding {
+  /** The parameters its script ran with. Undefined when the file is missing or can't be read. */
+  parameters?: unknown;
+  /** The receipt's `purpose`: only its plain values, never its sentences. Undefined when the receipt has none. */
+  purpose?: {declared: Record<string, unknown>; user?: unknown; loads: Record<string, unknown>[]; found: Map<string, string>};
+  /** The engine wouldn't let it be final. Undefined when the receipt doesn't say either way. */
+  refused?: boolean;
+}
+
+const rows = (value: unknown) => (Array.isArray(value) ? value : []).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row));
+const plain = (value: unknown) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+const pick = (from: Record<string, unknown>, keep: (value: unknown, key: string) => boolean) => Object.fromEntries(Object.entries(from).filter(([key, value]) => keep(value, key)));
+
+/** Reads a kept code design's standing. Anything that isn't there stays undefined: unknown is never a difference. */
+export async function codeStanding(design: DesignSource | undefined): Promise<CodeStanding> {
+  if (!isCodeDesign(design)) return {};
+  const read = async (path: string | undefined): Promise<unknown> => path ? readFile(path, 'utf8').then(text => JSON.parse(text) as unknown).catch(() => undefined) : undefined;
+  const [parameters, saved] = await Promise.all([read(design.parameters), read(design.result)]);
+  const receipt = saved && typeof saved === 'object' ? saved as CadReceipt : {};
+  const block = receipt.purpose && typeof receipt.purpose === 'object' && !Array.isArray(receipt.purpose) ? receipt.purpose as Record<string, unknown> : undefined;
+  const found = new Map<string, string>();
+  // A name can be on several rows (two held things): all of their answers count, in order.
+  for (const {requirement, status} of rows(block?.requirements))
+    if (typeof requirement === 'string' && typeof status === 'string') found.set(requirement, [found.get(requirement), status].filter(Boolean).join(' '));
+  const ready = receipt.ready ?? block?.ready;
+  const refused = receipt.final === true ? false : (Array.isArray(receipt.final_refused) && receipt.final_refused.length > 0) || ready === false ? true : ready === true ? false : undefined;
+  return {...(parameters === undefined ? {} : {parameters}), ...(refused === undefined ? {} : {refused}),
+    // `ready` is the verdict, not what was declared. A load's words name its case; its numbers are what a mass changes.
+    ...(block ? {purpose: {declared: pick(block, (value, key) => plain(value) && key !== 'ready'), user: block.user, found,
+      loads: rows(block.loads).map(load => pick(load, value => typeof value === 'number' || typeof value === 'boolean'))}} : {})};
+}
+
+/** The same value, whatever order an object's keys were written in and however a sentence was spaced or capitalised. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (typeof a === 'string' && typeof b === 'string') { const words = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase(); return words(a) === words(b); }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+/** The same, over the fields both have: an MCP that starts or stops writing one hasn't changed the design. */
+const sameShared = (a: Record<string, unknown>, b: Record<string, unknown>) => Object.keys(a).every(key => !Object.hasOwn(b, key) || sameValue(a[key], b[key]));
+
+/** Whether `next` declares another design than `before`: other parameters, another purpose, or other loads from it. */
+export function redeclared(before: CodeStanding, next: CodeStanding): boolean {
+  if (before.parameters !== undefined && next.parameters !== undefined && !sameValue(before.parameters, next.parameters)) return true;
+  const was = before.purpose, now = next.purpose;
+  if (!was || !now) return false;
+  return !sameShared(was.declared, now.declared) || (was.user !== undefined && now.user !== undefined && !sameValue(was.user, now.user))
+    // No loads means none were worked out, not that there are none.
+    || (was.loads.length > 0 && now.loads.length > 0 && (was.loads.length !== now.loads.length || was.loads.some((load, i) => !sameShared(load, now.loads[i]!))));
+}
+
+/** Whether the engine now says something else of it: whether it can be final, or how one of its requirements came out. */
+export function rejudged(before: CodeStanding, next: CodeStanding): boolean {
+  if (before.refused !== undefined && next.refused !== undefined && before.refused !== next.refused) return true;
+  return [...before.purpose?.found ?? []].some(([requirement, status]) => next.purpose?.found.has(requirement) && next.purpose.found.get(requirement) !== status);
+}
+
+/** A designed 3MF's plates, as printed: good only for the file whose bytes have this SHA-256. */
+export interface DesignPlates {sha256: string; plates: ModelFileInfo['plates']}
+/**
+ * The plates of a design's 3MF, as its cad/1 receipt (`three_mf_project.plates`) says, when it isn't only a first plate.
+ * What a person reads and picks is the inspected file's own index, name and objects, bound to its bytes, never the
+ * receipt's. The MCP writes its receipt by reading that same file, so the two always agree on every plate's index and name:
+ * when they don't, the receipt is of another file, and this throws rather than offer a plate under a name nobody can
+ * vouch for. An edit can leave one plate that keeps a later number, and that number is what slices, so it is kept too.
+ * Undefined for a first plate on its own, which prints with nothing chosen, and for an MCP that doesn't say.
+ */
+export function designPlates(project: unknown, file: Pick<ModelFileInfo, 'sha256' | 'plates'>): DesignPlates | undefined {
+  const said = project && typeof project === 'object' ? project as {plates?: unknown; plate_count?: unknown} : {};
+  if (said.plates === undefined || said.plates === null) return undefined;
+  const rows = Array.isArray(said.plates) ? said.plates.map(row => row && typeof row === 'object' ? row as Record<string, unknown> : {}) : [];
+  if (rows.length === 1 && file.plates.length < 2 && !file.plates[0]?.index) return undefined;
+  const named = new Map<unknown, unknown>(rows.map(row => [row.index, row.name]));
+  if (!rows.length || named.size !== rows.length || file.plates.length !== rows.length || (said.plate_count !== undefined && said.plate_count !== rows.length)
+      || !file.plates.every(plate => named.get(plate.index) === plate.name && !plate.sliced))
+    throw new Error('The plates it reports are not the ones in its file.');
+  return {sha256: file.sha256, plates: file.plates};
 }
 
 /**

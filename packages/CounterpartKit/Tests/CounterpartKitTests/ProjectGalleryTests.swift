@@ -10,9 +10,18 @@ final class ProjectGalleryTests: XCTestCase {
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let cases = try XCTUnwrap(doc["cases"] as? [[String: Any]])
         XCTAssertGreaterThanOrEqual(cases.count, 8)
+        // `designs`: a sealed design shown from its history has its own pictures, never the newest design's.
+        var shown: [(name: String, project: Project, item: [String: Any])] = []
         for item in cases {
             let name = item["name"] as! String
             let project = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: item["project"]!))
+            shown.append((name, project, item))
+            for (id, entries) in (item["designs"] as? [String: Any]) ?? [:] {
+                shown.append(("\(name), design \(id)", project.showingDesign(id), ["entries": entries]))
+            }
+        }
+        XCTAssertGreaterThan(shown.count, cases.count)
+        for (name, project, item) in shown {
             let expected = item["entries"] as! [[String: Any]]
             let gallery = ProjectGallery(project: project)
             XCTAssertEqual(gallery.entries.map(\.id), expected.map { $0["id"] as! String }, name)
@@ -55,6 +64,28 @@ final class ProjectGalleryTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testAnEarlierDesignNeverCarriesTheNewestDesignsPlatesOrPlateChoice() throws {
+        let data = try Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/project-gallery.json"))
+        let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let cases = try XCTUnwrap(doc["cases"] as? [[String: Any]])
+        let item = try XCTUnwrap(cases.first { ($0["name"] as? String)?.hasPrefix("a fit laid out on two plates") == true })
+        let project = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: item["project"]!))
+        let views = try XCTUnwrap(project.versions).map { project.showingDesign($0.id) }
+        XCTAssertEqual(views.count, 3)
+        let onePiece = views[0], threePlates = views[1], newest = views[2]
+        XCTAssertNil(onePiece.plates)
+        XCTAssertNil(onePiece.publishedSelection)
+        XCTAssertEqual(threePlates.plates?.map(\.plateIndex), [0, 1, 2])
+        XCTAssertEqual(threePlates.plates?.map(\.name), ["Cradle", "Feet", "Clips"])
+        XCTAssertNil(threePlates.selectedPlate)
+        XCTAssertNil(threePlates.publishedSelection)
+        XCTAssertEqual(newest.plates, project.plates, "the same file: its plates as they are, with what printed and which is chosen")
+        XCTAssertEqual(newest.publishedSelection, project.publishedSelection)
+        // The copy this device keeps for when the Mac is away still knows each design's plates.
+        let kept = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(project))
+        XCTAssertEqual(kept.showingDesign(project.versions?[1].id).plates, threePlates.plates)
     }
 
     /// #840: the AR rule as a table. Each row is a project as the companion keeps it, and what its first entry's AR opens.

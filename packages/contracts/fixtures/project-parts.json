@@ -68,12 +68,14 @@
               "id": "1/1",
               "name": "bar",
               "colour": "#B0855D",
+              "filament": 1,
               "mesh": "current/parts/part-1.stl"
             },
             {
               "id": "1/2",
               "name": "letters and inscription",
               "colour": "#111111",
+              "filament": 2,
               "mesh": "current/parts/part-2.stl"
             }
           ],

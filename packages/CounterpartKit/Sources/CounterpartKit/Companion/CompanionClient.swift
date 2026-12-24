@@ -87,12 +87,12 @@ public final class CompanionClient: @unchecked Sendable {
             if path == "/v1/blender" { return "projects:read" }
             if is_("/v1/objects(?:/printers)?") || is_(one) || is_(one + "/passes/(0|[1-9][0-9]{0,15})/activity") { return "projects:read" }
             if is_("/healthz") { return "generation:health" }
-            if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") || path == "/v1/filaments" { return "projects:read" }
+            if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") || path == "/v1/filaments" || path == "/v1/filaments/presets" { return "projects:read" }
             // #691: a multi-part design's part meshes (current/parts/…, versions/<id>/parts/…).
             if is_(one + "/(?:current|versions/[^/]+)/parts/[^/]+\\.stl") { return "projects:read" }
             if is_(one + "/(model\\.stl|current/model\\.stl|renders/[^/]+|photos/[^/]+|capture/[^/]+|scan/[^/]+|pictures/[^/]+|original/[0-9]+|asks/[^/]+|prints/[^/]+/frames/[^/]+|versions/[^/]+/(?:(?:renders|pictures)/)?[^/]+)") { return "projects:read" }
             if is_(one + "/(filaments|colour-mapping|camera\\.jpg)") || is_("/v1/objects/printers/[^/]+/camera\\.jpg") { return "printer-handoff:use" }
-            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
+            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(route|filaments)") { return "printer-handoff:use" }
         case "PATCH":
             if is_(one) { return "captures:import" }
             if is_(one + "/settings") { return "captures:import" }
@@ -107,13 +107,13 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") || path == "/v1/filaments" { return "projects:write" }
         case "POST":
             if is_("/v1/blender/(check|update)") { return "projects:write" }
-            if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
+            if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
             if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
-            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" { return "projects:write" }
+            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/import" { return "projects:write" }
             if is_("/v1/printers/mcp/[^/]+/update") { return "projects:write" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
-            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(mcp|default)") { return "projects:write" }
+            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(mcp|default|slot)") { return "projects:write" }
             // Add printer… (the Mac also checks printing, `printer-handoff:use`; every phone pairing has both).
             if is_("/v1/printers/setup/(discover|check|obtain|add)") { return "projects:write" }
         default: break
@@ -260,7 +260,7 @@ public final class CompanionClient: @unchecked Sendable {
         let error = JSONValue.object(from: reply.body)?["error"]?.object
         let message = error?["message"]?.string, code = error?["code"]?.string
         let newer = path.hasPrefix("/v1/events") || path.hasPrefix("/v1/settings") || path.hasSuffix("/camera.jpg") || path.contains("/print/")
-            || path.hasSuffix("/estimate") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
+            || path.hasSuffix("/estimate") || path.hasSuffix("/cancel-pass") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
             || path.hasPrefix("/v1/printers/") || path == "/v1/filaments" || path.hasPrefix("/v1/filaments/") || path == "/v1/objects/plate"
             || (path.hasPrefix("/v1/objects/printers/") && (path.hasSuffix("/route") || path.hasSuffix("/mcp")))
         switch reply.status {
@@ -328,6 +328,10 @@ public final class CompanionClient: @unchecked Sendable {
     }
     public func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/start", json: captureManifest.map { ["captureManifest": $0] } ?? [:], as: One.self).object
+    }
+    /// Cancels an active or queued pass on the Mac (`POST /v1/objects/<id>/cancel-pass`).
+    public func cancelPass(_ id: String) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/cancel-pass", json: [:], as: One.self).object
     }
     /// A walk-around's every image, named before any is sent (`source: "object-capture"`): the Mac then refuses to
     /// start on part of it, from any client, and takes no frame outside the list. Needs `objectCaptureImages`.
@@ -431,22 +435,57 @@ public final class CompanionClient: @unchecked Sendable {
         ]
         return try await request("POST", "/v1/objects/plate", json: body, as: One.self, timeout: 180).object
     }
-    /// Spare filament library (`GET`/`POST`/`DELETE /v1/filaments`): design reference only, never a live print slot.
+    /// Slicer-backed filament library (`GET`/`POST`/`DELETE /v1/filaments`, `GET /v1/filaments/presets`, `POST /v1/filaments/import`).
     public func spareFilaments() async throws -> [SpareFilament] {
         try await request("GET", "/v1/filaments", as: SparesReply.self).spools
     }
+    public func filamentPresets(destinationId: String? = nil, material: String? = nil, query: String? = nil) async throws -> FilamentPresetsCatalog {
+        var components = URLComponents()
+        components.path = "/v1/filaments/presets"
+        var items: [URLQueryItem] = []
+        if let destinationId, !destinationId.isEmpty { items.append(URLQueryItem(name: "destinationId", value: destinationId)) }
+        if let material, !material.isEmpty { items.append(URLQueryItem(name: "material", value: material)) }
+        if let query, !query.isEmpty { items.append(URLQueryItem(name: "query", value: query)) }
+        if !items.isEmpty { components.queryItems = items }
+        let path = components.percentEncodedQuery.map { "/v1/filaments/presets?\($0)" } ?? "/v1/filaments/presets"
+        return try await request("GET", path, as: FilamentPresetsCatalog.self)
+    }
+    public func importFilamentPresets(destinationId: String? = nil, presetIds: [String]? = nil) async throws -> (spools: [SpareFilament], imported: Int) {
+        struct ImportReply: Decodable { var spools: [SpareFilament]; var imported: Int }
+        var body: [String: Any] = [:]
+        if let destinationId, !destinationId.isEmpty { body["destinationId"] = destinationId }
+        if let presetIds { body["presetIds"] = presetIds }
+        let reply = try await request("POST", "/v1/filaments/import", json: body, as: ImportReply.self)
+        return (reply.spools, reply.imported)
+    }
     public func saveSpareFilament(_ form: SpareFilamentForm) async throws -> [SpareFilament] {
-        guard form.problem == nil, let hex = form.hex else {
+        guard form.problem == nil, form.hex != nil else {
             throw CompanionError(code: "invalid-request", message: form.problem ?? "Choose a color.")
         }
-        var body: [String: Any] = ["material": form.trimmedMaterial, "colour": hex]
-        if let id = form.id { body["id"] = id }
-        if !form.trimmedName.isEmpty { body["name"] = form.trimmedName }
-        return try await request("POST", "/v1/filaments", json: body, as: SparesReply.self).spools
+        return try await request("POST", "/v1/filaments", json: form.jsonBody, as: SparesReply.self).spools
     }
     public func removeSpareFilament(_ id: String) async throws -> [SpareFilament] {
         guard Pattern(Self.uuid).matches(id.lowercased()) else { throw CompanionError.transport("invalid-request") }
         return try await request("DELETE", "/v1/filaments/\(id.lowercased())", as: SparesReply.self).spools
+    }
+    /// Direct live spool read for a printer without needing a project (`GET /v1/objects/printers/<id>/filaments`).
+    public func printerFilaments(destinationId: String) async throws -> LoadedSpools {
+        guard Pattern("[A-Za-z0-9_-]{1,256}").matches(destinationId) else { throw CompanionError.transport("invalid-request") }
+        return try await request("GET", "/v1/objects/printers/\(destinationId)/filaments", as: LoadedSpools.self)
+    }
+    /// Declare a non-RFID AMS or external slot from a Filament Library entry (`POST /v1/objects/printers/<id>/slot`).
+    public func setPrinterSlot(destinationId: String, amsId: Int? = nil, trayId: Int? = nil, external: Bool = false,
+                               nozzle: String? = nil, libraryFilamentId: String? = nil, clear: Bool = false) async throws -> LoadedSpools? {
+        guard Pattern("[A-Za-z0-9_-]{1,256}").matches(destinationId) else { throw CompanionError.transport("invalid-request") }
+        struct SlotReply: Decodable { var spools: LoadedSpools? }
+        var body: [String: Any] = [:]
+        if external { body["external"] = true }
+        if let amsId { body["amsId"] = amsId }
+        if let trayId { body["trayId"] = trayId }
+        if let nozzle { body["nozzle"] = nozzle }
+        if let libraryFilamentId { body["libraryFilamentId"] = libraryFilamentId }
+        if clear { body["clear"] = true }
+        return try await request("POST", "/v1/objects/printers/\(destinationId)/slot", json: body, as: SlotReply.self).spools
     }
     /// Asks the Mac where the scanned object sits in a fit part made before passes said (docs/protocols/seats.md):
     /// a short pass that changes no geometry. `POST /v1/objects/<id>/locate`.

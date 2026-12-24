@@ -52,6 +52,7 @@ struct ModelStage: View {
     @State private var simulatedLiveFailure = false
     #endif
     @State private var posterIdentity: String?
+    @State private var posterGeometryIdentity: String?
     @State private var retryGeneration = 0
     /// The model for this identity loaded with geometry (the stage's state for VoiceOver and UI tests).
     @State private var meshReady = false
@@ -64,6 +65,7 @@ struct ModelStage: View {
     @State private var starts = BodyKick()
     @State private var urlTrace = BodyKick()
 
+    private var geometryIdentity: String { "\(url?.absoluteString ?? "empty")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats)#\(parts.map(\.url.absoluteString).joined(separator: "|"))" }
     private var identity: String { "\(url?.absoluteString ?? "empty")#\(tint?.description ?? "default")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats)#\(StagePart.key(parts))" }
     /// One load per model, scene and Try Again.
     private var startKey: String { "\(identity)#\(scenePhase)#\(retryGeneration)" }
@@ -138,7 +140,7 @@ struct ModelStage: View {
                 resetTurn()
                 loadJob?.cancel()
                 wantedIdentity = nil
-                Self.cache.removeAll()
+                Self.releaseCachedModels()
                 ModelPoster.deferPending()
             }
         }
@@ -165,18 +167,22 @@ struct ModelStage: View {
     private func start() {
         guard scenePhase == .active else { return }
         let wanted = identity
+        let wantedGeometry = geometryIdentity
         wantedIdentity = wanted
         resetTurn()
         failed = false; meshReady = false
-        if posterIdentity != identity { poster = nil }
+        // Keep the previous tinted still on screen while a new colour renders for the exact same mesh, so tapping
+        // spools in PrintSheet never flashes blank.
+        if posterGeometryIdentity != wantedGeometry { poster = nil; posterIdentity = nil }
         // The still this phone already drew of this model: on the stage at once on a revisit (#720).
-        if poster == nil, let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
-            poster = hit; posterIdentity = wanted; MediaTrace.record("poster.hit", ["at": "stage-start"])
+        if let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
+            poster = hit; posterIdentity = wanted; posterGeometryIdentity = wantedGeometry
+            MediaTrace.record("poster.hit", ["at": "stage-start"])
         }
         loadJob?.cancel()
         loadJob = nil
         guard let url, scenePhase == .active else { return }
-        if poster != nil, measured == nil {
+        if posterIdentity == wanted, poster != nil, measured == nil {
             // A revisit can display its exact still without parsing and
             // uploading the full model. Live interaction still loads it.
             meshReady = true
@@ -210,7 +216,7 @@ struct ModelStage: View {
                 if UserDefaults.standard.bool(forKey: "CounterpartFailPoster") { image = nil }
                 #endif
                 guard stillWanted(), !Task.isCancelled else { return }
-                if let image { poster = image; posterIdentity = wanted; drawn?() }
+                if let image { poster = image; posterIdentity = wanted; posterGeometryIdentity = wantedGeometry; drawn?() }
                 // The model loaded, so it turns live; the Mac's picture stays until then (#606). Only a stage with no other
                 // picture that never turns (the starters') says it couldn't be shown.
                 if image == nil, !hasPlaceholder, !interactive { failed = true; starts.failed(key); undrawable?() }
@@ -257,7 +263,7 @@ struct ModelStage: View {
     }
 
     @ViewBuilder private var still: some View {
-        if let poster = poster ?? cachedPoster {
+        if let poster = cachedPoster ?? poster {
             Image(decorative: poster, scale: 1).resizable().scaledToFit()
         } else if let placeholder {
             placeholder
@@ -424,7 +430,13 @@ struct ModelStage: View {
 
     /// The gallery turns between a part, its scan and the two together: keep those three loaded, not one.
     @MainActor private static let cache = ModelEntityCache(limit: 3)
-    @MainActor static func releaseCachedModels() { cache.removeAll() }
+    /// Parsed STLs (and single-part GPU mesh resources) stay warm across spool-color swaps so re-tinting
+    /// never re-reads or re-parses disk files, and survives disk cache rotation while PrintSheet is open.
+    @MainActor private static let parsedMeshes = ParsedMeshCache(limit: 6)
+    @MainActor static func releaseCachedModels() {
+        cache.removeAll()
+        parsedMeshes.removeAll()
+    }
 
     @MainActor static func load(_ url: URL, tint: UIColor?, twoTone: Bool, object: URL? = nil, seats: [[Double]] = [], parts: [StagePart] = []) async -> Entity? {
         let key = "\(url.absoluteString)#\(tint?.description ?? "default")#\(twoTone)#\(object?.absoluteString ?? "")#\(seats.map { $0.map { String($0) }.joined(separator: ",") }.joined(separator: ";"))#\(StagePart.key(parts))"
@@ -450,9 +462,21 @@ struct ModelStage: View {
 
     /// One packed mesh keeps every part's colour, winding and original position.
     @MainActor private static func stls(_ parts: [StagePart], twoTone: Bool) async -> Entity? {
-        guard var meshes = await PackedModelMesh.readAll(parts.map(\.url), recover: true),
-              !meshes.isEmpty, !Task.isCancelled else { return nil }
-        MediaTrace.record("mesh.parse-end", ["triangles": String(meshes.reduce(0) { $0 + $1.triangleCount })])
+        let urls = parts.map(\.url)
+        let meshKey = urls.map(\.absoluteString).joined(separator: "|")
+        var meshes: [PackedModelMesh]
+        var cachedSingleResource: MeshResource?
+        if let hit = parsedMeshes.lookup(key: meshKey, urls: urls) {
+            meshes = hit.meshes
+            cachedSingleResource = hit.singleResource
+            MediaTrace.record("mesh.parsed-hit", ["triangles": String(meshes.reduce(0) { $0 + $1.triangleCount })])
+        } else {
+            guard let read = await PackedModelMesh.readAll(urls, recover: true),
+                  !read.isEmpty, !Task.isCancelled else { return nil }
+            meshes = read
+            MediaTrace.record("mesh.parse-end", ["triangles": String(meshes.reduce(0) { $0 + $1.triangleCount })])
+            parsedMeshes.store(key: meshKey, urls: urls, meshes: meshes, singleResource: nil)
+        }
         var colours = parts.map { $0.tint ?? neutral }
         if twoTone {
             let sample = meshes[0]
@@ -465,7 +489,7 @@ struct ModelStage: View {
             colours = filled.map { tones[$0] }
         }
         var materials: [PhysicallyBasedMaterial] = []
-        var palette: [UIColor:Int] = [:]
+        var palette: [UIColor: Int] = [:]
         let indices = colours.map { colour in
             if let index = palette[colour] { return index }
             let index = materials.count
@@ -474,15 +498,73 @@ struct ModelStage: View {
             palette[colour] = index
             return index
         }
+        if !twoTone, meshes.count == 1, let reusable = cachedSingleResource {
+            return ModelEntity(mesh: reusable, materials: materials)
+        }
         MediaTrace.record("mesh.resource-start")
         guard let resource = await PackedModelMesh.resource(meshes, materialIndices: indices), !Task.isCancelled else {
             MediaTrace.record("mesh.resource-error")
             return nil
         }
         MediaTrace.record("mesh.resource-end")
+        if !twoTone, meshes.count == 1 {
+            parsedMeshes.setSingleResource(resource, for: meshKey)
+        }
         return ModelEntity(mesh: resource, materials: materials)
     }
 
+}
+
+private struct StageFileStamp: Equatable {
+    let inode: UInt64?
+    let size: UInt64?
+    let modified: Date?
+
+    static func of(_ url: URL) -> StageFileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        return StageFileStamp(
+            inode: (attrs[.systemFileNumber] as? NSNumber)?.uint64Value,
+            size: (attrs[.size] as? NSNumber)?.uint64Value,
+            modified: attrs[.modificationDate] as? Date
+        )
+    }
+}
+
+@MainActor private final class ParsedMeshCache {
+    struct Entry {
+        let stamps: [StageFileStamp]
+        let meshes: [PackedModelMesh]
+        var singleResource: MeshResource?
+    }
+    private let limit: Int
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+
+    init(limit: Int = 6) { self.limit = max(1, limit) }
+
+    func removeAll() { entries.removeAll(); order.removeAll() }
+
+    func lookup(key: String, urls: [URL]) -> Entry? {
+        guard let entry = entries[key] else { return nil }
+        let current = urls.map(StageFileStamp.of)
+        // If all files still exist on disk, verify none was rewritten in place.
+        // If a file rotated out of disk cache while PrintSheet was open, keep serving the parsed meshes.
+        if current.allSatisfy({ $0 != nil }) {
+            guard current.compactMap({ $0 }) == entry.stamps else { return nil }
+        }
+        order.removeAll { $0 == key }; order.append(key)
+        return entry
+    }
+
+    func store(key: String, urls: [URL], meshes: [PackedModelMesh], singleResource: MeshResource?) {
+        entries[key] = Entry(stamps: urls.compactMap(StageFileStamp.of), meshes: meshes, singleResource: singleResource)
+        order.removeAll { $0 == key }; order.append(key)
+        while order.count > limit { entries[order.removeFirst()] = nil }
+    }
+
+    func setSingleResource(_ resource: MeshResource, for key: String) {
+        entries[key]?.singleResource = resource
+    }
 }
 
 /// What floats on the stage: clear glass, as on the dark stage everywhere.

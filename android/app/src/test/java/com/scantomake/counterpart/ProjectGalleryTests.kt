@@ -23,9 +23,15 @@ class ProjectGalleryTests {
     @Test fun everyClientDerivesTheSamePicturesFromTheSharedCases() {
         val cases = doc["cases"]!!.jsonArray
         assertTrue(cases.size >= 8)
-        for (item in cases.map { it.jsonObject }) {
+        // `designs`: a sealed design shown from its history has its own pictures, never the newest design's.
+        val shown = cases.map { it.jsonObject }.flatMap { item ->
             val name = item["name"]!!.jsonPrimitive.content
             val project = Project.decode(item["project"]!!.jsonObject)!!
+            listOf(Triple(name, project, item)) + item["designs"]?.jsonObject.orEmpty().map { (id, entries) ->
+                Triple("$name, design $id", project.showingDesign(id), JsonObject(mapOf("entries" to entries))) }
+        }
+        assertTrue(shown.size > cases.size)
+        for ((name, project, item) in shown) {
             val expected = item["entries"]!!.jsonArray.map { it.jsonObject }
             val entries = ProjectGallery.of(project).entries
             assertEquals(name, expected.map { it["id"]!!.jsonPrimitive.content }, entries.map { it.id })
@@ -62,6 +68,19 @@ class ProjectGalleryTests {
                 }
             }
         }
+    }
+
+    @Test fun anEarlierDesignNeverCarriesTheNewestDesignsPlatesOrPlateChoice() {
+        val project = Project.decode(doc["cases"]!!.jsonArray.map { it.jsonObject }
+            .first { it["name"]!!.jsonPrimitive.content.startsWith("a fit laid out on two plates") }["project"]!!.jsonObject)!!
+        val (onePiece, threePlates, newest) = project.versions!!.map { project.showingDesign(it.id) }
+        assertNull(onePiece.plates)
+        assertNull(onePiece.raw["publishedSelection"])
+        assertEquals(listOf(Triple(0, "Cradle", false), Triple(1, "Feet", false), Triple(2, "Clips", false)),
+            threePlates.plates!!.map { Triple(it.plateIndex, it.name, it.selected) })
+        assertNull(threePlates.raw["publishedSelection"])
+        assertEquals("the same file: its plates as they are, with what printed and which is chosen", project.plates, newest.plates)
+        assertEquals(project.raw["publishedSelection"], newest.raw["publishedSelection"])
     }
 
     /**

@@ -67,6 +67,8 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
         /// `counterpart_make_plate` arranges independent STL projects on one editable plate.
         public var plateLayout: Bool?
         public var plateFilamentLimit: Int?
+        public var filamentPresets: Bool?
+        public var customFilaments: Bool?
         public var missing: [String]?
         public var update: Update?
         public var detectedAt: String?
@@ -171,18 +173,205 @@ public struct PrinterCatalog: Codable, Equatable, Sendable {
     }
 }
 
-/// A spare spool can guide a design. It has no printer, slot or live filament identity.
+/// Real editable slicer parameters stored on a Filament Library profile and compiled for the slicer.
+public struct FilamentSlicerSettings: Codable, Equatable, Hashable, Sendable {
+    public var nozzleTempInitial: Int?
+    public var nozzleTemp: Int?
+    public var nozzleTempMin: Int?
+    public var nozzleTempMax: Int?
+    public var bedTempTexturedInitial: Int?
+    public var bedTempTextured: Int?
+    public var bedTempSmoothInitial: Int?
+    public var bedTempSmooth: Int?
+    public var bedTempCoolInitial: Int?
+    public var bedTempCool: Int?
+    public var bedTempSuperTackInitial: Int?
+    public var bedTempSuperTack: Int?
+    public var bedTempEngInitial: Int?
+    public var bedTempEng: Int?
+    public var chamberTemp: Int?
+    public var softeningTemp: Int?
+    public var flowRatio: Double?
+    public var maxVolumetricSpeed: Double?
+    public var pressureAdvance: Double?
+    public var diameterMm: Double?
+    public var density: Double?
+    public var shrinkagePct: Double?
+    public var costPerKg: Double?
+    public var fanMinSpeed: Int?
+    public var fanMaxSpeed: Int?
+    public var noCoolingFirstLayers: Int?
+    public var fullFanSpeedLayer: Int?
+    public var slowDownLayerTime: Double?
+    public var slowDownMinSpeed: Double?
+    public var overhangFanSpeed: Int?
+    public var auxFanSpeed: Int?
+    public var exhaustFanSpeed: Int?
+    public var retractionLength: Double?
+    public var retractionSpeed: Double?
+    public var zHop: Double?
+    public var wipe: Bool?
+    public var wipeDistance: Double?
+    public var dryingTemp: Int?
+    public var dryingHours: Int?
+    public var requiredNozzleHrc: Int?
+
+    public init(
+        nozzleTempInitial: Int? = nil, nozzleTemp: Int? = nil, nozzleTempMin: Int? = nil, nozzleTempMax: Int? = nil,
+        bedTempTexturedInitial: Int? = nil, bedTempTextured: Int? = nil,
+        bedTempSmoothInitial: Int? = nil, bedTempSmooth: Int? = nil,
+        bedTempCoolInitial: Int? = nil, bedTempCool: Int? = nil,
+        bedTempSuperTackInitial: Int? = nil, bedTempSuperTack: Int? = nil,
+        bedTempEngInitial: Int? = nil, bedTempEng: Int? = nil,
+        chamberTemp: Int? = nil, softeningTemp: Int? = nil,
+        flowRatio: Double? = nil, maxVolumetricSpeed: Double? = nil, pressureAdvance: Double? = nil,
+        diameterMm: Double? = nil, density: Double? = nil, shrinkagePct: Double? = nil, costPerKg: Double? = nil,
+        fanMinSpeed: Int? = nil, fanMaxSpeed: Int? = nil, noCoolingFirstLayers: Int? = nil, fullFanSpeedLayer: Int? = nil,
+        slowDownLayerTime: Double? = nil, slowDownMinSpeed: Double? = nil, overhangFanSpeed: Int? = nil,
+        auxFanSpeed: Int? = nil, exhaustFanSpeed: Int? = nil,
+        retractionLength: Double? = nil, retractionSpeed: Double? = nil, zHop: Double? = nil, wipe: Bool? = nil, wipeDistance: Double? = nil,
+        dryingTemp: Int? = nil, dryingHours: Int? = nil, requiredNozzleHrc: Int? = nil
+    ) {
+        self.nozzleTempInitial = nozzleTempInitial; self.nozzleTemp = nozzleTemp
+        self.nozzleTempMin = nozzleTempMin; self.nozzleTempMax = nozzleTempMax
+        self.bedTempTexturedInitial = bedTempTexturedInitial; self.bedTempTextured = bedTempTextured
+        self.bedTempSmoothInitial = bedTempSmoothInitial; self.bedTempSmooth = bedTempSmooth
+        self.bedTempCoolInitial = bedTempCoolInitial; self.bedTempCool = bedTempCool
+        self.bedTempSuperTackInitial = bedTempSuperTackInitial; self.bedTempSuperTack = bedTempSuperTack
+        self.bedTempEngInitial = bedTempEngInitial; self.bedTempEng = bedTempEng
+        self.chamberTemp = chamberTemp; self.softeningTemp = softeningTemp
+        self.flowRatio = flowRatio; self.maxVolumetricSpeed = maxVolumetricSpeed; self.pressureAdvance = pressureAdvance
+        self.diameterMm = diameterMm; self.density = density; self.shrinkagePct = shrinkagePct; self.costPerKg = costPerKg
+        self.fanMinSpeed = fanMinSpeed; self.fanMaxSpeed = fanMaxSpeed
+        self.noCoolingFirstLayers = noCoolingFirstLayers; self.fullFanSpeedLayer = fullFanSpeedLayer
+        self.slowDownLayerTime = slowDownLayerTime; self.slowDownMinSpeed = slowDownMinSpeed
+        self.overhangFanSpeed = overhangFanSpeed; self.auxFanSpeed = auxFanSpeed; self.exhaustFanSpeed = exhaustFanSpeed
+        self.retractionLength = retractionLength; self.retractionSpeed = retractionSpeed
+        self.zHop = zHop; self.wipe = wipe; self.wipeDistance = wipeDistance
+        self.dryingTemp = dryingTemp; self.dryingHours = dryingHours; self.requiredNozzleHrc = requiredNozzleHrc
+    }
+
+    public var isEmpty: Bool {
+        jsonDictionary.isEmpty
+    }
+
+    public var jsonDictionary: [String: Any] {
+        var d: [String: Any] = [:]
+        if let v = nozzleTempInitial { d["nozzleTempInitial"] = v }
+        if let v = nozzleTemp { d["nozzleTemp"] = v }
+        if let v = nozzleTempMin { d["nozzleTempMin"] = v }
+        if let v = nozzleTempMax { d["nozzleTempMax"] = v }
+        if let v = bedTempTexturedInitial { d["bedTempTexturedInitial"] = v }
+        if let v = bedTempTextured { d["bedTempTextured"] = v }
+        if let v = bedTempSmoothInitial { d["bedTempSmoothInitial"] = v }
+        if let v = bedTempSmooth { d["bedTempSmooth"] = v }
+        if let v = bedTempCoolInitial { d["bedTempCoolInitial"] = v }
+        if let v = bedTempCool { d["bedTempCool"] = v }
+        if let v = bedTempSuperTackInitial { d["bedTempSuperTackInitial"] = v }
+        if let v = bedTempSuperTack { d["bedTempSuperTack"] = v }
+        if let v = bedTempEngInitial { d["bedTempEngInitial"] = v }
+        if let v = bedTempEng { d["bedTempEng"] = v }
+        if let v = chamberTemp { d["chamberTemp"] = v }
+        if let v = softeningTemp { d["softeningTemp"] = v }
+        if let v = flowRatio { d["flowRatio"] = v }
+        if let v = maxVolumetricSpeed { d["maxVolumetricSpeed"] = v }
+        if let v = pressureAdvance { d["pressureAdvance"] = v }
+        if let v = diameterMm { d["diameterMm"] = v }
+        if let v = density { d["density"] = v }
+        if let v = shrinkagePct { d["shrinkagePct"] = v }
+        if let v = costPerKg { d["costPerKg"] = v }
+        if let v = fanMinSpeed { d["fanMinSpeed"] = v }
+        if let v = fanMaxSpeed { d["fanMaxSpeed"] = v }
+        if let v = noCoolingFirstLayers { d["noCoolingFirstLayers"] = v }
+        if let v = fullFanSpeedLayer { d["fullFanSpeedLayer"] = v }
+        if let v = slowDownLayerTime { d["slowDownLayerTime"] = v }
+        if let v = slowDownMinSpeed { d["slowDownMinSpeed"] = v }
+        if let v = overhangFanSpeed { d["overhangFanSpeed"] = v }
+        if let v = auxFanSpeed { d["auxFanSpeed"] = v }
+        if let v = exhaustFanSpeed { d["exhaustFanSpeed"] = v }
+        if let v = retractionLength { d["retractionLength"] = v }
+        if let v = retractionSpeed { d["retractionSpeed"] = v }
+        if let v = zHop { d["zHop"] = v }
+        if let v = wipe { d["wipe"] = v }
+        if let v = wipeDistance { d["wipeDistance"] = v }
+        if let v = dryingTemp { d["dryingTemp"] = v }
+        if let v = dryingHours { d["dryingHours"] = v }
+        if let v = requiredNozzleHrc { d["requiredNozzleHrc"] = v }
+        return d
+    }
+}
+
+/// An installed Bambu Studio / OrcaSlicer / PrusaSlicer preset (`GET /v1/filaments/presets`).
+public struct FilamentPreset: Codable, Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let vendor: String
+    public let material: String
+    public let source: String
+    public let inherits: String?
+    public let filamentId: String?
+    public let defaultColour: String?
+    public let defaultOpacity: FilamentOpacity
+    public let settings: FilamentSlicerSettings
+
+    public init(id: String, displayName: String, vendor: String, material: String, source: String,
+                inherits: String? = nil, filamentId: String? = nil, defaultColour: String? = nil,
+                defaultOpacity: FilamentOpacity = .opaque, settings: FilamentSlicerSettings = .init()) {
+        self.id = id; self.displayName = displayName; self.vendor = vendor; self.material = material
+        self.source = source; self.inherits = inherits; self.filamentId = filamentId
+        self.defaultColour = defaultColour; self.defaultOpacity = defaultOpacity; self.settings = settings
+    }
+}
+
+public struct FilamentPresetsCatalog: Codable, Equatable, Sendable {
+    public let slicer: String?
+    public let model: String?
+    public let nozzleDiameter: String?
+    public let presets: [FilamentPreset]
+    public let fallbackDefaults: [String: FilamentSlicerSettings]
+
+    public init(slicer: String? = nil, model: String? = nil, nozzleDiameter: String? = nil,
+                presets: [FilamentPreset] = [], fallbackDefaults: [String: FilamentSlicerSettings] = [:]) {
+        self.slicer = slicer; self.model = model; self.nozzleDiameter = nozzleDiameter
+        self.presets = presets; self.fallbackDefaults = fallbackDefaults
+    }
+}
+
+/// A slicer-backed filament profile in the user's shared Filament Library (`GET`/`POST` `/v1/filaments`).
 public struct SpareFilament: Codable, Sendable, Identifiable, Equatable, Hashable {
     public let id: String
     public let material: String
     public let colour: String
+    public let opacity: FilamentOpacity?
     public let name: String?
+    public let vendor: String?
+    public let finish: String?
+    public let basePreset: String?
+    public let filamentId: String?
+    public let settings: FilamentSlicerSettings?
+    public let notes: String?
+    public let source: String?
 
-    public init(id: String, material: String, colour: String, name: String? = nil) {
+    public init(id: String, material: String, colour: String, name: String? = nil,
+                opacity: FilamentOpacity? = nil, vendor: String? = nil, finish: String? = nil,
+                basePreset: String? = nil, filamentId: String? = nil,
+                settings: FilamentSlicerSettings? = nil, notes: String? = nil, source: String? = nil) {
         self.id = id
         self.material = material
         self.colour = colour
+        self.opacity = opacity
         self.name = name
+        self.vendor = vendor
+        self.finish = finish
+        self.basePreset = basePreset
+        self.filamentId = filamentId
+        self.settings = settings
+        self.notes = notes
+        self.source = source
+    }
+
+    public var resolvedOpacity: FilamentOpacity {
+        opacity ?? .infer(colour: colour, name: [name, finish, material].compactMap { $0 }.joined(separator: " "))
     }
 
     public var rgb: (red: Double, green: Double, blue: Double) {
@@ -190,39 +379,150 @@ public struct SpareFilament: Codable, Sendable, Identifiable, Equatable, Hashabl
         let value = Int(hex.prefix(6), radix: 16) ?? 0
         return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
     }
+
+    public var rgba: (red: Double, green: Double, blue: Double, alpha: Double) {
+        let base = rgb
+        let hex = colour.hasPrefix("#") ? String(colour.dropFirst()) : colour
+        if hex.count == 8, let a = Int(hex.suffix(2), radix: 16) {
+            return (base.red, base.green, base.blue, Double(a) / 255)
+        }
+        return (base.red, base.green, base.blue, resolvedOpacity == .clear ? 0 : resolvedOpacity == .translucent ? 0.5 : 1)
+    }
+
+    /// Short plain summary of the real slicer temperatures and volumetric speed when configured.
+    public var settingsSummary: String? {
+        guard let s = settings else { return nil }
+        var parts: [String] = []
+        if let nozzle = s.nozzleTemp ?? s.nozzleTempInitial {
+            if let bed = s.bedTempTextured ?? s.bedTempSmooth {
+                parts.append("\(nozzle)°C / \(bed)°C")
+            } else {
+                parts.append("\(nozzle)°C")
+            }
+        }
+        if let mvs = s.maxVolumetricSpeed {
+            let formatted = mvs.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(mvs))" : String(format: "%.1f", mvs)
+            parts.append("\(formatted) mm³/s")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 }
 
 public struct SpareFilamentForm: Sendable, Equatable {
     public let id: String?
     public var material: String
     public var colour: String
+    public var opacity: FilamentOpacity
     public var name: String
+    public var vendor: String
+    public var finish: String
+    public var basePreset: String?
+    public var filamentId: String?
+    public var settings: FilamentSlicerSettings
+    public var notes: String
+    public var source: String?
 
     public init(_ spool: SpareFilament? = nil) {
         id = spool?.id
         material = spool?.material ?? ""
         colour = spool?.colour ?? "#808080"
+        opacity = spool?.resolvedOpacity ?? .opaque
         name = spool?.name ?? ""
+        vendor = spool?.vendor ?? ""
+        finish = spool?.finish ?? ""
+        basePreset = spool?.basePreset
+        filamentId = spool?.filamentId
+        settings = spool?.settings ?? .init()
+        notes = spool?.notes ?? ""
+        source = spool?.source
+    }
+
+    public mutating func apply(preset: FilamentPreset) {
+        material = preset.material
+        vendor = preset.vendor
+        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            name = preset.displayName
+        }
+        basePreset = preset.id
+        filamentId = preset.filamentId
+        opacity = preset.defaultOpacity
+        if let defaultColour = preset.defaultColour {
+            colour = defaultColour
+        } else if preset.defaultOpacity == .clear {
+            colour = "#00000000"
+        }
+        settings = preset.settings
+        source = preset.source == "user" ? "slicer-import" : "preset"
     }
 
     public var hex: String? {
+        if opacity == .clear { return "#00000000" }
         var value = colour.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix("#") { value.removeFirst() }
-        guard value.utf8.count == 6, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
-        return "#" + value.uppercased()
+        guard (value.utf8.count == 6 || value.utf8.count == 8), value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        let rgb = String(value.prefix(6)).uppercased()
+        switch opacity {
+        case .opaque:
+            return "#" + rgb
+        case .translucent:
+            let alpha: String = value.utf8.count == 8 ? {
+                let raw = Int(value.suffix(2), radix: 16) ?? 0x80
+                return raw > 0 && raw < 0xF0 ? String(value.suffix(2)).uppercased() : "80"
+            }() : "80"
+            return "#" + rgb + alpha
+        case .clear:
+            return "#00000000"
+        }
     }
     public var trimmedMaterial: String { material.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var trimmedVendor: String { vendor.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var trimmedFinish: String { finish.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var trimmedNotes: String { notes.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var problem: String? {
         if trimmedMaterial.isEmpty { return "Enter the material printed on the spool." }
         if trimmedMaterial.utf16.count > 48 { return "Use up to 48 characters for the material." }
         if hex == nil { return "Choose a color or enter six hex digits, such as #7C4F35." }
         if trimmedName.utf16.count > 80 { return "Use up to 80 characters for the name." }
+        if trimmedVendor.utf16.count > 64 { return "Use up to 64 characters for the brand." }
+        if trimmedFinish.utf16.count > 48 { return "Use up to 48 characters for the finish." }
+        if trimmedNotes.utf16.count > 240 { return "Use up to 240 characters for notes." }
         let hidden = CharacterSet.controlCharacters.union(.newlines)
-        if [trimmedMaterial, trimmedName].contains(where: { $0.rangeOfCharacter(from: hidden) != nil }) {
+        if [trimmedMaterial, trimmedName, trimmedVendor, trimmedFinish, trimmedNotes].contains(where: { $0.rangeOfCharacter(from: hidden) != nil }) {
             return "Enter each label on one line using visible characters."
         }
+        if let lo = settings.nozzleTempMin, let hi = settings.nozzleTempMax, lo > hi {
+            return "Minimum nozzle temperature cannot exceed the maximum."
+        }
+        if let t = settings.nozzleTemp, let hi = settings.nozzleTempMax, t > hi {
+            return "Nozzle temperature cannot exceed the maximum."
+        }
+        if let t0 = settings.nozzleTempInitial, let hi = settings.nozzleTempMax, t0 > hi {
+            return "First-layer nozzle temperature cannot exceed the maximum."
+        }
+        if let fmin = settings.fanMinSpeed, let fmax = settings.fanMaxSpeed, fmin > fmax {
+            return "Minimum fan speed cannot exceed maximum fan speed."
+        }
         return nil
+    }
+
+    public var jsonBody: [String: Any] {
+        var body: [String: Any] = ["material": trimmedMaterial, "colour": hex ?? "#808080", "opacity": opacity.rawValue]
+        if let id { body["id"] = id }
+        if !trimmedName.isEmpty { body["name"] = trimmedName }
+        if !trimmedVendor.isEmpty { body["vendor"] = trimmedVendor }
+        if !trimmedFinish.isEmpty { body["finish"] = trimmedFinish }
+        if let basePreset = basePreset?.trimmingCharacters(in: .whitespacesAndNewlines), !basePreset.isEmpty {
+            body["basePreset"] = basePreset
+        }
+        if let filamentId = filamentId?.trimmingCharacters(in: .whitespacesAndNewlines), !filamentId.isEmpty {
+            body["filamentId"] = filamentId
+        }
+        let s = settings.jsonDictionary
+        if !s.isEmpty { body["settings"] = s }
+        if !trimmedNotes.isEmpty { body["notes"] = trimmedNotes }
+        if let source { body["source"] = source }
+        return body
     }
 }
 
@@ -244,6 +544,7 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var slot: Int
     /// `#RRGGBB` or `#RRGGBBAA`.
     public var colour: String
+    public var opacity: FilamentOpacity?
     public var material: String
     public var name: String
     public var filamentId: String
@@ -255,12 +556,27 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var label: String?
     /// Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them.
     public var feed: String?
+    /// What to do by hand to load it, in the companion's words. Shown, and sent back exactly with this spool: that is how the
+    /// companion knows the step was on the sheet.
+    public var manualFeedNote: String?
     public var id: Int { slot }
 
     public init(slot: Int, colour: String, material: String, name: String, filamentId: String, destinationId: String, suggested: Bool? = nil,
-                label: String? = nil, feed: String? = nil) {
-        self.slot = slot; self.colour = colour; self.material = material; self.name = name; self.filamentId = filamentId
+                label: String? = nil, feed: String? = nil, manualFeedNote: String? = nil, opacity: FilamentOpacity? = nil) {
+        self.slot = slot; self.colour = colour; self.opacity = opacity; self.material = material; self.name = name; self.filamentId = filamentId
         self.destinationId = destinationId; self.suggested = suggested; self.label = label; self.feed = feed
+        self.manualFeedNote = manualFeedNote
+    }
+
+    public var resolvedOpacity: FilamentOpacity { opacity ?? .infer(colour: colour, name: "\(name) \(material)") }
+
+    public var rgba: (red: Double, green: Double, blue: Double, alpha: Double) {
+        let base = rgb
+        let hex = colour.hasPrefix("#") ? String(colour.dropFirst()) : colour
+        if hex.count == 8, let a = Int(hex.suffix(2), radix: 16) {
+            return (base.red, base.green, base.blue, Double(a) / 255)
+        }
+        return (base.red, base.green, base.blue, resolvedOpacity == .clear ? 0 : resolvedOpacity == .translucent ? 0.5 : 1)
     }
 
     public var isExternal: Bool { feed == "external" }
@@ -270,6 +586,12 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
     public var spoolName: String { label != nil ? name : "\(material) \(displayName)" }
     /// "<label> · <name>", both the printer MCP's.
     public var title: String { label.map { "\($0) · \(name)" } ?? spoolName }
+    /// Short slot token without nozzle suffix or rack prefix ("AMS-3H 1 · 0.4 mm Standard" → "1", "8-Ext" → "8-Ext").
+    public var shortSlotLabel: String { SpoolChipWords.shortSlot(from: slotLabel, isExternal: isExternal) }
+    /// Concise top chip line ("1 · PLA", "7 · PETG", "8-Ext · TPU").
+    public var chipSlotMaterial: String { SpoolChipWords.slotMaterial(slotLabel: slotLabel, material: material, isExternal: isExternal) }
+    /// Concise second chip line ("Blue Gray", "Sunflower Yellow", "Pink", "Clear").
+    public var chipColorName: String { SpoolChipWords.colorName(name: name, material: material) }
 
     /// The spool's name without its colour code or a repeated material ("Bambu PLA Basic #FFFFFF" → "Bambu PLA Basic").
     public var displayName: String {
@@ -280,10 +602,14 @@ public struct PrinterFilament: Codable, Identifiable, Equatable, Hashable, Senda
         return text.isEmpty ? material : text
     }
 
-    /// This tray as the companion takes it in `filament`/`filaments` (the same identity it reported).
+    /// This tray as the companion takes it in `filament`/`filaments`: the same identity it reported, and its loading note
+    /// when it has one. No key otherwise, so an ordinary spool is what every companion accepts.
     var jsonObject: [String: Any] {
-        ["slot": slot, "colour": colour, "material": material, "name": name,
-         "filamentId": filamentId, "destinationId": destinationId]
+        var tray: [String: Any] = ["slot": slot, "colour": colour, "material": material, "name": name,
+                                   "filamentId": filamentId, "destinationId": destinationId]
+        if let opacity { tray["opacity"] = opacity.rawValue }
+        if let manualFeedNote { tray["manualFeedNote"] = manualFeedNote }
+        return tray
     }
 
     /// Red, green, blue in 0…1, from `colour`.
@@ -336,19 +662,21 @@ public struct ColourMapping: Decodable, Equatable, Sendable, SpoolMapping {
     public let problem: String?
     /// The model version these rows describe; sent back with Print so a redesign can't inherit old choices.
     public let modelVersion: String?
+    public let mixedFeeds: Bool
     public init(filaments: [ModelColourFilament], trays: [PrinterFilament], modelVersion: String? = nil,
-                unavailable: [UnavailableSpool] = [], problem: String? = nil) {
+                unavailable: [UnavailableSpool] = [], problem: String? = nil, mixedFeeds: Bool = false) {
         let loaded = LoadedSpools(filaments: trays, unavailable: unavailable, problem: problem)
         self.filaments = filaments; self.trays = loaded.filaments; self.modelVersion = modelVersion
-        self.unavailable = loaded.unavailable; self.problem = loaded.problem
+        self.unavailable = loaded.unavailable; self.problem = loaded.problem; self.mixedFeeds = mixedFeeds
     }
-    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem }
+    private enum CodingKeys: String, CodingKey { case filaments, trays, modelVersion, unavailable, problem, mixedFeeds }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(filaments: values.decode([ModelColourFilament].self, forKey: .filaments), trays: values.decode([PrinterFilament].self, forKey: .trays),
                       modelVersion: values.decodeIfPresent(String.self, forKey: .modelVersion),
                       unavailable: values.decodeIfPresent([UnavailableSpool].self, forKey: .unavailable) ?? [],
-                      problem: values.decodeIfPresent(String.self, forKey: .problem))
+                      problem: values.decodeIfPresent(String.self, forKey: .problem),
+                      mixedFeeds: values.decodeIfPresent(Bool.self, forKey: .mixedFeeds) ?? false)
     }
     /// The MCP's note for a row while the person keeps its proposed spool.
     public func note(_ filament: ModelColourFilament, slots: [Int: Int]) -> String? {
@@ -397,6 +725,9 @@ public struct PrintChoice: Equatable, Sendable {
     public var strength: PrintStrength
     /// The previous print may have reached the printer, and you said it isn't printing this.
     public var checked: Bool
+    /// The check you answered (`PrinterCheck.id`), as the sheet showed it: sent only with `checked`, and only when the Mac
+    /// named one, because an older Mac refuses the key.
+    public var printCheckId: String?
     /// How many on the plate (`slice_stl` `repetitions`), only when you chose a number: nil leaves the printer
     /// profile's own count (KAN-214 #230).
     public var copies: Int?
@@ -409,11 +740,22 @@ public struct PrintChoice: Equatable, Sendable {
     public var filamentsModelVersion: String?
     /// The sheet's estimate (`SliceEstimate.sliceSha256`): the Mac prints exactly that sliced file, the one its preview showed.
     public var sliceSha256: String?
+    /// That same estimate's design (`SliceEstimate.designId`), never the project's: sent only with its slice, and only when
+    /// the estimate named one, because an older Mac refuses the key.
+    public var designId: String?
+    /// Optional Filament Library profile override for a single-spool / fixed-feed print.
+    public var libraryFilamentId: String?
+    /// Optional positional Filament Library profile overrides for a multi-part print.
+    public var libraryFilamentIds: [String?]?
     public init(colour: PrintColour?, quality: PrintQuality = .standard, strength: PrintStrength = .standard, checked: Bool = false, copies: Int? = nil,
-                pauseBeforeLayers: [Int] = [], filaments: [PrinterFilament] = [], filamentsModelVersion: String? = nil, sliceSha256: String? = nil) {
+                pauseBeforeLayers: [Int] = [], filaments: [PrinterFilament] = [], filamentsModelVersion: String? = nil, sliceSha256: String? = nil,
+                designId: String? = nil, printCheckId: String? = nil,
+                libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) {
+        self.printCheckId = printCheckId
         self.colour = colour; self.quality = quality; self.strength = strength; self.checked = checked; self.copies = copies.map { max(1, $0) }
         self.pauseBeforeLayers = Array(Array(Set(pauseBeforeLayers.filter { $0 >= 2 })).sorted().prefix(Self.maxPauses))
-        self.filaments = filaments; self.filamentsModelVersion = filamentsModelVersion; self.sliceSha256 = sliceSha256
+        self.filaments = filaments; self.filamentsModelVersion = filamentsModelVersion; self.sliceSha256 = sliceSha256; self.designId = designId
+        self.libraryFilamentId = libraryFilamentId; self.libraryFilamentIds = libraryFilamentIds
     }
     public init(filament: PrinterFilament, quality: PrintQuality = .standard, strength: PrintStrength = .standard, checked: Bool = false, copies: Int? = nil) {
         self.init(colour: .tray(filament), quality: quality, strength: strength, checked: checked, copies: copies)
@@ -425,6 +767,7 @@ public struct PrintChoice: Equatable, Sendable {
     /// chosen tray goes as `filament`, so a plain print is the body every companion accepts.
     public var body: [String: Any] {
         var json: [String: Any] = ["checked": checked]
+        if checked, let printCheckId { json["printCheckId"] = printCheckId }
         if !filaments.isEmpty {
             json["filaments"] = filaments.map(\.jsonObject)
             if let filamentsModelVersion { json["filamentsModelVersion"] = filamentsModelVersion }
@@ -435,7 +778,14 @@ public struct PrintChoice: Equatable, Sendable {
         if let copies { json["copies"] = copies }
         let pauses = Array(Array(Set(pauseBeforeLayers.filter { $0 >= 2 })).sorted().prefix(Self.maxPauses))
         if !pauses.isEmpty { json["pauseBeforeLayers"] = pauses }
-        if let sliceSha256 { json["sliceSha256"] = sliceSha256 }
+        if let sliceSha256 {
+            json["sliceSha256"] = sliceSha256
+            if let designId { json["designId"] = designId }
+        }
+        if let libraryFilamentId { json["libraryFilamentId"] = libraryFilamentId }
+        if let libraryFilamentIds, libraryFilamentIds.contains(where: { $0 != nil }) {
+            json["libraryFilamentIds"] = libraryFilamentIds.map { $0 as Any }
+        }
         return json
     }
 }

@@ -181,10 +181,10 @@ struct PrintingView: View {
                 if let layer = job?.layer {
                     Text(job?.totalLayers.map { "Layer \(layer) of \($0)" } ?? "Layer \(layer)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                if let filament = live?.activeFilament {
+                if let filament = live?.activeFilament, !filament.displayText.isEmpty {
                     HStack(spacing: 6) {
-                        SpoolDot(color: hexColor(filament.color) ?? .gray, size: 14)
-                        Text([filament.slot, filament.material, ColourName.of(filament.color)].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                        if hexColor(filament.color) != nil { SpoolDot(hex: filament.color, name: filament.spoolName ?? filament.material, size: 14) }
+                        Text(filament.displayText).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }

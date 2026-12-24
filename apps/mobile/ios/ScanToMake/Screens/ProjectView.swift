@@ -23,7 +23,10 @@ struct ProjectView: View {
     var makeFromScan: (String) -> Void = { _ in }
     /// Another project, from a line that names it (where this scan came from, what else was made from it).
     var openProject: (String) -> Void = { _ in }
-    @State private var viewingDesign: String?
+    /// The design chosen from the history.
+    @State private var chosenDesign: String?
+    /// That design, unless it is the one on the page.
+    private var viewingDesign: String? { object?.otherDesign(chosenDesign) ?? nil }
     /// An earlier design is on the stage: what acts on the project (its cards, Status, the bar) waits for the newest (#616).
     private var earlierShown: Bool { viewingDesign != nil }
     @State private var section = ProjectSection.result
@@ -39,6 +42,7 @@ struct ProjectView: View {
     @State private var loading = true
     @State private var resumed = false
     @State private var confirmDelete = false
+    @State private var confirmCancelPass = false
     @Environment(\.scenePhase) private var scenePhase
     /// The part's AR file once the stage's AR chip has prepared it, with the model it was written from (Share offers it too).
     @State private var arFile: PreparedAR?
@@ -318,7 +322,7 @@ struct ProjectView: View {
                     printAction(object, words, stacked: true).padding(.horizontal, 20)
                 }
 
-                if (object.plates?.count ?? 0) > 1 {
+                if object.showsPlates(viewing: chosenDesign) {
                     ProjectPlatesView(project: object, busy: working || away, thumbnail: { plate in
                         ProjectImage(project: object, path: plate.thumbnail, maxPixelSize: 400, contentMode: .fit)
                     }, select: { plate in
@@ -413,14 +417,14 @@ struct ProjectView: View {
                 if let viewingDesign, let version = object.versions?.first(where: { $0.id == viewingDesign }) {
                     HStack {
                         VStack(alignment: .leading) {
-                            Text("Earlier design · \(DesignHistory(object).printedLine(version))").font(.caption).foregroundStyle(.secondary)
+                            Text(DesignHistory(object).viewingLine(version)).font(.caption).foregroundStyle(.secondary)
                             Text(version.label).font(.callout)
                         }
                         Spacer()
-                        Button("Show the newest") { self.viewingDesign = nil; arFile = nil }
+                        Button(DesignHistory(object).returnTitle) { chosenDesign = nil; arFile = nil }
                     }.padding(.horizontal, 20).accessibilityElement(children: .contain).accessibilityIdentifier("viewing-earlier-design")
                 }
-                DesignHistoryView(project: object, select: { viewingDesign = $0; arFile = nil }, answer: { versionId, status in
+                DesignHistoryView(project: object, select: { chosenDesign = object.otherDesign($0); arFile = nil }, answer: { versionId, status in
                     act { try await store.mac.client.setStatus(object.id, status == "works" ? .works : .needsChanges, versionId: versionId) }
                 }, thumbnail: { version in
                     if let path = version.picture ?? version.result.renders.first {
@@ -537,7 +541,20 @@ struct ProjectView: View {
                     catch { problem = CompanionError.unreachable.message }
                 }
             }
-        } message: { Text("Its model, photos and activity are removed from your Mac.") }
+        } message: {
+            Text(object.state == .touchingUp
+                 ? "Its active pass will be stopped, and its model, photos and activity are removed from your Mac."
+                 : "Its model, photos and activity are removed from your Mac.")
+        }
+        .confirmationDialog("Cancel this pass?", isPresented: $confirmCancelPass, titleVisibility: .visible) {
+            Button("Cancel Pass", role: .destructive) {
+                act { try await store.mac.cancelPass(object.id) }
+            }
+            .accessibilityIdentifier("confirm-cancel-pass")
+            Button("Keep Working", role: .cancel) {}
+        } message: {
+            Text("Your Mac stops the current pass. Your scan, photos and earlier designs are kept.")
+        }
         .onDisappear { store.models.releaseDemand(object.id) }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
             if scenePhase == .active { store.models.recover() }
@@ -589,7 +606,7 @@ struct ProjectView: View {
         // Only the AR file of the model and colour on the stage now (review of #770), the AR chip's own test.
         if let arURL = ProjectGalleryView.arUSDZ(arFile, store: store, project: object.showingDesign(viewingDesign)) { ShareLink("Share USDZ", item: arURL) } else if let scanURL { ShareLink("Share Your Scan (USDZ)", item: scanURL) }
         Divider()
-        Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away)
+        Button("Delete Project", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(away || object.state == .printing)
     }
 
     /// The request under the title: what the person asked for, in their own words.
@@ -881,6 +898,14 @@ struct ProjectView: View {
                 else { ProgressView().progressViewStyle(.linear).tint(.blue) }
                 Text(sending ? "Keep the app open until your files are sent." : ProjectWords.putDown)
                     .font(.footnote).foregroundStyle(.secondary)
+                if !sending && object.state == .touchingUp {
+                    Button(role: .destructive) { confirmCancelPass = true } label: {
+                        Label("Cancel Pass", systemImage: "xmark.circle").frame(maxWidth: .infinity).frame(minHeight: 30)
+                    }
+                    .buttonStyle(.glass).controlSize(.regular)
+                    .disabled(working || away)
+                    .accessibilityIdentifier("cancel-pass")
+                }
             }
             .padding(16)
             .glassEffect(.regular.tint(.blue.opacity(0.15)), in: .rect(cornerRadius: 24))

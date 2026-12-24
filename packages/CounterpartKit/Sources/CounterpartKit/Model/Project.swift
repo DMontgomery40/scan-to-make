@@ -38,7 +38,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     /// Why a print sheet waits for "I checked the printer": the last print of this project may have reached it.
     public var uncertainPrintWords: String {
-        if print?.uncertain != true, let plate = selectedPlate {
+        if print?.uncertain != true, let plate = selectedPlate, plate.uncertain == true {
             return "Counterpart couldn’t tell whether \(plate.name) reached the printer when it was last sent. Check the printer before printing it again."
         }
         let printer = print?.destination?.name ?? "the printer"
@@ -191,6 +191,9 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var credit: JSONValue?
     public var files: JSONValue?
     public var plates: [ProjectPlate]?
+    /// Names the send that may have reached the printer, while Print asks "I checked the printer". It goes back with that
+    /// answer, so the answer never counts for another send. Absent from an older Mac, which refuses the key.
+    public var printCheckId: String?
     public var publishedSelection: PublishedSelection?
     public struct PublishedSelection: Codable, Equatable, Sendable { public var fileIndex: Int; public var plateIndex: Int; public var sliced: Bool }
     public var completion: Completion?
@@ -216,7 +219,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, createdAtMs, updatedAtMs, instructions, state, scan, photos, capture, captureDepth, progress, passes, current, question
-        case failure, canRetryCleanup, print, printerDestinationId, printConfirmation, status, title, kind, ask, directory, settings, outcome, archived, picture, pictures, pictureStates, scanFiles, scanFrom, inherited, versions, prints, historyRestored, credit, files, plates, publishedSelection, completion, pendingFollowup, pendingMessageId, messages, requestPhotos, pendingPhotos, reconstructionReview
+        case failure, canRetryCleanup, print, printerDestinationId, printConfirmation, status, title, kind, ask, directory, settings, outcome, archived, picture, pictures, pictureStates, scanFiles, scanFrom, inherited, versions, prints, historyRestored, credit, files, plates, printCheckId, publishedSelection, completion, pendingFollowup, pendingMessageId, messages, requestPhotos, pendingPhotos, reconstructionReview
     }
 
     /// One odd object never drops out of the list: missing lists are empty, and an optional that doesn't
@@ -244,6 +247,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         historyRestored = optional(String.self, .historyRestored)
         files = optional(JSONValue.self, .files)
         plates = optional([ProjectPlate].self, .plates)
+        printCheckId = optional(String.self, .printCheckId)
         publishedSelection = optional(PublishedSelection.self, .publishedSelection)
         instructions = optional(String.self, .instructions)
         scan = optional(String.self, .scan)
@@ -466,6 +470,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             switch status {
             case "needs_closeup": return "Asked you a question"
             case "interrupted": return "Stopped when Counterpart restarted"
+            case "cancelled": return "Cancelled"
             case "done", nil: return "Finished"
             case let other?: return other.replacingOccurrences(of: "_", with: " ").capitalized
             }
@@ -477,7 +482,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             guard endedAtMs != nil else { return nil }
             switch status {
             case "needs_closeup", "needs_file": return .asked
-            case "capped", "failed", "interrupted": return .stopped
+            case "capped", "failed", "interrupted", "cancelled": return .stopped
             default: return .finished
             }
         }
@@ -489,13 +494,17 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             return note
         }
         static let changeTriggers: Set<String?> = [nil, "changes", "late-photos"]
-        public var failed: Bool { ["failed", "interrupted"].contains(status ?? "") }
+        public var failed: Bool { ["failed", "interrupted", "cancelled"].contains(status ?? "") }
         /// The stage running now: the last one started and not ended.
         public var currentStage: Stage? { stages?.last { $0.endedAtMs == nil } }
     }
 
     /// A model version.
     public struct Result: Codable, Equatable, Sendable {
+        /// Which design the page shows (`current.designId`): a `versions` entry, not always the newest, or one not kept yet (a
+        /// pass stopped at a limit). Two designs can be the very same bytes, so this says which one it is and the file never
+        /// does. Absent from an older Mac, on a published file, and on a sealed `result`, whose version has the id.
+        public var designId: String?
         public var model: String
         public var renders: [String]
         /// Width × depth × height in millimetres.
@@ -522,15 +531,19 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         /// #691: each printable part of a multi-part 3MF as its own mesh, from the printer MCP's `counterpart_part_meshes`
         /// (packages/contracts/fixtures/project-parts.json). Absent from an MCP without the tool: the merged mesh, neutral.
         public var parts: [ResultPart]?
+        /// The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md).
+        public var plateFile: PlateFile?
         public init(model: String, renders: [String], sizeMm: [Double]? = nil, summary: String? = nil, changes: [Change]? = nil, ownSettings: Bool? = nil,
-                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil) {
-            self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
-            self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts
+                    filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil,
+                    designId: String? = nil) {
+            self.designId = designId; self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
+            self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
         }
-        private enum CodingKeys: String, CodingKey { case model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts }
+        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            designId = (try? c.decodeIfPresent(String.self, forKey: .designId)) ?? nil
             model = try c.decode(String.self, forKey: .model)
             renders = (try? c.decodeIfPresent([String].self, forKey: .renders)) ?? []
             sizeMm = (try? c.decodeIfPresent([Double].self, forKey: .sizeMm)) ?? nil
@@ -542,6 +555,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             seats = (try? c.decodeIfPresent([Seat].self, forKey: .seats)) ?? nil
             mergedMesh = (try? c.decodeIfPresent(String.self, forKey: .mergedMesh)) ?? nil
             draft = (try? c.decodeIfPresent(DesignDraft.self, forKey: .draft)) ?? nil
+            plateFile = (try? c.decodeIfPresent(PlateFile.self, forKey: .plateFile)) ?? nil
             // All or nothing (review of #872, P2-4): one malformed part and the design is drawn as if it had no parts (the
             // merged mesh, neutral), never with a piece silently missing. Android and Linux read it the same way.
             let decoded = (try? c.decodeIfPresent([ResultPart].self, forKey: .parts)) ?? nil
@@ -555,17 +569,32 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// A file's own plates, bound to its bytes: a design's (`Result.plateFile`) or an imported original's (`files.receipts`).
+    public struct PlateFile: Codable, Equatable, Sendable {
+        public var sha256: String
+        public var name: String?
+        public var plates: [Plate]
+        public struct Plate: Codable, Equatable, Sendable {
+            public var index: Int
+            public var name: String
+            public var sliced: Bool?
+            public var thumbnail: String?
+        }
+    }
+
     /// One part of a multi-part design (#691): `id` the MCP's key (never parsed), `mesh` a project path to its STL in the
-    /// 3MF's build frame (millimetres; the parts line up drawn together), `colour` `#RRGGBB` or none, `plate` 0-based.
+    /// 3MF's build frame (millimetres; the parts line up drawn together), `colour` `#RRGGBB` or none, `plate` 0-based,
+    /// `filament` 1-based filament index when provided by the companion/MCP.
     public struct ResultPart: Codable, Equatable, Sendable {
         public var id: String
         public var name: String?
         public var colour: String?
         public var plate: Int?
         public var painted: Bool?
+        public var filament: Int?
         public var mesh: String
-        public init(id: String, name: String? = nil, colour: String? = nil, plate: Int? = nil, painted: Bool? = nil, mesh: String) {
-            self.id = id; self.name = name; self.colour = colour; self.plate = plate; self.painted = painted; self.mesh = mesh
+        public init(id: String, name: String? = nil, colour: String? = nil, plate: Int? = nil, painted: Bool? = nil, filament: Int? = nil, mesh: String) {
+            self.id = id; self.name = name; self.colour = colour; self.plate = plate; self.painted = painted; self.filament = filament; self.mesh = mesh
         }
     }
 
@@ -970,7 +999,23 @@ public struct PrintLive: Codable, Equatable, Sendable {
     }
     public struct Temperature: Codable, Equatable, Sendable { public var actual: Double; public var target: Double }
     public struct Temps: Codable, Equatable, Sendable { public var nozzle: Temperature?; public var bed: Temperature?; public var chamber: Double? }
-    public struct Filament: Codable, Equatable, Sendable { public var slot: String?; public var material: String?; public var color: String? }
+    public struct Filament: Codable, Equatable, Sendable {
+        public var slot: String?
+        public var material: String?
+        public var color: String?
+        public var label: String?
+        public var name: String?
+        public var nameSource: String?
+
+        /// The display swatch is independent of the spool identity.
+        public var spoolName: String? {
+            if let name, !name.isEmpty, nameSource == "manual" || nameSource == "rfid" { return name }
+            return material
+        }
+        public var displayText: String {
+            [label ?? slot, spoolName].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
     public struct Problem: Codable, Equatable, Sendable {
         public var code: String; public var severity: String; public var message: String; public var url: String?
     }
@@ -1034,6 +1079,9 @@ public struct SliceEstimate: Codable, Equatable, Sendable {
     public var slicedAt: String?
     /// The SHA-256 of this estimate's sliced file: Print sends it (`PrintChoice.sliceSha256`) and the Mac prints exactly that file.
     public var sliceSha256: String?
+    /// The design it was sliced from: Print sends it back with `sliceSha256`, since another design can slice to the very same
+    /// file. Absent from an older Mac, and for a published file.
+    public var designId: String?
     /// The printer MCP's pictures of that file's G-code: what will print. Absent when the MCP can't draw them.
     public var preview: PrintPreviewImages?
     /// The installed printer MCP can't say whether this 3MF prints with its own settings: the companion's words to update it.

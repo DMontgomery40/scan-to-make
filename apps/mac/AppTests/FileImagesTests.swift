@@ -399,4 +399,35 @@ final class FileImagesTests: XCTestCase {
         let retry = await multipart.cached()
         XCTAssertEqual(retry?.children.count, 3, "Recover the two placements without changing the cache key")
     }
+
+    func testStageModelColorSwapReusesParsedMeshEvenAfterDiskFileRotates() async throws {
+        let folder = try fixture()
+        let url = folder.appendingPathComponent("model.stl")
+        try triangle(url, x: 0)
+        defer { StageModel.releaseCachedModels() }
+        StageModel.releaseCachedModels()
+
+        let firstEntity = await StageModel(url: url, version: 1, tint: .red).cached()
+        let first = try XCTUnwrap(firstEntity as? ModelEntity)
+        // Simulate file rotation while PrintSheet is open.
+        try FileManager.default.removeItem(at: url)
+
+        let secondEntity = await StageModel(url: url, version: 1, tint: .blue).cached()
+        let thirdEntity = await StageModel(url: url, version: 1, tint: .green).cached()
+        let second = try XCTUnwrap(secondEntity as? ModelEntity)
+        let third = try XCTUnwrap(thirdEntity as? ModelEntity)
+
+        func tintRGB(_ entity: ModelEntity) -> (CGFloat, CGFloat, CGFloat) {
+            let color = ((entity.model?.materials.first as? PhysicallyBasedMaterial)?.baseColor.tint ?? .clear).usingColorSpace(.sRGB) ?? .clear
+            return (color.redComponent, color.greenComponent, color.blueComponent)
+        }
+        let c1 = tintRGB(first), c2 = tintRGB(second), c3 = tintRGB(third)
+        XCTAssertGreaterThan(c1.0, c1.2, "first tint is red")
+        XCTAssertGreaterThan(c2.2, c2.0, "second tint is blue")
+        XCTAssertGreaterThan(c3.1, c3.0, "third tint is green")
+
+        StageModel.releaseCachedModels()
+        let afterRelease = await StageModel(url: url, version: 1, tint: .yellow).cached()
+        XCTAssertNil(afterRelease)
+    }
 }

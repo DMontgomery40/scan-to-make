@@ -13,11 +13,19 @@ import com.scantomake.counterpart.api.CompanionException
 import com.scantomake.counterpart.api.CounterpartEvent
 import com.scantomake.counterpart.api.EventsPage
 import com.scantomake.counterpart.api.Format
+import com.scantomake.counterpart.api.FilamentOpacity
+import com.scantomake.counterpart.api.FilamentSlicerSettings
+import com.scantomake.counterpart.api.PlatePlan
+import com.scantomake.counterpart.api.PrinterCatalog
+import com.scantomake.counterpart.api.SpareFilamentForm
+import com.scantomake.counterpart.api.SpareFilament
+import com.scantomake.counterpart.ui.shouldShowWhatsNew
 import com.scantomake.counterpart.api.PrintChoice
 import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintLive
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintStrength
+import com.scantomake.counterpart.api.loadedByHand
 import com.scantomake.counterpart.api.makeDefaultPrinter
 import com.scantomake.counterpart.api.printerPrintRoute
 import com.scantomake.counterpart.api.choosePrinterMcp
@@ -444,6 +452,12 @@ class CompanionClientTests {
         assertEquals(choice.body - "checked", asked - "destinationId")
         assertEquals(sha, choice.copy(sliceSha256 = sha).body["sliceSha256"].str)
         assertNull(choice.body["sliceSha256"])
+        // The design it was sliced from goes back with that slice, never alone, and the estimate is never asked with one.
+        val named = choice.copy(sliceSha256 = sha, designId = "design-1")
+        assertEquals("design-1", named.body["designId"].str)
+        assertEquals(asked, named.estimateBody("p1s"))
+        assertNull(choice.copy(designId = "design-1").body["designId"])
+        assertNull(choice.copy(sliceSha256 = sha).body["designId"])
         assertNull(PrintChoice(PrintColour.Auto).estimateBody(null)["destinationId"])
         val response = contractFixture("print-estimate-preview.json").readBytes()
         val fake = FakeTransport { _, _ -> HttpReply(200, response) }
@@ -508,6 +522,68 @@ class CompanionClientTests {
         // A computer or printer software that doesn't list them sends neither: nothing is blocked, nothing is wrong.
         menu("omitted").let { assertEquals(2, it.filaments.size); assertTrue(it.unavailable.isEmpty()); assertNull(it.problem) }
         mapping("omitted").let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(2, it.spools(it.proposedSlots)!!.size) }
+    }
+
+    /** One print can use spools from different feeds only when the computer says so, and how to load a chosen one is said. */
+    @Test fun twoFeedsPrintTogetherOnlyWhenTheComputerSaysSoAndTheLoadingNoteIsSaid() = runBlocking {
+        val replies = parseObject(contractFixture("mixed-feeds.json").readText())!!
+        val colours = replies.getValue("colours").jsonObject
+        var reply: JsonObject = colours
+        val c = client(FakeTransport { _, _ -> json(200, reply) })
+        for ((answer, allowed) in listOf(colours to true, JsonObject(colours - "mixedFeeds") to false, JsonObject(colours + ("mixedFeeds" to JsonPrimitive(false))) to false)) {
+            reply = answer
+            val mapping = c.colourMapping(id)
+            assertEquals(mapOf(1 to 0, 2 to 254), mapping.proposedSlots)
+            assertEquals(!allowed, mapping.mixesFeeds(mapping.proposedSlots))
+            assertEquals(false, mapping.mixesFeeds(mapOf(1 to 0, 2 to 1)))
+            assertEquals(false, mapping.mixesFeeds(mapOf(1 to 254, 2 to 254)))
+            fun loaded(vararg slots: Pair<Int, Int>) = mapping.chosen(mapOf(*slots)).loadedByHand().map { it.title to it.manualFeedNote }
+            val external = "External · Red PLA Basic" to "Load this spool by hand before you print."
+            assertEquals(listOf(external), loaded(1 to 0, 2 to 254))
+            assertEquals("before every part has a spool", listOf(external), loaded(1 to 254))
+            assertEquals("one spool to load, said once", listOf(external), loaded(1 to 254, 2 to 254))
+            assertEquals("not for a spool that is only loaded", emptyList<Any>(), loaded(1 to 0, 2 to 1))
+        }
+        reply = replies.getValue("spools").jsonObject
+        val external = c.filaments(id).filaments.last()
+        assertEquals(listOf(external), listOf(external).loadedByHand())
+        assertTrue(listOf(external.copy(manualFeedNote = " "), null).loadedByHand().isEmpty())
+    }
+
+    /** The computer checks that the loading step a print needs is the one its sheet said: every chosen spool goes back with
+     *  its own note, word for word, in the preview and in the print. An ordinary spool sends no key, as before. */
+    @Test fun estimateAndPrintReturnEachChosenSpoolsOwnLoadingNote() = runBlocking {
+        val replies = parseObject(contractFixture("mixed-feeds.json").readText())!!
+        var reply: Any = replies.getValue("colours")
+        val fake = FakeTransport { _, _ -> json(200, reply) }
+        val c = client(fake)
+        val ordinary = setOf("slot", "colour", "material", "name", "filamentId", "destinationId")
+        suspend fun sent(choice: PrintChoice): List<JsonObject> {
+            val before = fake.calls.size
+            reply = printerSelection("print", "estimate")
+            c.estimate(id, "p1s", choice)
+            reply = mapOf("object" to mapOf("id" to id, "state" to "printing", "createdAtMs" to 1, "updatedAtMs" to 2))
+            c.print(id, choice)
+            return fake.calls.drop(before).also { calls -> assertEquals(listOf("estimate", "print"), calls.map { it.request.url.substringAfterLast('/') }) }
+                .map { parseObject(it.request.body!!)!! }
+        }
+        val mapping = c.colourMapping(id)
+        for (body in sent(PrintChoice(spools = mapping.spools(mapping.proposedSlots), modelVersion = mapping.modelVersion))) {
+            val (black, external) = body.getValue("filaments").jsonArray.map { it.jsonObject }
+            assertEquals(ordinary, black.keys)
+            assertEquals(ordinary + "manualFeedNote", external.keys)
+            assertEquals(JsonPrimitive("Load this spool by hand before you print."), external["manualFeedNote"])
+        }
+
+        reply = replies.getValue("spools")
+        val (black, listed) = c.filaments(id).filaments
+        val external = listed.copy(manualFeedNote = " Feed it until it stops.\nThen close the lid. ")
+        for (body in sent(PrintChoice(PrintColour.Tray(external)))) assertEquals(JsonPrimitive(external.manualFeedNote), body.getValue("filament").jsonObject["manualFeedNote"])
+        for (body in sent(PrintChoice(PrintColour.Tray(black)))) assertEquals(ordinary, body.getValue("filament").jsonObject.keys)
+
+        // The sheet slices again when this body changes: another note on the same spool is another preview.
+        fun preview(note: String?) = PrintChoice(PrintColour.Tray(external.copy(manualFeedNote = note))).estimateBody("p1s")
+        assertEquals(3, setOf(preview(external.manualFeedNote), preview("Load it into the right nozzle."), preview(null)).size)
     }
 
     /** A printer can feel a spool and know nothing else about it: the row says only what was sent. A choice says it all. */
@@ -1003,6 +1079,123 @@ class H3cParityClientTests {
         assertNull(CompanionClient.scope("GET", "/v1/objects/plate"))
     }
 
+    @Test fun slicerLibraryRoutesAndBothSlotScopes() = runBlocking {
+        val printer = "/v1/objects/printers/h3c"
+        assertEquals("projects:read", CompanionClient.scope("GET", "/v1/filaments/presets"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/filaments/import"))
+        assertEquals("printer-handoff:use", CompanionClient.scope("GET", "$printer/filaments"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "$printer/slot"))
+        assertNull(CompanionClient.scope("POST", "/v1/objects/printers/../slot"))
+        val fake = FakeTransport { request, _ ->
+            val reply = when (request.url.substringAfter(":9077").substringBefore("?")) {
+                "/v1/filaments/presets" -> """{"slicer":"studio","model":"h3c","nozzleDiameter":"0.4",
+                    "fallbackDefaults":{"PLA":{"nozzleTemp":212}},
+                    "presets":[{"id":"Teal","displayName":"Teal PETG","vendor":"Brand","material":"PETG",
+                    "source":"user","defaultColour":"#77EDD780","defaultOpacity":"translucent","filamentId":"G01",
+                    "settings":{"nozzleTemp":248,"bedTempTextured":72,"maxVolumetricSpeed":6,"wipe":true,"zHop":0.4,"fanMinSpeed":10}}]}"""
+                "/v1/filaments/import" -> """{"imported":1,"spools":[{"id":"$spool","material":"PETG","colour":"#77EDD780"}]}"""
+                "/v1/filaments" -> """{"spools":[]}"""
+                "$printer/filaments" -> """{"unavailable":[{"slot":248,"label":"8-Ext","feed":"external","destinationId":"h3c","reason":"Empty","opacity":"clear"}]}"""
+                "$printer/slot" -> """{"result":{"applied":true},"spools":{"filaments":[]}}"""
+                else -> error(request.url)
+            }
+            HttpReply(200, reply.toByteArray())
+        }
+        val c = client(fake)
+        val data = c.filamentPresets("h3c", "PETG", "teal & blue")
+        assertTrue(fake.calls.single().request.url.endsWith("?destinationId=h3c&material=PETG&query=teal%20%26%20blue"))
+        assertEquals(212, data.fallbackDefaults["PLA"]?.nozzleTemp)
+        val form = SpareFilamentForm().applyPreset(data.presets.single()).copy(finish = "Satin", notes = "Try slowly")
+        assertEquals("248°C / 72°C · 6 mm³/s", form.settings.summary)
+        assertEquals("Brand", form.vendor)
+        assertEquals("Teal", form.basePreset)
+        assertEquals("G01", form.filamentId)
+        assertEquals("slicer-import", form.source)
+        assertEquals(FilamentOpacity.TRANSLUCENT, form.opacity)
+        assertEquals("#77EDD780", form.hex)
+        c.saveSpareFilament(form)
+        val saved = WireJson.decodeFromJsonElement<SpareFilament>(JsonObject(
+            WireJson.parseToJsonElement(String(fake.calls.last().request.body!!)).jsonObject + ("id" to JsonPrimitive(spool))))
+        assertEquals(form.copy(id = spool), SpareFilamentForm.editing(saved))
+        assertEquals(1, c.importFilamentPresets("h3c", listOf("Teal")).imported)
+        assertEquals("""{"destinationId":"h3c","presetIds":["Teal"]}""", String(fake.calls.last().request.body!!))
+        val blocked = c.printerFilaments("h3c").unavailable.single()
+        assertTrue(blocked.isExternal)
+        assertEquals(FilamentOpacity.CLEAR, blocked.resolvedOpacity)
+        assertTrue(c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool).spools!!.filaments.isEmpty())
+        assertEquals("""{"amsId":32,"trayId":1,"libraryFilamentId":"$spool"}""", String(fake.calls.last().request.body!!))
+        c.setPrinterSlot("h3c", external = true, nozzle = "main", clear = true)
+        assertEquals("""{"external":true,"nozzle":"main","clear":true}""", String(fake.calls.last().request.body!!))
+        for (missing in listOf("printer-handoff:use", "projects:write")) {
+            val limited = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(SCOPES - missing))
+            try { client(fake, limited).setPrinterSlot("h3c", external = true, clear = true); fail() }
+            catch (e: CompanionException) { assertEquals("scope-denied", e.code) }
+        }
+        assertEquals(6, fake.calls.size)
+    }
+
+    @Test fun opacitySettingsAndPolymerCompatibility() {
+        assertEquals(FilamentOpacity.CLEAR, FilamentOpacity.infer("#00000000"))
+        assertEquals(FilamentOpacity.TRANSLUCENT, FilamentOpacity.infer("#12345680"))
+        assertEquals(FilamentOpacity.OPAQUE, FilamentOpacity.infer("#123456FF"))
+        assertEquals(FilamentOpacity.TRANSLUCENT, FilamentOpacity.infer(null, "Translucent Teal"))
+        assertEquals(FilamentOpacity.CLEAR, FilamentOpacity.infer(null, "Transparent PETG"))
+        val form = SpareFilamentForm(material = "PETG", colour = "ab0080", opacity = FilamentOpacity.TRANSLUCENT)
+        assertEquals("#AB008080", form.hex)
+        assertEquals("#AB008055", form.copy(colour = "#ab008055").hex)
+        assertEquals("#00000000", form.copy(opacity = FilamentOpacity.CLEAR).hex)
+        for (bad in listOf(FilamentSlicerSettings(nozzleTempMin = 250, nozzleTempMax = 240),
+            FilamentSlicerSettings(nozzleTempInitial = 250, nozzleTempMax = 240),
+            FilamentSlicerSettings(fanMinSpeed = 70, fanMaxSpeed = 60))) assertTrue(form.copy(settings = bad).problem != null)
+        assertNull(form.copy(settings = FilamentSlicerSettings(fanMinSpeed = 50, fanMaxSpeed = 50)).problem)
+        val petg = SpareFilament(spool, "PETG Translucent", "#77EDD780")
+        assertTrue(petg.compatibleWith("petg"))
+        assertTrue(petg.compatibleWith(null))
+        assertFalse(petg.compatibleWith("PETG-CF"))
+        assertFalse(petg.compatibleWith("PLA"))
+    }
+
+    @Test fun profilesUseTheSameIdsForEstimatesAndPrints() {
+        val tray = PrinterFilament(248, "#00000000", "PLA", "Clear", "G", "h3c", feed = "external", opacity = FilamentOpacity.CLEAR)
+        val single = PrintChoice(PrintColour.Tray(tray), libraryFilamentId = spool)
+        val multi = PrintChoice(spools = listOf(tray, tray), libraryFilamentIds = listOf(null, spool))
+        for (body in listOf(single.body, single.estimateBody("h3c"))) {
+            assertEquals(spool, body["libraryFilamentId"].str)
+            assertEquals("clear", body["filament"].obj?.get("opacity").str)
+        }
+        for (body in listOf(multi.body, multi.estimateBody("h3c")))
+            assertEquals("""[null,"$spool"]""", body["libraryFilamentIds"].toString())
+        assertNull(multi.copy(libraryFilamentIds = listOf(null, null)).body["libraryFilamentIds"])
+    }
+
+    @Test fun homePlateDoesNotAnchorToOfflineDefaultOrAnyProject() {
+        val caps = setOf("makePlate")
+        val offline = PrinterDestination("one", "First", state = "offline", capabilities = PrinterDestination.Capabilities(plateLayout = true))
+        val ready = offline.copy(id = "two", state = "ready")
+        val catalog = PrinterCatalog(listOf(offline, ready), offline.id)
+        val library = listOf(project(id), project(spool), project("other", model = "current/a.3mf"))
+        val plan = requireNotNull(PlatePlan.fromHome(caps, catalog, library, emptySet()))
+        assertEquals(ready, plan.printer)
+        assertTrue(plan.selected.isEmpty())
+        assertEquals(listOf(id, spool, "other"), plan.projects.map { it.id })
+        assertTrue(plan.toggle(spool).toggle(id).canCreate)
+        assertTrue(plan.addCopy("other").addCopy("other").canCreate)
+        assertFalse(plan.toggle(spool).toggle(id).copy(printer = offline).canCreate)
+        assertNull(PlatePlan.fromHome(emptySet(), catalog, library, emptySet()))
+        requireNotNull(PlatePlan.fromHome(caps, catalog, listOf(project(id)), emptySet()))
+        assertNull(PlatePlan.fromHome(caps, catalog, library, setOf(id, spool, "other")))
+        assertNull(PlatePlan.fromHome(caps, PrinterCatalog(), library, emptySet()))
+    }
+
+    @Test fun releaseNotesOnlyOnIdleUpgrades() {
+        assertFalse(shouldShowWhatsNew(null, 1, updated = false, idle = true))
+        assertTrue(shouldShowWhatsNew(null, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(1, 2, updated = true, idle = false))
+        assertTrue(shouldShowWhatsNew(1, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(2, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(3, 2, updated = true, idle = true))
+    }
+
     @Test fun theFilamentLibraryReadsAddsEditsAndRemovesSpools() = runBlocking {
         val walnut = mapOf("id" to spool, "material" to "PLA Wood", "colour" to "#7C4F35", "name" to "Walnut")
         val black = mapOf("id" to "1d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "PETG", "colour" to "#000000")
@@ -1024,11 +1217,11 @@ class H3cParityClientTests {
         val added = c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm(material = "  PETG ", colour = "000000", name = "   "))
         assertEquals(2, added.size)
         assertNull(added[1].name)
-        assertEquals("""{"material":"PETG","colour":"#000000"}""", String(fake.calls[1].request.body!!))
+        assertEquals("""{"material":"PETG","colour":"#000000","opacity":"opaque","source":"manual"}""", String(fake.calls[1].request.body!!))
         assertEquals("POST", fake.calls[1].request.method)
         // Edited: the spool's id goes with it.
         c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm.editing(read[0]).copy(colour = "#a0522d"))
-        assertEquals("""{"id":"$spool","material":"PLA Wood","colour":"#A0522D","name":"Walnut"}""", String(fake.calls[2].request.body!!))
+        assertEquals("""{"id":"$spool","material":"PLA Wood","colour":"#A0522D","name":"Walnut","opacity":"opaque","source":"manual"}""", String(fake.calls[2].request.body!!))
 
         val removed = c.removeSpareFilament(spool)
         assertEquals("https://192.168.68.123:9077/v1/filaments/$spool", fake.calls[3].request.url)
@@ -1141,8 +1334,8 @@ class H3cParityClientTests {
             project("92000000-0000-4000-8000-000000000009", model = "../escape.stl"),
             project("93000000-0000-4000-8000-00000000000a", model = null))
         var plan = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer, library, busy = setOf(d))
-        // Only finished, checked STL projects with no unknown print, not busy.
-        assertEquals(listOf(a, b, c), plan.projects.map { it.id })
+        // Finished, checked STL and 3MF projects with no unknown print, not busy.
+        assertEquals(listOf(a, b, c, "e0000000-0000-4000-8000-000000000005"), plan.projects.map { it.id })
         assertEquals(listOf(a), plan.selected)
         assertFalse(plan.canCreate)
         assertEquals(plan, plan.toggle(a))
@@ -1183,6 +1376,99 @@ class H3cParityClientTests {
         assertEquals(com.scantomake.counterpart.api.PlatePlan.LIMIT, plan.items.size)
     }
 
+    @Test fun onlyAnotherDesignMovesThePrintSheetOn() {
+        val design = com.scantomake.counterpart.api.PrintDesign()
+        // An older computer names none; named later, or left out of one read, it is the one already here.
+        assertEquals(listOf(0, 0, 0, 0, 0, 1, 1, 2), listOf(null, null, "one", null, "one", "two", "two", "one").map { design.changes(it, null) })
+    }
+
+    @Test fun cancelPassPostsToCancelPassAndHandlesOlderCompanions() = runBlocking {
+        val fake = FakeTransport { _, _ ->
+            HttpReply(200, """{"object":{"id":"$id","state":"ready","createdAtMs":1,"updatedAtMs":3,
+                "current":{"model":"current/part.stl","renders":[]},
+                "passes":[{"startedAtMs":1,"endedAtMs":2,"status":"cancelled","words":"Cancelled"}]}}""".toByteArray())
+        }
+        val cancelled = client(fake).cancelPass(id)
+        val req = fake.calls.single().request
+        assertEquals("POST", req.method)
+        assertEquals("https://192.168.68.123:9077/v1/objects/$id/cancel-pass", req.url)
+        assertEquals("{}", String(req.body!!))
+        assertEquals(Project.State.Ready, cancelled.state)
+        assertEquals("cancelled", cancelled.passes.single().status)
+        assertEquals("Cancelled", cancelled.passes.single().endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, cancelled.passes.single().ending)
+
+        val old = client(FakeTransport { _, _ -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found"))) })
+        try { old.cancelPass(id); fail() } catch (e: CompanionException) { assertTrue(e.isUnsupported) }
+    }
+
+    @Test fun passEndingWordsAndEndingHandleCancelledAndOtherStatuses() {
+        assertNull(Project.Pass(startedAtMs = 1.0, status = "cancelled").endingWords)
+        assertNull(Project.Pass(startedAtMs = 1.0, status = "cancelled").ending)
+        val cancelled = Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "cancelled")
+        assertEquals("Cancelled", cancelled.endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, cancelled.ending)
+        assertEquals("Custom words", cancelled.copy(words = "Custom words").endingWords)
+        assertEquals("Asked you a question", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "needs_closeup").endingWords)
+        assertEquals(Project.Pass.Ending.Asked, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "needs_closeup").ending)
+        assertEquals("Stopped when Counterpart restarted", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "interrupted").endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "interrupted").ending)
+        assertEquals("Finished", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "done").endingWords)
+        assertEquals(Project.Pass.Ending.Finished, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "done").ending)
+    }
+
+    @Test fun printTogetherAllowsThreeMfAndRepeatedCopiesWithIndependentSpools() {
+        val threeMfId = "e0000000-0000-4000-8000-000000000005"
+        val threeMf = project(threeMfId, model = "current/Part.3MF", extra = ",\"title\":\"Clip\"")
+        assertTrue(PlatePlan.canUse(threeMf))
+        assertFalse(PlatePlan.canUse(project(threeMfId, model = "../escape.3mf")))
+        assertFalse(PlatePlan.canUse(project(threeMfId, model = "current/mesh.obj")))
+
+        val printer = PrinterDestination("h3c", "H3C", state = "ready", capabilities = PrinterDestination.Capabilities(plateLayout = true, plateFilamentLimit = 2))
+        var plan = PlatePlan.start(threeMf, printer, listOf(threeMf))
+        assertFalse(plan.canCreate)
+        assertEquals(1, plan.countOf(threeMfId))
+        // Cannot remove the anchored project's last copy.
+        assertEquals(plan, plan.removeCopy(threeMfId))
+        // Add a second copy of the same 3MF project: distinct spool groups by default.
+        plan = plan.addCopy(threeMfId)
+        assertTrue(plan.canCreate)
+        assertEquals(2, plan.countOf(threeMfId))
+        assertEquals(listOf(threeMfId, threeMfId), plan.items.map { it.id })
+        assertEquals(listOf(1, 2), plan.items.map { it.filament })
+        assertEquals(listOf("Clip", "Clip (2)"), plan.entries.map { plan.labelFor(it.key) })
+
+        // Add a third copy -> exceeds 2-spool limit until two copies share a spool.
+        plan = plan.addCopy(threeMfId)
+        assertEquals(2, plan.exceededSpoolLimit)
+        assertFalse(plan.canCreate)
+        val firstKey = plan.entries[0].key
+        val thirdKey = plan.entries[2].key
+        plan = plan.useEntryColour(thirdKey, firstKey)
+        assertNull(plan.exceededSpoolLimit)
+        assertTrue(plan.canCreate)
+        assertEquals(listOf(1, 2, 1), plan.items.map { it.filament })
+
+        // Removing a copy drops the last one cleanly while preserving earlier copies.
+        plan = plan.removeCopy(threeMfId)
+        assertEquals(2, plan.countOf(threeMfId))
+        assertEquals(listOf(1, 2), plan.items.map { it.filament })
+
+        // Repeating copies respects PlatePlan.LIMIT (64).
+        repeat(70) { plan = plan.addCopy(threeMfId) }
+        assertEquals(PlatePlan.LIMIT, plan.items.size)
+    }
+
+    @Test fun shortChipCaptionFormatsH3cAndExternalSpoolsConcisely() {
+        assertEquals("1 · PLA", PrinterFilament(28, "#000000", "PLA", "Black PLA Basic", "GFA00", "h3c", label = "AMS-3H 1 · 0.4 mm Standard").shortChipCaption)
+        assertEquals("7 · PETG", PrinterFilament(34, "#FF88CC", "PETG", "Pink PETG", "GFG02", "h3c", label = "AMS-3H 7 · 0.4 mm High Flow").shortChipCaption)
+        assertEquals("2 · PLA", PrinterFilament(1, "#F4B400", "PLA", "Yellow PLA", "GFA01", "h3c", label = "Dock 2 · 0.2 mm High Flow").shortChipCaption)
+        assertEquals("8-Ext · PETG", PrinterFilament(248, "#00000000", "PETG", "Clear PETG", "GFG00", "h3c", label = "8-Ext", feed = "external").shortChipCaption)
+        assertEquals("Ext · ABS", PrinterFilament(254, "#FFFFFF", "ABS", "White ABS", "GFA10", "p1s", label = "External · 0.4 mm", feed = "external").shortChipCaption)
+        assertEquals("A2 · PLA", PrinterFilament(1, "#F4B400", "PLA", "Yellow", "GFA01", "p1s", label = "A2").shortChipCaption)
+        assertEquals("5", com.scantomake.counterpart.api.UnavailableSpool(32, "AMS-3H 5 · 0.4 mm Standard", "ams", "h3c", "Unknown").shortChipCaption)
+    }
+
     @Test fun aLateReplyForAnotherPrinterNeverCounts() {
         val guard = com.scantomake.counterpart.api.PrintReadGuard()
         val p1s = guard.start("p1s", null, 10)
@@ -1197,5 +1483,99 @@ class H3cParityClientTests {
         guard.cancel()
         assertFalse(guard.isCurrent(again))
         assertEquals(com.scantomake.counterpart.api.PrintReadKey("h3c", "plate-1", 11, 5), guard.start("h3c", "plate-1", 11))
+    }
+
+    @Test fun explicitCopiesOneIsSentOnBothEstimateAndPrint() {
+        val filament = PrinterFilament(28, "#1188CC", "PLA", "Blue PLA", "GFA00", "h3c")
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 1))
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 0))
+        assertEquals(3, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 3))
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = true, offersCopies = false, copies = 5))
+        assertNull(com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = false, copies = 1))
+
+        val copies = com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 1)
+        val choice = PrintChoice(PrintColour.Tray(filament), copies = copies)
+        assertEquals(JsonPrimitive(1), choice.estimateBody("h3c")["copies"])
+        assertEquals(JsonPrimitive(1), choice.copy(sliceSha256 = "a".repeat(64)).body["copies"])
+    }
+
+    @Test fun projectPartDecodesFilamentIndexAndMatchesItBeforeNameOrColor() {
+        val raw = WireJson.parseToJsonElement(
+            """{"id":"11111111-1111-4111-8111-111111111111","title":"Sign","state":"ready","createdAtMs":1,"updatedAtMs":2,
+                "current":{"model":"current/sign.3mf","renders":[],"parts":[
+                  {"id":"p1","name":"Letters","colour":"#FF0000","filament":2,"mesh":"current/parts/part-1.stl"},
+                  {"id":"p2","name":"Base","colour":"#00FF00","mesh":"current/parts/part-2.stl"},
+                  {"id":"p3","name":"Trim","colour":"#0000FF","mesh":"current/parts/part-3.stl"}
+                ]}}"""
+        ).jsonObject
+        val project = requireNotNull(Project.decode(raw))
+        val parts = project.current!!.parts
+        assertEquals(listOf(2, null, null), parts.map { it.filament })
+
+        // Part 1 has name "Letters" and colour "#FF0000" (matching filament 1 by name & colour),
+        // but explicit MCP `filament: 2` MUST win over both name and colour!
+        val filaments = listOf(
+            ModelColourFilament(1, name = "Letters", colour = "#FF0000"),
+            ModelColourFilament(2, name = "Accent", colour = "#222222"),
+            ModelColourFilament(3, name = "Trim", colour = "#0000FF"),
+        )
+        assertEquals(2, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[0], 0, filaments))
+        // Part 2 has no filament index and name doesn't match, colour doesn't match -> positional fallback (index 1 -> filament 2)
+        assertEquals(2, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[1], 1, filaments))
+        // Part 3 matches by name/colour -> filament 3
+        assertEquals(3, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[2], 2, filaments))
+
+        val tints = com.scantomake.counterpart.api.PrintPreview.resolvePartTints(
+            parts = parts,
+            filaments = filaments,
+            chosenByFilamentIndex = mapOf(
+                1 to ("#FF0000" to FilamentOpacity.OPAQUE),
+                2 to ("#00000000" to FilamentOpacity.CLEAR),
+                3 to ("#1188CC80" to FilamentOpacity.TRANSLUCENT),
+            ),
+        )
+        assertEquals(FilamentOpacity.CLEAR, tints[0].opacity)
+        assertEquals("#DCE6F2", tints[0].hex)
+        assertEquals(FilamentOpacity.CLEAR, tints[1].opacity)
+        assertEquals(FilamentOpacity.TRANSLUCENT, tints[2].opacity)
+        assertEquals("#1188CC", tints[2].hex)
+        assertTrue(tints[2].alpha < 0.8f && tints[2].alpha > 0.4f)
+    }
+
+    @Test fun setPrinterSlotInspectsResultStatusAndSurfacesMismatchOrUnconfirmed() = runBlocking {
+        val spool = "b30336b0-0000-4000-a000-000000000001"
+        var replyJson = ""
+        val fake = FakeTransport { _, _ -> HttpReply(200, replyJson.toByteArray()) }
+        val c = client(fake)
+
+        replyJson = """{"result":{"status":"applied","message":"Slot applied."},"spools":{"filaments":[]}}"""
+        val applied = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(applied.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(applied).isError)
+        assertEquals("Slot updated.", com.scantomake.counterpart.api.slotUpdateOutcome(applied).text)
+
+        replyJson = """{"result":{"status":"unchanged"},"spools":{"filaments":[]}}"""
+        val unchanged = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(unchanged.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(unchanged).isError)
+
+        replyJson = """{"spools":{"filaments":[]}}"""
+        val legacy = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(legacy.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(legacy).isError)
+
+        replyJson = """{"result":{"status":"mismatch","message":"Printer reported PLA instead of PETG in dock 2."},"spools":{"filaments":[]}}"""
+        val mismatch = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertFalse(mismatch.isConfirmed)
+        val mismatchOutcome = com.scantomake.counterpart.api.slotUpdateOutcome(mismatch)
+        assertTrue(mismatchOutcome.isError)
+        assertEquals("Printer reported PLA instead of PETG in dock 2.", mismatchOutcome.text)
+
+        replyJson = """{"result":{"status":"unconfirmed","message":"Timed out waiting for printer slot confirmation."}}"""
+        val unconfirmed = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertFalse(unconfirmed.isConfirmed)
+        val unconfirmedOutcome = com.scantomake.counterpart.api.slotUpdateOutcome(unconfirmed)
+        assertTrue(unconfirmedOutcome.isError)
+        assertEquals("Timed out waiting for printer slot confirmation.", unconfirmedOutcome.text)
     }
 }

@@ -6,6 +6,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import com.scantomake.counterpart.api.LoadedSpools
+import com.scantomake.counterpart.api.SpareFilament
+import com.scantomake.counterpart.api.slotUpdateOutcome
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -90,6 +94,11 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (printer.canPreparePrint && printer.capabilities?.filaments == "ams") {
+            androidx.compose.runtime.key(printer.id, printer.backend) {
+                PrinterSpools(printer, "filamentLibrary" in capabilities)
+            }
+        }
         McpCopiesPanel(printer.id, state)
         printer.capabilities?.server?.let { Text("${it.name} ${it.version}", color = Palette.secondary, fontSize = 12.sp) }
         val currentRoute = route
@@ -276,4 +285,95 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
         readProblem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }
         if (capabilitiesLoaded && !capabilities.contains("mcpCopies")) Text("Update Counterpart on your computer to see its printer software here.", color = Palette.secondary, fontSize = 12.sp)
     }
+}
+
+@Composable
+private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
+    val client = Counterpart.instance.companion
+    val scope = rememberCoroutineScope()
+    var report by remember { mutableStateOf<LoadedSpools?>(null) }
+    var library by remember { mutableStateOf(emptyList<SpareFilament>()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf(false) }
+    var profile by remember { mutableStateOf<String?>(null) }
+    var external by remember { mutableStateOf(false) }
+    var nozzle by remember { mutableStateOf(0) }
+    var ams by remember { mutableStateOf("") }
+    var tray by remember { mutableStateOf("") }
+
+    fun runChange(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        message = null
+        error = null
+        scope.launch {
+            try { action() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "Couldn’t read the printer. Check its connection." }
+            finally { busy = false }
+        }
+    }
+    SecondaryButton(if (busy) "Checking…" else if (report == null) "Show Loaded Spools" else "Refresh Loaded Spools",
+        Modifier.fillMaxWidth(), enabled = !busy) {
+        runChange { report = client.printerFilaments(printer.id) }
+    }
+    report?.let { loaded ->
+        loaded.problem?.let { Text(it, color = Palette.needsYou) }
+        if (loaded.problem == null && loaded.filaments.isEmpty() && loaded.unavailable.isEmpty()) Text("No spools reported.")
+        SpoolSections(loaded.filaments, loaded.unavailable) { spool ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                FilamentSwatch(spool.colour, 28, spool.resolvedOpacity)
+                Column(Modifier.weight(1f)) {
+                    Text(spool.slotLabel, fontSize = 14.sp)
+                    Text(spool.spoolName, fontSize = 13.sp, color = Palette.secondary)
+                }
+            }
+        }
+        if (canAssign && !editing) SecondaryButton("Assign Non-RFID Spool", Modifier.fillMaxWidth(),
+            enabled = !busy && printer.state == "ready") {
+            runChange {
+                library = client.spareFilaments()
+                if (library.isEmpty()) message = "Add a profile in the Filament Library first."
+                else { profile = null; editing = true }
+            }
+        }
+        if (editing) {
+            Text("Choose the slot where you loaded the non-RFID spool. This updates the printer.", fontSize = 13.sp)
+            Segmented(listOf("AMS", "External spool"), if (external) 1 else 0, !busy) { external = it == 1 }
+            if (external) {
+                Segmented(listOf("Default", "Main", "Deputy"), nozzle, !busy) { nozzle = it }
+            } else {
+                // A reported absolute slot is not a reversible AMS/tray address on every printer.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(ams, { ams = it.filter(Char::isDigit).take(3) }, Modifier.weight(1f),
+                        label = { Text("AMS ID (0–135)") }, enabled = !busy, singleLine = true)
+                    OutlinedTextField(tray, { tray = it.filter(Char::isDigit).take(1) }, Modifier.weight(1f),
+                        label = { Text("Tray ID (0–8)") }, enabled = !busy, singleLine = true)
+                }
+            }
+            ProfilePicker(library, profile, null, !busy, "Choose a profile") { profile = it }
+            val valid = external || (ams.toIntOrNull() in 0..135 && tray.toIntOrNull() in 0..8)
+            PrimaryButton("Assign to Slot", Modifier.fillMaxWidth(), enabled = !busy && valid && profile != null && printer.state == "ready") {
+                runChange {
+                    val reply = client.setPrinterSlot(printer.id, ams.toIntOrNull().takeUnless { external },
+                        tray.toIntOrNull().takeUnless { external }, external,
+                        listOf(null, "main", "deputy")[nozzle].takeIf { external }, profile)
+                    reply.spools?.let { report = it }
+                    val outcome = slotUpdateOutcome(reply)
+                    if (outcome.isError) {
+                        error = outcome.text
+                    } else {
+                        editing = false
+                        if (reply.spools == null) report = null
+                        message = outcome.text
+                    }
+                }
+            }
+            TextButton({ editing = false }, enabled = !busy) { Text("Cancel") }
+        }
+    }
+    error?.let { Text(it, Modifier.testTag("slot-error"), color = Palette.failed, fontSize = 13.sp) }
+    message?.let { Text(it, Modifier.testTag("slot-status"), fontSize = 13.sp) }
 }

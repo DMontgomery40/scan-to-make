@@ -121,6 +121,71 @@ class DesignHistoryTests {
         assertEquals("renders/a.png", ProjectGallery.renderPath("current/renders/a.png"))
     }
 
+    /** The page's design is the one the computer names (`current.designId`): an earlier one, or one a pass stopped at its
+     *  limit left and that isn't kept yet. Never just the last, whatever its file. */
+    @Test fun thePagesDesignIsTheOneTheComputerNames() {
+        val (first, wider, newest) = project().versions!!.map { it.id }
+        val line = doc["expected"]!!.jsonObject["line"]!!.jsonPrimitive.content
+        fun showing(designId: String, edit: (MutableMap<String, kotlinx.serialization.json.JsonElement>) -> Unit = {}) = project { o ->
+            edit(o); o["current"] = JsonObject(o["current"]!!.jsonObject + ("designId" to JsonPrimitive(designId)))
+        }
+        // The page went back to the wider rest: the newest is listed and opens, and the wider one is the page itself.
+        val back = DesignHistory(showing(wider))
+        assertEquals(wider, back.shown?.id)
+        assertEquals(listOf(first), back.have.map { it.id })
+        assertEquals(listOf(newest), back.earlier.map { it.id })
+        assertEquals(newest, back.earlierOnStage(newest)?.id)
+        assertNull(back.earlierOnStage(wider))
+        assertEquals("Ready · another design printed Nov 4", back.line)
+        // The page's own design was printed: there is no new one.
+        assertNull(DesignHistory(showing(first)).line)
+        // Not kept yet, beside one kept design: two designs, and the kept one opens.
+        val capped = DesignHistory(showing("not-kept") { o -> o["versions"] = JsonArray(o["versions"]!!.jsonArray.take(1)) })
+        assertNull(capped.shown)
+        assertEquals(true, capped.showsSections)
+        assertEquals(listOf(first), capped.have.map { it.id })
+        assertEquals(first, capped.earlierOnStage(first)?.id)
+        assertEquals(line, capped.line)
+        val unprinted = DesignHistory(showing("not-kept") { o ->
+            o["prints"] = JsonArray(emptyList())
+            o["versions"] = JsonArray(listOf(JsonObject(o["versions"]!!.jsonArray[2].jsonObject + ("passStartedAtMs" to JsonPrimitive(7.0)))))
+        })
+        assertEquals(listOf(newest), unprinted.earlier.map { it.id })
+        assertNull(unprinted.line)
+        assertEquals("This became the Nov 6 design", unprinted.sealedLine(7.0))
+        // Named as the newest, or not named at all (an older computer): as before.
+        for (project in listOf(showing(newest), project())) {
+            assertEquals(newest, DesignHistory(project).shown?.id)
+            assertEquals(listOf(wider), DesignHistory(project).earlier.map { it.id })
+            assertNull(DesignHistory(project).earlierOnStage(newest))
+        }
+        assertFalse(DesignHistory(showing(newest) { o -> o["versions"] = JsonArray(o["versions"]!!.jsonArray.takeLast(1)) }).showsSections)
+    }
+
+    /** Two designs of the very same file: the project's plate rows say what printed and which is chosen for the page's own. */
+    @Test fun onlyThePagesDesignHasThePlatesProgressAndChoice() {
+        val sha = "c".repeat(64)
+        val newest = "10000000-0000-4000-8000-000000000003"
+        fun page(designId: String?) = project { o ->
+            o["versions"] = JsonArray(o["versions"]!!.jsonArray + JsonObject(o["versions"]!!.jsonArray[2].jsonObject + ("id" to JsonPrimitive("again"))))
+            designId?.let { o["current"] = JsonObject(o["current"]!!.jsonObject + ("designId" to JsonPrimitive(it))) }
+            o["plates"] = WireJson.parseToJsonElement("""[{"id":"$sha:1","fileIndex":0,"plateIndex":1,"name":"Cradle","fileName":"holder.3mf","thumbnail":"plates/1.png",
+                "selected":true,"sliced":false,"status":"printed","completedAtMs":5,"uncertain":true,"printId":"print-one"}]""")
+            o["publishedSelection"] = WireJson.parseToJsonElement("""{"fileIndex":0,"plateIndex":1}""")
+        }
+        val project = page("again")
+        val own = project.showingDesign("again")
+        assertEquals(project.raw["plates"], own.raw["plates"])
+        assertEquals(project.raw["publishedSelection"], own.raw["publishedSelection"])
+        val other = project.showingDesign(newest)
+        assertEquals(WireJson.parseToJsonElement("""[{"id":"$sha:1","fileIndex":0,"plateIndex":1,"name":"Cradle","fileName":"holder.3mf","thumbnail":"plates/1.png",
+            "sliced":false,"selected":false,"status":"not-printed"}]"""), other.raw["plates"])
+        assertNull(other.raw["publishedSelection"])
+        assertEquals(newest, other.current?.designId)
+        // An older computer doesn't say whose the rows are: they stay with their file.
+        assertEquals(project.raw["plates"], page(null).showingDesign(newest).raw["plates"])
+    }
+
     @Test fun anOlderComputerSendsNoDesignsAndNothingChanges() {
         val project = project { o -> o.remove("versions"); o.remove("prints") }
         assertNull(project.versions)

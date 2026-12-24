@@ -58,6 +58,8 @@ data class Project(
     val messages: List<Message>? = null,
     val pendingPhotos: List<String>? = null,
     val plates: List<ProjectPlate>? = null,
+    /** The send in doubt that Print asks about, on any state of the project. Print sends back the one the person checked. An older computer doesn't name it. */
+    val printCheckId: String? = null,
     /** A rebuild waiting on the person: which part is the object, or how big it is. */
     val reconstructionReview: ReconstructionReview? = null,
     val raw: JsonObject = JsonObject(emptyMap()),
@@ -87,7 +89,7 @@ data class Project(
      *  ("Check print result") and never locks the others (David, Nov 6: "i can see them but i can't click on them"). */
     val canSelectPlate: Boolean get() = !plates.isNullOrEmpty() && state != State.Printing && state != State.TouchingUp
     /** Print asks "I checked the printer" first: the last send, or the chosen plate's, may have reached it (the companion's rule). */
-    val printNeedsCheck: Boolean get() = print?.uncertain == true || selectedPlate?.uncertain == true
+    val printNeedsCheck: Boolean get() = printCheckId != null || print?.uncertain == true || selectedPlate?.uncertain == true
     /** Terminal reports take precedence over stale progress while the project transition arrives. */
     val printEnded: Boolean get() = print?.live?.state in setOf("finished", "failed", "cancelled") ||
         print?.monitor?.phase == "ended" || state in setOf(State.Printed, State.Confirmed, State.Failed) ||
@@ -109,6 +111,7 @@ data class Project(
                 status = o.opt("status"), title = o.opt("title"), kind = o.opt("kind"), ask = o.opt("ask"), settings = o.opt("settings"),
                 outcome = o.opt("outcome"), archived = o.opt("archived"), credit = o["credit"].obj, files = o["files"].obj,
                 pendingFollowup = o.opt("pendingFollowup"), messages = o.opt("messages"), pendingPhotos = o.opt("pendingPhotos"), plates = o.opt("plates"),
+                printCheckId = o.opt("printCheckId"),
                 reconstructionReview = o.opt("reconstructionReview"), raw = o,
             )
         }
@@ -126,10 +129,41 @@ data class Project(
     @Serializable data class Change(val tag: String, val text: String, val toleranceMm: Double? = null)
     @Serializable data class Pass(
         val startedAtMs: Double, val endedAtMs: Double? = null, val note: String? = null, val status: String? = null,
-        val summary: String? = null, val activityCount: Int? = null, val trigger: String? = null, val stages: List<Stage>? = null,
-        val estimate: Estimate? = null, val engine: String? = null,
-    ) { val currentStage: Stage? get() = stages?.lastOrNull { it.endedAtMs == null } }
+        val words: String? = null, val summary: String? = null, val activityCount: Int? = null, val trigger: String? = null,
+        val stages: List<Stage>? = null, val estimate: Estimate? = null, val engine: String? = null,
+    ) {
+        enum class Ending { Finished, Asked, Stopped }
+
+        val currentStage: Stage? get() = stages?.lastOrNull { it.endedAtMs == null }
+
+        /** How an ended pass is worded, matching CounterpartKit `Pass.endingWords`; null while still running. */
+        val endingWords: String? get() {
+            if (endedAtMs == null) return null
+            words?.takeIf { it.isNotBlank() }?.let { return it }
+            return when (status) {
+                "needs_closeup" -> "Asked you a question"
+                "interrupted" -> "Stopped when Counterpart restarted"
+                "cancelled" -> "Cancelled"
+                "done", null -> "Finished"
+                else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+        }
+
+        /** How an ended pass left things, matching CounterpartKit `Pass.ending`; null while still running. */
+        val ending: Ending? get() {
+            if (endedAtMs == null) return null
+            return when (status) {
+                "needs_closeup", "needs_file" -> Ending.Asked
+                "capped", "failed", "interrupted", "cancelled" -> Ending.Stopped
+                else -> Ending.Finished
+            }
+        }
+    }
     @Serializable data class Result(val model: String, val renders: List<String> = emptyList(), val sizeMm: List<Double>? = null,
+                                    /** The design on the page: one of `versions`, not always the newest, or one not kept there yet (a pass
+                                     *  stopped at its limit). Two designs can be the very same file. Absent from an older companion,
+                                     *  and until the design is recorded. */
+                                    val designId: String? = null,
                                     val summary: String? = null, val changes: List<Change>? = null, val engine: String? = null,
                                     /** This 3MF prints with the settings it carries (a designer's project), as its printer's MCP says. */
                                     val ownSettings: Boolean? = null,
@@ -154,12 +188,13 @@ data class Project(
                 fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 val mesh = text("mesh")?.takeIf { it.isNotEmpty() && !it.startsWith("/") && ".." !in it.split("/") } ?: return emptyList()
                 val plate = o["plate"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() ?: return emptyList() }
-                Part(text("id") ?: mesh, text("name"), text("colour"), plate, mesh)
+                val filament = o["filament"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() }
+                Part(text("id") ?: mesh, text("name"), text("colour"), plate, mesh, filament)
             }
         }
     }
-    /** One part of a multi-part design (#691): `plate` is 0-based, absent for a plain 3MF (on every plate). */
-    data class Part(val id: String, val name: String?, val colour: String?, val plate: Int?, val mesh: String)
+    /** One part of a multi-part design (#691): `plate` is 0-based, absent for a plain 3MF (on every plate). `filament` is the 1-based MCP filament index when reported. */
+    data class Part(val id: String, val name: String?, val colour: String?, val plate: Int?, val mesh: String, val filament: Int? = null)
     /**
      * #788: why a design is a draft, in the printer MCP's own words (`final_refused`, or its failing purpose requirements),
      * shown as given and never interpreted. None from an MCP before engine round 4. Reasons that aren't words are left out.
@@ -244,7 +279,15 @@ data class PrintLive(
     val state: String, val job: Job? = null, val observedAt: String? = null, val endsAt: String? = null, val temps: Temps? = null,
     val problems: List<Problem>? = null, val activeFilament: ActiveFilament? = null,
 ) {
-    @Serializable data class ActiveFilament(val slot: String? = null, val material: String? = null, val color: String? = null)
+    @Serializable data class ActiveFilament(
+        val slot: String? = null, val material: String? = null, val color: String? = null,
+        val label: String? = null, val name: String? = null, val nameSource: String? = null,
+    ) {
+        val displayText: String get() {
+            val spool = name?.takeIf { it.isNotBlank() && (nameSource == "rfid" || nameSource == "manual") } ?: material
+            return listOfNotNull(label ?: slot, spool).joinToString(" · ")
+        }
+    }
     @Serializable data class Job(val name: String = "", val progress: Double? = null, val elapsedSec: Double? = null, val remainingSec: Double? = null,
                                  val layer: Int? = null, val totalLayers: Int? = null, val stage: String? = null)
     @Serializable data class Temperature(val actual: Double, val target: Double)
@@ -377,6 +420,7 @@ data class PrinterDestination(
         val plateLayout: Boolean? = null,
         /** How many spools one arranged plate can use, as the MCP reports it; absent means no limit is reported. */
         val plateFilamentLimit: Int? = null,
+        val filamentPresets: Boolean? = null, val customFilaments: Boolean? = null,
     ) {
         @Serializable data class Update(val message: String = "", val latestVersion: String? = null)
         @Serializable data class Server(val name: String, val version: String)
@@ -422,8 +466,19 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
                            /** Where the spool sits, in the printer MCP's own words. */
                            val label: String? = null,
                            /** Which spools can feed one print together, as the printer MCP groups them. */
-                           val feed: String? = null, val suggestion: String? = null) {
+                           val feed: String? = null, val suggestion: String? = null,
+                           /** What to do by hand to load it, in the computer's words. Shown, and sent back exactly with this spool:
+                            *  that is how the computer knows the step was on the sheet. */
+                           val manualFeedNote: String? = null,
+                           val opacity: FilamentOpacity? = null) {
+    val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     val isExternal: Boolean get() = feed == "external"
+    /** The very spool [other] was when it was chosen, in its place: not only the same slot. What is said about it (a suggestion, how to load it) can change. */
+    fun isSameSpool(other: PrinterFilament): Boolean = identity == other.identity
+    private val identity: PrinterFilament get() = copy(suggested = null, suggestion = null, manualFeedNote = null)
+    /** Concise slot + material caption for compact spool chips (e.g. "1 · PLA", "7 · PETG", "8-Ext · PETG"),
+     *  never truncating long H3C nozzle labels like "AMS-3H 1 · 0.4 mm Standard". */
+    val shortChipCaption: String get() = compactSpoolCaption(label, material, name)
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
     /** The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic") once it sends a label. */
@@ -436,8 +491,13 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
         if (text.length > suffix.length && text.uppercase().endsWith(suffix.uppercase())) text = text.dropLast(suffix.length)
         return text.ifEmpty { material }
     }
+    /** The spool as Estimate and Print send it; no `manualFeedNote` key when it has none, which an older computer refuses. */
     fun toJson(): JsonObject = JsonObject(mapOf("slot" to JsonPrimitive(slot), "colour" to JsonPrimitive(colour), "material" to JsonPrimitive(material),
-        "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)))
+        "name" to JsonPrimitive(name), "filamentId" to JsonPrimitive(filamentId), "destinationId" to JsonPrimitive(destinationId)) +
+        listOfNotNull(
+            opacity?.let { "opacity" to JsonPrimitive(it.wire) },
+            manualFeedNote?.let { "manualFeedNote" to JsonPrimitive(it) },
+        ))
 }
 
 /**
@@ -449,14 +509,58 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
  */
 @Serializable
 data class UnavailableSpool(val slot: Int, val label: String, val feed: String, val destinationId: String, val reason: String,
-                            val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null) {
+                            val name: String? = null, val material: String? = null, val colour: String? = null, val filamentId: String? = null,
+                            val opacity: FilamentOpacity? = null) {
+    val isExternal get() = feed == "external"
+    val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     /** "Dock 5 · Black PLA Basic", as a choosable spool reads; "Dock 5" when that is all the printer knows. */
     val title: String get() = listOfNotNull(label, listOf(name, material).firstOrNull { !it.isNullOrBlank() }).joinToString(" · ")
+    /** Concise caption for compact spool chips (e.g. "5 · PLA", "5", "8-Ext · PETG"). */
+    val shortChipCaption: String get() = compactSpoolCaption(label, material, name)
+}
+
+/** Short slot + material/name caption under compact spool circles, keeping full nozzle details for wide headers. */
+internal fun compactSpoolCaption(label: String?, material: String?, name: String?): String {
+    val head = label?.substringBefore("·")?.trim().orEmpty()
+    val shortSlot = Regex("""^(?:AMS(?:-[A-Za-z0-9]+)?|Dock)\s+([A-Za-z0-9-]+)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(head)?.groupValues?.get(1)
+        ?: if (head.startsWith("External", ignoreCase = true)) "Ext" else head
+    val body = material?.trim()?.takeIf { it.isNotEmpty() } ?: name?.trim().orEmpty()
+    return listOf(shortSlot, body).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */
 @Serializable
 data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null)
+
+/** Result of declaring or clearing a non-RFID filament slot (`POST /v1/objects/printers/<id>/slot`). */
+data class SlotUpdateReply(
+    val status: String? = null,
+    val message: String? = null,
+    val spools: LoadedSpools? = null,
+) {
+    /** True only when the MCP confirmed the write (`applied` / `unchanged`) or an older mock omitted `status`. */
+    val isConfirmed: Boolean get() = status == null || status == "applied" || status == "unchanged"
+}
+
+/** User-facing result of a filament slot update: error when `mismatch`/`unconfirmed`/other failure, status otherwise. */
+data class SlotUpdateOutcome(val isError: Boolean, val text: String)
+
+fun slotUpdateOutcome(reply: SlotUpdateReply): SlotUpdateOutcome {
+    if (reply.isConfirmed) {
+        return SlotUpdateOutcome(
+            isError = false,
+            text = if (reply.spools == null) "Slot updated. Read the spools again to verify." else "Slot updated.",
+        )
+    }
+    val detail = reply.message?.trim()?.takeIf { it.isNotEmpty() }
+    val fallback = when (reply.status) {
+        "mismatch" -> "The printer reported a different spool than requested. Check the slot and try again."
+        "unconfirmed" -> "The printer didn’t confirm the slot update. Refresh the loaded spools to check."
+        else -> "Couldn’t confirm the slot update."
+    }
+    return SlotUpdateOutcome(isError = true, text = detail ?: fallback)
+}
 
 /** One part of a multi-colour model with the spool the printer MCP proposes for it (`GET /v1/objects/<id>/colour-mapping`). */
 @Serializable
@@ -468,16 +572,25 @@ data class ModelColourFilament(val index: Int, val name: String? = null, val col
 data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(), val trays: List<PrinterFilament> = emptyList(),
                          val modelVersion: String? = null,
                          /** Loaded spools no part can use now (#912), and the computer's words when none suits the model. */
-                         val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null) {
+                         val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null,
+                         /** One print here can use spools from different feeds. An older computer doesn't say, and it can't. */
+                         val mixedFeeds: Boolean? = null) {
     /** The MCP's proposal per part (part index → slot): where the sheet starts. */
     val proposedSlots: Map<Int, Int> get() = filaments.mapNotNull { f -> f.slot?.let { f.index to it } }.toMap()
+    /** The proposal as the spools themselves; none for a part whose proposed spool isn't one to choose. */
+    val proposedSpools: Map<Int, PrinterFilament> get() = proposedSlots.mapNotNull { (part, slot) -> trays.firstOrNull { it.slot == slot }?.let { part to it } }.toMap()
+    /** The slots of the spools chosen per part that are still loaded; a part whose spool was replaced has none until another is chosen. */
+    fun slots(chosen: Map<Int, PrinterFilament>): Map<Int, Int> = chosen.filterValues { spool -> trays.any(spool::isSameSpool) }.mapValues { it.value.slot }
+    /** Each part's spool, in the model's order; null for a part without one. */
+    fun chosen(slots: Map<Int, Int>): List<PrinterFilament?> = filaments.map { f -> trays.firstOrNull { it.slot == slots[f.index] } }
     /** The chosen spool for every part, in the model's order; null until every part has one. */
     fun spools(slots: Map<Int, Int>): List<PrinterFilament>? {
-        val chosen = filaments.map { f -> trays.firstOrNull { it.slot == slots[f.index] } }
+        val chosen = chosen(slots)
         return if (filaments.isNotEmpty() && chosen.all { it != null }) chosen.filterNotNull() else null
     }
-    /** The chosen spools come from more than one of the MCP's feeds: one print feeds from one. */
-    fun mixesFeeds(slots: Map<Int, Int>): Boolean = slots.values.mapNotNull { slot -> trays.firstOrNull { it.slot == slot }?.feed }.toSet().size > 1
+    /** The chosen spools come from more than one of the MCP's feeds, and this print can't take that: one print feeds from
+     *  one, unless the computer says otherwise ([mixedFeeds]). */
+    fun mixesFeeds(slots: Map<Int, Int>): Boolean = mixedFeeds != true && slots.values.mapNotNull { slot -> trays.firstOrNull { it.slot == slot }?.feed }.toSet().size > 1
     /** What the person should know about a part's spool: the MCP's note while its proposal stands. */
     fun note(part: ModelColourFilament, slots: Map<Int, Int>): String? {
         if (slots[part.index] == part.slot && part.note != null) return part.note
@@ -485,6 +598,9 @@ data class ColourMapping(val filaments: List<ModelColourFilament> = emptyList(),
         return if (part.material != null && !tray.material.equals(part.material, ignoreCase = true)) "Prints in ${tray.material}, not ${part.material}." else null
     }
 }
+
+/** The chosen spools that are loaded by hand, once each: the print sheet says how beside Print. */
+fun List<PrinterFilament?>.loadedByHand(): List<PrinterFilament> = filterNotNull().filter { !it.manualFeedNote.isNullOrBlank() }.distinctBy { it.slot }
 
 /** `POST /v1/objects/<id>/estimate`. */
 @Serializable
@@ -494,6 +610,8 @@ data class SliceEstimate(val destinationId: String = "", val quality: String = "
                          val layerHeightMm: Double? = null, val wallLoops: Int? = null, val infillPercent: Double? = null,
                          // The sliced file this estimate made, and the printer MCP's pictures of that exact file (Nov 5).
                          val sliceSha256: String? = null, val preview: SlicePreview? = null,
+                         // The design it was sliced from: Print sends it back as it came, with the slice.
+                         val designId: String? = null,
                          // The installed printer MCP can't say whether this 3MF prints with its own settings: update it.
                          val ownSettingsUpdate: String? = null, val spoolNote: String? = null) {
     /** The slice Print may send: only one whose pictures are of that exact file. */
@@ -528,14 +646,20 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
                        val strength: PrintStrength = PrintStrength.Standard, val checked: Boolean = false, val copies: Int? = null,
                        val pauseBeforeLayers: List<Int> = emptyList(), val sliceSha256: String? = null,
                        /** A multi-colour model: one spool per part, in the model's order, and the model version they were chosen for. */
-                       val spools: List<PrinterFilament>? = null, val modelVersion: String? = null) {
+                       val spools: List<PrinterFilament>? = null, val modelVersion: String? = null,
+                       /** The estimate's own `designId`, never the project's: another design can slice to the very same file. */
+                       val designId: String? = null,
+                       /** The send the person [checked] (`Project.printCheckId` as the sheet showed it); null from a computer that doesn't name it. */
+                       val printCheckId: String? = null,
+                       val libraryFilamentId: String? = null, val libraryFilamentIds: List<String?>? = null) {
     /** The estimate of these exact choices (no `checked`, no slice yet): it slices the file Print then sends. */
     fun estimateBody(destinationId: String?): JsonObject =
-        JsonObject(body - "checked" - "sliceSha256" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
+        JsonObject(body - "checked" - "printCheckId" - "sliceSha256" - "designId" + listOfNotNull(destinationId?.let { "destinationId" to JsonPrimitive(it) }))
 
     val body: JsonObject get() {
         val json = LinkedHashMap<String, JsonElement>()
         json["checked"] = JsonPrimitive(checked)
+        if (checked) printCheckId?.let { json["printCheckId"] = JsonPrimitive(it) }
         if (spools != null) {
             json["filaments"] = kotlinx.serialization.json.JsonArray(spools.map { it.toJson() })
             modelVersion?.let { json["filamentsModelVersion"] = JsonPrimitive(it) }
@@ -546,6 +670,10 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
             is PrintColour.Material -> json["colour"] = JsonObject(mapOf("material" to JsonPrimitive(colour.material)))
             null -> {}
         }
+        libraryFilamentId?.let { json["libraryFilamentId"] = JsonPrimitive(it) }
+        libraryFilamentIds?.takeIf { ids -> ids.any { it != null } }?.let { ids ->
+            json["libraryFilamentIds"] = kotlinx.serialization.json.JsonArray(ids.map { JsonPrimitive(it) })
+        }
         if (quality != PrintQuality.Standard) json["quality"] = JsonPrimitive(quality.wire)
         if (strength != PrintStrength.Standard) json["strength"] = JsonPrimitive(strength.wire)
         copies?.let { json["copies"] = JsonPrimitive(maxOf(1, it)) }
@@ -554,7 +682,10 @@ data class PrintChoice(val colour: PrintColour? = null, val quality: PrintQualit
             require(pauses.size <= 16 && pauses.all { it in 2..100_000 }) { "Choose up to 16 pause layers, starting at layer 2." }
             json["pauseBeforeLayers"] = kotlinx.serialization.json.JsonArray(pauses.map { JsonPrimitive(it) })
         }
-        sliceSha256?.let { json["sliceSha256"] = JsonPrimitive(it) }
+        sliceSha256?.let { sha ->
+            json["sliceSha256"] = JsonPrimitive(sha)
+            designId?.let { json["designId"] = JsonPrimitive(it) }
+        }
         return JsonObject(json)
     }
 }

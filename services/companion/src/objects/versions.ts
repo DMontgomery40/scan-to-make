@@ -20,7 +20,7 @@ export interface DesignVersion {
 }
 export type PrintAttempt = NonNullable<StmObject['print']> & {id: string; startedAtMs: number; versionId?: string};
 export const restoredWords = "Earlier designs restored from this Mac's records, so what you printed stays printed.";
-async function hash(file: string): Promise<string> {
+export async function hash(file: string): Promise<string> {
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(file)) digest.update(chunk);
   return digest.digest('hex');
@@ -28,11 +28,24 @@ async function hash(file: string): Promise<string> {
 
 /** A worker compares the merged STL. Adding, replacing or removing a colour
  * project can change what prints without changing a single triangle. */
-export async function colourFileChanged(previous: DesignVersion | undefined, threeMF: string | undefined): Promise<boolean> {
+export async function colourFileChanged(previous: Pick<DesignVersion, 'result' | 'modelSha256'> | undefined, threeMF: string | undefined): Promise<boolean> {
   if (!previous) return false;
   const hadColours = previous.result.model.toLowerCase().endsWith('.3mf');
   if (!threeMF || !hadColours) return hadColours !== !!threeMF;
   return await hash(threeMF) !== previous.modelSha256;
+}
+
+type Filaments = NonNullable<StmObject['current']>['filaments'];
+/**
+ * A name may be the only link between a declaration and its part. Ignore a new label only when the file
+ * confirms both declarations map by index. A reordering of labels already present still counts as a change.
+ */
+export function sameFilaments(a: Filaments, b: Filaments, byIndex = false): boolean {
+  if (!a?.length || !b?.length) return !a?.length && !b?.length;
+  const said = (value?: string) => value?.trim().toLowerCase() || undefined;
+  const names = a.map(entry => said(entry.name));
+  return a.length === b.length && b.every((entry, i) => said(entry.colour) === said(a[i]!.colour) && said(entry.material) === said(a[i]!.material)
+    && (said(entry.name) === names[i] || (byIndex && !names.includes(said(entry.name)))));
 }
 
 const exists = async (file: string) => stat(file).then(s => s.isFile(), () => false);
@@ -53,12 +66,14 @@ const isFolder = (path: string) => stat(path).then(s => s.isDirectory(), () => f
  * Copy a finished result into a sealed folder before publishing its record. No links to mutable current/. The copy is
  * made in `versions/<id>.sealing` and renamed into place whole; a folder already sealed under the same id is reused.
  * `created` collects the ids this call sealed anew, so a caller that fails later can remove exactly those.
+ * The newest design's own bytes are that design, returned as it was, unless the caller knows which design this is (`id`,
+ * the one it already goes by): then it is a design of its own, and the earlier one stays as it was sealed.
  */
-export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>}): Promise<DesignVersion> {
+export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {id?: string; startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>}): Promise<DesignVersion> {
   const modelSha256 = await hash(join(dir, result.model));
   const previous = object.versions?.at(-1);
-  if (previous?.modelSha256 === modelSha256) return previous;
-  const id = designId(object.id, pass.startedAtMs ?? 'current', modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
+  if (!pass.id && previous?.modelSha256 === modelSha256) return previous;
+  const id = pass.id ?? designId(object.id, pass.startedAtMs ?? 'current', modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
   const reused = await isFolder(join(dir, prefix));
   // A temp folder left by an interrupted copy is never trusted: start it again.
   await rm(temp, {recursive: true, force: true});

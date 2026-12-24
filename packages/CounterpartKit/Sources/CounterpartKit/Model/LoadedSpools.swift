@@ -1,5 +1,41 @@
 import Foundation
 
+/// Visual light transmission of a filament. Preserved end-to-end with 8-digit RGBA hex (`#RRGGBB80` / `#00000000`).
+public enum FilamentOpacity: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    case opaque
+    case translucent
+    case clear
+
+    public var title: String {
+        switch self {
+        case .opaque: "Opaque"
+        case .translucent: "Translucent"
+        case .clear: "Clear"
+        }
+    }
+
+    public static func infer(colour: String?, name: String? = nil) -> FilamentOpacity {
+        if let raw = colour?.trimmingCharacters(in: .whitespacesAndNewlines) {
+            let hex = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
+            if hex.count == 8, let alpha = Int(hex.suffix(2), radix: 16) {
+                if alpha == 0 { return .clear }
+                if alpha < 0xF0 { return .translucent }
+            }
+        }
+        let lowered = (name ?? "").lowercased()
+        if lowered.contains("translucent") {
+            if lowered.contains("clear") && !["pink", "teal", "blue", "green", "red", "orange", "purple", "gray", "grey", "brown", "olive", "yellow", "smoke", "black"].contains(where: lowered.contains) {
+                return .clear
+            }
+            return .translucent
+        }
+        if lowered.contains("transparent") || lowered.contains("clear") {
+            return .clear
+        }
+        return .opaque
+    }
+}
+
 /// What tells one loaded spool from another, in either kit's `PrinterFilament`.
 public protocol LoadedSpool: Equatable, Sendable {
     var slot: Int { get }
@@ -8,6 +44,27 @@ public protocol LoadedSpool: Equatable, Sendable {
     var material: String { get }
     var colour: String { get }
     var feed: String? { get }
+    /// "A2 · Sunflower Yellow PLA Basic", as the sheets name it.
+    var title: String { get }
+    /// What to do by hand to load it, in the companion's words. Not part of which spool it is (`slot(keeping:in:suggested:)`),
+    /// but part of what is previewed and sent.
+    var manualFeedNote: String? { get }
+}
+
+public extension LoadedSpool {
+    /// What the print sheet says beside Print while this spool is chosen; nil when there is nothing to do by hand.
+    var loadingNote: SpoolLoadingNote? { manualFeedNote.said.map { .init(slot: slot, spool: title, note: $0) } }
+}
+
+/// How to load one chosen spool by hand, and which spool it is.
+public struct SpoolLoadingNote: Identifiable, Equatable, Sendable {
+    public let slot: Int
+    public let spool: String
+    /// The companion's words.
+    public let note: String
+    public var id: Int { slot }
+
+    public init(slot: Int, spool: String, note: String) { self.slot = slot; self.spool = spool; self.note = note }
 }
 
 /// A spool that is in the printer but can't be chosen now, with the companion's reason (#912, David: "it USED to list
@@ -23,22 +80,32 @@ public struct UnavailableSpool: Decodable, Identifiable, Equatable, Hashable, Se
     /// Why, in the companion's words.
     public let reason: String
     public let name: String?, material: String?, colour: String?, filamentId: String?
+    public let opacity: FilamentOpacity?
     public var id: String { "\(destinationId)#\(slot)" }
 
     public init(slot: Int, label: String, feed: String, destinationId: String, reason: String, name: String? = nil,
-                material: String? = nil, colour: String? = nil, filamentId: String? = nil) {
+                material: String? = nil, colour: String? = nil, filamentId: String? = nil, opacity: FilamentOpacity? = nil) {
         self.slot = slot; self.label = label; self.feed = feed; self.destinationId = destinationId; self.reason = reason
-        self.name = name; self.material = material; self.colour = colour; self.filamentId = filamentId
+        self.name = name; self.material = material; self.colour = colour; self.filamentId = filamentId; self.opacity = opacity
     }
 
     /// "A5 · Green PETG", as an available spool reads; its place alone when the printer doesn't know what it is.
     public var title: String { [label, name.said ?? material.said].compactMap { $0 }.joined(separator: " · ") }
     public var isExternal: Bool { feed == "external" }
+    public var resolvedOpacity: FilamentOpacity { opacity ?? .infer(colour: colour, name: name ?? material) }
 
     /// Red, green, blue in 0…1; nil when the colour isn't known.
     public var rgb: (red: Double, green: Double, blue: Double)? {
         guard let digits = colour?.drop(while: { $0 == "#" }).prefix(6), digits.count == 6, let value = Int(digits, radix: 16) else { return nil }
         return (Double((value >> 16) & 255) / 255, Double((value >> 8) & 255) / 255, Double(value & 255) / 255)
+    }
+
+    public var rgba: (red: Double, green: Double, blue: Double, alpha: Double)? {
+        guard let rgb else { return nil }
+        if let raw = colour?.drop(while: { $0 == "#" }), raw.count == 8, let a = Int(raw.suffix(2), radix: 16) {
+            return (rgb.red, rgb.green, rgb.blue, Double(a) / 255)
+        }
+        return (rgb.red, rgb.green, rgb.blue, resolvedOpacity == .clear ? 0 : resolvedOpacity == .translucent ? 0.5 : 1)
     }
 }
 
@@ -128,6 +195,8 @@ public protocol SpoolMapping {
     var unavailable: [UnavailableSpool] { get }
     var problem: String? { get }
     var modelVersion: String? { get }
+    /// The companion says one print here can use spools from different feeds. An older one doesn't say, and it can't.
+    var mixedFeeds: Bool { get }
 }
 
 public extension SpoolMapping {
@@ -159,9 +228,28 @@ public extension SpoolMapping {
         return choices.count == filaments.count ? choices : nil
     }
 
-    /// The chosen spools come from more than one feed (the printer MCP's `feed`): one print feeds from one.
+    /// The chosen spools come from more than one feed (the printer MCP's `feed`), and this print can't take that: one
+    /// print feeds from one, unless the companion says otherwise (`mixedFeeds`).
     func mixesFeeds(slots: [Int: Int]) -> Bool {
-        Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+        !mixedFeeds && Set(slots.values.compactMap { slot in trays.first { $0.slot == slot }?.feed }).count > 1
+    }
+
+    /// How to load the chosen spools that need it by hand: each spool once, in the model's order.
+    func loadingNotes(slots: [Int: Int]) -> [SpoolLoadingNote] {
+        var listed = Set<Int>()
+        return filaments.compactMap { part -> SpoolLoadingNote? in
+            guard let slot = slots[part.index], listed.insert(slot).inserted else { return nil }
+            return trays.first { $0.slot == slot }?.loadingNote
+        }
+    }
+
+    /// These choices as a preview's key: another spool for a part, or the same spool with another loading note, is another
+    /// preview. The note goes with Estimate and Print, so a slice made before it changed isn't one to print.
+    func signature(slots: [Int: Int]) -> String {
+        slots.keys.sorted().map { index in
+            let slot = slots[index] ?? -1
+            return "\(index):\(slot):\(String(reflecting: trays.first { $0.slot == slot }?.manualFeedNote))"
+        }.joined(separator: ",")
     }
 
     /// Whether these choices can be previewed and printed. The companion sends a `problem` when no choice here would lift

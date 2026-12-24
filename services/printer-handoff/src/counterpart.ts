@@ -53,6 +53,8 @@ export const counterpartPrinterInfoSchema = z.object({
     partMeshes: z.boolean().optional().catch(undefined),
     plateLayout: z.boolean().optional().catch(undefined),
     plateFilamentLimit: z.number().int().min(1).max(64).optional().catch(undefined),
+    filamentPresets: z.boolean().optional().catch(undefined),
+    customFilaments: z.boolean().optional().catch(undefined),
   }),
 });
 export type CounterpartPrinterInfo = z.infer<typeof counterpartPrinterInfoSchema>;
@@ -67,12 +69,13 @@ const designFacts = z.object({
   inventory:z.enum(['unknown','partial','reported']), observedAt:z.iso.datetime({offset:true}).optional(),
   volumeMm:z.tuple([dimension,dimension,dimension]).optional(),
   maxC:z.object({nozzle:numberId, bed:numberId, chamber:numberId}).optional(),
-  slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional()}).optional(),
+  slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional(), mixedAmsAndExternal:z.boolean().optional()}).optional(),
   amsSlots:numberId.optional(), externalHolders:numberId.optional(),
   tools:z.array(z.object({id:numberId, diameterMm:dimension.max(10), type:inventoryText.optional(), flow:inventoryText.optional(),
     dock:numberId.optional(), slot:numberId.optional()})).max(64).optional(),
   loaded:z.array(z.object({slot:numberId, feed:inventoryText, label:inventoryText.optional(), name:inventoryText.optional(),
-    material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}$/).optional()})).max(64).optional(),
+    material:inventoryText.optional(), colour:z.string().regex(/^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/).optional(),
+    opacity:z.enum(['opaque','translucent','clear']).optional()})).max(64).optional(),
 });
 export type DesignFacts = Omit<z.infer<typeof designFacts>, 'contract'> & {configuredNozzleMm?:number; configuredNozzleType?:string};
 
@@ -116,7 +119,11 @@ export const counterpartPrintProgressSchema = z.object({
   }).optional(),
   temps: z.object({nozzle: temp.optional(), bed: temp.optional(), chamber: z.number().finite().optional()}).optional(),
   activeFilament: z.object({slot: z.string().max(32).optional(), material: z.string().max(64).optional(),
-    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional()}).optional(),
+    label: z.string().trim().min(1).max(64).optional().catch(undefined),
+    name: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional().catch(undefined),
+    nameSource: z.enum(['rfid', 'manual']).optional().catch(undefined),
+    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional()})
+    .transform(({name, nameSource, ...filament}) => name && nameSource ? {...filament, name, nameSource} : filament).optional(),
   problems: z.array(z.object({
     code: z.string().max(64), severity: z.enum(['fatal', 'error', 'warning', 'info']),
     message: z.string().max(500), url: z.url().optional(),
@@ -390,6 +397,8 @@ export interface PrinterCapabilities {
   /** Can lay out independent designs as separate build items on a single plate. */
   plateLayout?: true;
   plateFilamentLimit?: number;
+  filamentPresets?: true;
+  customFilaments?: true;
   copies: boolean;
   /** slice_stl takes pause_at_layers. */
   layerPauses: boolean;
@@ -479,6 +488,8 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
       plateLayout:true as const,
       ...(info.capabilities.plateFilamentLimit ? {plateFilamentLimit:info.capabilities.plateFilamentLimit} : {}),
     } : {}),
+    ...(!statusOnly && has('counterpart_filament_presets') ? {filamentPresets:true as const} : {}),
+    ...(!statusOnly && hasArgs(catalog, 'slice_stl', ['custom_filaments']) ? {customFilaments:true as const} : {}),
     copies: !statusOnly && copies, layerPauses: !statusOnly && layerPauses,
     // Choosing a material makes sense only when this connection accepts a print.
     materialChoice: !statusOnly,

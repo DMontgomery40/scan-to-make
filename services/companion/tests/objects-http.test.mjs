@@ -635,7 +635,10 @@ test('Done-only messages mark Works without a pass; undo and mixed requests stil
   assert.equal(done.status, 200);
   assert.equal(done.json.object.state, 'confirmed');
   assert.equal(done.json.object.passes.length, before.passes.length);
-  assert.deepEqual(done.json.object.current, before.current);
+  assert.ok(before.pageDesign?.id);
+  assert.deepEqual(done.json.object.current, {...before.current, designId: before.pageDesign.id});
+  assert.equal('pageDesign' in done.json.object, false);
+  assert.deepEqual((await store.get(project.id)).current, before.current);
   assert.equal(done.json.object.completion.note, 'DONE. mounted and working. thanks!!');
   assert.equal(done.json.object.completion.previousStatus, 'not-printed');
   await call('PATCH', `/v1/objects/${project.id}/settings`, {status: done.json.object.completion.previousStatus});
@@ -700,7 +703,10 @@ test('message photos stay with their follow-up and a finished-part photo does no
   const done = await call('POST', `/v1/objects/${project.id}/corrections`, {note: 'DONE', photoNames: ['finished.jpg']});
   assert.equal(done.status, 200);
   assert.equal(done.json.object.state, 'confirmed');
-  assert.deepEqual(done.json.object.current, before.current);
+  assert.ok(before.pageDesign?.id);
+  assert.deepEqual(done.json.object.current, {...before.current, designId: before.pageDesign.id});
+  assert.equal('pageDesign' in done.json.object, false);
+  assert.deepEqual((await store.get(project.id)).current, before.current);
   assert.equal(done.json.object.passes.length, before.passes.length);
   assert.deepEqual(done.json.object.messages.map(message => [message.text, message.photos]), [['Widen it', ['change.jpg']], ['DONE', ['finished.jpg']]]);
   assert.equal(done.json.object.completion.messageId, done.json.object.messages.at(-1).id);

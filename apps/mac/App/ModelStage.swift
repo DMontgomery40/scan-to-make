@@ -47,6 +47,7 @@ struct ModelStage: View {
     var measured: (([Double]) -> Void)? = nil
     @State private var still: CGImage?
     @State private var stillIdentity: String?
+    @State private var stillGeometryIdentity: String?
     @State private var live = false
     /// A drag updates the deadline, without invalidating the view or restarting a task for every event.
     private final class Activity { var deadline = ContinuousClock.now }
@@ -65,8 +66,12 @@ struct ModelStage: View {
     var body: some View {
         let source = source
         let imageIdentity = "\(source.modelKey)#\(yaw)#\(pitch)#\(fit)"
+        let geometryIdentity = "\(url.absoluteString)#\(version)#\(object?.absoluteString ?? "")#\(objectVersion ?? version)#\(seats)#\(parts.map { "\($0.url.absoluteString)#\($0.version)" }.joined(separator: "|"))#\(yaw)#\(pitch)#\(fit)"
         let request = visibility.revision
-        let current = stillIdentity == imageIdentity ? still : nil
+        let cached = ModelPoster.cached(key: source.modelKey, yaw: yaw, pitch: pitch, fit: fit)
+        // Prefer an exact cache hit immediately, otherwise keep the last tinted still for the same geometry visible
+        // while the new colour renders so tapping spools never flashes a spinner.
+        let current = cached ?? ((stillIdentity == imageIdentity || stillGeometryIdentity == geometryIdentity) ? still : nil)
         let modelFailed = failedStill == imageIdentity
         let showingPoster = !showsLive && current == nil && poster != nil
         let failed = showsLive ? failedLive : (modelFailed && poster == nil)
@@ -76,7 +81,7 @@ struct ModelStage: View {
                 realityView(source: source, request: request)
                     .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touch() })
                     .simultaneousGesture(MagnifyGesture().onChanged { _ in touch() })
-            } else if let still = current ?? ModelPoster.cached(key: source.modelKey, yaw: yaw, pitch: pitch, fit: fit) {
+            } else if let still = current {
                 Image(decorative: still, scale: 1).resizable().scaledToFit()
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 2).onChanged { _ in wake() })
@@ -113,7 +118,7 @@ struct ModelStage: View {
             if stillIdentity == requestedIdentity, still != nil { return }
             let image = await source.prepareStill(yaw: yaw, pitch: pitch, fit: fit, measured: measured)
             guard !Task.isCancelled, visibility.accepts(request) else { return }
-            still = image; stillIdentity = requestedIdentity
+            still = image; stillIdentity = requestedIdentity; stillGeometryIdentity = geometryIdentity
             if image == nil { failedStill = requestedIdentity }
         }
         .onChange(of: imageIdentity) { _, _ in live = false }

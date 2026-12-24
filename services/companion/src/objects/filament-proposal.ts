@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {filamentNozzleSchema, nozzleDiameterSchema} from '@scan-to-make/printer-handoff';
+import {filamentNozzleSchema, filamentOpacitySchema, nozzleDiameterSchema} from '@scan-to-make/printer-handoff';
 
 /**
  * The printer MCP's `counterpart_propose_filaments` result (docs/protocols/mcp-contract.md): which loaded spool
@@ -12,9 +12,11 @@ export const ProposalTraySchema = z.object({
   label: z.string().min(1).max(64),
   name: z.string().min(1).max(256),
   colour,
+  opacity: filamentOpacitySchema.optional(),
   material: z.string().min(1).max(128),
   filamentId: z.string().max(128),
   feed: z.string().min(1).max(32),
+  manualFeedNote: z.string().trim().min(1).max(1024).optional(),
   sliceable: z.boolean(),
   nozzle: filamentNozzleSchema.optional(),
   profile: z.string().startsWith('/').max(4096).optional(),
@@ -25,21 +27,22 @@ const slot = z.number().int().min(0).max(4095);
  * sensor can report a spool the printer knows nothing else about, so what it is may be missing, and stays missing: a
  * selectable tray still owes all of it. Anything else on a row (a profile path) is dropped here.
  */
-const UnavailableTraySchema = ProposalTraySchema.pick({slot: true, label: true, name: true, colour: true, material: true, filamentId: true, feed: true})
-  .partial({name: true, colour: true, material: true, filamentId: true}).extend({reason: z.string().trim().min(1).max(1024)});
+const UnavailableTraySchema = ProposalTraySchema.pick({slot: true, label: true, name: true, colour: true, opacity: true, material: true, filamentId: true, feed: true})
+  .partial({name: true, colour: true, opacity: true, material: true, filamentId: true}).extend({reason: z.string().trim().min(1).max(1024)});
 const singleSpool = z.object({
   proposedSlot: slot.optional(), selectedSlot: slot.optional(),
   useSlicerDefault: z.literal(true).optional(), spoolId: z.number().int().positive().optional(),
   reason: z.string().min(1).max(64), note: z.string().min(1).max(1024), needsChoice: z.boolean(),
   selection: z.object({material: z.string().trim().min(1).max(128), useAms: z.boolean().optional(),
     amsSlots: z.array(slot).length(1).optional(), autoMatchAms: z.literal(false).optional()}).optional(),
-  profile: z.string().startsWith('/').max(4096).optional(), colour: colour.optional(),
+  profile: z.string().startsWith('/').max(4096).optional(), colour: colour.optional(), opacity: filamentOpacitySchema.optional(),
 });
 export type SpoolDecision = Pick<z.infer<typeof singleSpool>, 'proposedSlot' | 'selectedSlot' | 'reason' | 'note'> & {
   /** Only an explicit spool, never the path to its slicing profile. The print records its destination. */
   chosen?: {index: number; slot: number; colour: string; material: string; filamentId: string};
 };
 export const FilamentProposalSchema = z.object({
+  mixedFeeds: z.boolean().optional(),
   sliceDiameter: nozzleDiameterSchema.optional(),
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),

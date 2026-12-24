@@ -1,5 +1,6 @@
+import {printCheckId} from './print-check.js';
 import {CadSetupRefused} from '../cad-settings.js';
-import {galleryParts, keptFile, projectPlates, type ProjectPlate} from './plates.js';
+import {galleryParts, keptFile, projectPlates, recordedDesign, sealedParts, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
 import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
@@ -26,10 +27,12 @@ import {PrinterSetupError, type PrinterSetup} from '../printing/setup.js';
 const READ: RemoteScope = 'projects:read', WRITE: RemoteScope = 'captures:import', PRINT: RemoteScope = 'printer-handoff:use';
 const MAX_SCAN = 64 * 1024 * 1024, MAX_PHOTO = 25 * 1024 * 1024, MAX_JSON = 16 * 1024;
 const MAX_DEPTH = 8 * 1024 * 1024;
-const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selection|settings|duplicate|make-from-scan|locate|photos|capture|capture-manifest|capture-depth|capture-camera|reconstruction|reconstruction-preview\.stl|start|corrections|closeup|print|print\/pause|print\/resume|print\/cancel|estimate|camera\.jpg|prints\/[0-9a-f-]{36}\/frames\/[0-9a-f-]{36}\.jpg|asks\/[0-9a-f-]{36}\.jpg|filaments|colour-mapping|print-confirmation|printer|model\.stl|current\/(?:parts\/)?[^/]+|original\/[0-9]+|passes\/[^/]+\/activity|(?:renders|photos|capture|scan|pictures)\/[^/]+|versions\/[0-9a-f-]{36}\/(?:[^/]+|(?:renders|pictures|parts)\/[^/]+)))?)?$/;
+const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selection|settings|duplicate|make-from-scan|locate|photos|capture|capture-manifest|capture-depth|capture-camera|reconstruction|reconstruction-preview\.stl|start|cancel-pass|corrections|closeup|print|print\/pause|print\/resume|print\/cancel|estimate|camera\.jpg|prints\/[0-9a-f-]{36}\/frames\/[0-9a-f-]{36}\.jpg|asks\/[0-9a-f-]{36}\.jpg|filaments|colour-mapping|print-confirmation|printer|model\.stl|current\/(?:parts\/)?[^/]+|original\/[0-9]+|passes\/[^/]+\/activity|(?:renders|photos|capture|scan|pictures)\/[^/]+|versions\/[0-9a-f-]{36}\/(?:[^/]+|(?:renders|pictures|parts)\/[^/]+)))?)?$/;
 const PRINTER_CAMERA = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/camera\.jpg$/;
 /** Settings -> Printers: the printer MCP's connection (`route`) and which MCP a printer uses (`mcp`). */
 const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp|default)$/;
+const PRINTER_FILAMENTS = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/filaments$/;
+const PRINTER_SLOT = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/slot$/;
 const FILAMENT_ITEM = /^\/v1\/filaments\/([^/]+)$/;
 const SETTINGS: RemoteScope = 'projects:write';
 
@@ -136,7 +139,7 @@ async function json<T>(request: IncomingMessage, limit = MAX_JSON): Promise<T> {
   try { return JSON.parse(bytes.toString('utf8')) as T; } catch { throw new HttpFailure(400, 'invalid-request'); }
 }
 
-export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass'> & {plates?: ProjectPlate[]; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
+export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current'> & {current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; printCheckId?: string; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
 
 // Earlier generic failures asserted a capture mistake without evidence. Correct the displayed
 // advice for those retained attempts too, leaving their original stored records intact.
@@ -149,6 +152,15 @@ function currentFailureText(message: string | undefined): string | undefined {
 /** Project Settings as the apps read them: the status, and whether it's hidden from Home. */
 export function projectSettingsView(object: StmObject) {
   return {status: projectStatus(object), archived: !!object.archived, ...(object.printerDestinationId ? {printerDestinationId: object.printerDestinationId} : {}), ...object.preferences};
+}
+
+type Result = NonNullable<StmObject['current']>;
+const severalPlates = (result: Result | undefined) => (result?.plateFile?.plates.length ?? 0) > 1;
+/** A design's only plate is no choice, whatever its number: clients draw a picker for any plates they are given. */
+function withoutLonePlate(result: Result): Result {
+  if (!result.plateFile || severalPlates(result)) return result;
+  const {plateFile: _plateFile, ...rest} = result;
+  return rest;
 }
 
 export function publicObject(stored: StmObject): PublicObject {
@@ -167,15 +179,24 @@ export function publicObject(stored: StmObject): PublicObject {
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
-  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
+  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, pageDesign: _pageDesign, ...shown} = object;
   if (shown.captureDeclared) {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;
   }
-  const plates = keptFile(object) ? projectPlates(object) : undefined;
-  if (plates && shown.current && (object.files?.receipts?.length ?? 0) > 1)
-    shown.current = {...shown.current, parts: galleryParts(object, plates)};
-  return {...shown, ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
+  const plates = keptFile(object) || severalPlates(object.current) ? projectPlates(object) : undefined;
+  const designId = recordedDesign(object);
+  if (shown.current) shown.current = {...withoutLonePlate(shown.current), ...(designId ? {designId} : {})};
+  if (shown.versions) shown.versions = shown.versions.map(version => ({...version, result: withoutLonePlate(version.result)}));
+  if (plates && shown.current) {
+    const parts = galleryParts(object, plates);
+    if (parts !== shown.current.parts) shown.current = {...shown.current, parts};
+  }
+  if (shown.versions?.some(version => version.result.parts))
+    shown.versions = shown.versions.map(version => version.result.parts
+      ? {...version, result: {...version.result, parts: sealedParts(object, version, plates ?? [])}} : version);
+  const check = printCheckId(object);
+  return {...shown, ...(check ? {printCheckId: check} : {}), ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),
@@ -273,6 +294,24 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 201, {object: shown(await service.makePlate(parsed.data))});
         }
+        if (url.pathname === '/v1/filaments/presets') {
+          if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(READ);
+          const parsed = parameters['filaments.presets'].safeParse({
+            ...(url.searchParams.get('destinationId') ? {destinationId: url.searchParams.get('destinationId')!} : {}),
+            ...(url.searchParams.get('material') ? {material: url.searchParams.get('material')!} : {}),
+            ...(url.searchParams.get('query') ? {query: url.searchParams.get('query')!} : {}),
+          });
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.filamentPresets(parsed.data));
+        }
+        if (url.pathname === '/v1/filaments/import') {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(SETTINGS);
+          const parsed = parameters['filaments.import'].safeParse(await json<unknown>(request));
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.importFilamentPresets(parsed.data));
+        }
         if (url.pathname === '/v1/filaments') {
           if (request.method === 'GET') {
             await authorize(READ);
@@ -291,6 +330,22 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const parsed = parameters['filaments.remove'].safeParse({id: filamentItem[1]});
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 200, {spools: await service.spareFilaments({remove: parsed.data.id})});
+        }
+        const printerFilamentsMatch = PRINTER_FILAMENTS.exec(url.pathname);
+        if (printerFilamentsMatch) {
+          if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(PRINT);
+          return send(response, 200, await service.printerFilaments(printerFilamentsMatch[1]!));
+        }
+        const printerSlotMatch = PRINTER_SLOT.exec(url.pathname);
+        if (printerSlotMatch) {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(PRINT); await authorize(SETTINGS);
+          const input = await json<unknown>(request);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.hasOwn(input, 'destinationId')) throw new HttpFailure(400, 'invalid-request');
+          const parsed = parameters['printers.setSlot'].safeParse({...input, destinationId: printerSlotMatch[1]!});
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.setPrinterSlot(parsed.data));
         }
         const printerCamera = PRINTER_CAMERA.exec(url.pathname);
         if (printerCamera) {
@@ -677,6 +732,11 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             const input = await json<unknown>(request, 128 * 1024);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
             object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest, sender);
+            break;
+          }
+          case 'cancel-pass': {
+            await json<unknown>(request);
+            object = await service.cancelPass(id);
             break;
           }
           case 'printer': {

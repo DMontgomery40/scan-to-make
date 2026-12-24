@@ -30,39 +30,51 @@ function declaring(bytes, name, size) {
   throw new Error(`no ${name}`);
 }
 
-test('a pass-made 3MF whose mesh unpacks past 8 MB is read, and an import that size is still refused (#858)', () => {
+test('real MakerWorld and pass-made 3MFs unpacking past 8 MB are accepted; imported limit is 128 MB and pass limit is 256 MB', () => {
   const bytes = passMade3mf(9 * MiB);
   assert.ok(bytes.length < 2 * MiB, 'the archive itself is small: the mesh compresses well');
-  assert.throws(() => inspectModelFile(bytes, '3mf'), /mesh is too large to read/, 'a file a person brings keeps the zip bomb limits');
-  const info = inspectModelFile(bytes, '3mf', {origin: 'pass'});
-  assert.equal(info.title, 'DAD sign');
-  assert.deepEqual(info.plates, [{index: 0, name: 'Plate 1', objects: [], sliced: false}]);
-  assert.equal(info.byteLength, bytes.length);
+  const imported = inspectModelFile(bytes, '3mf');
+  assert.equal(imported.title, 'DAD sign');
+  assert.deepEqual(imported.plates, [{index: 0, name: 'Plate 1', objects: [], sliced: false}]);
+  assert.equal(imported.byteLength, bytes.length);
+  const pass = inspectModelFile(bytes, '3mf', {origin: 'pass'});
+  assert.equal(pass.title, 'DAD sign');
+  assert.equal(pass.byteLength, bytes.length);
+  // Real dense MakerWorld 3MF (e.g. 72.3 MiB unpacked flexy_triangle.3mf) is well within the 128 MiB imported limit,
+  // while an archive declaring >128 MiB unpacked is refused as imported and still allowed as a pass-made 3MF up to 256 MiB.
+  assert.throws(() => inspectModelFile(declaring(bytes, '3D/3dmodel.model', 129 * MiB), '3mf'), /over 128 MB unpacked/);
 });
 
-test('a pass-made 3MF still has limits: the mesh at 256 MB, and every other entry as an import', () => {
+test('imported and pass-made 3MFs still enforce unpacked mesh and metadata limits', () => {
   const bytes = passMade3mf(64 * 1024);
+  assert.throws(() => inspectModelFile(declaring(bytes, '3D/3dmodel.model', 129 * MiB), '3mf'), /over 128 MB unpacked/);
   assert.throws(() => inspectModelFile(declaring(bytes, '3D/3dmodel.model', 257 * MiB), '3mf', {origin: 'pass'}), /over 256 MB unpacked/);
   const settings = Buffer.from(zipSync({'[Content_Types].xml': strToU8('<Types/>'), '3D/3dmodel.model': strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
     'Metadata/model_settings.config': new Uint8Array(9 * MiB)}));
+  assert.throws(() => inspectModelFile(settings, '3mf'), /metadata is too large/);
   assert.throws(() => inspectModelFile(settings, '3mf', {origin: 'pass'}), /metadata is too large/);
 });
 
 test('a mesh read in windows still finds geometry that straddles a window, and still needs geometry', () => {
-  // The build item lands across the 4 MB window boundary.
+  // The build item lands across the 4 MB window boundary for both imported and pass origins.
   const pad = 4 * MiB - 40;
   const xml = `<model>${' '.repeat(pad)}<resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>`;
   const ok = Buffer.from(zipSync({'[Content_Types].xml': strToU8('<Types/>'), '3D/3dmodel.model': strToU8(xml.padEnd(9 * MiB, ' '))}));
+  assert.equal(inspectModelFile(ok, '3mf').plates.length, 1);
   assert.equal(inspectModelFile(ok, '3mf', {origin: 'pass'}).plates.length, 1);
   const empty = Buffer.from(zipSync({'[Content_Types].xml': strToU8('<Types/>'), '3D/3dmodel.model': strToU8('<model><resources/><build/></model>'.padEnd(9 * MiB, ' '))}));
+  assert.throws(() => inspectModelFile(empty, '3mf'), /no model or printable plate/);
   assert.throws(() => inspectModelFile(empty, '3mf', {origin: 'pass'}), /no model or printable plate/);
 });
 
-test('Print hands a pass-made 3MF with a large mesh to the printer service', async t => {
+test('Print accepts large imported and pass-made 3MFs up to their respective limits', async t => {
   const root = await mkdtemp(join(tmpdir(), 'pass-model-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   const store = new HandoffBundleStore(join(root, 'bundles')), bytes = passMade3mf(9 * MiB);
-  await assert.rejects(store.create({model: {bytes, format: '3mf'}, prompt: '', backend: 'bambu-printer-mcp'}), /mesh is too large/);
+  const imported = await store.create({model: {bytes, format: '3mf'}, prompt: '', backend: 'bambu-printer-mcp'});
+  assert.equal(imported.sourceModel.format, '3mf');
+  assert.equal(imported.sourceModel.byteLength, bytes.length);
+  await assert.rejects(store.create({model: {bytes: declaring(bytes, '3D/3dmodel.model', 129 * MiB), format: '3mf'}, prompt: '', backend: 'bambu-printer-mcp'}), /mesh is too large/);
   const manifest = await store.create({model: {bytes, format: '3mf', origin: 'pass'}, prompt: '', backend: 'bambu-printer-mcp'});
   assert.equal(manifest.sourceModel.format, '3mf');
   assert.equal(manifest.sourceModel.byteLength, bytes.length);

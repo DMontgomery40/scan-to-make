@@ -94,7 +94,7 @@ test('selected printer dispatches through its own runner and confirmation relay;
   assert.deepEqual(finished.print.destination, printing.print.destination);
   assert.equal((await store.get(object.id)).printerDestinationId, 'second');
   await service.selectPrinter(object.id, 'current');
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   await until(async () => (await service.get(object.id)).printConfirmation);
   await service.answerPrintConfirmation(object.id, (await service.get(object.id)).printConfirmation.id, {action: 'accept', content: {confirmed: true}});
   await service.settled(object.id);
@@ -117,7 +117,7 @@ test('phone and Mac confirmation answers use the selected destination and reject
   assert.equal(answers[0].destination, 'second');
   assert.deepEqual(answers[0].answer.content, {confirmed: true});
 
-  await service.print(object.id, {checked: true});
+  await service.print(object.id, {checked: true, printCheckId: publicObject(await service.get(object.id)).printCheckId});
   await until(async () => (await service.get(object.id)).printConfirmation);
   const next = (await service.get(object.id)).printConfirmation;
   const scopes = [], routes = createObjectRoutes(service);
@@ -232,9 +232,9 @@ test('a fixed feed verifies a required material and supplies the profile for pre
   assert.equal(calls.at(-1).selection.material, 'PLA');
   assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/pla.ini'});
   fixedFeeds.push({id:'ext', material:'PETG', source:'spoolman'});
-  await assert.rejects(service.print(object.id, {checked:true, colour:{material:'PETG'}}), /No matching slicing profile/);
+  await assert.rejects(service.print(object.id, {checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId, colour:{material:'PETG'}}), /No matching slicing profile/);
   fixedFeeds[0].profile = '/profiles/petg.ini';
-  await service.print(object.id, {checked:true, colour:{material:'petg'}});
+  await service.print(object.id, {checked:true, printCheckId: publicObject(await service.get(object.id)).printCheckId, colour:{material:'petg'}});
   await answer();
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.at(-1).slicer, {loadFilaments:'/profiles/petg.ini'});
@@ -334,7 +334,7 @@ test('the Mac builds a new checked plate from saved revisions on the chosen prin
   assert.ok(!printGate.busy());
   await assert.rejects(make(draft,'current'),conflict);
   await assert.rejects(make(draft,'unknown'),conflict);
-  await assert.rejects(make([draft[0],draft[0]]),conflict);
+  await assert.rejects(make([draft[0]]),{code:'invalid-request'});
   await assert.rejects(make([draft[0],{...draft[1],filament:3}]),conflict);
   await assert.rejects(make([draft[0],{...draft[1],path:'/not-an-input.stl'}]),{code:'invalid-request'});
   await assert.rejects(make([draft[0],{...draft[1],updatedAtMs:1000}]),conflict);
@@ -365,12 +365,55 @@ test('the Mac builds a new checked plate from saved revisions on the chosen prin
   await assert.rejects(stat(staged),{code:'ENOENT'});
   assert.equal((await store.list()).length,3);
   const changed=await store.get(second.id);
-  for (const patch of [{state:'printing'}, {print:{uncertain:true,bundleId:'prior'}}, {current:{...second.current,draft:{}}}, {current:{model:'current/other.3mf',renders:[]}}]) {
+  for (const patch of [{state:'printing'}, {print:{uncertain:true,bundleId:'prior'}}, {current:{...second.current,draft:{}}}, {current:{model:'current/other.obj',renders:[]}}]) {
     const other=await store.update(second.id,()=>({...changed,...patch}));
     await assert.rejects(make([draft[0],{...draft[1],updatedAtMs:other.updatedAtMs}]),conflict);
   }
   assert.equal(outputs,3);
   assert.equal((await store.list()).length,3);
+});
+
+test('Print Together arranges repeated copies of a .3mf model into distinct filament groups without an AI pass', async t => {
+  const {readFile} = await import('node:fs/promises');
+  const {zipSync,strToU8} = (await import('node:module')).createRequire(new URL('../../printer-handoff/package.json',import.meta.url))('fflate');
+  const threeMf = Buffer.from(zipSync({
+    '[Content_Types].xml': strToU8('<Types/>'),
+    '3D/3dmodel.model': strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
+  }));
+  const printers={...fixedPrinter(),nameOf:()=>undefined, capabilities:id=>({contract:'counterpart/1',filaments:'ams',plateLayout:id==='second'})};
+  const {service,store,object,routes} = await fixture(t,{printers});
+  await writeFile(join(store.dir(object.id),'current','flexy_triangle.3mf'),threeMf);
+  const tri = await store.update(object.id,o=>({...o,title:'Flexy triangle',state:'ready',current:{model:'current/flexy_triangle.3mf',renders:[]}}));
+  let capturedParts;
+  routes.get('second').runner.makePlate = async input => {
+    capturedParts = input.parts;
+    for (const part of input.parts) {
+      assert.ok(part.path.endsWith('.3mf'), `expected .3mf staged path, got ${part.path}`);
+      assert.deepEqual(await readFile(part.path), threeMf);
+    }
+    await writeFile(input.outPath, zipSync({
+      '[Content_Types].xml': strToU8('<Types/>'),
+      '3D/3dmodel.model': strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
+      'Metadata/model_settings.config': strToU8('<config><object id="3"><part id="1"><metadata key="extruder" value="1"/></part><part id="2"><metadata key="extruder" value="2"/></part></object></config>'),
+    }));
+  };
+  const dispatch = createControlDispatcher({auth:{},companionVersion:'test',objects:service});
+  const {object: plate} = await dispatch('objects.makePlate', {
+    destinationId: 'second',
+    items: [
+      {id: tri.id, updatedAtMs: tri.updatedAtMs, filament: 1},
+      {id: tri.id, updatedAtMs: tri.updatedAtMs, filament: 2},
+    ],
+  });
+  assert.deepEqual(capturedParts.map(({name, filament}) => ({name, filament})), [
+    {name: 'Flexy triangle', filament: 1},
+    {name: 'Flexy triangle (2)', filament: 2},
+  ]);
+  const saved = await store.get(plate.id);
+  await service.partsMeshed();
+  assert.equal(saved.state, 'ready');
+  assert.equal(saved.current.arrangedPlate, true);
+  assert.deepEqual(saved.current.filaments, [{name: 'Flexy triangle'}, {name: 'Flexy triangle (2)'}]);
 });
 
 test('Print Together and its duplicate revise their own 3MFs and never need a source STL', async t => {
@@ -429,8 +472,11 @@ test('updates cannot change the selected printer under a design, or consume an u
   await service.start(project.id);
   await entered.promise;
   try {
-    assert.ok(printGate.held('current') && printGate.held('second'));
-    assert.equal(printGate.beginUpdate(['second']),false);
+    assert.equal(printGate.held('second'),true,'holds the pass’s own printer MCP');
+    assert.equal(printGate.held('current'),false,'does not hold an unrelated MCP package');
+    assert.equal(printGate.beginUpdate(['second']),false,'blocks updates to the pass’s own MCP');
+    assert.equal(printGate.beginUpdate(['current']),true,'allows updating a different MCP package concurrently');
+    printGate.endUpdate(['current']);
   } finally { finish.resolve(); }
   await service.settled(project.id);
   assert.equal(printGate.busy(),false);
@@ -441,6 +487,112 @@ test('updates cannot change the selected printer under a design, or consume an u
   assert.deepEqual(await store.get(project.id),before);
   assert.ok(!printGate.holding());
   printGate.endUpdate(['second']);
+});
+
+test('a running bambu-printer-mcp design pass does not block updating mcp-3D-printer-server', async t => {
+  const printGate = new PrintGate();
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+  const {service} = await fixture(t, {printGate, runTouchup: async () => {
+    entered.resolve();
+    await finish.promise;
+    throw new Error('stopped');
+  }});
+  const project = await service.create('Camera case', 'fit');
+  await service.selectPrinter(project.id, 'current'); // bambu-printer-mcp
+  await service.start(project.id);
+  await entered.promise;
+  try {
+    assert.equal(printGate.held('current'), true);
+    assert.equal(printGate.held('second'), false);
+    assert.equal(printGate.beginUpdate(['current']), false);
+    assert.equal(printGate.beginUpdate(['second']), true, 'mcp-3D-printer-server update is not blocked by bambu-printer-mcp pass');
+    printGate.endUpdate(['second']);
+  } finally { finish.resolve(); }
+  await service.settled(project.id);
+  assert.equal(printGate.busy(), false);
+});
+
+test('single-STL design material enforces single.material automatically while preserving user overrides and leaving multi-part 3MFs unaffected', async t => {
+  const {zipSync,strToU8} = (await import('node:module')).createRequire(new URL('../../printer-handoff/package.json',import.meta.url))('fflate');
+  const trays = [
+    {slot: 0, label: 'A1', name: 'Black PLA Basic', colour: '#111111', material: 'PLA', filamentId: 'GFA00', feed: 'ams', sliceable: true, profile: '/profiles/pla.json'},
+    {slot: 1, label: 'A2', name: 'Black TPU 95A', colour: '#222222', material: 'TPU', filamentId: 'GFU01', feed: 'ams', sliceable: true, profile: '/profiles/tpu.json'},
+  ];
+  const printers = {...fixedPrinter(), nameOf: () => undefined, capabilities: () => ({contract: 'counterpart/1', filaments: 'ams', multiColour: true})};
+  const passDir = await tempDir('tpu-pass-');
+  t.after(() => rm(passDir, {recursive: true, force: true}));
+  await writeFile(join(passDir, 'touched.stl'), STL);
+  const {service, store, routes} = await fixture(t, {
+    printers,
+    runTouchup: async () => ({status: 'done', passDir, model: join(passDir, 'touched.stl'), material: 'TPU', engine: 'code', renders: [], checkpoints: [], stats: {toolCalls: 2, seconds: 3}}),
+  });
+  const route = routes.get('current');
+  const seenProposals = [], seenEstimates = [];
+  route.runner.proposeFilaments = async input => {
+    seenProposals.push(input);
+    return proposeSingleSpool({...input, trays, currentSlot: 0}, 'counterpart/1');
+  };
+  route.runner.estimate = async input => {
+    seenEstimates.push(input);
+    return {estimate: {seconds: 900, grams: 24}, settings: {layers: 40, layerHeightMm: 0.2}, sliced: {bytes: Buffer.from('3mf'), extension: '.3mf', sha256: 'b'.repeat(64)}, previewSupported: false};
+  };
+
+  // Design pass declares material = TPU.
+  const cam = await service.create('Flexible camera case', 'fit');
+  await service.start(cam.id);
+  const ready = await service.settled(cam.id);
+  assert.equal(ready.state, 'ready');
+  assert.equal(ready.current.material, 'TPU');
+
+  // Automatic filamentMenu proposes TPU (slot 1), not PLA (slot 0).
+  const menu = await service.filamentMenu(cam.id);
+  assert.equal(seenProposals.at(-1).single.material, 'TPU');
+  assert.equal(menu.filaments.find(f => f.suggested)?.slot, 1);
+
+  // Automatic estimate enforces single.material = TPU and slices with the TPU profile.
+  await service.estimate(cam.id);
+  assert.equal(seenProposals.at(-1).single.material, 'TPU');
+  assert.equal(seenEstimates.at(-1).slicer.loadFilaments, '/profiles/tpu.json');
+  assert.equal(seenEstimates.at(-1).selection.material, 'TPU');
+
+  // Explicit user tray override (PLA slot 0) is preserved without triggering TPU material mismatch.
+  const plaChoice = menu.filaments.find(f => f.slot === 0);
+  await service.estimate(cam.id, {filament: plaChoice});
+  assert.equal(seenProposals.at(-1).single.material, undefined);
+  assert.equal(seenEstimates.at(-1).slicer.loadFilaments, '/profiles/pla.json');
+  assert.equal(seenEstimates.at(-1).selection.material, 'PLA');
+
+  // Explicit user colour.material override is preserved.
+  await service.estimate(cam.id, {colour: {material: 'PLA'}});
+  assert.equal(seenProposals.at(-1).single.material, 'PLA');
+
+  // Multi-part 3MF design with current.material set never injects material into filaments or triggers auto materialMismatch.
+  const multi3mf = Buffer.from(zipSync({
+    '[Content_Types].xml': strToU8('<Types/>'),
+    '3D/3dmodel.model': strToU8('<model><resources><object id="1"><mesh/></object></resources><build><item objectid="1"/></build></model>'),
+  }));
+  await writeFile(join(store.dir(cam.id), 'current', 'model.3mf'), multi3mf);
+  await store.update(cam.id, o => ({...o, current: {...o.current, model: 'current/model.3mf', material: 'TPU', filaments: [{name: 'Body', colour: '#111111'}, {name: 'Trim', colour: '#222222'}]}}));
+  route.runner.filaments = async () => [];
+  route.runner.modelPlates = async () => ({plates: [{index: 0, sliced: false, objects: ['Body', 'Trim'], filaments: [{index: 1}, {index: 2}]}], projectFilaments: [{index: 1}, {index: 2}]});
+  route.runner.proposeFilaments = async input => {
+    seenProposals.push(input);
+    return {
+      contract: 'counterpart/1',
+      trays,
+      proposal: [
+        {index: 1, slot: 0, verdict: 'same-colour', note: 'PLA'},
+        {index: 2, slot: 1, verdict: 'same-colour', note: 'TPU'},
+      ],
+      mapping: [{index: 1, slot: 0}, {index: 2, slot: 1}],
+      problems: [],
+    };
+  };
+  await service.colourMapping(cam.id);
+  const multiInput = seenProposals.at(-1);
+  assert.equal(multiInput.single, undefined);
+  assert.equal(multiInput.filaments[0].material, undefined);
+  assert.equal(multiInput.filaments[1].material, undefined);
 });
 
 test('the native design pass follows the chosen active profile and passes only the user’s spare palette', async t => {

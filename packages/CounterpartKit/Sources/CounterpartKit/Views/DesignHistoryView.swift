@@ -42,7 +42,7 @@ public struct DesignHistoryView<Thumbnail: View>: View {
                     }
                 }
                 if !history.earlier.isEmpty {
-                    Text("Earlier designs").font(.headline)
+                    Text(history.otherDesignsTitle).font(.headline)
                     ForEach(history.earlier) { version in
                         Button { select(version.id) } label: {
                             HStack {

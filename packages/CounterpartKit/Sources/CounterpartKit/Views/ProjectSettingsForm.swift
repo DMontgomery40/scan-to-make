@@ -113,7 +113,7 @@ public struct ProjectSettingsForm: View {
                     Button("Duplicate Project", systemImage: "plus.square.on.square") { run { try await duplicate(); dismiss() } }
                         .disabled(project.current == nil || project.state == .touchingUp).accessibilityIdentifier("project-settings-duplicate")
                     Button(project.isArchived ? "Show on Home" : "Archive — Hide from Home") { patch(["archived": .bool(!project.isArchived)]) }
-                    Button("Delete Project", role: .destructive) { deleting = true }.disabled(busyProject)
+                    Button("Delete Project", role: .destructive) { deleting = true }.disabled(project.state == .printing)
                 } footer: { Text("Duplicate copies the current model and settings. Archive keeps the project's files and status.") }
                 if let problem { Section { Text(problem).foregroundStyle(.red).textSelection(.enabled) } }
             }
@@ -128,7 +128,11 @@ public struct ProjectSettingsForm: View {
             }
             .confirmationDialog("Delete this project from your Mac?", isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete Project", role: .destructive) { run { try await delete(); dismiss() } }
-            } message: { Text("Its model, photos and activity are removed from your Mac.") }
+            } message: {
+                Text(project.state == .touchingUp
+                     ? "Its running pass will be stopped, and its model, photos and activity are removed from your Mac."
+                     : "Its model, photos and activity are removed from your Mac.")
+            }
         }
     }
 

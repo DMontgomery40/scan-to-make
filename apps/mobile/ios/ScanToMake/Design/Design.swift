@@ -67,16 +67,17 @@ struct StatusCapsule: View {
     }
 }
 
-/// A spool: its colour with the hub drawn in.
+/// A spool: its colour with the hub drawn in. A translucent or clear filament shows what is behind it (`FilamentSwatch`).
 struct SpoolDot: View {
     let color: Color
+    var opacity: FilamentOpacity = .opaque
     var size: CGFloat = 30
     var selected = false
     var body: some View {
         ZStack {
-            Circle().fill(color)
-            Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1)
-            Circle().fill(.black.opacity(0.35)).frame(width: size * 0.32)
+            FilamentSwatch(color, opacity: opacity, size: size)
+            if opacity == .opaque { Circle().strokeBorder(.white.opacity(0.25), lineWidth: 1) }
+            Circle().fill(.black.opacity(opacity == .opaque ? 0.35 : 0.25)).frame(width: size * 0.32)
         }
         .frame(width: size, height: size)
         .overlay { if selected { Circle().strokeBorder(Color.filament, lineWidth: 3).padding(-5) } }
@@ -84,16 +85,50 @@ struct SpoolDot: View {
     }
 }
 
-/// Every AMS spool a printer reports, as dots that wrap to as many rows as they need; the ones it can't use now are faded,
-/// with a line through them.
+extension SpoolDot {
+    init(_ spool: PrinterFilament, size: CGFloat, selected: Bool = false) {
+        self.init(color: spool.color, opacity: spool.resolvedOpacity, size: size, selected: selected)
+    }
+    init(_ spool: SpareFilament, size: CGFloat, selected: Bool = false) {
+        self.init(color: Color(red: spool.rgb.red, green: spool.rgb.green, blue: spool.rgb.blue), opacity: spool.resolvedOpacity, size: size, selected: selected)
+    }
+    /// A colour reported as hex; grey when it isn't known.
+    init(hex: String?, name: String? = nil, size: CGFloat) {
+        self.init(color: hexColor(hex) ?? Color(white: 0.5), opacity: .infer(colour: hex, name: name), size: size)
+    }
+}
+
+/// Every spool a printer reports, as dots that wrap to as many rows as they need: the rack in its own order, the ones it
+/// can't use now faded with a line through them, and an external spool on a line of its own.
 struct SpoolDots: View {
     let loaded: LoadedSpools
     let size: CGFloat
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 3)], alignment: .leading, spacing: 3) {
-            ForEach(loaded.filaments.filter { !$0.isExternal }) { SpoolDot(color: $0.color, size: size) }
-            ForEach(loaded.unavailable.filter { !$0.isExternal }) { UnavailableSpoolDot($0, size: size) }
+        let places = SpoolPlaces(loaded)
+        VStack(alignment: .leading, spacing: 4) {
+            if !places.rack.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: size, maximum: size), spacing: 3)], alignment: .leading, spacing: 3) {
+                    ForEach(places.rack) { PlaceDot(place: $0, size: size) }
+                }
+            }
+            if !places.external.isEmpty {
+                HStack(spacing: 3) {
+                    ForEach(places.external) { PlaceDot(place: $0, size: size) }
+                    Text("External").font(.caption2).foregroundStyle(.secondary).padding(.leading, 2)
+                }
+            }
         }
+    }
+}
+
+/// The spool in one place, usable or not.
+struct PlaceDot: View {
+    let place: SpoolPlaces.Place
+    let size: CGFloat
+    var selected = false
+    var body: some View {
+        if let blocked = place.blocked { UnavailableSpoolDot(blocked, size: size) }
+        else { SpoolDot(color: hexColor(place.colour) ?? Color(white: 0.5), opacity: place.opacity, size: size, selected: selected) }
     }
 }
 
@@ -157,24 +192,6 @@ struct FillImage: View {
         Color.well.frame(height: height)
             .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
             .clipped()
-    }
-}
-
-/// A spool colour in a word ("Black", "Yellow"), from its hex, for a filament chip when the printer
-/// reports the colour but not a name.
-enum ColourName {
-    static let palette: [(String, Double, Double, Double)] = [
-        ("Black", 0.08, 0.08, 0.08), ("White", 0.96, 0.96, 0.96), ("Grey", 0.55, 0.55, 0.57), ("Red", 0.85, 0.12, 0.12),
-        ("Orange", 1.0, 0.5, 0.1), ("Yellow", 0.98, 0.8, 0.1), ("Green", 0.15, 0.65, 0.25), ("Blue", 0.12, 0.35, 0.85),
-        ("Purple", 0.5, 0.25, 0.7), ("Pink", 0.95, 0.5, 0.7), ("Brown", 0.45, 0.3, 0.18), ("Beige", 0.85, 0.78, 0.62),
-    ]
-    static func of(_ hex: String?) -> String? {
-        guard let hex else { return nil }
-        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        guard digits.count >= 6, let value = Int(digits.prefix(6), radix: 16) else { return nil }
-        let r = Double((value >> 16) & 255) / 255, g = Double((value >> 8) & 255) / 255, b = Double(value & 255) / 255
-        return palette.min { ($0.1 - r) * ($0.1 - r) + ($0.2 - g) * ($0.2 - g) + ($0.3 - b) * ($0.3 - b)
-                               < ($1.1 - r) * ($1.1 - r) + ($1.2 - g) * ($1.2 - g) + ($1.3 - b) * ($1.3 - b) }?.0
     }
 }
 

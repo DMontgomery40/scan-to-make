@@ -76,6 +76,13 @@ data class ProjectGallery(val entries: List<Entry>) {
                 if (turns && project.kind == "copy") entries += Entry("together", Kind.Together, "Together", part.drawing, part.colour, "Together")
                 else if (model != null) entries += Entry("together", Kind.Together, "Together", Drawing.Assembly(model, scans[0], seats), part.colour, "Together")
             }
+            // A fit laid out on plates is still one fit: its merged mesh, the frame its seats are in, never the plates' parts,
+            // which lie where they print. An imported file has no such mesh (`model.stl` is only the chosen one of several STLs).
+            if (parts.size > 1 && parts.all { it.isPlate } && project.kind != "copy" && seats.isNotEmpty() && scans.firstOrNull()?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true) {
+                partMesh(project)?.takeIf { it != "model.stl" }?.let {
+                    entries += Entry("together", Kind.Together, "Together", Drawing.Assembly(it, scans[0], seats), Colour.Neutral, "Together")
+                }
+            }
             scans.forEachIndexed { index, scan ->
                 entries += Entry("scan-$index", Kind.Scan, if (scans.size > 1) "Scan ${index + 1}" else "What you scanned", Drawing.Model(scan), Colour.Own, "Scan",
                     photos = scanPhotos(project))
