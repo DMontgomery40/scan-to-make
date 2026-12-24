@@ -561,6 +561,17 @@ function isMultipart(object: Pick<StmObject, 'current'>): boolean {
 // on both sides, even if the other part with that name is on a different plate.
 type FilamentLabel = {name?: string; index?: number};
 function declaredFilaments<T extends {name?: string}>(declared: T[], file: FilamentLabel[], slots: number, parts?: FilamentLabel[]) {
+  const used = [...new Set(file.flatMap(({index}) => index ? [index] : []))].sort((a, b) => a - b);
+  const count = Math.max(slots, used.at(-1) ?? 0);
+  // The pass declares colours in project filament order. Two plates can call the
+  // same filament by different part names, and a wall can use another part's spool.
+  if (declared.length === count)
+    return {count, lookup: (_name?: string, index?: number) => index ? declared[index - 1] : undefined};
+  // Some designs omit unused slots. An unnumbered mesh could occupy a gap.
+  if (declared.length === used.length && file.every(part => part.index)) {
+    const inUse = new Map(used.map((index, i) => [index, declared[i]]));
+    return {count, lookup: (_name?: string, index?: number) => index ? inUse.get(index) : undefined};
+  }
   const key = (value?: string) => value?.trim().toLowerCase();
   const unique = <U extends {name?: string}>(names: U[]) => {
     const once = new Map<string, U | undefined>();
@@ -573,17 +584,14 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: Filam
   // Several parts can share one filament, and a single part can have different
   // base and wall filaments. A name must identify the same row in both lists.
   const summaries = unique(file), details = parts && unique(parts);
-  const named = new Map<string, T>();
+  const byFilament = new Map<number, T | undefined>(), unnumbered = new Map<string, T>();
   for (const [name, entry] of unique(declared)) {
     const summary = summaries.get(name);
-    if (entry && summary && (!details || details.get(name)?.index === summary.index)) named.set(name, entry);
+    if (!entry || !summary || (details && details.get(name)?.index !== summary.index)) continue;
+    if (summary.index) byFilament.set(summary.index, byFilament.has(summary.index) ? undefined : entry);
+    else unnumbered.set(name, entry);
   }
-  const used = [...new Set(file.flatMap(({index}) => index ? [index] : []))].sort((a, b) => a - b);
-  const count = Math.max(slots, used.at(-1) ?? 0);
-  // With an unnumbered mesh we cannot tell whether a hole in the numbering is an unused filament.
-  const sparse = declared.length === used.length && file.every(part => part.index);
-  const ordered = new Map(used.map((index, i) => [index, declared.length === count ? declared[index - 1] : sparse ? declared[i] : undefined]));
-  return {count, lookup: (name?: string, index?: number) => named.get(key(name) ?? '') ?? (index ? ordered.get(index) : undefined)};
+  return {count, lookup: (name?: string, index?: number) => index ? byFilament.get(index) : unnumbered.get(key(name) ?? '')};
 }
 /** #874 P2-3: a part mesh the printer MCP writes is read only up to these sizes (all of a design's parts or none). */
 const MiB = 1024 * 1024, PART_MESH_LIMIT = 64 * MiB, PART_MESHES_LIMIT = 256 * MiB;
@@ -1519,7 +1527,7 @@ export class ObjectService {
    * (`list_3mf_plates` `filaments`, worked out as Bambu Studio does: PRD §8.0), overlaid with what the design pass
    * declared (a designed 3MF carries filaments but no colours); the project's declared filament count (slice_stl
    * takes one profile per declared filament); and a version of the model bytes and that answer. Declared colours
-   * match file filaments by part name first, then by their order in the whole design when the counts agree.
+   * follow the whole project's filament order. An incomplete list can fill in a uniquely identified filament.
    */
   async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string; slicedProject?: FilamentProposalInput['slicedProject']}> {
     const bytes = isMultipart(object) && object.current ? await this.#modelBytes(object).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
@@ -3085,7 +3093,7 @@ export class ObjectService {
    * #691: a 3MF model's parts, each meshed by the printer MCP into its own STL in the 3MF's build frame (counterpart/1
    * `counterpart_part_meshes`), copied into a folder of their own beside `current/parts` (never into it: clients keep
    * reading the old ones until the swap), with the MCP's id, the name, the colour and the plate. The colour is the one
-   * the pass declared for that part (by name, then filament), as the print sheet reads it, else the 3MF's own. All of a
+   * the pass declared for that filament, as the print sheet reads it, else the 3MF's own. All of a
    * file's parts or none. A pass's one-part result already has an STL. An imported 3MF needs its mesh even for one part:
    * a part the MCP skipped, a mesh over 64 MiB or 256 MiB in all, any other model, an MCP without the tool, or a
    * failure leaves no parts, and a skip or failure is logged. Counterpart meshes nothing itself.

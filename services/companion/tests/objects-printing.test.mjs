@@ -529,6 +529,37 @@ test('an incomplete parts list rules out matching by a name that could be repeat
   assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [0,-1]);
 });
 
+test('each project filament keeps its declared material across plates and object order', async t => {
+  const colours = [{name:'Body', colour:'#111111', material:'PETG'}, {name:'Grip', colour:'#FFD200', material:'PLA'}];
+  for (const reversed of [false,true]) {
+    const f = await plated(t, [{...platedDesign(['Grip','Body'], {settings:false, extruders:[2,1]}), colours}]);
+    const parts = [{name:'Foot',filament:1,object:2}, {name:'Body',filament:2,object:3}];
+    if (reversed) parts.reverse();
+    f.deps.print.services.runner.modelPlates = async () => ({plates:[
+      {index:0, name:'Plate 1', objects:['Grip'], sliced:false, filaments:[{index:2,name:'Grip'}], parts:[{name:'Grip',filament:2,object:1}]},
+      {index:1, name:'Plate 2', objects:parts.map(p => p.name), sliced:false,
+        filaments:[{index:1,name:parts[0].name}, {index:2,name:'Body'}], parts},
+    ]});
+    for (const plate of [0,1]) {
+      await f.service.selectPlate(f.object.id, 0, plate);
+      await f.service.estimate(f.object.id);
+      assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, plate ? [0,1] : [-1,1]);
+    }
+  }
+});
+
+test('an out-of-order name cannot consume the material of another numbered filament', async t => {
+  const colours = [{name:'Body', colour:'#111111', material:'PETG'}, {colour:'#FFD200', material:'PLA'}];
+  const f = await plated(t, [{...platedDesign(['Grip','Body'], {settings:false}), colours}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates:['Grip','Body'].map((name, index) => ({
+    index, name:'Plate ' + (index+1), objects:[name], sliced:false, filaments:[{index:index+1,name}],
+    parts:[{name,filament:index+1,object:index+1}],
+  }))});
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.service.estimate(f.object.id);
+  assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [-1,1]);
+});
+
 test('the same file written again without its colours keeps them, the chosen plate and the spools chosen for it', async t => {
   for (const settings of [true, false]) {
     const design = platedDesign(['stand', 'pads'], {settings}), plain = {...design, colours: undefined};
