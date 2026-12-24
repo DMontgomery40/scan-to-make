@@ -167,9 +167,9 @@ function validateAnswer(requestedSchema: unknown, answer: ElicitationAnswer): vo
 export function createPrintHandoffRoutes(services: PrintHandoffServices) {
   // This destination's questions, plus remote questions asked on any other destination.
   const questions = () => [
-    ...services.relay.pending().map(item => ({item, relay: services.relay})),
+    ...services.relay.pending({unclaimedOnly:true}).map(item => ({item, relay: services.relay})),
     ...(services.remoteRelays?.() ?? []).filter(relay => relay !== services.relay)
-      .flatMap(relay => relay.pending().filter(item => item.remoteDeviceId).map(item => ({item, relay}))),
+      .flatMap(relay => relay.pending({unclaimedOnly:true}).filter(item => item.remoteDeviceId).map(item => ({item, relay}))),
   ];
   let activePrint: ActivePrint | undefined;
   let completedPrints = 0;

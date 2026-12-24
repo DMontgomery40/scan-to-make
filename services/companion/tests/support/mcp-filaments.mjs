@@ -34,3 +34,31 @@ export function proposingRunner(runner) {
     };
   return runner;
 }
+
+/** Nine loaded docks of an H3C's AMS-3H as the MCP lists them; `blocked` docks (1-based) have an unverified hotend. */
+export function dockSpools(blocked = []) {
+  const colours = ['#000000', '#FFFFFF', '#FEC600', '#5B6579', '#F5A3C7', '#77EDD7', '#7F5240', '#C12E1F', '#0A2989'];
+  return colours.map((colour, i) => ({slot: 28 + i, label: `AMS-3H ${i + 1}`, name: `Spool ${i + 1}`, colour, material: i === 4 ? 'PETG' : 'PLA',
+    filamentId: i === 4 ? 'GFG01' : 'GFA00', feed: 'ams', profile: `/profiles/dock-${i + 1}.json`,
+    ...(blocked.includes(i + 1) ? {reason: `The hotend in dock ${i + 1} is unverified. Re-read it, then refresh the spools.`} : {})}));
+}
+
+/** A blocked dock as the MCP's `unavailable` row (docs/protocols/mcp-contract.md, Blocked spools). */
+export const blockedRow = ({profile: _profile, ...row}) => row;
+
+/**
+ * An MCP that lists blocked spools (#912): `trays` keeps the usable ones, `unavailable` the rest, and a refusal gives
+ * the blocked dock's own reason. `docks` is read at call time, so a test can block or verify one between calls.
+ */
+export function blockedSpoolProposals(docks) {
+  return async input => {
+    // As the MCPs do, a spool the printer can't describe is only ever a blocked row: there is nothing to match or choose.
+    const all = docks().filter(tray => tray.colour && tray.material).map(({reason, ...tray}) => ({...tray, sliceable: !reason}));
+    const unavailable = docks().filter(tray => tray.reason).map(blockedRow);
+    const answer = input.single ? proposeSingleSpool({...input, trays: all}, 'counterpart/1') : proposeFilaments({...input, trays: input.sliced ? all.filter(tray => tray.sliceable) : all});
+    const wanted = new Set([input.single?.slot, ...(input.chosen ?? []).map(choice => choice.slot)]);
+    const dock = unavailable.find(tray => wanted.has(tray.slot)) ?? unavailable[0];
+    const problems = dock ? answer.problems.map(problem => ({...problem, message: dock.reason})) : answer.problems;
+    return {...answer, problems, unavailable, ...(dock && answer.single?.needsChoice ? {single: {...answer.single, note: dock.reason}} : {})};
+  };
+}

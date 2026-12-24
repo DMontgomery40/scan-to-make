@@ -58,7 +58,7 @@ export function methodDeadlineMs(method: ControlMethod, params: unknown): number
   // Add, Remove and a Printer MCP choice read every printer config again and restart the printers' services.
   if (method === 'printers.add' || method === 'printers.remove' || method === 'printers.chooseMcp' || method === 'printers.completeSettings') return 30_000;
   // Starting the printer MCP's session can take a few seconds before its route is read.
-  if (method === 'printers.route') return 25_000;
+  if (method === 'printers.setDefault' || method === 'printers.route') return 25_000;
   // fusion.setup waits for the printer MCP's own setup tool, which may take minutes (it allows itself 300 s).
   if (method === 'fusion.setup') return (params as {install?: unknown})?.install === true ? 330_000 : 100_000;
   // fusion.status may start Fusion and waits up to 90 s for its add-in, then lists the Fusion MCP's tools.

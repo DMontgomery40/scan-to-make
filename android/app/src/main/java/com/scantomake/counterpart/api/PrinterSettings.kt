@@ -56,6 +56,21 @@ suspend fun CompanionClient.choosePrinterMcp(destinationId: String, backend: Str
         jsonOf("backend" to backend), timeoutMs = 40_000))
 }
 
+/**
+ * The printer projects without one of their own print on (`/healthz` `defaultPrinter`). The reply is the printer list as
+ * `GET /v1/objects/printers` sends it, with the default the computer saved. The computer needs both printing and settings
+ * for it, and answers 409 with its own sentence when the printer has gone or the choice couldn't be saved.
+ */
+suspend fun CompanionClient.makeDefaultPrinter(destinationId: String): PrinterCatalog {
+    printerId(destinationId)
+    record("printer-handoff:use")
+    val reply = request("POST", "/v1/objects/printers/$destinationId/default", JsonObject(emptyMap()), timeoutMs = 35_000)
+    // Every field of a catalog has a fallback: a reply that isn't one must not read as "no printers".
+    return reply.takeIf { "destinations" in it && "defaultDestinationId" in it }
+        ?.let { try { WireJson.decodeFromJsonElement<PrinterCatalog>(it) } catch (_: IllegalArgumentException) { null } }
+        ?: throw CompanionException("invalid-response", "Your computer sent something this app doesn't understand. Update both apps.")
+}
+
 suspend fun CompanionClient.updatePrinterMcp(mcpId: String, fresh: Boolean = false): McpUpdate {
     if (!Regex("mcp-[0-9a-f]{16}").matches(mcpId)) throw CompanionException("invalid-request", "That printer installation isn't valid.")
     return request("POST", "/v1/printers/mcp/$mcpId/update", if (fresh) jsonOf("fresh" to true) else JsonObject(emptyMap()))

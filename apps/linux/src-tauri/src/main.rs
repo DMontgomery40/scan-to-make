@@ -215,7 +215,10 @@ async fn control(
     params: Value,
 ) -> std::result::Result<Value, Value> {
     let report = |error: protocol::Failure| {
-        if matches!(method.as_str(), "objects.makePlate" | "filaments.save" | "filaments.remove") {
+        if matches!(
+            method.as_str(),
+            "objects.makePlate" | "filaments.save" | "filaments.remove" | "printers.setDefault"
+        ) {
             let refused = !matches!(error, protocol::Failure::Uncertain(_));
             json!({"refused": refused, "message": error.message()})
         } else {
@@ -1028,6 +1031,7 @@ mod tests {
             "objects.answerAsk",
             "confirmations.answer",
             "settings.set",
+            "printers.setDefault",
         ] {
             assert!(!is_read_only_control(rw), "{rw} should invalidate object cache");
         }

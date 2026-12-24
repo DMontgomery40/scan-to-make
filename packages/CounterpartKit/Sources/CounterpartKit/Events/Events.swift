@@ -30,10 +30,12 @@ public struct CounterpartEvent: Codable, Equatable, Identifiable, Sendable {
         public var fromVersion: String?
         public var toVersion: String?
         public var log: String?
+        /// `settings.changed`: which settings.
+        public var keys: [String]?
 
         private enum CodingKeys: String, CodingKey {
             case progress, remainingSec, endsAt, layer, totalLayers, state, stage, problems, estimateSec, grams, askId, confirmationId, expiresAt
-            case mcpId, fromVersion, toVersion, log
+            case mcpId, fromVersion, toVersion, log, keys
         }
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +45,7 @@ public struct CounterpartEvent: Codable, Equatable, Identifiable, Sendable {
             problems = optional(.problems); estimateSec = optional(.estimateSec); grams = optional(.grams); askId = optional(.askId)
             confirmationId = optional(.confirmationId); expiresAt = optional(.expiresAt)
             mcpId = optional(.mcpId); fromVersion = optional(.fromVersion); toVersion = optional(.toVersion); log = optional(.log)
+            keys = optional(.keys)
         }
     }
     public struct Problem: Codable, Equatable, Sendable { public var code: String; public var message: String }
@@ -64,6 +67,9 @@ public struct CounterpartEvent: Codable, Equatable, Identifiable, Sendable {
     public var data: Payload?
     /// `prints/<printId>/frames/<eventId>.jpg`, relative to the project.
     public var frame: String?
+
+    /// The default printer changed, here or on another device (#913): the printer list is read again.
+    public var changesDefaultPrinter: Bool { type == "settings.changed" && data?.keys?.contains("defaultPrinter") == true }
 }
 
 /// One page of the event log (`EventsPage`). An event this version can't read is skipped and logged; it

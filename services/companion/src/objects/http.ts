@@ -29,7 +29,7 @@ const MAX_DEPTH = 8 * 1024 * 1024;
 const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selection|settings|duplicate|make-from-scan|locate|photos|capture|capture-manifest|capture-depth|capture-camera|reconstruction|reconstruction-preview\.stl|start|corrections|closeup|print|print\/pause|print\/resume|print\/cancel|estimate|camera\.jpg|prints\/[0-9a-f-]{36}\/frames\/[0-9a-f-]{36}\.jpg|asks\/[0-9a-f-]{36}\.jpg|filaments|colour-mapping|print-confirmation|printer|model\.stl|current\/(?:parts\/)?[^/]+|original\/[0-9]+|passes\/[^/]+\/activity|(?:renders|photos|capture|scan|pictures)\/[^/]+|versions\/[0-9a-f-]{36}\/(?:[^/]+|(?:renders|pictures|parts)\/[^/]+)))?)?$/;
 const PRINTER_CAMERA = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/camera\.jpg$/;
 /** Settings -> Printers: the printer MCP's connection (`route`) and which MCP a printer uses (`mcp`). */
-const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp)$/;
+const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp|default)$/;
 const FILAMENT_ITEM = /^\/v1\/filaments\/([^/]+)$/;
 const SETTINGS: RemoteScope = 'projects:write';
 
@@ -167,7 +167,7 @@ export function publicObject(stored: StmObject): PublicObject {
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
-  const {failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
+  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, ...shown} = object;
   if (shown.captureDeclared) {
     const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
     shown.captureDeclared = declared;
@@ -303,7 +303,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (printerChoice) {
           // The same companion methods as the Mac's Settings -> Printers (`printers.route`, `printers.chooseMcp`).
           // Reading needs printing; changing also needs settings, so a print-only token can't rewrite an MCP's .env.
-          const [, destinationId, kind] = printerChoice as unknown as [string, string, 'route' | 'mcp'];
+          const [, destinationId, kind] = printerChoice as unknown as [string, string, 'route' | 'mcp' | 'default'];
+          if (kind === 'default' && request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
           if (kind === 'route' && request.method === 'GET') {
             await authorize(PRINT);
             return send(response, 200, {route: await service.printRoute(destinationId) ?? null});
@@ -312,6 +313,10 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           await authorize(PRINT); await authorize(SETTINGS);
           const input = await json<unknown>(request);
           if (!input || typeof input !== 'object' || Array.isArray(input) || Object.hasOwn(input, 'destinationId')) throw new HttpFailure(400, 'invalid-request');
+          if (kind === 'default') {
+            if (Object.keys(input).length) throw new HttpFailure(400, 'invalid-request');
+            return send(response, 200, await service.setDefaultPrinter(destinationId));
+          }
           if (kind === 'route') {
             const parsed = parameters['printers.route'].safeParse({...input, destinationId});
             if (!parsed.success || !parsed.data.route) throw new HttpFailure(400, 'invalid-request');
@@ -437,7 +442,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         if (action === 'filaments') {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(PRINT);
-          return send(response, 200, {filaments: await service.filaments(id)});
+          return send(response, 200, await service.filamentMenu(id));
         }
         if (action === 'colour-mapping') {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');

@@ -113,6 +113,8 @@ import ControlKit
         for (index, event) in events.enumerated() {
             // A setting changed on either device (PRD §5.9): read it and apply it here.
             if event.type == "settings.changed" { await CompanionSettingsModel.shared.changed(event) }
+            // The default printer isn't among those values: it comes with the printers (#913).
+            if event.changesDefaultPrinter { await AppModels.objects.refreshPrinters() }
             // An MCP update (PRD §8.10): Settings shows it; when it finished, the printers are read again for the version.
             if PrinterUpdates.shared.apply(event) { await AppModels.objects.refresh() }
             let project = event.projectId.flatMap { projects[$0] }

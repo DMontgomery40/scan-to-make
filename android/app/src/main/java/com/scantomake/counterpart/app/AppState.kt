@@ -1,5 +1,6 @@
 package com.scantomake.counterpart.app
 
+import com.scantomake.counterpart.api.makeDefaultPrinter
 import com.scantomake.counterpart.api.mcpCopies
 
 import android.content.Context
@@ -228,7 +229,26 @@ class AppState(private val app: Counterpart) {
 
     fun remove(id: String) { projects.update { list -> list.filterNot { it.id == id } }; remember { k, _ -> k.forget(id) } }
 
-    suspend fun loadPrinters() { try { catalog.value = app.companion.printers() } catch (_: Exception) {}; loadMcpCopies() }
+    /** How many default-printer saves have ended: a printer list asked for before one ended is read again, so it never
+     *  puts the old default back. */
+    private var defaultPrinterSaves = 0
+
+    suspend fun loadPrinters() {
+        try {
+            while (true) {
+                val saves = defaultPrinterSaves
+                val read = app.companion.printers()
+                if (saves == defaultPrinterSaves) { catalog.value = read; break }
+            }
+        } catch (_: Exception) {}
+        loadMcpCopies()
+    }
+
+    /** Settings → Printers → Make Default. The computer keeps it; every screen here shows the default it answered with. */
+    suspend fun makeDefaultPrinter(destinationId: String) {
+        try { catalog.value = app.companion.makeDefaultPrinter(destinationId) } finally { defaultPrinterSaves++ }
+    }
+
     suspend fun loadMcpCopies(retry: Boolean = false) {
         if (!capabilities.value.contains("mcpCopies")) { mcpCopies.value = null; return }
         try { mcpCopies.value = app.companion.mcpCopies(retry); mcpCopiesProblem.value = null }
@@ -291,7 +311,10 @@ class AppState(private val app: Counterpart) {
                                 val pid = e.projectId
                                 if (pid != null && e.changesDesign) designRevisions.update { it + (pid to e.seq) }
                                 if (pid != null) { if (e.type == "project.deleted") remove(pid) else reload(pid) }
-                                else if (e.type == "settings.changed") settingsChanges.update { it + 1 }
+                                else if (e.type == "settings.changed") {
+                                    settingsChanges.update { it + 1 }
+                                    if (e.changesDefaultPrinter) loadPrinters()
+                                }
                                 else if (e.type.startsWith("mcp.update.")) {
                                     e.data?.mcpId?.let { mcpUpdateEvents.value = mcpUpdateEvents.value + (it to e); noteMcpUpdate(it, e.type.removePrefix("mcp.update.")) }
                                     loadPrinters()

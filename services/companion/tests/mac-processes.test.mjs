@@ -39,13 +39,14 @@ async function fixture(t, mode, pipe = false) {
     child.unref();
     if(process.env.COUNTERPART_REBUILD_PREFIX)fs.mkdirSync(process.env.COUNTERPART_REBUILD_PREFIX+'-'+process.pid);
     if(process.argv[2]==='picture')fs.writeFileSync(process.argv[3], 'partial');
-    fs.writeFileSync(${JSON.stringify(file)},JSON.stringify([process.pid,child.pid]));
     if('${mode}'==='graceful'){
       process.on('SIGTERM',()=>setTimeout(()=>{fs.writeFileSync(${JSON.stringify(join(root,'stopped'))},'drained');process.exit(1)},80));
       setTimeout(()=>{},6000)
     }
     else if('${mode}'==='wait'){process.on('SIGTERM',()=>{});setTimeout(()=>{},6000)}
     else {console.log('{"done":"ok"}');process.exitCode='${mode}'==='error'?2:0}
+    // ready() can trigger SIGTERM as soon as this file appears. Install handlers first.
+    fs.writeFileSync(${JSON.stringify(file)},JSON.stringify([process.pid,child.pid]));
   `, {mode:0o700});
   const ids = async () => JSON.parse(await readFile(file, 'utf8'));
   // The fixture self-expires on failure. Never signal a PID from disk.

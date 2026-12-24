@@ -1,3 +1,4 @@
+import {bindPreview, MAX_SHOWN_RECIPES, previewIdentifiesPrinter} from './preview-printers.js';
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
 import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate} from './plates.js';
 import {WorkerLifetime} from '../worker-group.js';
@@ -56,12 +57,12 @@ import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mer
 export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string[]; sizes?: {id: string; mm: number}[]; measured?: string[]};
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
 import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
-import {readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision} from './filament-proposal.js';
+import {conflictingSpools, readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision, type UnavailableTray} from './filament-proposal.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
 import {ReconstructionAnswerSchema, type ReconstructionAnswer} from '@scan-to-make/contracts/reconstruction';
-import {isGeneratedName, UNNAMED_PRINTER, type PrinterCatalog} from './printers.js';
+import {isGeneratedName, printerIdentity, UNNAMED_PRINTER, type PrinterCatalog} from './printers.js';
 import type {PrinterDirectory, PublicDestination} from '../printing/directory.js';
 
 /** How early before its deadline the relay's own expiry may report an unanswered question as cancelled. */
@@ -324,7 +325,7 @@ export interface ObjectServiceDeps {
 }
 
 /** What the print sheet sends with Print (PRD §8.5). */
-export interface PrintOptions extends PrintSettings {expectedPlate?: string; checked?: boolean; filament?: FilamentChoice;
+export interface PrintOptions extends PrintSettings {expectedDestinationId?: string; expectedPlate?: string; checked?: boolean; filament?: FilamentChoice;
   /** The print sheet's estimate (`sliceSha256`): Print sends exactly that sliced file, the one its preview showed. */
   sliceSha256?: string;
   /** A multi-part 3MF: the spool chosen for each of the model's filaments, in filament order. */
@@ -338,7 +339,7 @@ export interface ColourMappingFilament extends ModelFilament {
   /** The MCP's verdict on its proposal (`same-colour`, `closest`, `no-colour`, `none`) and what the person should know, in its words. */
   verdict?: 'same-colour' | 'closest' | 'no-colour' | 'none'; note?: string;
 }
-export interface ColourMapping {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string}
+export interface ColourMapping extends BlockedSpools {filaments: ColourMappingFilament[]; trays: FilamentChoice[]; modelVersion?: string}
 /**
  * Print's question for a design made in several colours before Counterpart kept each colour as its own part
  * (`#legacyColourDesign`): its model is the merged STL, so it would print in one colour.
@@ -358,6 +359,16 @@ export type ObjectPrintAnswer = {action: 'accept'; content: Record<string, Confi
 export interface FilamentChoice {slot: number; colour: string; material: string; name: string; filamentId: string; destinationId: string; label?: string;
   /** Which spools can feed one print together (`ams`, `external`), as the printer MCP groups them. */
   feed?: string; suggested?: boolean; suggestion?: string}
+/** A loaded spool the printer MCP won't print from now, and its `reason`. Shown beside the choices, never one of them. */
+export type UnavailableFilament = UnavailableTray & {destinationId: string};
+interface BlockedSpools {
+  /** Absent when the installed MCP doesn't report blocked spools. */
+  unavailable?: UnavailableFilament[];
+  /** The MCP's refusal, only when no choice here can lift it: nothing can be sliced or printed until the printer changes. */
+  problem?: string;
+}
+/** The print sheet's spools for a one-colour model. */
+export interface FilamentMenu extends BlockedSpools {filaments: FilamentChoice[]}
 /** A loaded tray; `profile` is absent when the MCP resolves no slicer profile for it (usable for a sliced file, not for slicing). */
 type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['nozzle']};
 interface JobColour {
@@ -419,6 +430,8 @@ const spools = (list: (PrintSpool | undefined)[]): PrintSpool[] | undefined => l
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 /** The installed MCP lacks a capability this needs: the person is asked to update it, never given a fallback. */
 class McpUpdateNeeded extends InvalidStateError {}
+/** The MCP's answer contradicts itself about which spools it can use: never a fallback to its defaults either. */
+class ConflictingSpoolsError extends InvalidStateError {}
 /** One of the model's filaments as `counterpart_propose_filaments` takes it. */
 const proposalFilament = (filament: ModelFilament) => ({index: filament.index, ...(filament.name ? {name: filament.name.slice(0, 256)} : {}),
   ...(filament.colour && /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/.test(filament.colour) ? {colour: filament.colour} : {}), ...(filament.material ? {material: filament.material.slice(0, 64)} : {})});
@@ -489,18 +502,32 @@ export function designerFile(object: Pick<StmObject, 'scan'>, kind: PassKind, sc
 }
 
 /** What a print sheet's slice was made with (`recipeKey`), and whether the MCP drew it. Print must match `recipe`. */
-interface ShownSliceShape {recipe: string; previewed: boolean; previewSupported: boolean}
+interface ShownSliceShape {recipe: string; destinationId: string; previewed: boolean; previewSupported: boolean}
 /** The MCP takes previews but drew nothing for this file. */
 const NOTHING_TO_PREVIEW = "Counterpart couldn't draw what this file would print, so it won't send it. Nothing was sent to the printer.";
 
 /** One string for a print's model, destination, selection and slicer arguments: equal only when the slice would be. */
-function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer; single?: JobColour['single']; multipart?: JobColour['multipart']}, model: Buffer): string {
+function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer; single?: JobColour['single']; multipart?: JobColour['multipart']}, model: string): string {
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
     : value;
-  return createHash('sha256').update(JSON.stringify(canonical({model: createHash('sha256').update(model).digest('hex'), destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
+  return createHash('sha256').update(JSON.stringify(canonical({model, destinationId, selection: recipe.selected ?? null, slicer: recipe.sliced,
     ...(recipe.single?.tray ? {spool:chosenIdentity(recipe.single.tray)} : {}),
     spools:recipe.multipart?.identities, spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
+}
+
+/** Only a deliberate preference can select a feed. A remembered slot is display history. */
+function defaultsForJob(object: StmObject): PrintSettings | undefined {
+  const settings = object.preferences?.printDefaults;
+  if (!object.historicalFeed || !settings?.colour) return settings;
+  const {colour: _colour, ...rest} = settings;
+  return rest;
+}
+
+function fromHistory(object: StmObject, colour: PrintSettings['colour']): true | undefined {
+  if (object.preferences?.printDefaults && !object.historicalFeed) return undefined;
+  const feed = colour ? 'amsSlot' in colour || 'external' in colour : object.print?.spoolDecision?.chosen;
+  return feed ? true : undefined;
 }
 
 /**
@@ -508,7 +535,7 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
  * file that prints with its own settings (a designer's 3MF) gets no quality or strength the request didn't name.
  */
 function printOptions(object: StmObject, options: PrintOptions, ownSettings: boolean): PrintOptions {
-  const {pauseBeforeLayers: _savedPauses, ...defaults} = {...object.preferences?.printDefaults};
+  const {pauseBeforeLayers: _savedPauses, ...defaults} = {...defaultsForJob(object)};
   if (options.filament && options.colour) throw new InvalidStateError('Choose one colour.');
   if (isMultipart(object) || options.filament) delete defaults.colour;
   if (ownSettings) { delete defaults.quality; delete defaults.strength; }
@@ -752,26 +779,47 @@ export class ObjectService {
         throw new InvalidStateError('Wait until the current step finishes before changing printers.');
       if (patch.designEngine === 'fusion' && passKind(object) === 'copy')
         throw new InvalidStateError('Scanned copies are cleaned up by the code design engine. You can also choose Blender.');
+      const verifyTarget = (o: StmObject) => {
+        const target = patch.printerDestinationId === undefined ? this.#destinationId(o) : destination ?? this.#deps.printerCatalog?.defaultDestinationId;
+        const expected = patch.expectedDestinationId;
+        if (expected !== undefined && (this.#deps.printerCatalog?.canonical(expected) ?? expected) !== target)
+          throw new InvalidStateError('The printer changed. Reopen project settings to see its spools.');
+        return target;
+      };
+      verifyTarget(object);
       // Validate all new fields before applying the existing status/archive actions.
       if (patch.status !== undefined) object = await this.#setStatusNow(id, patch.status, patch.versionId);
       if (patch.archived !== undefined) object = await this.#setArchivedNow(id, object, patch.archived);
-      const keys = Object.keys(patch).filter(key => key !== 'status' && key !== 'archived' && key !== 'versionId');
+      const keys = Object.keys(patch).filter(key => key !== 'status' && key !== 'archived' && key !== 'versionId' && key !== 'expectedDestinationId' && key !== 'changeColour');
       if (!keys.length) return object;
       const updated = await this.#deps.store.update(id, o => {
         const preferences = {...o.preferences};
-        if (patch.printDefaults !== undefined) preferences.printDefaults = patch.printDefaults;
-        else if (patch.printerDestinationId !== undefined && (destination ?? this.#deps.printerCatalog?.defaultDestinationId) !== this.#destinationId(o) && preferences.printDefaults) {
-          const {colour: _colour, ...settings} = preferences.printDefaults;
-          preferences.printDefaults = settings;
+        const target = verifyTarget(o);
+        const moved = patch.printerDestinationId !== undefined && target !== this.#destinationId(o);
+        let colourPrinterKey = o.colourPrinterKey, historicalFeed = o.historicalFeed;
+        if (patch.printDefaults !== undefined || (patch.printerDestinationId !== undefined && preferences.printDefaults)) {
+          const prior = this.#resolvedPrintDefaults(o)?.colour;
+          const owner = preferences.printDefaults ? this.#savedColourPrinter(o)
+            : target && printerIdentity(this.#deps.printerCatalog, target);
+          const {colour, ...settings} = patch.printDefaults ?? preferences.printDefaults ?? {};
+          // A fresh printer list can arrive before a fresh project. Editing copies never chooses a cached tray.
+          const keep = !moved && (patch.expectedDestinationId !== undefined ? !patch.changeColour
+            : JSON.stringify(colour) === JSON.stringify(prior));
+          // A move can include the entire old form. Only a new picker action is for the new printer.
+          const selected = keep ? (owner ? prior : undefined)
+            : moved && !patch.changeColour ? undefined : patch.printDefaults?.colour;
+          preferences.printDefaults = selected ? {...settings, colour: selected} : settings;
+          historicalFeed = keep ? fromHistory(o, selected) : undefined;
+          colourPrinterKey = !selected || !target ? undefined : keep ? owner
+            : printerIdentity(this.#deps.printerCatalog, target);
         }
         if (patch.designEngine !== undefined) preferences.designEngine = patch.designEngine;
         if (patch.notifications !== undefined) preferences.notifications = patch.notifications;
-        const moved = patch.printerDestinationId !== undefined && (destination ?? this.#deps.printerCatalog?.defaultDestinationId) !== this.#destinationId(o);
-        return {...o, ...(patch.title !== undefined ? {title: patch.title} : {}),
+        return {...o, colourPrinterKey, historicalFeed, ...(patch.title !== undefined ? {title: patch.title} : {}),
           ...(patch.printerDestinationId !== undefined ? {printerDestinationId: destination ?? undefined} : {}), preferences, ...(moved ? forgetOwnSettings(o) : {})};
       });
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys}});
-      return this.#changed(updated);
+      return this.#changed(this.#settingsForPrinter(updated, this.#destinationId(updated)));
     });
   }
 
@@ -844,10 +892,14 @@ export class ObjectService {
         const credit = (source as StmObject & {credit?: unknown}).credit;
         // A copy is made from another project too: what was asked and answered there goes with it.
         const inherited = inheritHistory(source, projectTitle(source));
+        const target = this.#destinationId(source);
+        const printDefaults = this.#resolvedPrintDefaults(this.#settingsForPrinter(source, target));
+        const colourPrinterKey = printDefaults?.colour && target ? printerIdentity(this.#deps.printerCatalog, target) : undefined;
         const result = await this.#deps.store.update(duplicate.id, o => ({...o, state: 'ready', current, ...(source.checkedSizes?.length ? {checkedSizes: source.checkedSizes} : {}),
           ...(inherited.items.length || inherited.fit ? {inherited} : {}),
           title: `${projectTitle(source).slice(0, 114)} copy`, printerDestinationId: source.printerDestinationId,
-          preferences: {...source.preferences, printDefaults: this.#resolvedPrintDefaults(source)}, ...(credit ? {credit} : {}),
+          ...(colourPrinterKey ? {colourPrinterKey, historicalFeed: fromHistory(source, printDefaults?.colour)} : {}),
+          preferences: {...source.preferences, printDefaults}, ...(credit ? {credit} : {}),
           ...(files ? {files} : {}), ...(publishedSelection ? {publishedSelection} : {}), ...(scan ? {scan} : {})}));
         // Born with its design sealed (review finding 5), so its first print names a design like any other project's.
         const sealed = result.kind !== 'published' ? await sealVersion(result, this.dir(result.id), current, {endedAtMs: Date.now()}) : undefined;
@@ -1241,6 +1293,7 @@ export class ObjectService {
    * as it was on disk and is only read this way.
    */
   named(object: StmObject): StmObject {
+    object = this.#settingsForPrinter(object, this.#destinationId(object));
     // A snapshot from before names were stored has none to correct.
     const rename = <T extends {destination?: {id: string; name: string}}>(record: T): T => {
       const destination = record.destination;
@@ -1303,6 +1356,27 @@ export class ObjectService {
     return last && text && text !== last.text ? [...lines.slice(0, -1), {...last, text}] : lines;
   }
 
+  get defaultPrinterAvailable() { return !!this.#deps.printerCatalog?.setDefault; }
+
+  async setDefaultPrinter(destinationId: string) {
+    this.admitSetup();
+    const catalog = this.#deps.printerCatalog;
+    if (!catalog?.setDefault) throw new InvalidStateError('This computer can’t save a default printer.');
+    const listed = catalog.canonical(destinationId);
+    if (listed) {
+      const identity = printerIdentity(catalog, listed);
+      await this.#requirePrintableDestination(listed);
+      if (catalog.canonical(destinationId) !== listed || printerIdentity(catalog, listed) !== identity)
+        throw new InvalidStateError('That printer changed. Choose the printer again.');
+    }
+    let saved: boolean;
+    try { saved = await catalog.setDefault(destinationId); }
+    catch { throw new InvalidStateError('Couldn’t save the default printer. Try again.'); }
+    if (!saved) throw new InvalidStateError('That printer is no longer available. Choose another printer.');
+    await this.#emit({id: randomUUID(), type: 'settings.changed', data: {keys: ['defaultPrinter']}});
+    return this.printers();
+  }
+
   printers(): {defaultDestinationId?: string; destinations: PublicDestination[]} {
     // Metadata reads also come from status/event refreshes with no camera on screen.
     if (this.#deps.printers) return this.#deps.printers.list();
@@ -1316,6 +1390,29 @@ export class ObjectService {
     const catalog = this.#deps.printerCatalog;
     const chosen = object.printerDestinationId ?? catalog?.defaultDestinationId;
     return chosen === undefined ? undefined : catalog?.canonical(chosen) ?? chosen;
+  }
+
+  #savedColourPrinter(object: StmObject) {
+    const catalog = this.#deps.printerCatalog;
+    if (object.colourPrinterKey) return object.colourPrinterKey;
+    // When 'current' is only an installation target, the first listed printer can change on removal.
+    // A pre-upgrade tray with no project printer or stable identity has no safe owner in that catalog.
+    if (catalog?.placeholder && !object.printerDestinationId) return undefined;
+    const bootstrap = catalog?.destinations.length
+      ? catalog.destinations.find(destination => destination.source === 'current')?.id ?? 'current'
+      : catalog?.defaultDestinationId ?? 'current';
+    return printerIdentity(catalog, object.printerDestinationId ?? bootstrap);
+  }
+
+  /** Keep saved colours on disk, but expose and use them only on the printer where they were chosen. */
+  #settingsForPrinter(object: StmObject, target: string | undefined): StmObject {
+    const defaults = object.preferences?.printDefaults;
+    if (!defaults?.colour || !target) return object;
+    const catalog = this.#deps.printerCatalog;
+    const saved = this.#savedColourPrinter(object);
+    if (saved === printerIdentity(catalog, target)) return object;
+    const {colour: _colour, ...settings} = defaults;
+    return {...object, preferences: {...object.preferences, printDefaults: settings}};
   }
 
   /** Saved defaults are intentional; a historical spool belongs only to its recorded printer. */
@@ -1332,32 +1429,40 @@ export class ObjectService {
     return defaults;
   }
 
-  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
+  /** The selectable spools alone. With none, the MCP's refusal is thrown. */
   async filaments(id: string): Promise<FilamentChoice[]> {
+    const {filaments, problem} = await this.filamentMenu(id);
+    if (problem) throw new InvalidStateError(problem);
+    return filaments;
+  }
+
+  /** The MCP chooses the default. A proposed spool and a slot selected by the person are distinct. */
+  async filamentMenu(id: string): Promise<FilamentMenu> {
     const object = await this.get(id);
     const target = this.#destinationId(object);
     const feed = await this.#filamentFeed(target);
-    if (feed === 'single' || feed === 'none') return [];
+    if (feed === 'single' || feed === 'none') return {filaments: []};
     if (feed !== 'ams') throw new InvalidStateError('Filament choices are unavailable. Check the printer connection and try again.');
     const preferredMaterial = target ? this.#deps.print?.destinations?.get(target)?.selection?.material : undefined;
-    const saved = object.preferences?.printDefaults;
+    const saved = defaultsForJob(this.#settingsForPrinter(object, target));
     const recorded = object.print?.destinationId ?? object.print?.destination?.id;
     const lastPrinter = recorded && (this.#deps.printerCatalog?.canonical(recorded) ?? recorded);
     // Never turn an old slot number into a spool choice. Send the previous full identity back
     // to the MCP for this printer. A replacement leaves the sheet waiting for a new choice.
-    const previous = !saved && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const previous = (!saved || object.historicalFeed) && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
     const {proposal, destinationId} = await this.#proposal(object, {filaments: [],
-      single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})});
+      single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})}, {destinationId:target});
     const pick = proposal.single!;
     const problem = proposal.problems[0]?.message ?? (pick.needsChoice ? pick.note : undefined);
     // A rejected saved spool can still leave alternatives for the person to choose.
-    if (problem && !proposal.trays.length) throw new InvalidStateError(problem);
+    const blocking = proposal.trays.length ? undefined : problem;
+    if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const suggested = !problem && (!previous || pick.selectedSlot === previous.slot)
       ? pick.selectedSlot : undefined;
-    return proposal.trays.map(tray => {
+    return {filaments: proposal.trays.map(tray => {
       const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId);
       return {...choice, ...(tray.slot === suggested ? {suggested:true, suggestion:pick.note} : {})};
-    });
+    }), ...ObjectService.#blocked(proposal, destinationId, blocking)};
   }
 
   /**
@@ -1367,7 +1472,7 @@ export class ObjectService {
    * takes one profile per declared filament); and a version of the model bytes and that answer. Declared colours
    * match file filaments by part name first, then by position when the counts agree.
    */
-  async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string}> {
+  async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string; slicedProject?: FilamentProposalInput['slicedProject']}> {
     const bytes = isMultipart(object) && object.current ? await this.#modelBytes(object).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
     const plateIndex = object.publishedSelection?.plateIndex ?? 0;
     const listed = bytes.length ? await this.#plateFilaments(object, bytes, override) : undefined;
@@ -1401,7 +1506,7 @@ export class ObjectService {
         ...((filament.colour ?? declaredEntry?.colour) ? {colour: filament.colour ?? declaredEntry!.colour} : {}),
         ...((filament.material ?? declaredEntry?.material) ? {material: filament.material ?? declaredEntry!.material} : {})};
     });
-    return {filaments, slots, version};
+    return {filaments, slots, version, ...(object.publishedSelection?.sliced ? {slicedProject:{bytes, plateIndex}} : {})};
   }
 
   /**
@@ -1462,7 +1567,14 @@ export class ObjectService {
     }
     const proposal = readFilamentProposal(value);
     if (!proposal || (input.single && !proposal.single)) throw new McpUpdateNeeded(filamentProposalUnavailable(services.runner.backend));
+    if (conflictingSpools(proposal))
+      throw new ConflictingSpoolsError(proposal.problems[0]?.message ?? 'The printer service reported conflicting spools. Refresh the loaded spools and try again.');
     return {proposal, destinationId: destinationId ?? 'default'};
+  }
+
+  /** What the sheet shows of the spools this printer can't use, and the refusal when that leaves nothing to choose. */
+  static #blocked({unavailable}: FilamentProposal, destinationId: string, problem?: string): BlockedSpools {
+    return {...(unavailable ? {unavailable: unavailable.map(tray => ({...tray, destinationId}))} : {}), ...(problem ? {problem} : {})};
   }
 
   /** A spool from the MCP's proposal, as the print sheet and the dispatch recheck read it. */
@@ -1476,18 +1588,19 @@ export class ObjectService {
   /** The print sheet's colour rows for a multi-part model: its filaments, the loaded spools, and the MCP's proposal for each. */
   async colourMapping(id: string): Promise<ColourMapping> {
     const object = await this.get(id);
-    if (await this.#monitoring(this.#destinationId(object))) return {filaments: [], trays: []};
-    const {filaments: model, version} = await this.#modelData(object);
-    if (!this.#amsAvailable(object) && object.current?.arrangedPlate)
+    const target = {destinationId: this.#destinationId(object)};
+    if (await this.#monitoring(target.destinationId)) return {filaments: [], trays: []};
+    const {filaments: model, version, slicedProject} = await this.#modelData(object, target);
+    if (!this.#amsAvailable(object, target) && object.current?.arrangedPlate)
       throw new InvalidStateError('Choose a printer that can map this plate’s spools.');
-    if (!model.length || !this.#amsAvailable(object)) return {filaments: [], trays: []};
+    if (!model.length || !this.#amsAvailable(object, target)) return {filaments: [], trays: []};
     const sliced = !!object.publishedSelection?.sliced;
-    const {proposal, destinationId} = await this.#proposal(object, {filaments: model.map(proposalFilament), sliced});
+    const {proposal, destinationId} = await this.#proposal(object, {filaments: model.map(proposalFilament), sliced, ...(slicedProject && {slicedProject})}, target);
     // No choices can repair an empty menu or a missing required material
-    // in an already-sliced project. Keep the printer's explanation for Retry.
-    const problem = proposal.problems[0];
-    if (problem && (!proposal.trays.length || proposal.proposal.some(row => row.verdict === 'none')))
-      throw new InvalidStateError(problem.message);
+    // in an already-sliced project. Keep the printer's explanation for Retry,
+    // beside the blocked spools when the MCP lists them.
+    const blocking = !proposal.trays.length || proposal.proposal.some(row => row.verdict === 'none') ? proposal.problems[0]?.message : undefined;
+    if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const rows = new Map(proposal.proposal.map(row => [row.index, row]));
     return {
       filaments: model.map(filament => {
@@ -1503,6 +1616,7 @@ export class ObjectService {
       // The MCP lists only spools it can use for this model: for an unsliced one, those it can slice with.
       trays: proposal.trays.map(tray => { const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId); return choice; }),
       modelVersion: version,
+      ...ObjectService.#blocked(proposal, destinationId, blocking),
     };
   }
 
@@ -1513,7 +1627,7 @@ export class ObjectService {
    */
   async #multipartColour(object: StmObject, options: PrintOptions, selection: PrinterSelection | undefined,
       _backend: PrinterHandoffConfig['backend'], destinationOverride?: {destinationId?: string}): Promise<JobColour | undefined> {
-    const {filaments: model, slots, version} = await this.#modelData(object, destinationOverride);
+    const {filaments: model, slots, version, slicedProject} = await this.#modelData(object, destinationOverride);
     // Explicit choices are validated even when this model's filaments can't be read:
     // falling back to the MCP's defaults would silently drop the person's spools.
     if (options.filaments && (options.filamentsModelVersion !== version || !model.length))
@@ -1529,15 +1643,16 @@ export class ObjectService {
     if (options.filaments && options.filaments.length !== model.length)
       throw new InvalidStateError('Choose a spool for every colour in this model, then try again.');
     const sliced = !!object.publishedSelection?.sliced;
+    const plate = {filaments: model.map(proposalFilament), sliced, ...(slicedProject && {slicedProject})};
     let result: {proposal: FilamentProposal; destinationId: string};
     try {
-      result = await this.#proposal(object, {filaments: model.map(proposalFilament), sliced,
+      result = await this.#proposal(object, {...plate,
         ...(options.filaments ? {chosen: options.filaments.map((choice, i) => chosenIdentity(choice, model[i]!.index))} : {})},
         destinationOverride);
     } catch (error) {
       // An MCP without the proposal asks for its update, chosen spools or not: never a silent fallback to its defaults.
-      // A printer whose filament can't be read right now prints with the MCP's own selection, as before.
-      if (object.current?.arrangedPlate || options.filaments || error instanceof McpUpdateNeeded) throw error;
+      // A proposal for a sliced plate can refuse the file itself. Never lose that result on a default choice.
+      if (sliced || object.current?.arrangedPlate || options.filaments || error instanceof McpUpdateNeeded || error instanceof ConflictingSpoolsError) throw error;
       return undefined;
     }
     const {proposal, destinationId} = result;
@@ -1548,6 +1663,8 @@ export class ObjectService {
     if (problem) throw new InvalidStateError(problem.message);
     if (!proposal.mapping) {
       if (object.current?.arrangedPlate) throw new InvalidStateError('Choose a spool for every colour on this plate.');
+      // The MCP's own selection could take a spool it just listed as blocked.
+      if (proposal.unavailable?.length) throw new InvalidStateError('Choose a spool for every colour in this model, then try again.');
       return undefined;
     }
     const trays = new Map(proposal.trays.map(tray => [tray.slot, ObjectService.#choice(tray, destinationId)]));
@@ -1566,7 +1683,7 @@ export class ObjectService {
     const identities = [...byIndex].sort(([a],[b]) => a-b).map(([index, tray]) => chosenIdentity(tray, index));
     const chosen = model.map(({index}) => chosenIdentity(at(index), index));
     const recheck = async () => {
-      const fresh = await this.#proposal(object, {filaments:model.map(proposalFilament), sliced, chosen}, destinationOverride);
+      const fresh = await this.#proposal(object, {...plate, chosen}, destinationOverride);
       const current = fresh.proposal;
       const checked = new Map(current.trays.map(t => [t.slot, t]));
       const mapped = new Map(current.mapping?.map(row => [row.index, row.slot]));
@@ -1606,11 +1723,15 @@ export class ObjectService {
       const chosen = catalog?.canonical(destinationId);
       if (!chosen || !catalog?.destinations.some(destination => destination.id === chosen) || !catalog.resolve(chosen))
         throw new InvalidStateError('That printer is no longer available. Choose another printer.');
-      return this.#changed(await this.#deps.store.update(id, o => {
-        const {colour: _colour, ...defaults} = o.preferences?.printDefaults ?? {};
-        return {...o, printerDestinationId: chosen, ...(this.#destinationId(o) !== chosen && o.preferences?.printDefaults
-          ? {preferences: {...o.preferences, printDefaults: defaults}} : {}), ...(this.#destinationId(o) !== chosen ? forgetOwnSettings(o) : {})};
-      }));
+      const updated = await this.#deps.store.update(id, o => {
+        const moved = this.#destinationId(o) !== chosen;
+        const owner = this.#savedColourPrinter(o);
+        const {colour, ...defaults} = o.preferences?.printDefaults ?? {};
+        return {...o, printerDestinationId: chosen, ...(colour && (moved || !owner)
+          ? {colourPrinterKey: undefined, historicalFeed: undefined, preferences: {...o.preferences, printDefaults: defaults}}
+          : colour ? {colourPrinterKey: owner} : {}), ...(moved ? forgetOwnSettings(o) : {})};
+      });
+      return this.#changed(this.#settingsForPrinter(updated, chosen));
     });
   }
 
@@ -2187,13 +2308,24 @@ export class ObjectService {
   print(id: string, options: PrintOptions = {}): Promise<StmObject> { return this.#gate(id, () => this.#print(id, options)); }
   async #print(id: string, options: PrintOptions): Promise<StmObject> {
     const object = await this.get(id);
-    await this.#requirePrintableDestination(this.#destinationId(object));
+    const catalog = this.#deps.printerCatalog;
+    const destinationId = this.#destinationId(object);
+    const route = destinationId ?? 'current';
+    const identity = printerIdentity(catalog, route);
+    const changed = () => new InvalidStateError('The printer changed since the preview. Open Print and check the printer again.');
+    const verifyPrinter = () => {
+      if (this.#destinationId(object) !== destinationId || printerIdentity(catalog, route) !== identity
+          || (options.expectedDestinationId !== undefined && options.expectedDestinationId !== route)) throw changed();
+    };
+    verifyPrinter();
+    await this.#requirePrintableDestination(destinationId);
     if (options.expectedPlate && !projectPlates(object).some(p => p.selected && p.id === options.expectedPlate))
       throw new InvalidStateError('The selected plate changed. Open Print again for the plate you want.');
     // A 3MF owns its filament assignments; the sheets do not offer a single-spool override.
     // Keep the saved preference for other models, but do not silently apply it here.
     // Layer pauses come only from this request (the sheet shows them): a saved default never adds a hidden stop.
-    options = printOptions(object, options, await this.#ownSettingsOn(object, this.#destinationId(object)));
+    options = printOptions(this.#settingsForPrinter(object, destinationId), options, await this.#ownSettingsOn(object, destinationId));
+    verifyPrinter();
     if (!object.current) throw new InvalidStateError('There is no model to print yet.');
     if (object.ask?.status === 'open' && object.ask.type === 'choice') throw new InvalidStateError('Choose the model’s file and plate before printing.');
     this.#publishedSettings(object, options);
@@ -2201,8 +2333,6 @@ export class ObjectService {
     if (plateNeedsPrinterCheck(object) && !options.checked) throw new InvalidStateError("The printer may already be printing this. Check the printer, then print again if it isn't.");
     const configured = this.#deps.print;
     if (!configured || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
-    const catalog = this.#deps.printerCatalog;
-    const destinationId = this.#destinationId(object);
     const destination = catalog?.destinations.find(item => item.id === destinationId);
     const config = destinationId ? catalog?.resolve(destinationId) : undefined;
     if (destinationId && (!destination || !config)) throw new InvalidStateError('That printer is no longer available. Choose another printer.');
@@ -2214,11 +2344,18 @@ export class ObjectService {
     const printing = {...configured, services};
     const printDestination = destination ? {id: destination.id, name: destination.name} : undefined;
     const {store: bundles, relay, runner} = printing.services;
-    const recipe = await this.#sliceRecipe(id, object, options, services.selection, runner.backend);
+    const recipe = await this.#sliceRecipe(id, object, options, services.selection, runner.backend, {destinationId});
+    verifyPrinter();
     const {selected, overrides, sliced, multipart, single} = recipe;
     // Slicing and confirmation can take minutes: re-read the spools at dispatch, so a spool
     // swapped in between can't silently take the mapping (the MCPs check material, not colour).
-    const recheckTrays = single?.recheck ?? multipart?.recheck;
+    const checkSpools = single?.recheck ?? multipart?.recheck;
+    const recheckTrays = destinationId || checkSpools ? async () => {
+      verifyPrinter();
+      if (destinationId && configured.destinations?.get(destinationId) !== services) throw changed();
+      await checkSpools?.();
+      verifyPrinter();
+    } : undefined;
     const capabilities = destinationId ? this.#deps.printers?.capabilities(destinationId) : undefined;
     if (capabilities && (('quality' in overrides && !capabilities.quality) || ('strength' in overrides && !capabilities.strength)
         || (overrides.repetitions !== undefined && overrides.repetitions > 1 && !capabilities.copies)
@@ -2232,10 +2369,19 @@ export class ObjectService {
     // What prints is what the sheet showed (Nov 5): the estimate's own sliced file, never a fresh slice nobody saw.
     // The shown file for this model and these settings: a correction or a changed setting since the sheet finds none.
     const stl = await this.#modelBytes(object);
-    const shown = options.sliceSha256 ? await this.#shownSlice(id, options.sliceSha256, recipeKey(destinationId ?? 'current', recipe, stl)) : undefined;
+    const shown = options.sliceSha256 ? await this.#shownSlice(id, options.sliceSha256, recipeKey(route + '/' + identity, recipe, createHash('sha256').update(stl).digest('hex'))) : undefined;
     if (!shown) throw new InvalidStateError(options.sliceSha256 && await this.#shownSlice(id, options.sliceSha256)
       ? 'The model or its print settings changed since the preview. Open Print again to see what will print.'
       : 'Open Print to see what will print, then print it from there.');
+    // Older clients send only the file hash. Two printers can produce byte-identical files.
+    if (shown.shape.destinationId !== route) throw changed();
+    if (options.expectedDestinationId === undefined && catalog) {
+      const known = await previewIdentifiesPrinter(this.#deps.store.dir(id), options.sliceSha256!, identity);
+      if (known === 'needs-printer')
+        throw new InvalidStateError('This preview does not identify the printer. Update Counterpart on this device and open Print again.');
+      if (!known) throw changed();
+    }
+    verifyPrinter();
     if (!shown.shape.previewed) throw new InvalidStateError(shown.shape.previewSupported ? NOTHING_TO_PREVIEW : previewUnavailable(runner.backend));
     const ask = await this.#legacyColourDesign(object) ? LEGACY_COLOUR_ASK : undefined;
     const manifest = await bundles.create({...(object.kind === 'published' || isMultipart(object) ? {model: {bytes: stl, format: isMultipart(object) ? '3mf' as const : 'stl' as const, ...(madeByPass(object) ? {origin: 'pass' as const} : {})}} : {stl}), prompt: '', backend: runner.backend, ...(selected ? {selection:selected} : {})});
@@ -2259,6 +2405,7 @@ export class ObjectService {
       ...(Object.keys(settings).length ? {settings} : {})};
     // PRD §8.10: held from here until the dispatch ends, so the printer's MCP isn't updated under it.
     let release: () => void = () => undefined;
+    verifyPrinter();
     try { release = this.#deps.printGate?.hold(gated) ?? release; }
     catch (error) { throw error instanceof PrinterUpdatingError ? new InvalidStateError(error.message) : error; }
     // The part keeps the colour it was last printed in until this print is known to have been sent (PRD §5.4).
@@ -3131,18 +3278,19 @@ export class ObjectService {
    * (`<project>/slices/shown/<sha256>`), with one record per recipe (`<sha256>.<recipe>.json`): two recipes can slice
    * to the same bytes, such as an already-sliced 3MF for two printers. `shape` is what the sheet chose.
    */
-  async #keepShownSlice(id: string, file: {bytes: Buffer; extension: string; sha256: string; slicerWarning?: string}, shape: ShownSliceShape): Promise<string> {
+  async #keepShownSlice(id: string, file: {bytes: Buffer; extension: string; sha256: string; slicerWarning?: string}, shape: ShownSliceShape, identity: string, legacyRecipe: string): Promise<string> {
     const directory = join(this.#deps.store.dir(id), 'slices', 'shown');
     await mkdir(directory, {recursive: true});
+    await bindPreview(this.#deps.store.dir(id), file.sha256, identity, legacyRecipe);
     const extension = /^\.(3mf|gcode)$/i.test(file.extension) ? file.extension.toLowerCase() : '.3mf';
     // The record first, so a concurrent sweep never takes the bytes it names.
     await writeFile(join(directory, `${file.sha256}.${shape.recipe}.json`), JSON.stringify({extension, shape, ...(file.slicerWarning ? {slicerWarning: file.slicerWarning} : {})}), {mode: 0o600});
     await writeFile(join(directory, `${file.sha256}${extension}`), file.bytes, {mode: 0o600});
     // Keep the last few sheets' records only, and the files they name.
     const entries = (await readdir(directory).catch(() => [] as string[])).filter(name => name.endsWith('.json'));
-    if (entries.length > 8) {
+    if (entries.length > MAX_SHOWN_RECIPES) {
       const dated = await Promise.all(entries.map(async name => ({name, at: (await stat(join(directory, name)).catch(() => undefined))?.mtimeMs ?? 0})));
-      for (const {name} of dated.sort((a, b) => a.at - b.at).slice(0, entries.length - 8)) await rm(join(directory, name), {force: true});
+      for (const {name} of dated.sort((a, b) => a.at - b.at).slice(0, entries.length - MAX_SHOWN_RECIPES)) await rm(join(directory, name), {force: true});
       const left = await readdir(directory).catch(() => [] as string[]);
       const named = new Set(left.filter(name => name.endsWith('.json')).map(name => name.slice(0, 64)));
       for (const other of left) if (!named.has(other.slice(0, 64))) await rm(join(directory, other), {force: true});
@@ -3225,20 +3373,23 @@ export class ObjectService {
     // defaults are the ones Print uses (`printOptions`): an answer arriving later would change Print's recipe.
     const {destinationId: requested, ...choices} = request;
     // A 3MF kept before there was a printer MCP gets its plates first, from the MCP of the printer this estimate is for.
-    const sliceFor = (o: StmObject) => requested ? this.#deps.printerCatalog?.canonical(requested) ?? requested : this.#destinationId(o);
-    await this.#requirePrintableDestination(sliceFor(await this.get(id)));
-    await this.#listPlates(id, requested);
+    const catalog = this.#deps.printerCatalog;
+    const destinationId = requested ? catalog?.canonical(requested) : this.#destinationId(await this.get(id));
+    if (requested && !destinationId) throw new InvalidStateError('That printer is no longer available. Choose another printer.');
+    const route = destinationId ?? 'current';
+    const identity = printerIdentity(catalog, route);
+    await this.#requirePrintableDestination(destinationId);
+    await this.#listPlates(id, destinationId);
     const before = await this.get(id);
-    await this.#askOwnSettings(before, sliceFor(before));
+    await this.#askOwnSettings(before, destinationId);
     const object = await this.get(id);
     // The estimate slices exactly what Print would (`#sliceRecipe`): its file is the one Print sends.
-    const options = printOptions(object, choices, await this.#ownSettingsOn(object, sliceFor(object)));
+    const options = printOptions(this.#settingsForPrinter(object, destinationId), choices, await this.#ownSettingsOn(object, destinationId));
     if (!object.current) throw new InvalidStateError('There is no model to print yet.');
     this.#publishedSettings(object, options);
     if (!this.#deps.print || !this.printerListed()) throw new InvalidStateError(NO_PRINTER);
-    const catalog = this.#deps.printerCatalog;
-    const destinationId = requested ? catalog?.canonical(requested) : this.#destinationId(object);
-    if (requested && !destinationId) throw new InvalidStateError('That printer is no longer available. Choose another printer.');
+    if ((!requested && this.#destinationId(object) !== destinationId) || printerIdentity(catalog, route) !== identity)
+      throw new InvalidStateError('The printer changed. Open Print again.');
     const services = destinationId ? this.#deps.print?.destinations?.get(destinationId) : this.#deps.print?.services;
     if (!services?.runner.estimate) throw new InvalidStateError('Estimates are unavailable for this printer.');
     const quality = options.quality ?? 'standard', strength = options.strength ?? 'standard';
@@ -3250,10 +3401,11 @@ export class ObjectService {
         || (copies && !capabilities.copies) || (overrides.pauseAtLayers?.length && !capabilities.layerPauses)))
       throw new InvalidStateError(settingsUnsupported(services.runner.backend, {quality, strength, ...(copies ? {copies} : {}), ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})}));
     const model = await this.#modelBytes(object);
-    const recipeId = recipeKey(destinationId ?? 'current', recipe, model);
+    const modelHash = createHash('sha256').update(model).digest('hex');
+    const recipeId = recipeKey(route + '/' + identity, recipe, modelHash);
     // The installed MCP's version too: an update can change what it slices and whether it draws previews.
     const server = destinationId ? this.#deps.printers?.capabilities(destinationId)?.server?.version ?? null : null;
-    const key = JSON.stringify([id, createHash('sha256').update(model).digest('hex'), recipeId, server]);
+    const key = JSON.stringify([id, modelHash, recipeId, server]);
     // One estimate per project and printer: the sheet wants only its newest settings (Nov 6: opening Print started four
     // slices of one plate at once, and each took several times as long). A newer request stops an older one's slice;
     // an older one that arrives after a newer one is refused without slicing.
@@ -3293,7 +3445,9 @@ export class ObjectService {
             ...(settings.infillPercent !== undefined ? {infillPercent: settings.infillPercent} : {}), ...(settings.wallLoops !== undefined ? {wallLoops: settings.wallLoops} : {}),
             // Bambu Studio's own warning on this slice, word for word (KAN-223). Print asks "Print anyway" with the same words.
             ...(slicerWarning ? {slicerWarning} : {}),
-            ...(slicedFile ? {sliceSha256: await this.#keepShownSlice(id, slicedFile, {recipe: recipeId, previewed: !!preview, previewSupported: previewSupported !== false})} : {}),
+            ...(slicedFile ? {sliceSha256: await this.#gate(id, () => this.#keepShownSlice(id, slicedFile,
+              {recipe: recipeId, destinationId: route, previewed: !!preview, previewSupported: previewSupported !== false},
+              identity, recipeKey(route, recipe, modelHash)))} : {}),
             ...(preview ? {preview} : {}),
             slicedAt: new Date().toISOString()};
         } catch (error) {
@@ -3313,9 +3467,14 @@ export class ObjectService {
       if (this.#estimates2.size > 64) this.#estimates2.delete(this.#estimates2.keys().next().value!);
     }
     // An MCP that can't say whether this file prints with its own settings: the person updates it (AGENTS.md).
-    const update = await this.#ownSettingsUnsupported(object, sliceFor(object)) ? {ownSettingsUpdate: ownSettingsUnavailable(services.runner.backend)} : {};
+    const update = await this.#ownSettingsUnsupported(object, destinationId) ? {ownSettingsUpdate: ownSettingsUnavailable(services.runner.backend)} : {};
     // A cached preview can still have a new explanation, e.g. a proposed spool the person then chose.
-    try { return {...structuredClone(await running), ...update, ...(recipe.single ? {spoolNote:recipe.single.decision.note} : {})}; }
+    try {
+      const estimate = await running;
+      if ((!requested && this.#destinationId(object) !== destinationId) || printerIdentity(catalog, route) !== identity)
+        throw new InvalidStateError('The printer changed. Open Print again.');
+      return {...structuredClone(estimate), ...update, ...(recipe.single ? {spoolNote:recipe.single.decision.note} : {})};
+    }
     catch (error) {
       // Already a sentence for the person: a newer estimate replaced this one, or the slice ran out of time.
       if (error instanceof InvalidStateError) throw error;
@@ -3390,6 +3549,8 @@ export class ObjectService {
   }
 
   async #confirm(id: string, pending: PendingElicitation, printing: NonNullable<ObjectServiceDeps['print']>): Promise<void> {
+    // Claim synchronously. The shared relay must never expose this question on an unchecked answer route.
+    printing.services.relay.claim(pending.id);
     clearTimeout(this.#confirmations.get(id)?.timer);
     const timer = setTimeout(() => {
       void this.#gate(id, async () => {

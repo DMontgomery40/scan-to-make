@@ -10,6 +10,7 @@ import type {
   PrintOptions,
   Project,
   Printer,
+  PrinterCatalog,
   Question,
   RawQuestion,
   SetupOptions,
@@ -552,12 +553,15 @@ export function printRequest(
   sliceSha256: string,
   expectedPlate?: string,
   checked?: boolean,
+  /** The printer that preview was sliced for: the companion refuses the print if the project now goes to another (#913). */
+  expectedDestinationId?: string,
 ) {
   const { destinationId: _destination, ...choices } = estimateRequest(id, c);
   return {
     ...choices,
     ...(expectedPlate ? { expectedPlate } : {}),
     ...(checked ? { checked: true } : {}),
+    ...(expectedDestinationId ? { expectedDestinationId } : {}),
     sliceSha256,
   };
 }
@@ -710,7 +714,8 @@ type Mapping = import("./types").ColourMapping;
 export function proposedSlots(mapping: Mapping): Record<number, number> {
   return Object.fromEntries(
     mapping.filaments.flatMap((f) =>
-      f.slot === undefined ? [] : [[f.index, f.slot]],
+      // Only a usable spool is ever chosen for the person: a proposal outside `trays` leaves the part to them (#912).
+      f.slot !== undefined && mapping.trays.some((t) => t.slot === f.slot) ? [[f.index, f.slot]] : [],
     ),
   );
 }
@@ -754,6 +759,10 @@ export function partNote(
 /** A spool as a person reads it: the MCP's label and name ("A2 · Sunflower Yellow PLA Basic"). */
 export function spoolTitle(f: import("./types").Filament): string {
   return f.label ? `${f.label} · ${f.name}` : `${f.material} · ${f.name || f.colour}`;
+}
+/** A blocked spool by what the printer reported, and nothing it didn't: its place alone when that is all there is (#912). */
+export function unavailableTitle(f: import("./types").UnavailableFilament): string {
+  return [f.label, f.name || f.material].filter(Boolean).join(" · ");
 }
 
 /**
@@ -1200,6 +1209,12 @@ export function pageActions(p: Project, sending = false, projectSettings = true)
 export function resolvedPrinter<P extends { id: string; mcps?: { destinationId: string }[]; aliases?: string[] }>(printers: P[], id: string | undefined) {
   if (!id) return undefined;
   return printers.find((x) => x.id === id) ?? printers.find((x) => x.mcps?.some((m) => m.destinationId === id) || x.aliases?.includes(id));
+}
+
+/** Whether a catalog has `id`, or the printer it stands for now, as its default (#913). */
+export function isDefaultPrinter(catalog: PrinterCatalog, id: string) {
+  const printer = resolvedPrinter(catalog.destinations, id);
+  return !!printer && printer.id === resolvedPrinter(catalog.destinations, catalog.defaultDestinationId)?.id;
 }
 
 /**

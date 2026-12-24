@@ -14,6 +14,7 @@ import {createServer} from 'node:http';
 import {PrintEstimateSchema} from '@scan-to-make/contracts/counterpart';
 import {proposeSingleSpool} from './fixtures/mcp-propose-filaments.mjs';
 import {showing, showingRunner} from './support/shown-print.mjs';
+import {blockedRow, blockedSpoolProposals, dockSpools} from './support/mcp-filaments.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const STL = Buffer.from('solid m\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid m\n' + ' '.repeat(40));
@@ -1013,6 +1014,151 @@ test('Mac filament choices still offer alternatives when the saved spool has no 
   assert.equal(filaments[0].suggested, undefined);
 });
 
+// #912: the H3C's nine loaded docks shrank to four when five hotends couldn't be verified, with nothing said about the five.
+async function docked(t, blocked) {
+  const f = await setup();
+  const docks = {now: dockSpools(blocked)};
+  f.runner.proposeFilaments = blockedSpoolProposals(() => docks.now);
+  const dispatch = createControlDispatcher({auth:{}, companionVersion:'test', objects:f.service});
+  const routes = createObjectRoutes(f.service);
+  const server = createServer((request, response) => void routes.handle(request, response, async () => {}, () => undefined));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); await f.service.close(); });
+  const phone = () => fetch(`http://127.0.0.1:${server.address().port}/v1/objects/${f.object.id}/filaments`);
+  /** The menu, the same on the Mac socket and the phone route. */
+  const menu = async () => {
+    const mac = await dispatch('objects.filaments', {id:f.object.id});
+    const response = await phone();
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), mac);
+    return mac;
+  };
+  /** Neither the preview nor the send gets past the spools. */
+  const nothingRuns = async (reason, options = {}) => {
+    await assert.rejects(f.service.estimate(f.object.id, options), reason);
+    await assert.rejects(f.service.printUnshown(f.object.id, options), reason);
+    assert.equal(f.runs.length, 0);
+  };
+  return {...f, docks, dispatch, phone, menu, nothingRuns};
+}
+
+test('blocked docks are listed with their reasons beside the spools that can print, and come back when verified (#912)', async t => {
+  const f = await docked(t, [2, 3, 5, 7, 9]);
+  const menu = await f.menu();
+  assert.deepEqual(menu.filaments.map(tray => tray.slot), [28, 31, 33, 35]);
+  assert.deepEqual(menu.filaments.filter(tray => tray.suggested).map(tray => tray.slot), [28]);
+  assert.deepEqual(menu.unavailable, f.docks.now.filter(tray => tray.reason).map(tray => ({...blockedRow(tray), destinationId:'default'})));
+  assert.equal(menu.unavailable.length, 5);
+  assert.ok(!('problem' in menu), 'there is still something to print with');
+  assert.ok(!JSON.stringify(menu).includes('/profiles/'));
+  assert.deepEqual(await f.service.filaments(f.object.id), menu.filaments, 'direct callers get the selectable spools alone');
+  assert.ok((await f.service.estimate(f.object.id, {filament:menu.filaments[1]})).sliceSha256);
+
+  f.docks.now = dockSpools();
+  const recovered = await f.menu();
+  assert.equal(recovered.filaments.length, 9);
+  assert.deepEqual(recovered.unavailable, []);
+  assert.ok(!('problem' in recovered));
+});
+
+test('with every dock blocked the sheet shows all nine and the refusal, and nothing is sliced or sent (#912)', async t => {
+  const f = await docked(t, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const menu = await f.menu();
+  const reason = f.docks.now[0].reason;
+  assert.deepEqual(menu.filaments, []);
+  assert.deepEqual(menu.unavailable.map(tray => tray.slot), f.docks.now.map(tray => tray.slot));
+  assert.equal(menu.problem, reason);
+  await assert.rejects(f.service.filaments(f.object.id), error => error instanceof InvalidStateError && error.message === reason);
+  await f.nothingRuns({message:reason});
+  // A blocked row sent back as a choice is refused too, with that dock's reason.
+  const {reason: _reason, ...row} = menu.unavailable[4];
+  await f.nothingRuns({message:f.docks.now[4].reason}, {filament:row});
+
+  f.docks.now = dockSpools([1, 2, 3, 4, 6, 7, 8, 9]);
+  const recovered = await f.menu();
+  assert.deepEqual(recovered.filaments.map(tray => [tray.slot, tray.suggested]), [[32, true]]);
+  assert.ok(!('problem' in recovered));
+});
+
+test('a spool blocked after it was chosen is refused at the preview, at Print and at the printer’s question (#912)', async t => {
+  const f = await docked(t, []);
+  const filament = (await f.menu()).filaments.find(tray => tray.slot === 32);
+  f.docks.now = dockSpools([5]);
+  await f.nothingRuns({message:f.docks.now[4].reason}, {filament});
+  // Saved as the project's default: the others can still be chosen, so it is no refusal, and nothing is suggested instead.
+  await f.store.update(f.object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:32}}}}));
+  const menu = await f.menu();
+  assert.equal(menu.filaments.length, 8);
+  assert.ok(menu.filaments.every(tray => !tray.suggested));
+  assert.ok(!('problem' in menu));
+
+  f.docks.now = dockSpools();
+  await f.service.print(f.object.id, {filament});
+  const question = await until(async () => (await f.service.get(f.object.id)).printConfirmation);
+  f.docks.now = dockSpools([5]);
+  await assert.rejects(f.service.answerPrintConfirmation(f.object.id, question.id, {action:'accept',content:{confirmed:true}}), {message:f.docks.now[4].reason});
+  await f.service.settled(f.object.id);
+  assert.equal(f.answers.at(-1).result.action, 'decline');
+});
+
+test('malformed or contradictory blocked spools stop the menu, the preview and the send (#912)', async t => {
+  const f = await docked(t, [5]);
+  const answers = f.runner.proposeFilaments, changed = change => async input => { const answer = structuredClone(await answers(input)); change(answer); return answer; };
+  const malformed = [...['slot', 'label', 'feed', 'reason'].map(key => [`no ${key}`, answer => { delete answer.unavailable[0][key]; }]),
+    // Only a blocked row may leave these out: a spool to choose is sent back by them.
+    ...['name', 'material', 'colour', 'filamentId'].flatMap(key => [[`a spool to choose with no ${key}`, answer => { delete answer.trays[0][key]; }],
+      [`a blocked spool whose ${key} is null`, answer => { answer.unavailable[0][key] = null; }]]),
+    ['a blank reason', answer => { answer.unavailable[0].reason = ' '; }], ['a colour name', answer => { answer.unavailable[0].colour = 'pink'; }],
+    ['a list that is not one', answer => { answer.unavailable = null; }]];
+  const contradictory = [['a spool both offered and blocked', answer => { answer.unavailable[0].slot = 28; }],
+    ['a slot blocked twice', answer => { answer.unavailable.push({...answer.unavailable[0], name:'Another spool'}); }],
+    ['a blocked spool selected', answer => { answer.single.selectedSlot = 32; }],
+    ['a blocked spool proposed', answer => { answer.single.proposedSlot = 32; }],
+    ['a blocked spool in the feed', answer => { answer.single.selection.amsSlots = [32]; }],
+    ['every spool blocked, without a refusal', answer => { answer.trays = []; answer.unavailable = dockSpools([1,2,3,4,5,6,7,8,9]).slice(4).map(blockedRow);
+      answer.single = {reason:'slicer-default', useSlicerDefault:true, note:'Using the slicer’s preset.', needsChoice:false}; delete answer.mapping; }]];
+  for (const [cases, reason] of [[malformed, /Update bambu-printer-mcp/], [contradictory, /conflicting spools/]])
+    for (const [name, change] of cases) {
+      f.runner.proposeFilaments = changed(change);
+      await assert.rejects(f.dispatch('objects.filaments', {id:f.object.id}), error => error.code === 'conflict' && reason.test(error.message), name);
+      assert.equal((await f.phone()).status, 409, name);
+      await f.nothingRuns(reason);
+    }
+  // The printer reported one slot twice: its own words, not a request to update the MCP.
+  f.runner.proposeFilaments = changed(answer => { answer.unavailable[0].slot = 28; answer.problems = [{code:'ambiguous-slot', message:'The printer reported a slot more than once.'}]; });
+  await assert.rejects(f.dispatch('objects.filaments', {id:f.object.id}), {code:'conflict', message:'The printer reported a slot more than once.'});
+  // Anything else on a row stays here.
+  f.runner.proposeFilaments = changed(answer => { answer.unavailable[0].profile = '/profiles/dock-5.json'; });
+  assert.ok(!JSON.stringify(await f.menu()).includes('/profiles/'));
+});
+
+test('a blocked spool the printer knows nothing about is listed with only what was reported (#912)', async t => {
+  const f = await docked(t, [5]), {name: _name, material: _material, colour: _colour, filamentId: _id, ...dock} = f.docks.now[4];
+  f.docks.now[4] = dock;
+  const row = {slot:32, label:'AMS-3H 5', feed:'ams', reason:dock.reason, destinationId:'default'};
+  const menu = await f.menu();
+  assert.deepEqual(menu.unavailable, [row], 'nothing is filled in for the missing name, material, colour and id');
+  assert.equal(menu.filaments.length, 8);
+  assert.ok((await f.service.estimate(f.object.id, {filament:menu.filaments[0]})).sliceSha256, 'the others still print');
+  // Alone in the printer, it is shown with the refusal and nothing runs.
+  f.docks.now = [dock];
+  assert.deepEqual(await f.menu(), {filaments:[], unavailable:[row], problem:dock.reason});
+  await f.nothingRuns({message:dock.reason});
+});
+
+test('an MCP that lists no blocked spools answers exactly as before (#912)', async t => {
+  const f = await docked(t, []);
+  const answers = f.runner.proposeFilaments;
+  f.runner.proposeFilaments = async input => { const {unavailable: _none, ...answer} = await answers(input); return answer; };
+  assert.deepEqual(Object.keys(await f.menu()), ['filaments']);
+  // An empty menu with no blocked spools to show is still a refusal, whether or not the MCP can list them.
+  for (const extra of [{}, {unavailable:[]}]) {
+    f.runner.proposeFilaments = async input => ({...proposeSingleSpool({...input, trays:[]}, 'counterpart/1'), ...extra});
+    await assert.rejects(f.dispatch('objects.filaments', {id:f.object.id}), {code:'conflict', message:'No loaded spool is available on this feed.'});
+    assert.equal((await f.phone()).status, 409);
+  }
+});
+
 test('no selectable feed is an empty list, including while a new printer answers its first capability read', async () => {
   const f = await setup({inventory: loadedSpools()});
   f.runner.proposeFilaments = async () => assert.fail('no choices to propose');
@@ -1059,11 +1205,17 @@ test('Print Another rechecks the chosen spool on its own printer, including the 
     assert.deepEqual(await suggested(), [slot], 'restore only the exact choice that the server verifies');
     assert.deepEqual(sent.chosen, [{index:1, slot, colour:'#77EDD7', material:'PETG', filamentId:'GFG01'}]);
     assert.ok(!JSON.stringify((await service.get(object.id)).print.spoolDecision).includes('/profiles/'));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:2},expectedDestinationId:'default'});
+    assert.deepEqual(await suggested(), [slot], 'editing copies preserves the last confirmed identity');
     inventory.trays[1].tray_info_idx = 'DIFFERENT';
     assert.deepEqual(await suggested(), [], 'a replaced spool needs a new choice, even when the colour still matches');
     await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'a-different-printer'}}));
     assert.deepEqual(await suggested(), [0]);
     assert.equal(sent.chosen, undefined, 'never replay the choice on a different printer');
+    await store.update(object.id, o => ({...o, print:{...o.print, destinationId:'default'}}));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:2},expectedDestinationId:'default',changeColour:true});
+    assert.deepEqual(await suggested(), [0], 'returning to printer defaults clears the old choice');
+    assert.equal(sent.chosen, undefined);
   }
 });
 
@@ -1074,6 +1226,32 @@ test('Print Another gets a fresh suggestion for legacy slot-only history and hon
   assert.deepEqual(await suggested(), [0]);
   await store.update(object.id, o => ({...o, preferences:{printDefaults:{colour:{amsSlot:2}}}}));
   assert.deepEqual(await suggested(), [2]);
+});
+
+test('editing copies and duplicating a project never turn an old feed into a new spool selection', async () => {
+  for (const colour of [{amsSlot:2}, {external:true}]) {
+    const {service, object, store, runner, printers} = await setup();
+    printers.capabilities = () => ({contract:'counterpart/1', filaments:'ams', copies:true});
+    await store.update(object.id, o => ({...o, print:{bundleId:'old',destinationId:'default',settings:{colour}}}));
+    const proposed = runner.proposeFilaments.bind(runner);
+    const requests = [];
+    runner.proposeFilaments = input => { requests.push(input.single); return proposed(input); };
+    const suggested = async id => (await service.filaments(id)).filter(t => t.suggested).map(t => t.slot);
+    assert.deepEqual(await suggested(object.id), [0]);
+    const early = await service.duplicate(object.id);
+    for (const id of [object.id, early.id]) {
+      for (const copies of [2, 3]) {
+        const result = await service.setProjectSettings(id, {printDefaults:{copies,colour},expectedDestinationId:'default'});
+        assert.deepEqual(result.preferences.printDefaults, {copies,colour});
+        assert.deepEqual(await suggested(id), [0]);
+      }
+      await service.estimate(id);
+    }
+    assert.deepEqual(await suggested((await service.duplicate(object.id)).id), [0]);
+    assert.ok(requests.length > 6 && requests.every(request => !request.feed && request.slot === undefined));
+    await service.setProjectSettings(object.id, {printDefaults:{copies:3,colour:{amsSlot:2}},expectedDestinationId:'default',changeColour:true});
+    assert.deepEqual(await suggested(object.id), [2]);
+  }
 });
 
 test('missing printer info cannot turn an outdated service into a feedless printer', async () => {

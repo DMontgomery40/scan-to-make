@@ -96,6 +96,7 @@ class CompanionClient(
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
         private val POST_MCP_UPDATE = Pattern("/v1/printers/mcp/mcp-[0-9a-f]{16}/update")
         private val POST_PRINTER_MCP = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp")
+        private val POST_DEFAULT_PRINTER = Pattern("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/default")
         private val POST_PRINTER_SETUP = Pattern("/v1/printers/setup/(discover|check|obtain|add)")
         private val FILAMENT_ITEM = Pattern("/v1/filaments/$UUID")
         /** Print Together asks the companion to arrange and slice-check up to 64 models: allow it the companion's 180 s. */
@@ -139,7 +140,8 @@ class CompanionClient(
                     if (POST_SETTINGS_ACTION.matches(path)) return "projects:write"
                     if (POST_MCP_UPDATE.matches(path)) return "projects:write"
                     if (PRINTER_ROUTE.matches(path)) return "printer-handoff:use"
-                    if (POST_PRINTER_MCP.matches(path)) return "projects:write"
+                    // The default printer needs printing too (`printer-handoff:use`): [makeDefaultPrinter] checks it before sending.
+                    if (POST_PRINTER_MCP.matches(path) || POST_DEFAULT_PRINTER.matches(path)) return "projects:write"
                     // Add printer (the computer also checks printing, `printer-handoff:use`; every phone pairing has both).
                     if (POST_PRINTER_SETUP.matches(path)) return "projects:write"
                 }
@@ -184,7 +186,8 @@ class CompanionClient(
         }
     }
 
-    private fun record(scope: String): PairingRecord {
+    /** The pairing, when it allows [scope]; a request that needs a second one asks for it here before it is sent. */
+    internal fun record(scope: String): PairingRecord {
         val record = try { pairing.store.read() } catch (_: Exception) { throw CompanionException.transport("pairing-required") }
         if (record == null || record.requestBaseURL == null || record.isExpired()) throw CompanionException.transport("pairing-required")
         if (!record.has(scope)) throw CompanionException.transport("scope-denied")
@@ -369,7 +372,7 @@ class CompanionClient(
     }
 
     suspend fun printers(): PrinterCatalog = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/printers"))
-    suspend fun filaments(id: String): List<PrinterFilament> = request("GET", "/v1/objects/$id/filaments").opt<List<PrinterFilament>>("filaments") ?: emptyList()
+    suspend fun filaments(id: String): LoadedSpools = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/filaments"))
     suspend fun colourMapping(id: String): ColourMapping = WireJson.decodeFromJsonElement(request("GET", "/v1/objects/$id/colour-mapping"))
     suspend fun selectPrinter(id: String, destinationId: String) = one(request("POST", "/v1/objects/$id/printer", jsonOf("destinationId" to destinationId)))
 
@@ -413,10 +416,15 @@ class CompanionClient(
     suspend fun estimate(id: String, destinationId: String?, choice: PrintChoice): SliceEstimate =
         WireJson.decodeFromJsonElement(request("POST", "/v1/objects/$id/estimate", choice.estimateBody(destinationId), timeoutMs = ESTIMATE_TIMEOUT_MS))
 
-    /** Starts preparing the print. The printer MCP still asks its own confirmation. */
-    suspend fun print(id: String, choice: PrintChoice, expectedPlate: String? = null): Project {
-        val body = if (expectedPlate == null) choice.body else JsonObject(choice.body + ("expectedPlate" to JsonPrimitive(expectedPlate)))
-        return one(request("POST", "/v1/objects/$id/print", body))
+    /**
+     * Starts preparing the print. The printer MCP still asks its own confirmation. [expectedDestinationId] is the printer
+     * the shown preview was sliced for (`SliceEstimate.destinationId`): the computer refuses the print when it would go to
+     * another one. Only a computer with `/healthz` `defaultPrinter` takes it.
+     */
+    suspend fun print(id: String, choice: PrintChoice, expectedPlate: String? = null, expectedDestinationId: String? = null): Project {
+        val expected = listOfNotNull(expectedPlate?.let { "expectedPlate" to JsonPrimitive(it) },
+            expectedDestinationId?.let { "expectedDestinationId" to JsonPrimitive(it) })
+        return one(request("POST", "/v1/objects/$id/print", JsonObject(choice.body + expected)))
     }
     suspend fun answerPrintConfirmation(id: String, response: JsonObject): Project = one(request("POST", "/v1/objects/$id/print-confirmation", response))
 

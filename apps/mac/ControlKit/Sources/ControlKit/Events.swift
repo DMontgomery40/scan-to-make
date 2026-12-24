@@ -28,11 +28,11 @@ public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
         public let toVersion: String?
         public let log: String?
         public init(progress: Double? = nil, remainingSec: Double? = nil, endsAt: String? = nil, layer: Int? = nil, totalLayers: Int? = nil,
-                    state: String? = nil, stage: String? = nil, problems: [Problem]? = nil) {
+                    state: String? = nil, stage: String? = nil, problems: [Problem]? = nil, keys: [String]? = nil) {
             self.progress = progress; self.remainingSec = remainingSec; self.endsAt = endsAt; self.layer = layer; self.totalLayers = totalLayers
             self.state = state; self.stage = stage; self.problems = problems
             estimateSec = nil; grams = nil; askId = nil; confirmationId = nil; expiresAt = nil
-            mcpId = nil; fromVersion = nil; toVersion = nil; log = nil; keys = nil; by = nil; action = nil
+            mcpId = nil; fromVersion = nil; toVersion = nil; log = nil; self.keys = keys; by = nil; action = nil
         }
     }
     public let seq: Int
@@ -59,6 +59,9 @@ public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
         self.destinationId = destinationId; self.printerName = printerName; self.title = title; self.body = body
         self.notify = notify; self.data = data; self.frame = frame
     }
+
+    /// The default printer changed, here or on another device (#913): the printer list is read again.
+    public var changesDefaultPrinter: Bool { type == "settings.changed" && data?.keys?.contains("defaultPrinter") == true }
 
     /// When it happened; nil if the companion's time can't be read.
     public var date: Date? { Self.parse(at) }

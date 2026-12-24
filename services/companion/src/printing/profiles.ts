@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {mkdir, readFile, rename, stat, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, rename, rm, stat, writeFile} from 'node:fs/promises';
 import {parseEnv} from 'node:util';
-import {dirname} from 'node:path';
+import {dirname, join} from 'node:path';
 import {z} from 'zod';
 import {printerBackendSchema} from '@scan-to-make/printer-handoff';
 import {field, modelForSerial, monitorChoice, names, requiredOf, type SetupKind} from './mcp-setup.js';
@@ -142,9 +142,41 @@ export async function readProfiles(path: string): Promise<SavedProfiles> {
 }
 
 let writes: Promise<void> = Promise.resolve();
+/** Serialize catalog refreshes and default selections with Remove and Choose MCP. */
+export function inProfileOrder<T>(action: () => Promise<T>): Promise<T> {
+  const work = writes.then(action);
+  writes = work.then(() => undefined, () => undefined);
+  return work;
+}
+
+// Older builds reject unknown fields in profiles.json and would lose the whole printer list.
+const preferencePath = (path: string) => join(dirname(path), 'default-printer.json');
+export async function readDefaultPrinter(path?: string): Promise<string | undefined> {
+  if (!path) return;
+  try {
+    const record = JSON.parse(await readFile(preferencePath(path), 'utf8'));
+    if (record?.version === 1 && typeof record.key === 'string' && /^[a-f0-9]{64}$/.test(record.key)) return record.key;
+  } catch { /* Missing or corrupt preference: use the catalog's original default. */ }
+  return undefined;
+}
+
+/** Called inside inProfileOrder. The sidecar contains only an opaque printer identity. */
+export async function writeDefaultPrinter(path: string, key?: string): Promise<void> {
+  const file = preferencePath(path);
+  if (!key) return rm(file, {force: true});
+  await mkdir(dirname(file), {recursive: true, mode: 0o700});
+  const temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify({version: 1, key}) + '\n', {mode: 0o600, flag: 'wx'});
+    await rename(temporary, file);
+  } finally {
+    await rm(temporary, {force: true}).catch(() => undefined);
+  }
+}
+
 /** One change at a time, each read, changed and written in full (atomically) before the next. */
 export function changeProfiles<T>(path: string, change: (state: SavedProfiles) => T | Promise<T>): Promise<T> {
-  const work = writes.then(async () => {
+  return inProfileOrder(async () => {
     const state = await readProfiles(path);
     const result = await change(state);
     SavedProfilesSchema.parse(state);
@@ -154,6 +186,4 @@ export function changeProfiles<T>(path: string, change: (state: SavedProfiles) =
     await rename(temporary, path);
     return result;
   });
-  writes = work.then(() => undefined, () => undefined);
-  return work;
 }

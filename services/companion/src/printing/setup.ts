@@ -276,7 +276,7 @@ export interface PrinterSetupDeps {
    */
   nameOf?(destinationId: string): string | undefined;
   /** Reads the catalog again and starts or stops the printers' services. */
-  reload?(): Promise<void>;
+  reload?(removedId?: string): Promise<void>;
   /** Restarts a printer's MCP session, so its MCP reads its `.env` again. */
   restart?(destinationId: string): Promise<void>;
   busy?(destinationId: string): Promise<boolean>;
@@ -1093,7 +1093,7 @@ export class PrinterSetup {
     const root = join(this.deps.env.appPrinters, 'profiles') + sep;
     // Only a folder Counterpart made, and only inside its own profiles folder.
     if (removed?.owned && normalize(removed.process.cwd).startsWith(root)) await rm(removed.process.cwd, {recursive: true, force: true});
-    await this.deps.reload?.();
+    await this.deps.reload?.(removed?.id);
     return removed;
   }
 

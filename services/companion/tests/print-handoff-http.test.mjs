@@ -598,3 +598,18 @@ test('a bundle print is refused: it would send a file nobody was shown (projects
   assert.equal(json(printed).error.code, 'print-from-project');
   assert.deepEqual((await f.calls()).filter(call => call.tool), [], 'nothing sliced or sent');
 });
+
+test('a claimed project question can only be answered through the project', async t => {
+  const f = await fixture(t);
+  const relay = f.printHandoff.relay;
+  const result = relay.request({method:'elicitation/create',params:{mode:'form',message:'Check the printer.',
+    requestedSchema:{type:'object',properties:{confirmed:{type:'boolean'}},required:['confirmed']}}});
+  const {id} = relay.pending()[0];
+  relay.claim(id);
+  assert.deepEqual(json(await wire(f,'/v1/printer-handoff/elicitations')).elicitations,[]);
+  const attempt = await wire(f,'/v1/printer-handoff/elicitations/'+id+'/respond',{method:'POST',
+    headers:{'content-type':'application/json'},body:JSON.stringify({action:'accept',content:{confirmed:true}})});
+  assert.equal(attempt.status,404);
+  assert.ok(relay.respond(id,{action:'decline'}));
+  assert.equal((await result).action,'decline');
+});

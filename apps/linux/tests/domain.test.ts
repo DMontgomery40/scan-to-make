@@ -1378,6 +1378,7 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
 async function withDesktop(
   answer: (method: string, params: Record<string, unknown>) => unknown,
   exercise: (page: HTMLElement, show: (element: import("react").ReactElement) => Promise<void>) => Promise<void>,
+  companion: { capabilities?: Record<string, unknown>; events?: () => Promise<unknown> } = {},
 ) {
   const { parseHTML } = await import("linkedom");
   const { act } = await import("react");
@@ -1407,10 +1408,10 @@ async function withDesktop(
     if (command === "save_change_queue") return;
     assert.equal(command, "control");
     const { method, params } = args as {method: string; params: Record<string, unknown>};
-    if (method === "events.wait") return new Promise(() => {});
+    if (method === "events.wait") return companion.events?.() ?? new Promise(() => {});
     if (method === "confirmations.list") return {items: []};
     if (method === "settings.get") return {settings: {}};
-    if (method === "status.get") return {capabilities: {}};
+    if (method === "status.get") return {capabilities: companion.capabilities ?? {}};
     return answer(method, params);
   });
   try {
@@ -2352,5 +2353,465 @@ test("Print Together keeps the starting project and stops at 64 selections", asy
     assert.match(page.textContent!, /64 selected · 1 color/);
     await togglePart(page, "Part 0");
     assert.equal(inputs[64].disabled,false);
+  });
+});
+
+// #913: David, Dec 23: "it won't let me change default printer".
+const DEFAULT_PRINTER = 'select[aria-label="Default printer"]';
+const readyP1S = {...offlinePrinter,state:"ready"};
+const statusOnly = {id:"wall",name:"Wall",backend:"test",state:"ready",capabilities:{statusOnly:true}};
+const chosen = (page: HTMLElement, selector: string) => page.querySelector<HTMLSelectElement>(selector)!.value;
+/** Settings → Printers in the real window, with a project present. The companion keeps `state.defaultDestinationId`. */
+async function withPrinterSettings(
+  state: {defaultDestinationId?: string; destinations: object[]},
+  answer: (method: string, params: Record<string, unknown>) => unknown,
+  exercise: (page: HTMLElement) => Promise<void>,
+  companion: Parameters<typeof withDesktop>[2] = {capabilities:{defaultPrinter:true}},
+) {
+  const { App } = await import("../src/App");
+  await withDesktop((method,params) => {
+    if (method === "objects.list") return {objects:[project]};
+    if (method === "jobs.active") return {items:[]};
+    if (method === "printers.mcps") return {packages:[]};
+    if (method === "printers.route") return {route:null};
+    return answer(method,params) ?? (method === "objects.printers" ? {...state} : assert.fail(method));
+  }, async (page,show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!,/Mount/);
+    await openSettings(page);
+    await exercise(page);
+  }, companion);
+}
+const openSettings = (page: HTMLElement) => act(async () => {
+  [...page.querySelectorAll("button")].find(b => b.textContent?.includes("⚙ Settings"))!.click();
+});
+
+test("#913: Settings → Printers saves a default printer with projects present, offline ones too, and shows it saved", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,offlinePrinter,statusOnly]};
+  const reply = pendingReply();
+  const writes: unknown[] = [];
+  await withPrinterSettings(state,(method,params) => {
+    if (method === "printers.setDefault") { writes.push(params); return reply.promise; }
+  }, async page => {
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    const option = (id: string) => page.querySelector(`${DEFAULT_PRINTER} option[value="${id}"]`)!;
+    assert.match(option("p1s").textContent!,/P1S · offline/);
+    assert.equal(option("p1s").hasAttribute("disabled"),false);
+    assert.ok(option("wall").hasAttribute("disabled"),"a printer that only reports its status can't print");
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/Saving…/);
+    assert.doesNotMatch(page.textContent!,/Saved\./);
+    assert.ok(page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled);
+    state.defaultDestinationId = "p1s";
+    await act(async () => { reply.resolve({...state}); });
+    assert.deepEqual(writes,[{destinationId:"p1s"}]);
+    assert.match(page.textContent!,/Saved\. P1S is your default printer\./);
+    assert.equal(page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled,false);
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await openSettings(page);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s","still saved when Settings opens again");
+  });
+});
+
+test("#913: no default-printer control for a companion that can't save one, or without printers", async () => {
+  const destinations = [livePrinter,offlinePrinter];
+  for (const [printers,capabilities] of [[destinations,{}],[[],{defaultPrinter:true}]] as const)
+    await withPrinterSettings({defaultDestinationId:"h3c",destinations:[...printers]},() => undefined, async page => {
+      assert.match(page.textContent!,/Your printers/);
+      assert.ok(!page.querySelector(DEFAULT_PRINTER));
+    }, {capabilities});
+});
+
+test("#913: a refused default keeps the saved one and says why; an unconfirmed one shows none until a reload answers", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S]};
+  let failure: unknown = {refused:true,message:"P1S is no longer set up."};
+  let unreadable = false;
+  let writes = 0;
+  await withPrinterSettings(state,method => {
+    if (method === "printers.setDefault") { writes++; throw failure; }
+    if (method === "objects.printers" && unreadable) throw "The companion is not answering.";
+  }, async page => {
+    const locked = () => page.querySelector<HTMLSelectElement>(DEFAULT_PRINTER)!.disabled;
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/P1S is no longer set up\./);
+    assert.doesNotMatch(page.textContent!,/Reload Printers|Saved\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    assert.equal(locked(),false);
+
+    failure = {refused:false,message:"timed out"};
+    unreadable = true;
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    assert.match(page.textContent!,/couldn’t confirm the change/);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"");
+    assert.ok(locked());
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/The companion is not answering\./);
+    assert.ok(locked(),"a failed reload settles nothing");
+    unreadable = false;
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/Your default printer didn’t change\. Choose it again\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"h3c");
+    assert.equal(locked(),false);
+
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    state.defaultDestinationId = "old"; // it was saved after all, under the printer's other id
+    await press(page,"Reload Printers");
+    assert.match(page.textContent!,/Saved\. P1S is your default printer\./);
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s");
+    assert.equal(writes,3,"nothing is ever sent again by itself");
+  });
+});
+
+test("#913: a read or an answer from before the last choice never brings the old default back", async () => {
+  const third = {...livePrinter,id:"a1",name:"A1"};
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S,third]};
+  const answers = [pendingReply(),pendingReply()];
+  let held: ReturnType<typeof pendingReply> | undefined;
+  let writes = 0;
+  await withPrinterSettings(state,method => {
+    if (method === "printers.setDefault") return answers[writes++].promise;
+    if (method === "objects.printers" && held) return held.promise;
+  }, async page => {
+    const reopen = async () => {
+      await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+      await openSettings(page);
+    };
+    await chooseOption(page,DEFAULT_PRINTER,"p1s");
+    // Settings closed and opened again while the first choice is still being saved: its read is held, and a second choice goes out.
+    const before = {...state};
+    const late = held = pendingReply();
+    await reopen();
+    await chooseOption(page,DEFAULT_PRINTER,"a1");
+    state.defaultDestinationId = "a1";
+    await act(async () => { answers[1].resolve({...state}); });
+    assert.match(page.textContent!,/Saved\. A1 is your default printer\./);
+    await act(async () => { answers[0].resolve({...before,defaultDestinationId:"p1s"}); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1","the first choice's late answer");
+    const followUp = held = pendingReply();
+    await act(async () => { late.resolve(before); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1","the read that began before the choice");
+    held = undefined;
+    await act(async () => { followUp.resolve({...state}); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"a1");
+  });
+});
+
+test("#913: another device's default shows at once, even when a read is already under way", async () => {
+  const state = {defaultDestinationId:"h3c",destinations:[livePrinter,readyP1S]};
+  const changed = pendingReply();
+  const pages: Promise<unknown>[] = [changed.promise];
+  let held: ReturnType<typeof pendingReply> | undefined;
+  await withPrinterSettings(state,method => {
+    if (method === "objects.printers" && held) return held.promise;
+  }, async page => {
+    const before = {...state};
+    const slow = held = pendingReply();
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+    await openSettings(page);
+    state.defaultDestinationId = "p1s";
+    await act(async () => {
+      changed.resolve({next:1,events:[{type:"settings.changed",title:"",body:"",data:{keys:["defaultPrinter"]}}]});
+    });
+    held = undefined;
+    await act(async () => { slow.resolve(before); });
+    assert.equal(chosen(page,DEFAULT_PRINTER),"p1s");
+    assert.doesNotMatch(page.textContent!,/Saved\./,"nothing was saved here");
+  }, {capabilities:{defaultPrinter:true}, events:() => pages.shift() ?? new Promise(() => {})});
+});
+
+test("#913: Print names the printer its preview was sliced for, only to a companion that checks it", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const saved = {...stl,printerDestinationId:undefined};
+  const slice = (destinationId: string, sha: string) => ({destinationId,sliceSha256:sha.repeat(64),
+    preview:{sha256:sha.repeat(64),views:[{name:"top",label:destinationId + " from above",png:"",width:1,height:1}]}});
+  for (const capabilities of [{defaultPrinter:true},{},undefined]) {
+    const old = pendingReply();
+    const sliced: unknown[] = [];
+    const prints: Record<string, unknown>[] = [];
+    await withDesktop((method,params) => {
+      if (method === "objects.estimate") {
+        sliced.push(params.destinationId);
+        return params.destinationId === "p1s" ? old.promise : slice("h3c","b");
+      }
+      if (method === "objects.print") { prints.push(params); return {object:saved}; }
+      if (method === "objects.get") return {object:saved};
+      return {trays:[],filaments:[]};
+    }, async (page,show) => {
+      const sheet = (defaultDestinationId: string) => createElement(PrintSheet,{project:saved,printers:[readyP1S,livePrinter],
+        defaultDestinationId,capabilities,apply(){},onClose(){}});
+      // The project follows the default, saved under the printer's other id; it changes while the first printer slices.
+      await show(sheet("old"));
+      await waitForSlice();
+      await show(sheet("h3c"));
+      await waitForSlice();
+      await act(async () => { old.resolve(slice("p1s","a")); });
+      assert.deepEqual(sliced,["p1s","h3c"]);
+      assert.ok(page.querySelector('img[alt="h3c from above"]'));
+      assert.ok(!page.querySelector('img[alt="p1s from above"]'),"the old printer's late preview");
+      await press(page,"Print on H3C");
+      assert.equal(prints.length,1);
+      assert.equal(prints[0].sliceSha256,"b".repeat(64));
+      assert.equal(prints[0].expectedDestinationId,capabilities?.defaultPrinter ? "h3c" : undefined);
+      assert.equal("expectedDestinationId" in prints[0],!!capabilities?.defaultPrinter);
+    });
+  }
+});
+
+// #912: David, Dec 23: "it only listed 4 slots of ams for the h3c even though it USED to list them all".
+const amsPrinter = {...livePrinter,capabilities:{filaments:"ams"}};
+const loadedSpool = (slot: number, destinationId = "h3c") => ({destinationId,slot,material:"PLA",name:`Spool ${slot + 1}`,
+  colour:"#112233",filamentId:"F" + slot,label:`${slot < 4 ? "A" : "B"}${slot % 4 + 1}`,feed:slot < 4 ? "a" : "b"});
+const spools = (from: number, to: number, destinationId?: string) =>
+  Array.from({length:to - from},(_,i) => loadedSpool(from + i,destinationId));
+const cannot = (list: ReturnType<typeof spools>) => list.map(f => ({...f,reason:`Slot ${f.slot + 1} can’t reach this nozzle.`}));
+const spoolSelect = (page: HTMLElement) => [...page.querySelectorAll<HTMLSelectElement>("label.field select")]
+  .find(s => s.closest("label")!.textContent!.startsWith("Loaded filament"));
+/** A picker's spools as "usable" or "blocked" slot numbers, without its placeholder. */
+const offered = (select: HTMLSelectElement) => {
+  const rows = [...select.querySelectorAll("option")].filter(o => o.getAttribute("value"));
+  const slots = (blocked: boolean) => rows.filter(o => o.hasAttribute("disabled") === blocked).map(o => Number(o.getAttribute("value")));
+  return {usable:slots(false),blocked:slots(true)};
+};
+const range = (from: number, to: number) => Array.from({length:to - from},(_,i) => from + i);
+const reasons = (page: HTMLElement) => [...page.querySelectorAll(".spool-notes li small")].map(e => e.textContent);
+async function pickSpool(select: HTMLSelectElement, slot: number) {
+  await act(async () => {
+    select.querySelector<HTMLOptionElement>(`option[value="${slot}"]`)!.selected = true;
+    select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  });
+}
+/** Print on `amsPrinter` for a one-colour STL; `reply` answers each inventory read, `sent` gets each slice's spool. */
+async function withSpools(
+  reply: () => unknown,
+  exercise: (page: HTMLElement, sent: unknown[]) => Promise<void>,
+  printer: object = amsPrinter,
+) {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const sent: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.filaments") return reply();
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") { sent.push((params.filament as {slot?: number} | undefined)?.slot); return {destinationId:"h3c"}; }
+    return {object:stl};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:stl,projects:[stl,bracket],printers:[printer as typeof livePrinter],apply(){},onClose(){}}));
+    await exercise(page,sent);
+  });
+}
+
+test("#912: all nine usable spools are choices, and a reply without unavailable spools reads as before", async () => {
+  for (const extra of [{},{unavailable:[]}])
+    await withSpools(() => ({filaments:spools(0,9).map(f => ({...f,suggested:f.slot === 8})),...extra}), async (page,sent) => {
+      assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,9),blocked:[]});
+      assert.ok(!page.querySelector(".spool-notes"));
+      await waitForSlice();
+      assert.deepEqual(sent,[8]);
+    });
+});
+
+test("#912: four usable and five blocked spools all show, each blocked one with the server's reason and never chosen", async () => {
+  const blocked = cannot(spools(4,9)).map(f => ({...f,suggested:true}));
+  await withSpools(() => ({filaments:spools(0,4),unavailable:blocked}), async (page,sent) => {
+    assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,4),blocked:range(4,9)});
+    assert.deepEqual(reasons(page),blocked.map(f => f.reason));
+    assert.match(page.textContent!,/B1 · Spool 5Slot 5 can’t reach this nozzle\./);
+    await waitForSlice();
+    assert.deepEqual(sent,[],"a blocked spool's suggestion chooses nothing");
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    await pickSpool(spoolSelect(page)!,2);
+    await waitForSlice();
+    assert.deepEqual(sent,[2]);
+    assert.equal(reasons(page).length,5);
+  });
+});
+
+test("#912: with every spool blocked nothing is sent, and Read Again recovers with nothing stale chosen", async () => {
+  // A printer that never said "ams" too: loaded spools nobody can use are not the same as none reported.
+  for (const printer of [amsPrinter,{...livePrinter,capabilities:{filaments:"single",materialChoice:true}}]) {
+    let reply: object = {filaments:[],unavailable:cannot(spools(0,9)),problem:"Load PLA on the left side first."};
+    await withSpools(() => reply, async (page,sent) => {
+      assert.match(page.textContent!,/Load PLA on the left side first\./);
+      assert.doesNotMatch(page.textContent!,/No loaded spools were reported|What’s loaded|Check the loaded spool/);
+      assert.deepEqual(offered(spoolSelect(page)!),{usable:[],blocked:range(0,9)});
+      assert.equal(reasons(page).length,9);
+      await waitForSlice();
+      assert.deepEqual(sent,[]);
+      assert.ok(desktopButton(page,"Slice again").disabled);
+
+      reply = {filaments:[],unavailable:cannot(spools(0,9,"p1s"))};
+      await press(page,"Read Again");
+      assert.match(page.textContent!,/spool list changed\. Read the spools again/);
+      assert.equal(reasons(page).length,0,"another printer's spools are never shown");
+      reply = {filaments:[],unavailable:cannot(spools(0,9))};
+      await press(page,"Read Again");
+      assert.match(page.textContent!,/None of the loaded spools can be used for this print\./);
+      reply = {filaments:spools(0,9)};
+      await press(page,"Read Again");
+      assert.deepEqual(offered(spoolSelect(page)!),{usable:range(0,9),blocked:[]});
+      assert.ok(!page.querySelector(".spool-notes"));
+      await pickSpool(spoolSelect(page)!,7);
+      await waitForSlice();
+      assert.deepEqual(sent,[7]);
+    }, printer);
+  }
+});
+
+test("#912: a refresh or another printer clears the chosen spool and the last printer's blocked rows", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const other = {...readyP1S,capabilities:{filaments:"ams"}};
+  const late = pendingReply();
+  let saved: Project = stl;
+  let reads = 0;
+  const sent: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.selectPrinter") saved = {...stl,printerDestinationId:params.destinationId as string};
+    if (method === "objects.filaments") {
+      if (saved.printerDestinationId === "p1s") return {filaments:[loadedSpool(1,"p1s")],unavailable:cannot([loadedSpool(0,"p1s")])};
+      if (++reads === 3) return late.promise;
+      // First 4 + 5; read again, the person's slot 2 is blocked as well.
+      return reads === 1 ? {filaments:spools(0,4),unavailable:cannot(spools(4,9))}
+        : {filaments:spools(3,4),unavailable:cannot([...spools(0,3),...spools(4,9)])};
+    }
+    if (method === "objects.colourMapping") return {trays:[],filaments:[]};
+    if (method === "objects.estimate") { sent.push((params.filament as {slot: number}).slot); return {destinationId:params.destinationId}; }
+    return {object:saved};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:stl,projects:[stl,bracket],printers:[amsPrinter,other],apply(){},onClose(){}}));
+    await pickSpool(spoolSelect(page)!,2);
+    await waitForSlice();
+    assert.deepEqual(sent,[2]);
+    await press(page,"Read Again");
+    assert.equal(spoolSelect(page)!.value,"");
+    assert.deepEqual(offered(spoolSelect(page)!),{usable:[3],blocked:[0,1,2,4,5,6,7,8]});
+    await waitForSlice();
+    assert.deepEqual(sent,[2],"nothing slices until a usable spool is chosen again");
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+
+    await press(page,"Read Again");
+    await chooseOption(page,"select","p1s");
+    assert.deepEqual(offered(spoolSelect(page)!),{usable:[1],blocked:[0]});
+    await act(async () => { late.resolve({filaments:[],unavailable:cannot(spools(0,9)),problem:"H3C’s old problem"}); });
+    assert.deepEqual(reasons(page),["Slot 1 can’t reach this nozzle."]);
+    assert.doesNotMatch(page.textContent!,/old problem/);
+  });
+});
+
+test("#912: a multi-colour model shows blocked spools once, never fills a part with one, and holds Print until each part has a usable spool", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const parts = {...stl,current:{model:"current/model.3mf",renders:[]}};
+  const colours = [{index:1,name:"Base",slot:0},{index:2,name:"Letters",slot:6}];
+  let reply: object = {modelVersion:"v",filaments:colours.map(({slot: _slot,...part}) => part),trays:[],
+    unavailable:cannot(spools(0,9)),problem:"No loaded spool suits these colours."};
+  const sent: unknown[] = [];
+  await withDesktop((method,params) => {
+    if (method === "objects.colourMapping") return reply;
+    if (method === "objects.estimate") { sent.push((params.filaments as {slot: number}[]).map(f => f.slot)); return {destinationId:"h3c"}; }
+    return {object:parts};
+  }, async (page,show) => {
+    const part = (name: string) => page.querySelector<HTMLSelectElement>(`select[aria-label="Spool for ${name}"]`)!;
+    await show(createElement(PrintSheet,{project:parts,projects:[parts,bracket],printers:[amsPrinter],apply(){},onClose(){}}));
+    assert.match(page.textContent!,/No loaded spool suits these colours\./);
+    assert.deepEqual(offered(part("Base")),{usable:[],blocked:range(0,9)});
+    assert.equal(reasons(page).length,9,"once, not once per part");
+    await waitForSlice();
+    assert.deepEqual(sent,[]);
+
+    reply = {modelVersion:"v",filaments:colours,trays:spools(0,4),unavailable:cannot(spools(4,9))};
+    await press(page,"Read Again");
+    assert.doesNotMatch(page.textContent!,/No loaded spool suits/);
+    assert.equal(part("Base").value,"0");
+    assert.equal(part("Letters").value,"","a proposal for a blocked spool is left to the person");
+    await waitForSlice();
+    assert.deepEqual(sent,[]);
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    await pickSpool(part("Letters"),3);
+    await waitForSlice();
+    assert.deepEqual(sent,[[0,3]]);
+
+    reply = {modelVersion:"v",filaments:colours,trays:spools(0,9).map(f => ({...f,feed:"one"}))};
+    await press(page,"Read Again");
+    assert.deepEqual(offered(part("Letters")),{usable:range(0,9),blocked:[]});
+    assert.equal(part("Letters").value,"6","recovered: the proposal stands and the old choice is gone");
+    await waitForSlice();
+    assert.deepEqual(sent,[[0,3],[0,6]]);
+  });
+});
+
+test("#912: a 3MF with no colours to map waits while the server says nothing loaded suits it", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  const plate = {...stl,current:{model:"current/plate.3mf",renders:[]}};
+  let reply: object = {filaments:[],trays:[],unavailable:cannot(spools(0,2)),problem:"The plate needs PETG."};
+  let slices = 0;
+  await withDesktop(method => {
+    if (method === "objects.colourMapping") return reply;
+    if (method === "objects.estimate") { slices++; return {destinationId:"h3c"}; }
+    return {object:plate};
+  }, async (page,show) => {
+    await show(createElement(PrintSheet,{project:plate,printers:[amsPrinter],apply(){},onClose(){}}));
+    assert.match(page.textContent!,/The plate needs PETG\./);
+    assert.equal(reasons(page).length,2);
+    await waitForSlice();
+    assert.equal(slices,0);
+    reply = {filaments:[],trays:[],unavailable:cannot(spools(0,2))};
+    await press(page,"Read Again");
+    await waitForSlice();
+    assert.equal(slices,1);
+    assert.equal(reasons(page).length,2);
+  });
+});
+
+const twoColour = {...stl,current:{model:"current/model.3mf",renders:[]}};
+test("#912: a blocked spool the printer knows nothing about shows its place and reason, and nothing made up", async () => {
+  // All a spool sensor may give: every other field is absent.
+  const bare = {slot:32,label:"AMS-3H 5",feed:"ams",destinationId:"h3c",reason:"Set this spool’s material on the printer."};
+  const partial = {...bare,slot:33,label:"AMS-3H 6",material:"PETG",colour:"#F5A3C7"};
+  const named = {...partial,slot:34,label:"AMS-3H 7",name:"Pink PETG",filamentId:"GFG02"};
+  const check = (page: HTMLElement, select: HTMLSelectElement) => {
+    assert.deepEqual(offered(select),{usable:range(0,4),blocked:[32,33,34]});
+    assert.deepEqual([...select.querySelectorAll("option[disabled]")].map(o => o.textContent),
+      ["AMS-3H 5","AMS-3H 6 · PETG","AMS-3H 7 · Pink PETG"]);
+    const rows = [...page.querySelectorAll(".spool-notes li")];
+    assert.equal(rows[0].textContent,"AMS-3H 5" + bare.reason);
+    assert.deepEqual(rows.map(row => !!row.querySelector(".swatch")),[false,true,true],"no colour is ever guessed");
+    assert.doesNotMatch(page.textContent!,/undefined|null|Unknown/i);
+  };
+  const unavailable = [bare,partial,named];
+  await withSpools(() => ({filaments:spools(0,4),unavailable}), async (page,sent) => {
+    check(page,spoolSelect(page)!);
+    await pickSpool(spoolSelect(page)!,1);
+    await waitForSlice();
+    assert.deepEqual(sent,[1]);
+  });
+  const { PrintSheet } = await import("../src/PrintSheet");
+  await withDesktop(method => method === "objects.colourMapping"
+    ? {modelVersion:"v",filaments:[{index:1,name:"Base"}],trays:spools(0,4),unavailable} : {object:twoColour},
+  async (page,show) => {
+    await show(createElement(PrintSheet,{project:twoColour,printers:[amsPrinter],apply(){},onClose(){}}));
+    check(page,page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Base"]')!);
+  });
+});
+
+test("#912: a problem no choice can lift holds Print even after every part has a spool", async () => {
+  const { PrintSheet } = await import("../src/PrintSheet");
+  let problem: string | undefined = "No loaded spool can print Letters.";
+  let slices = 0;
+  await withDesktop(method => {
+    if (method === "objects.colourMapping") return {modelVersion:"v",trays:spools(0,4),unavailable:cannot(spools(4,9)),problem,
+      filaments:[{index:1,name:"Base",slot:0},{index:2,name:"Letters",verdict:"none"}]};
+    if (method === "objects.estimate") { slices++; return {destinationId:"h3c"}; }
+    return {object:twoColour};
+  }, async (page,show) => {
+    const letters = () => page.querySelector<HTMLSelectElement>('select[aria-label="Spool for Letters"]')!;
+    await show(createElement(PrintSheet,{project:twoColour,printers:[amsPrinter],apply(){},onClose(){}}));
+    await pickSpool(letters(),2);
+    await waitForSlice();
+    assert.equal(slices,0);
+    assert.match(page.textContent!,/No loaded spool can print Letters\./);
+    assert.ok(desktopButton(page,"Slice again").disabled);
+    problem = undefined;
+    await press(page,"Read Again");
+    await pickSpool(letters(),2);
+    await waitForSlice();
+    assert.equal(slices,1);
   });
 });

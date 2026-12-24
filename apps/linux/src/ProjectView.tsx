@@ -1099,6 +1099,7 @@ export function ProjectPage({
           projects={projects}
           printers={printers}
           defaultDestinationId={defaultDestinationId}
+          capabilities={capabilities}
           apply={apply}
           onClose={() => setPrint(false)}
         />
@@ -1122,6 +1123,7 @@ export function ProjectPage({
       )}
       {settings && (
         <ProjectSettings
+          expectedPrinter={capabilities?.defaultPrinter === true ? p.printerDestinationId ?? defaultDestinationId : undefined}
           project={p}
           mutate={mutate}
           onClose={() => setSettings(false)}
@@ -1132,6 +1134,7 @@ export function ProjectPage({
   );
 }
 function ProjectSettings({
+  expectedPrinter,
   project: p,
   mutate,
   onClose,
@@ -1141,7 +1144,9 @@ function ProjectSettings({
   mutate: Mutate;
   onClose: () => void;
   onDeleted: () => void;
+  expectedPrinter?: string;
 }) {
+  const [expectedDestinationId] = useState(expectedPrinter);
   const [title, setTitle] = useState(p.title);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
@@ -1239,7 +1244,9 @@ function ProjectSettings({
       </label>
       <Action
         run={() =>
-          mutate("objects.settings.set", { id: p.id, printDefaults: defaults })
+          mutate("objects.settings.set", {
+            id: p.id, printDefaults: defaults, ...(expectedDestinationId && { expectedDestinationId }),
+          })
         }
       >
         Save print defaults

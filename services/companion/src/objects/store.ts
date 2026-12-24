@@ -117,6 +117,10 @@ export interface StmObject {
    *  project, for every later pass (`checkedSizesBrief`). Not `fit.measured`, which is the overall size from New. */
   checkedSizes?: CheckedSize[];
   preferences?: ProjectPreferences;
+  /** Private printer identity for the project's saved colour and feed. */
+  colourPrinterKey?: string;
+  /** A feed copied from print history can be displayed, but never identifies the spool now in it. */
+  historicalFeed?: true;
   /** A configured destination id; process settings and credentials stay in the companion. */
   printerDestinationId?: string;
   state: ObjectState;

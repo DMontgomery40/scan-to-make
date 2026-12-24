@@ -470,6 +470,11 @@ export function App() {
             void readHost();
           }}
           onRefresh={workspace.refresh}
+          defaultPrinter={workspace.capabilities?.defaultPrinter === true ? {
+            id: workspace.defaultDestinationId,
+            choose: workspace.setDefaultPrinter,
+            reload: workspace.reloadPrinters,
+          } : undefined}
           onPair={pair}
         />
       )}{" "}

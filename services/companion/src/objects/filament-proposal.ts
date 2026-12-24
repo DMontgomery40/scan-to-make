@@ -20,6 +20,13 @@ export const ProposalTraySchema = z.object({
   profile: z.string().startsWith('/').max(4096).optional(),
 });
 const slot = z.number().int().min(0).max(4095);
+/**
+ * A loaded spool the MCP won't print from now, with its reason in words for a person. Shown, never selectable. A
+ * sensor can report a spool the printer knows nothing else about, so what it is may be missing, and stays missing: a
+ * selectable tray still owes all of it. Anything else on a row (a profile path) is dropped here.
+ */
+const UnavailableTraySchema = ProposalTraySchema.pick({slot: true, label: true, name: true, colour: true, material: true, filamentId: true, feed: true})
+  .partial({name: true, colour: true, material: true, filamentId: true}).extend({reason: z.string().trim().min(1).max(1024)});
 const singleSpool = z.object({
   proposedSlot: slot.optional(), selectedSlot: slot.optional(),
   useSlicerDefault: z.literal(true).optional(), spoolId: z.number().int().positive().optional(),
@@ -37,6 +44,7 @@ export const FilamentProposalSchema = z.object({
   single: singleSpool.optional(),
   contract: z.literal('counterpart/1'),
   trays: z.array(ProposalTraySchema).max(256),
+  unavailable: z.array(UnavailableTraySchema).max(256).optional(),
   proposal: z.array(z.object({
     index: z.number().int().min(1).max(64),
     slot: z.number().int().min(0).max(4095).optional(),
@@ -50,9 +58,23 @@ export const FilamentProposalSchema = z.object({
 });
 export type FilamentProposal = z.infer<typeof FilamentProposalSchema>;
 export type ProposalTray = z.infer<typeof ProposalTraySchema>;
+export type UnavailableTray = z.infer<typeof UnavailableTraySchema>;
 
 /** The MCP's result, or undefined when it isn't a `counterpart/1` proposal. */
 export function readFilamentProposal(value: unknown): FilamentProposal | undefined {
   const parsed = FilamentProposalSchema.safeParse(value);
   return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * Whether an answer contradicts itself about its blocked spools: a slot listed twice or also offered, a blocked slot
+ * proposed or mapped, or every spool blocked without a refusal. Nothing may be shown, sliced or sent from it.
+ */
+export function conflictingSpools({unavailable, trays, proposal, mapping, single, problems}: FilamentProposal): boolean {
+  if (!unavailable?.length) return false;
+  const blocked = new Set(unavailable.map(tray => tray.slot));
+  const used = [...trays, ...proposal, ...(mapping ?? [])].map(row => row.slot)
+    .concat(single?.proposedSlot, single?.selectedSlot, single?.selection?.amsSlots ?? []);
+  return blocked.size !== unavailable.length || used.some(value => value !== undefined && blocked.has(value))
+    || (!trays.length && !problems.length && !single?.needsChoice);
 }

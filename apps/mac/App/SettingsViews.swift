@@ -405,7 +405,10 @@ struct PrintersSettings: View {
                         HStack(spacing:12) {
                             Image(systemName:printer.mcpName == "bambu-printer-mcp" ? "printer.fill" : "printer").font(.title3).frame(width:26)
                             VStack(alignment:.leading, spacing:2) {
-                                Text(printer.name).font(.body.weight(.medium))
+                                HStack(spacing:6) {
+                                    Text(printer.name).font(.body.weight(.medium))
+                                    if printers.count > 1, printer.id == objects.savedDefaultPrinter { DefaultPrinterTag() }
+                                }
                                 Text([printer.mcpName, printer.address].compactMap { $0 }.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -427,6 +430,7 @@ struct PrintersSettings: View {
                 Text("Counterpart finds printers in your MCP configs, and the ones you add here. The connection is the printer MCP’s own setting: changing it here changes it in that MCP.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            DefaultPrinterSettings(objects:objects)
             Section {
                 HStack {
                     Label("Spare filament", systemImage: "swatchpalette")

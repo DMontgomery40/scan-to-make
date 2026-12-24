@@ -1888,7 +1888,10 @@ private struct PhoneProjectSettings: View {
         var colours: [ProjectSettingsForm.Colour] = []
         var filamentProblem: String?
         do {
-            colours = try await store.mac.filaments(id).map { spool in
+            let loaded = try await store.mac.filaments(id)
+            // A blocked spool can't be a default; with nothing else loaded, say why there is no choice (#912).
+            filamentProblem = loaded.nothingToChoose
+            colours = loaded.filaments.map { spool in
                 .init(id: String(spool.slot), name: spool.title,
                     value: .object(spool.isExternal ? ["external": .bool(true)] : ["amsSlot": .number(Double(spool.slot))]))
             }
@@ -1896,7 +1899,8 @@ private struct PhoneProjectSettings: View {
         } catch { filamentProblem = (error as? CompanionError)?.message ?? "Couldn't read the printer's filament." }
         return .init(printers: catalog.destinations.map { .init(id: $0.id, name: $0.name,
             quality: $0.offersQuality, strength: $0.offersStrength, copies: $0.capabilities?.copies == true, materialChoice: $0.capabilities?.materialChoice == true) },
-            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: ["connected", "not-running"].contains(fusion ?? ""), filamentProblem: filamentProblem)
+            defaultPrinter: catalog.defaultDestinationId, colours: colours, fusionAvailable: ["connected", "not-running"].contains(fusion ?? ""), filamentProblem: filamentProblem,
+            checksPrinter: store.macCapabilities.contains("defaultPrinter"))
     }
 }
 

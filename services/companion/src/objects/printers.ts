@@ -6,7 +6,7 @@ import {basename, delimiter, dirname, isAbsolute, join, resolve} from 'node:path
 import {parseEnv} from 'node:util';
 import {printerHandoffConfigSchema, printerTypeSchema, type PrinterBackend, type PrinterHandoffConfig, type PrinterMcpProcess} from '@scan-to-make/printer-handoff';
 import {parseToml} from './toml.js';
-import {CHOSEN_NAME_MARKER, findBambuRoute, readProfiles, readsRouteSettings, settingsGap, type RouteSource} from '../printing/profiles.js';
+import {CHOSEN_NAME_MARKER, findBambuRoute, inProfileOrder, readDefaultPrinter, readProfiles, readsRouteSettings, settingsGap, writeDefaultPrinter, type RouteSource} from '../printing/profiles.js';
 import {hostEnvironment, resolveMcpInstall} from '../printing/mcp-install.js';
 import {field, kindFor, readSetupCache, webEndpointKey, type McpSetup} from '../printing/mcp-setup.js';
 
@@ -34,6 +34,8 @@ export type PrinterOrigin = 'printer-handoff' | 'counterpart' | 'claude-code' | 
 
 export interface PrinterCatalog {
   defaultDestinationId: string;
+  /** Available with durable profile storage. False result means the printer disappeared. */
+  setDefault?(id: string): Promise<boolean>;
   destinations: PrinterDestination[];
   /** `current` is only the host's empty install target (`placeholderEntryPoint`), never listed: with no destination
    * listed this computer has no printer yet (#834). */
@@ -52,7 +54,7 @@ export interface PrinterCatalog {
   /** The key a per-printer MCP choice is stored under (`serial:…`, else a host key). */
   choiceKey(id: string): string | undefined;
   /** Reads every source again, in place: everything holding this catalog sees the new list. */
-  reload(): Promise<void>;
+  reload(removedId?: string): Promise<void>;
 }
 
 export interface PrinterCatalogOptions {
@@ -283,21 +285,51 @@ function winners(candidates: Candidate[], choices: Record<string, PrinterBackend
   return {chosen: result, groups: [...groups.values()]};
 }
 
+/** A different serial at a reused address must never inherit a choice, a tray or a preview. */
+function identity(key: string | undefined, canonical: string) {
+  return createHash('sha256').update(key ?? 'profile:' + canonical).digest('hex');
+}
+export function printerIdentity(catalog: PrinterCatalog | undefined, id: string): string {
+  return identity(catalog?.choiceKey?.(id), catalog?.canonical(id) ?? id);
+}
+
 /** Reads configured profiles only. Does not start MCP processes or contact printers. */
 export async function loadPrinterCatalog(current: PrinterHandoffConfig, options: PrinterCatalogOptions = {}): Promise<PrinterCatalog> {
   let state = await buildCatalog(current, options);
-  const catalog: PrinterCatalog = {defaultDestinationId: state.defaultDestinationId, destinations: state.destinations, placeholder: state.placeholder,
+  const path = options.profilesPath;
+  const catalog: PrinterCatalog = {
+    get defaultDestinationId() { return state.defaultDestinationId; },
+    get destinations() { return state.destinations; },
+    get placeholder() { return state.placeholder; },
     resolve(id) { const config = state.configs.get(id); return config ? structuredClone(config) : undefined; },
     canonical(id) { return state.canonical.get(id); },
     namedByUser(id) { return state.named.has(state.canonical.get(id) ?? id); },
     entries() { return state.candidates.map(candidate => ({id: candidate.id, backend: candidate.backend, config: structuredClone(candidate.config)})); },
     choiceKey(id) { return state.choiceKeys.get(id); },
-    async reload() {
-      state = await buildCatalog(current, options);
-      catalog.defaultDestinationId = state.defaultDestinationId;
-      catalog.destinations = state.destinations;
-      catalog.placeholder = state.placeholder;
+    reload(removedId) {
+      return inProfileOrder(async () => {
+        const next = await buildCatalog(current, options);
+        // Only explicit removal can clear the choice. A temporarily missing profile cannot.
+        if (path && removedId && next.preference && printerIdentity(catalog, removedId) === next.preference
+            && !next.destinations.some(({id}) => identity(next.choiceKeys.get(id), id) === next.preference))
+          await writeDefaultPrinter(path);
+        state = next;
+      });
     }};
+  if (path) catalog.setDefault = id => {
+    const key = printerIdentity(catalog, id);
+    return inProfileOrder(async () => {
+      const listed = state.canonical.get(id);
+      if (!listed || !state.destinations.some(item => item.id === listed) || printerIdentity(catalog, listed) !== key) return false;
+      // A removal may already have reached disk while runtime refresh is queued.
+      const fresh = await buildCatalog(current, options);
+      if (!fresh.destinations.some(item => identity(fresh.choiceKeys.get(item.id), item.id) === key)) return false;
+      await writeDefaultPrinter(path, key);
+      state.defaultDestinationId = listed;
+      state.destinations = [...state.destinations].sort((a, b) => Number(b.id === listed) - Number(a.id === listed));
+      return true;
+    });
+  };
   return catalog;
 }
 
@@ -449,7 +481,9 @@ async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatal
       .map(backend => ({backend, destinationId: backend === winner.backend ? winner.id : pick(backend)})));
   }
   const listed = candidates.filter(candidate => chosen.get(candidate) === candidate && !(placeholder && candidate.id === 'current'));
-  const defaultDestinationId = (placeholder ? listed[0]?.id : undefined) ?? canonical.get('current')!;
+  const originalDestinationId = (placeholder ? listed[0]?.id : undefined) ?? canonical.get('current')!;
+  const preference = await readDefaultPrinter(options.profilesPath);
+  const defaultDestinationId = (preference && listed.find(item => identity(choiceKeys.get(item.id), item.id) === preference)?.id) ?? originalDestinationId;
   // Printers nobody named, in the order they were added: "Your printer", then "Printer 2", "Printer 3".
   const chosenNames = new Set(listed.filter(item => named.has(item.id)).map(item => item.name));
   const unnamed = new Map<string, string>();
@@ -467,5 +501,5 @@ async function buildCatalog(current: PrinterHandoffConfig, options: PrinterCatal
     .map(({id, name, backend, model, address, source, origin, folder, incomplete}) => ({id, name: unnamed.get(id) ?? name, backend, ...(model ? {model} : {}), ...(address ? {address} : {}), source, origin,
       ...(aliases.has(id) ? {aliases: aliases.get(id)!} : {}),
       ...(alternatives.has(id) ? {mcps: alternatives.get(id)!} : {}), ...(origin === 'counterpart' && folder ? {folder} : {}), ...(incomplete ? {incomplete} : {})}));
-  return {defaultDestinationId, destinations, configs, canonical, candidates, choiceKeys, placeholder, named};
+  return {defaultDestinationId, preference, destinations, configs, canonical, candidates, choiceKeys, placeholder, named};
 }

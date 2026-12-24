@@ -97,6 +97,8 @@ export interface FilamentProposalInput {
   painted?: {index: number; colour?: string; material?: string; prints?: boolean}[];
   chosen?: {index: number; slot: number; colour?: string; material?: string; filamentId?: string}[];
   sliced?: boolean;
+  /** Local handoff only. The MCP gets a temporary path when it advertises sliced_project. */
+  slicedProject?: {bytes: Buffer; plateIndex: number};
 }
 
 function fail(code: string): never { throw new PrinterMcpError(code); }
@@ -396,8 +398,23 @@ export class PrinterHandoffRunner {
   async proposeFilaments(input: FilamentProposalInput, signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
-      const args = this.#filamentArgs(session, 'counterpart_propose_filaments', input);
-      return resultValue(await call(session, 'counterpart_propose_filaments', args, {...(signal ? {signal} : {}), failFast: shared}));
+      const {slicedProject, ...wire} = input;
+      const name = 'counterpart_propose_filaments';
+      const args = this.#filamentArgs(session, name, wire);
+      const propose = async (fields: Record<string, unknown>) =>
+        resultValue(await call(session, name, fields, {...(signal ? {signal} : {}), failFast: shared}));
+      if (!slicedProject || !wire.sliced || !Object.hasOwn(session.getTool(name).inputSchema.properties ?? {}, 'sliced_project'))
+        return propose(args);
+      signal?.throwIfAborted();
+      const work = await mkdtemp(join(tmpdir(), 'counterpart-plate-'));
+      try {
+        const path = join(work, 'model.3mf');
+        await writeFile(path, slicedProject.bytes, {mode: 0o600, signal});
+        signal?.throwIfAborted();
+        return await propose({...args, sliced_project: {three_mf_path: path, plate_index: slicedProject.plateIndex}});
+      } finally {
+        await rm(work, {recursive: true, force: true});
+      }
     });
   }
 

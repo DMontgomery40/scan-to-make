@@ -212,7 +212,7 @@ export function createControlDispatcher(services: ControlServices) {
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
           pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:!!capture?.scanProcessing,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
             objectsCreate:!!services.objects,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
-            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
+            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
         }
         case 'blender.status':
@@ -354,10 +354,10 @@ export function createControlDispatcher(services: ControlServices) {
         }
         case 'jobs.active': parameters[method].parse(raw); return await activeJobs();
         case 'jobs.list': return await jobIndex(parameters[method].parse(raw));
-        case 'confirmations.list': return {items:printHandoff?.relay.pending() ?? []};
+        case 'confirmations.list': return {items:printHandoff?.relay.pending({unclaimedOnly:true}) ?? []};
         case 'confirmations.answer': {
           const {id,answer} = parameters[method].parse(raw);
-          if (!printHandoff?.relay.pending().some(item => item.id === id && item.expiresAtMs > Date.now()) || !printHandoff.relay.respond(id,answer)) throw new ControlFailure('not-found');
+          if (!printHandoff?.relay.pending({unclaimedOnly:true}).some(item => item.id === id && item.expiresAtMs > Date.now()) || !printHandoff.relay.respond(id,answer)) throw new ControlFailure('not-found');
           return {answered:true};
         }
         case 'doors.prepare': return await prepareDoor(parameters[method].parse(raw));
@@ -379,7 +379,7 @@ export function createControlDispatcher(services: ControlServices) {
         case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
         case 'filaments.list': case 'filaments.save': case 'filaments.remove':
-        case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.route': case 'settings.get': case 'settings.set': {
+        case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate) {
             parameters[method].parse(raw);
@@ -427,8 +427,8 @@ export function createControlDispatcher(services: ControlServices) {
                 ...(services.appUpdate ? {updateBusy: services.appUpdate.busy()} : {})};
             }
             if (method === 'objects.printers') return objects.printers();
-            if (method === 'objects.filaments') return {filaments: await objects.filaments(parameters[method].parse(raw).id)};
-            if (method === 'objects.colourMapping') return objects.colourMapping(parameters[method].parse(raw).id);
+            if (method === 'objects.filaments') return await objects.filamentMenu(parameters[method].parse(raw).id);
+            if (method === 'objects.colourMapping') return await objects.colourMapping(parameters[method].parse(raw).id);
             if (method === 'objects.passActivity') {
               const {id, index} = parameters[method].parse(raw);
               return {activity: await objects.passActivity(id, index)};
@@ -455,6 +455,7 @@ export function createControlDispatcher(services: ControlServices) {
                 throw error;
               }
             }
+            if (method === 'printers.setDefault') return await objects.setDefaultPrinter(parameters[method].parse(raw).destinationId);
             if (method === 'printers.route') {
               const {destinationId, route} = parameters[method].parse(raw);
               return {route: await objects.printRoute(destinationId, route) ?? null};

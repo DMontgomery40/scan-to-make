@@ -113,7 +113,7 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" { return "projects:write" }
             if is_("/v1/printers/mcp/[^/]+/update") { return "projects:write" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
-            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/mcp") { return "projects:write" }
+            if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(mcp|default)") { return "projects:write" }
             // Add printer… (the Mac also checks printing, `printer-handoff:use`; every phone pairing has both).
             if is_("/v1/printers/setup/(discover|check|obtain|add)") { return "projects:write" }
         default: break
@@ -277,6 +277,9 @@ public final class CompanionClient: @unchecked Sendable {
         case 405: return .unsupported
         // The Mac's own sentence, whatever the status, when it says the message is written for the person (Nov 6).
         case _ where !(error?["sentence"]?.string ?? "").isEmpty: return CompanionError(code: code ?? "refused", message: error!["sentence"]!.string!)
+        // Offered only with `defaultPrinter`, so a 404 is about the printer, not an older companion.
+        case 404 where path.hasPrefix("/v1/objects/printers/") && path.hasSuffix("/default"):
+            return CompanionError(code: "not-found", message: "That printer is no longer set up on your Mac.")
         case 404: return CompanionError(code: "not-found", message: "This is no longer on your Mac.")
         case 409: return CompanionError(code: "conflict", message: message ?? "Wait until the current step finishes.")
         case 503: return CompanionError(code: "unavailable", message: path.hasSuffix("/camera.jpg") ? "The printer's camera isn't answering right now."
@@ -291,7 +294,6 @@ public final class CompanionClient: @unchecked Sendable {
     private struct One: Decodable { var object: Project }
     private struct Many: Decodable { var objects: [Project] }
     private struct Deleted: Decodable { var deleted: Bool }
-    private struct Filaments: Decodable { var filaments: [PrinterFilament] }
     private struct SparesReply: Decodable { var spools: [SpareFilament] }
     private struct ActivityReply: Decodable { var activity: [Project.Activity] }
 
@@ -496,8 +498,8 @@ public final class CompanionClient: @unchecked Sendable {
     public func choosePrinterMcp(_ destinationId: String, backend: String) async throws -> String {
         try await request("PUT", Self.printerPath(destinationId, "mcp"), json: ["backend": backend], as: McpReply.self, timeout: 40).destinationId
     }
-    public func filaments(_ id: String) async throws -> [PrinterFilament] {
-        try await request("GET", "/v1/objects/\(id)/filaments", as: Filaments.self).filaments
+    public func filaments(_ id: String) async throws -> LoadedSpools {
+        try await request("GET", "/v1/objects/\(id)/filaments", as: LoadedSpools.self)
     }
     /// A multi-part model's filaments, the loaded spools, and the suggested spool for each colour.
     public func colourMapping(_ id: String) async throws -> ColourMapping {
@@ -523,10 +525,14 @@ public final class CompanionClient: @unchecked Sendable {
         // The companion may slice for 600 s (630 s with what it reads first): wait a little longer than that.
         return try await request("POST", "/v1/objects/\(id)/estimate", json: json, as: SliceEstimate.self, timeout: 640)
     }
-    /// Starts preparing the print. The printer MCP still asks its own confirmation.
-    public func print(_ id: String, choice: PrintChoice, overrideDefaults: Bool = false, expectedPlate: String? = nil) async throws -> Project {
+    /// Starts preparing the print. The printer MCP still asks its own confirmation. `expectedDestinationId` is the printer
+    /// the preview was made for (`SliceEstimate.destinationId`): the Mac refuses to print anywhere else. Only for a
+    /// companion with `defaultPrinter`; an older one refuses the field.
+    public func print(_ id: String, choice: PrintChoice, overrideDefaults: Bool = false, expectedPlate: String? = nil,
+                      expectedDestinationId: String? = nil) async throws -> Project {
         var body = choice.body
         if let expectedPlate { body["expectedPlate"] = expectedPlate }
+        if let expectedDestinationId { body["expectedDestinationId"] = expectedDestinationId }
         // Standard is an explicit choice when replacing a saved Fine/Strong project default.
         if overrideDefaults { body["quality"] = choice.quality.rawValue; body["strength"] = choice.strength.rawValue }
         return try await request("POST", "/v1/objects/\(id)/print", json: body, as: One.self).object

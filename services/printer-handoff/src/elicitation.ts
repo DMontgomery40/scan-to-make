@@ -33,7 +33,9 @@ export interface ElicitationContext {
 
 export interface ElicitationRelay {
   request(request: ElicitRequest, context?: ElicitationContext): Promise<ElicitResult>;
-  pending(): PendingElicitation[];
+  pending(options?: {unclaimedOnly?: boolean}): PendingElicitation[];
+  /** A project will take this answer after its final printer and spool checks. */
+  claim(id: string): void;
   respond(id: string, answer: ElicitationAnswer): boolean;
   subscribe(listener: (pending: PendingElicitation) => void): () => void;
   cancelAll(): void;
@@ -48,6 +50,7 @@ const answerSchema = z.union([
 ]);
 
 interface PendingEntry {
+  claimed?: boolean;
   snapshot: PendingElicitation;
   resolve: (result: ElicitResult) => void;
   timer: NodeJS.Timeout;
@@ -100,8 +103,14 @@ export class InMemoryElicitationRelay implements ElicitationRelay {
     });
   }
 
-  pending(): PendingElicitation[] {
-    return [...this.#pending.values()].map(entry => structuredClone(entry.snapshot));
+  claim(id: string): void {
+    const entry = this.#pending.get(id);
+    if (entry) entry.claimed = true;
+  }
+
+  pending(options?: {unclaimedOnly?: boolean}): PendingElicitation[] {
+    return [...this.#pending.values()].filter(entry => !options?.unclaimedOnly || !entry.claimed)
+      .map(entry => structuredClone(entry.snapshot));
   }
 
   respond(id: string, answer: ElicitationAnswer): boolean {

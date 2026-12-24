@@ -221,30 +221,9 @@ struct PrintInventoryRequest: Equatable {
     let retry: Int
 
     /// A single-spool list can contain choices for more than one printer. A model mapping is already positional.
-    func choices(in reported: [PrinterFilament]) throws -> [PrinterFilament] {
-        let matches = reported.filter { $0.destinationId == source.destination }
-        if !reported.isEmpty && matches.isEmpty {
-            throw ControlRemoteError(code: "conflict", message: "The spools belong to another printer. Read the spools again.")
-        }
-        try validate(matches)
-        return matches
-    }
+    func choices(in reported: LoadedSpools) throws -> LoadedSpools { try reported.checked(for: source.destination) }
 
-    func validate(_ trays: [PrinterFilament]) throws {
-        guard trays.allSatisfy({ $0.destinationId == source.destination }),
-              Set(trays.map(\.slot)).count == trays.count else {
-            throw ControlRemoteError(code: "conflict", message: "The printer’s spool list changed. Read the spools again.")
-        }
-    }
-
-    /// A replacement in the same slot needs a fresh choice. Labels and suggestions can change independently.
-    static func slot(keeping previous: PrinterFilament?, in trays: [PrinterFilament], suggested: Int?) -> Int? {
-        guard let previous else { return suggested }
-        return trays.first {
-            $0.destinationId == previous.destinationId && $0.slot == previous.slot && $0.filamentId == previous.filamentId
-                && $0.material == previous.material && $0.colour == previous.colour && $0.feed == previous.feed
-        }?.slot
-    }
+    func validate(_ mapping: ColourMapping) throws { try mapping.check(for: source.destination) }
 }
 
 struct PrintPreviewRequest: Equatable {
@@ -293,7 +272,9 @@ private struct ProjectPrintSheet: View {
     let createdPlate: Bool
     let startPlate: (Project, PrinterDestination) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var filaments: [PrinterFilament] = []
+    /// What the printer has loaded: the choices, and the spools that can't be used now (#912).
+    @State private var loaded = LoadedSpools()
+    private var filaments: [PrinterFilament] { loaded.filaments }
     @State private var filamentState = Loading.loading
     @State private var inventoryRetry = 0
     @State private var loadedInventory: PrintInventoryRequest?
@@ -301,7 +282,6 @@ private struct ProjectPrintSheet: View {
     /// A multi-part model: its filaments, the loaded spools, and the spool chosen for each (filament index → slot).
     @State private var mapping: ColourMapping?
     @State private var mappingSlots: [Int: Int] = [:]
-    @State private var coloursHeight: CGFloat = 80
     @State private var quality = PrintSettings.Quality.standard
     @State private var strength = PrintSettings.Strength.standard
     /// The person chose Quality / Strength in this sheet; until then each starts at a designer's file's own settings.
@@ -351,7 +331,7 @@ private struct ProjectPrintSheet: View {
     /// The printer's spools, and a multi-colour model's mapping to them, have answered: what Print would slice is known.
     private var settled: Bool { filamentState == .done && loadedInventory == inventoryRequest }
     private var needsSpool: Bool {
-        !published && chosen == nil && (!filaments.isEmpty || printer?.capabilities?.filaments == "ams")
+        !published && (loaded.stuck != nil || chosen == nil && (!filaments.isEmpty || loaded.hasBlocked || printer?.capabilities?.filaments == "ams"))
     }
     private var spoolNote: String? { chosen?.suggestion ?? (estimateState == .done ? estimate?.spoolNote : nil) }
     private var settingsServed: Bool { model.capabilities?.printSettings == true }
@@ -451,7 +431,7 @@ private struct ProjectPrintSheet: View {
         .frame(width: 720)
         .tint(.filament)
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
-        .task(id: inventory) { await loadFilaments(inventory) }
+        .latestTask(id: inventory) { await loadFilaments(inventory) }
         // "I checked the printer" was about the plate it was ticked for.
         .onChange(of: object.selectedPlate?.id) { checked = false }
         // The MCP's answer can arrive while the sheet is open: a designer's file then starts at its own settings.
@@ -461,7 +441,7 @@ private struct ProjectPrintSheet: View {
         }
         // The model's version too: a correction rewrites the same current/model.stl, and a refusal of the old one
         // must not hold Print for the new one. The chosen spools too: they change what the estimate slices.
-        .task(id: preview) { await loadEstimate(preview) }
+        .latestTask(id: preview) { await loadEstimate(preview) }
     }
 
     private var printOptions: some View {
@@ -472,7 +452,7 @@ private struct ProjectPrintSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Colors").font(.headline)
-                    if settled && !filaments.isEmpty {
+                    if settled && !loaded.isEmpty {
                         Button("Refresh spools", systemImage: "arrow.clockwise") { inventoryRetry += 1 }
                             .labelStyle(.iconOnly).buttonStyle(.borderless).help("Read the printer’s spools again")
                             .accessibilityIdentifier("refresh-filaments")
@@ -520,7 +500,7 @@ private struct ProjectPrintSheet: View {
                         Task { await model.selectPrinter(object.id, destinationId: destination.id) }
                     } label: {
                         PrinterCard(printer: destination, selected: destination.id == printer?.id,
-                                    spools: destination.id == printer?.id && settled ? filaments : [])
+                                    loaded: destination.id == printer?.id && settled ? loaded : .init())
                     }
                     .buttonStyle(.plain)
                     .disabled(model.working.contains(object.id) || !destination.canPreparePrint)
@@ -550,7 +530,8 @@ private struct ProjectPrintSheet: View {
         default:
             if filaments.isEmpty && needsSpool {
                 HStack {
-                    Text("No loaded spools were reported.").foregroundStyle(.secondary)
+                    // Blocked spools aren't an empty printer: they are listed below, with their reasons.
+                    Text(loaded.hasBlocked ? "Nothing to choose now." : "No loaded spools were reported.").foregroundStyle(.secondary)
                     Button("Read Again") { inventoryRetry += 1 }.accessibilityIdentifier("retry-filaments")
                 }
             } else if filaments.isEmpty {
@@ -583,6 +564,7 @@ private struct ProjectPrintSheet: View {
                     Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false, vertical:true)
                 }
             }
+            if loaded.hasBlocked { NaturalHeightScroll(max: 200) { UnavailableSpools(loaded.unavailable, problem: loaded.problem) } }
         }
     }
 
@@ -691,7 +673,9 @@ private struct ProjectPrintSheet: View {
             }
         default:
             if let mapping, !mapping.filaments.isEmpty {
-                ScrollView {
+                // A max height alone can collapse to a single row as the preview arrives.
+                // Show the choices at their natural height and scroll only longer lists.
+                NaturalHeightScroll(max: mapping.report.hasBlocked ? 260 : 176) {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(mapping.filaments) { filament in
                             VStack(alignment: .leading, spacing: 2) {
@@ -702,21 +686,19 @@ private struct ProjectPrintSheet: View {
                             }
                         }
                         if mapping.trays.isEmpty {
-                            Text("No loaded spools were reported. Load a spool, then try again.").foregroundStyle(.secondary)
+                            if !mapping.report.hasBlocked { Text("No loaded spools were reported. Load a spool, then try again.").foregroundStyle(.secondary) }
                             Button("Read Again") { inventoryRetry += 1 }.accessibilityIdentifier("retry-filaments")
                         }
                         if mixedFeedSources {
                             Text("One print feeds from one source: put every colour on AMS spools, or every colour on the external spool.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        if mapping.report.hasBlocked { UnavailableSpools(mapping.unavailable, problem: mapping.problem) }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { coloursHeight = $0 }
                 }
-                // A max height alone can collapse to a single row as the preview arrives.
-                // Show the choices at their natural height and scroll only longer lists.
-                .frame(height: min(176, coloursHeight))
             } else {
                 Text("Keeps the model’s filament assignments. The printer service confirms the loaded spools.").font(.callout)
+                if loaded.hasBlocked { NaturalHeightScroll(max: 200) { UnavailableSpools(loaded.unavailable, problem: loaded.problem) } }
             }
         }
     }
@@ -813,7 +795,7 @@ private struct ProjectPrintSheet: View {
                 }
                 Text("Drawn from the sliced file this button sends.").font(.caption2).foregroundStyle(.tertiary)
             } else if settled && (needsSpool || !mappingReady) {
-                Text("Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
+                Text(mapping?.stuck ?? loaded.stuck ?? "Choose a spool for each colour to see the preview.").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else if let failure = previewFailure {
                 Label("Couldn’t preview this plate", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -853,8 +835,7 @@ private struct ProjectPrintSheet: View {
     private var mappingReady: Bool {
         guard published else { return true }
         if !settled { return false }
-        guard let mapping, !mapping.filaments.isEmpty else { return true }
-        return chosenSpoolPerColour != nil && !mixedFeedSources
+        return mapping?.ready(slots: mappingSlots) ?? true
     }
 
     private var canPrint: Bool {
@@ -875,7 +856,7 @@ private struct ProjectPrintSheet: View {
     }
 
     private func send() {
-        guard canPrint, let request = presentedPreview, let hash = shownSlice else { return }
+        guard canPrint, let request = presentedPreview, let hash = shownSlice, let previewed = estimate?.destinationId else { return }
         let source = request.inventory.source
         let confirmed = uncertain && checked
         let filament = published ? nil : chosen
@@ -886,9 +867,11 @@ private struct ProjectPrintSheet: View {
             let sent: Bool
             if !request.filaments.isEmpty {
                 sent = await model.print(source.project, checked: confirmed, settings: settings,
-                                         filaments: request.filaments, modelVersion: request.mappingVersion, expectedPlate: source.plate)
+                                         filaments: request.filaments, modelVersion: request.mappingVersion, expectedPlate: source.plate,
+                                         expectedDestinationId: previewed)
             } else {
-                sent = await model.print(source.project, checked: confirmed, settings: settings, filament: filament, expectedPlate: source.plate)
+                sent = await model.print(source.project, checked: confirmed, settings: settings, filament: filament, expectedPlate: source.plate,
+                                         expectedDestinationId: previewed)
             }
             if sent { dismiss() }
         }
@@ -897,38 +880,32 @@ private struct ProjectPrintSheet: View {
     private func loadFilaments(_ request: PrintInventoryRequest) async {
         guard !Task.isCancelled, request == inventoryRequest else { return }
         if loadedInventory?.source != request.source {
-            filaments = []; slot = nil; mapping = nil; mappingSlots = [:]
+            loaded = .init(); slot = nil; mapping = nil; mappingSlots = [:]
         }
         guard let destination = request.source.destination else { filamentState = .idle; return }
         filamentState = .loading
         do {
             if request.source.published {
-                let loaded = try await model.colourMapping(request.source.project)
+                let latest = try await model.colourMapping(request.source.project)
                 guard !Task.isCancelled, request == inventoryRequest else { return }
-                try request.validate(loaded.trays)
-                // Keep an existing choice only on a reread of this exact version of the model.
-                let previous = mapping?.modelVersion == loaded.modelVersion ? mapping : nil
-                var slots: [Int: Int] = [:]
-                for part in loaded.filaments {
-                    let old = previous?.trays.first { $0.slot == mappingSlots[part.index] }
-                    slots[part.index] = PrintInventoryRequest.slot(keeping: old, in: loaded.trays, suggested: part.slot)
-                }
-                mapping = loaded
-                mappingSlots = slots
-                filaments = loaded.trays
+                try request.validate(latest)
+                // Keeps each choice only on a reread of this exact version of the model, while its spool is still available.
+                mappingSlots = latest.slots(keeping: mapping, chosen: mappingSlots)
+                mapping = latest
+                loaded = latest.report
             } else {
                 let reported = try await model.filaments(request.source.project)
                 guard !Task.isCancelled, request == inventoryRequest else { return }
-                let list = try request.choices(in: reported)
-                slot = PrintInventoryRequest.slot(keeping: chosen, in: list, suggested: PrintSettings.suggestedSlot(list, for: destination))
-                filaments = list
+                let latest = try request.choices(in: reported)
+                slot = LoadedSpools.slot(keeping: chosen, in: latest.filaments, suggested: PrintSettings.suggestedSlot(latest.filaments, for: destination))
+                loaded = latest
             }
             loadedInventory = request
             filamentState = .done
         } catch {
             guard !Task.isCancelled, request == inventoryRequest else { return }
             let fallback = request.source.published ? "Couldn’t match this model’s colors to the loaded spools." : "Couldn’t read the printer’s filament."
-            filamentState = .failed((error as? ControlRemoteError)?.message.nilIfEmpty ?? fallback)
+            filamentState = .failed((error as? SpoolReportError)?.rawValue ?? (error as? ControlRemoteError)?.message.nilIfEmpty ?? fallback)
         }
     }
 
@@ -970,11 +947,25 @@ private struct ProjectPrintSheet: View {
     }
 }
 
-/// One printer in the sheet, with every usable spool it reports.
+/// Content at its natural height, scrolling only past `max`: a short list never scrolls and a long one never pushes the
+/// rest of the sheet off screen.
+private struct NaturalHeightScroll<Content: View>: View {
+    let max: CGFloat
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 80
+    var body: some View {
+        ScrollView {
+            content.onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height = $0 }
+        }
+        .frame(height: min(max, height))
+    }
+}
+
+/// One printer in the sheet, with every spool it reports: the ones it can't use now faded, with a line through them.
 struct PrinterCard: View {
     let printer: PrinterDestination
     let selected: Bool
-    var spools: [PrinterFilament] = []
+    var loaded = LoadedSpools()
     private var detail: String {
         let state = printer.displayState?.capitalized ?? "Checking…"
         guard let model = printer.model, !model.isEmpty, !printer.name.localizedCaseInsensitiveContains(model) else { return state }
@@ -990,11 +981,12 @@ struct PrinterCard: View {
             }
             Text(detail).font(.caption2).foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 11, maximum: 11), spacing: 3)], alignment: .leading, spacing: 3) {
-                ForEach(spools) { SpoolDot(hex: $0.colour, size: 11) }
+                ForEach(loaded.filaments) { SpoolDot(hex: $0.colour, size: 11) }
+                ForEach(loaded.unavailable) { UnavailableSpoolDot($0, size: 11) }
             }
             .frame(minHeight: 11)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(spools.map(\.title).joined(separator: ", "))
+            .accessibilityLabel((loaded.filaments.map(\.title) + loaded.unavailable.map { "\($0.title), not available" }).joined(separator: ", "))
         }
         .padding(12).frame(width: 200, alignment: .leading)
         .contentShape(.rect(cornerRadius: 14))

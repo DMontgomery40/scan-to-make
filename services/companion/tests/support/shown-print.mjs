@@ -58,10 +58,10 @@ export function showing(service) {
   service.print = async (id, options = {}) => {
     if (options.sliceSha256) return print(id, options);
     // The sheet's estimate gets every choice Print gets: it slices exactly what Print would send.
-    const {checked: _checked, expectedPlate: _plate, ...choices} = options;
+    const {checked: _checked, expectedPlate: _plate, expectedDestinationId: _destination, ...choices} = options;
     sheetOnly++;
     const estimate = await service.estimate(id, choices).finally(() => { sheetOnly--; });
-    return print(id, {...options, sliceSha256: estimate.sliceSha256});
+    return print(id, {expectedDestinationId: estimate.destinationId, ...options, sliceSha256: estimate.sliceSha256});
   };
   return service;
 }

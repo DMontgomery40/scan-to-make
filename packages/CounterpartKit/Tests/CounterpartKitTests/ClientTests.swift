@@ -699,7 +699,7 @@ final class CompanionClientTests: XCTestCase {
             }
         }
         let mac = try client(fake)
-        let trays = try await mac.filaments(id)
+        let trays = try await mac.filaments(id).filaments
         XCTAssertEqual(trays.first { $0.suggested == true }?.suggestion, "A1 · Black PLA is feeding the printer now.")
         let chosen = try XCTUnwrap(trays.first { $0.slot == 2 })
         let estimate = try await mac.estimate(id, destinationId:"p1s", quality:.standard, strength:.standard, colour:.tray(chosen))

@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {readFile, stat} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {
   PrinterHandoffRunner, PrinterSession, detectCapabilities, readPrintReport, readPrinterInfo, readiness, updateCommand, readPrintRecordFrames, submitPrintAssessment,
@@ -215,6 +216,40 @@ test('filament inventory and proposal use the same configured printer route as d
   await assert.rejects(runner.filaments(), e => e.code === 'filament-inventory-unavailable');
   await assert.rejects(runner.proposeFilaments({filaments:[],single:{}}), e => e.code === 'filament-proposal-unavailable');
   assert.equal(calls.length, 2, "never silently ask the server's default printer");
+});
+
+test('sliced proposals expose a private, temporary copy of the selected plate only when the tool accepts it', async () => {
+  const bytes = Buffer.from('the original sliced 3mf');
+  const input = {filaments:[{index:2,material:'PLA'}], sliced:true, slicedProject:{bytes,plateIndex:3}};
+  const properties = {bambu_model:{},filaments:{},sliced:{}};
+  const paths = [];
+  let refuse = false;
+  const session = {connect:async()=>{}, hold:()=>()=>{}, hasTool:()=>true, getTool:name=>tool(name,properties),
+    call:async (name, args) => {
+      assert.equal(name,'counterpart_propose_filaments');
+      assert.deepEqual(Object.keys(args).sort(), Object.keys(properties).sort());
+      assert.equal(args.bambu_model,'p1s');
+      if (args.sliced_project) {
+        const {three_mf_path:path, plate_index:index} = args.sliced_project;
+        paths.push(path);
+        assert.equal(index,3);
+        assert.deepEqual(await readFile(path),bytes);
+        if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777,0o600);
+        if (refuse) throw new Error('plate refused');
+      }
+      return {structuredContent:{},content:[]};
+    }};
+  const runner = new PrinterHandoffRunner(bambu,{session});
+  await runner.proposeFilaments(input);
+  assert.deepEqual(paths,[]);
+  properties.sliced_project = {};
+  await runner.proposeFilaments(input);
+  assert.equal(paths.length,1);
+  await assert.rejects(stat(paths[0]), {code:'ENOENT'});
+  refuse = true;
+  await assert.rejects(runner.proposeFilaments(input),/plate refused/);
+  assert.equal(new Set(paths).size,2);
+  await assert.rejects(stat(paths[1]), {code:'ENOENT'});
 });
 
 test('plate layout needs both the printer capability and an independent-layout tool contract', () => {

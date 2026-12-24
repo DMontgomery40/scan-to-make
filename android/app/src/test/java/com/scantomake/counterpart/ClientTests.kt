@@ -1,5 +1,6 @@
 package com.scantomake.counterpart
 
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import com.scantomake.counterpart.api.withSerial
 import com.scantomake.counterpart.api.keepFields
@@ -17,6 +18,7 @@ import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintLive
 import com.scantomake.counterpart.api.PrintQuality
 import com.scantomake.counterpart.api.PrintStrength
+import com.scantomake.counterpart.api.makeDefaultPrinter
 import com.scantomake.counterpart.api.printerPrintRoute
 import com.scantomake.counterpart.api.choosePrinterMcp
 import com.scantomake.counterpart.api.updatePrinterMcp
@@ -49,6 +51,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -473,6 +476,126 @@ class CompanionClientTests {
         assertEquals("projects:write", CompanionClient.scope("POST", "/v1/printers/mcp/mcp-0123456789abcdef/update"))
         assertNull(CompanionClient.scope("POST", "/v1/printers/mcp/bad-id/update"))
         assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/route/extra"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/objects/printers/current/default"))
+        assertNull(CompanionClient.scope("GET", "/v1/objects/printers/current/default"))
+        assertNull(CompanionClient.scope("POST", "/v1/objects/printers/current/default/extra"))
+    }
+
+    /** #912: spools that are loaded but can't print now come beside the choices, from both reads, with the computer's reason. */
+    @Test fun loadedSpoolsThatCantBeUsedAreReadApartFromTheChoices() = runBlocking {
+        var reply = JsonObject(emptyMap())
+        val c = client(FakeTransport { _, _ -> json(200, reply) })
+        suspend fun menu(case: String) = run { reply = printerSelection("spools", case); c.filaments(id) }
+        suspend fun mapping(case: String) = run { reply = printerSelection("colours", case); c.colourMapping(id) }
+
+        val mixed = menu("mixed")
+        assertEquals(listOf(28, 31, 33, 35), mixed.filaments.map { it.slot })
+        assertEquals(listOf("AMS-3H 2 · Spool 2", "AMS-3H 3 · Spool 3", "AMS-3H 5", "AMS-3H 7 · Spool 7", "AMS-3H 9 · Spool 9"), mixed.unavailable.map { it.title })
+        assertEquals("The hotend in dock 2 is unverified. Re-read it, then refresh the spools.", mixed.unavailable[0].reason)
+        assertNull(mixed.problem)
+        menu("blocked").let { assertTrue(it.filaments.isEmpty()); assertEquals((28..36).toList(), it.unavailable.map { spool -> spool.slot })
+            assertEquals("The hotend in dock 1 is unverified. Re-read it, then refresh the spools.", it.problem) }
+        menu("recovered").let { assertEquals(9, it.filaments.size); assertTrue(it.unavailable.isEmpty()); assertNull(it.problem) }
+
+        // The mapping: a proposal can't reach a blocked spool, whatever slot it names.
+        val parts = mapping("mixed")
+        assertEquals(mixed.unavailable, parts.unavailable)
+        assertEquals(listOf(28, 33), parts.spools(parts.proposedSlots)!!.map { it.slot })
+        assertNull(parts.spools(mapOf(1 to 28, 2 to 29)))
+        mapping("blocked").let { assertEquals(9, it.unavailable.size); assertEquals(it.unavailable[0].reason, it.problem); assertNull(it.spools(it.proposedSlots)) }
+        mapping("recovered").let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(listOf(28, 32), it.spools(it.proposedSlots)!!.map { spool -> spool.slot }) }
+
+        // A computer or printer software that doesn't list them sends neither: nothing is blocked, nothing is wrong.
+        menu("omitted").let { assertEquals(2, it.filaments.size); assertTrue(it.unavailable.isEmpty()); assertNull(it.problem) }
+        mapping("omitted").let { assertTrue(it.unavailable.isEmpty()); assertNull(it.problem); assertEquals(2, it.spools(it.proposedSlots)!!.size) }
+    }
+
+    /** A printer can feel a spool and know nothing else about it: the row says only what was sent. A choice says it all. */
+    @Test fun aBlockedSpoolMayLackWhatThePrinterDoesntKnowButAChoiceMayNot() = runBlocking {
+        val menuCase = printerSelection("spools", "mixed")
+        val mappingCase = printerSelection("colours", "mixed")
+        val whole = menuCase.rows("filaments")[1]
+        val least = menuCase.rows("unavailable").single { "name" !in it }
+        assertEquals(setOf("slot", "label", "feed", "reason", "destinationId"), least.keys)
+        var reply: Map<String, Any?> = emptyMap()
+        val c = client(FakeTransport { _, _ -> json(200, reply) })
+        suspend fun menu(filament: Map<String, Any?>, blocked: Map<String, Any?>) = run { reply = menuCase + mapOf("filaments" to listOf(filament), "unavailable" to listOf(blocked)); c.filaments(id) }
+        suspend fun mapping(tray: Map<String, Any?>, blocked: Map<String, Any?>) = run { reply = mappingCase + mapOf("trays" to listOf(tray), "unavailable" to listOf(blocked)); c.colourMapping(id) }
+
+        for (spool in listOf(menu(whole, least).unavailable.single(), mapping(whole, least).unavailable.single())) {
+            assertEquals("AMS-3H 5", spool.title)
+            assertEquals("The hotend in dock 5 is unverified. Re-read it, then refresh the spools.", spool.reason)
+            assertEquals(listOf(null, null, null, null), listOf(spool.name, spool.material, spool.colour, spool.filamentId))
+        }
+        // Whatever part it does know is shown.
+        assertEquals("AMS-3H 5 · PLA", menu(whole, least + ("material" to "PLA")).unavailable.single().title)
+
+        suspend fun refused(what: String, read: suspend () -> Any) = try { read(); throw AssertionError("$what was read") } catch (_: kotlinx.serialization.SerializationException) {}
+        for (key in least.keys) { refused("a blocked spool without $key") { menu(whole, least - key) }; refused("a blocked spool without $key") { mapping(whole, least - key) } }
+        for (key in listOf("slot", "colour", "name", "material", "filamentId", "destinationId")) {
+            refused("a choice without $key") { menu(whole - key, least) }; refused("a choice without $key") { mapping(whole - key, least) }
+        }
+    }
+
+    /** #913: the default is saved by the computer, and its answer is the printer list (the same shape `GET` sends). */
+    @Test fun makingAPrinterTheDefaultSendsNothingButItsIdAndReadsTheSavedList() = runBlocking {
+        val exchange = printerSelection("defaultPrinter")
+        var reply = json(200, exchange.getValue("saved"))
+        val fake = FakeTransport { _, _ -> reply }
+        val c = client(fake)
+        val saved = c.makeDefaultPrinter(H3C)
+        val sent = fake.calls.single().request
+        assertEquals(exchange["request"], JsonObject(mapOf("method" to JsonPrimitive(sent.method), "path" to JsonPrimitive(java.net.URI(sent.url).path), "body" to parseObject(sent.body!!)!!)))
+        assertEquals("H3C", saved.resolved(null)!!.name)
+        assertEquals(setOf(P1S, H3C), saved.destinations.map { it.id }.toSet())
+
+        suspend fun refused(): CompanionException = try { c.makeDefaultPrinter(H3C); throw AssertionError("not refused") } catch (e: CompanionException) { e }
+        // A reply that isn't a printer list is an error, never "no printers".
+        for (bad in listOf("{}", """{"ok":true}""", """{"defaultDestinationId":"$H3C","destinations":"none"}""")) { reply = HttpReply(200, bad.toByteArray()); assertEquals(bad, "invalid-response", refused().code) }
+        // A printer that has gone and a choice that couldn't be saved are both 409, in the computer's own words.
+        for (case in listOf("gone", "notSaved")) {
+            val refusal = printerSelection("defaultPrinter", case)
+            reply = refusal.reply()
+            refused().let { assertEquals(refusal.sentence, it.message); assertEquals("invalid-state", it.code) }
+        }
+        // The computer's own check of the scopes: connect again.
+        reply = printerSelection("defaultPrinter", "missingScope").reply()
+        assertTrue(refused().needsPairing)
+
+        val calls = fake.calls.size
+        try { c.makeDefaultPrinter("../bad"); fail("Invalid printer escaped validation") } catch (e: CompanionException) { assertEquals("invalid-request", e.code) }
+        assertEquals(calls, fake.calls.size)
+
+        // It takes printing and settings together: a pairing with only one of them never sends it.
+        val silent = FakeTransport { _, _ -> fail("no request"); json(200, emptyMap<String, Any>()) }
+        val scopes = exchange.getValue("scopes").jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(2, scopes.size)
+        for (one in scopes) {
+            val limited = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read", one)))
+            try { client(silent, limited).makeDefaultPrinter(H3C); fail(one) } catch (e: CompanionException) { assertEquals(one, "scope-denied", e.code) }
+        }
+        val both = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(listOf("generation:health", "projects:read") + scopes))
+        reply = json(200, exchange.getValue("saved"))
+        assertEquals(H3C, client(fake, both).makeDefaultPrinter(H3C).defaultDestinationId)
+    }
+
+    @Test fun printNamesThePrinterItsPreviewWasSlicedForOnlyWhenAsked() = runBlocking {
+        var reply = json(200, printerSelection("print", "estimate"))
+        val fake = FakeTransport { _, _ -> reply }
+        val c = client(fake)
+        val request = printerSelection("print", "request")
+        val spool = PrintChoice(colour = PrintColour.Tray(WireJson.decodeFromJsonElement<PrinterFilament>(request.getValue("filament"))))
+        val estimate = c.estimate(id, H3C, spool)
+        val choice = spool.copy(sliceSha256 = estimate.sliceSha256)
+        reply = json(200, mapOf("object" to mapOf("id" to id, "state" to "printing", "createdAtMs" to 1, "updatedAtMs" to 2)))
+        c.print(id, choice, "plate-1", estimate.destinationId)
+        c.print(id, choice)
+        val bodies = fake.calls.drop(1).map { parseObject(it.request.body!!)!! }
+        assertEquals(request + mapOf("checked" to JsonPrimitive(false), "expectedPlate" to JsonPrimitive("plate-1")), bodies[0].toMap())
+        assertEquals(request - "expectedDestinationId" + ("checked" to JsonPrimitive(false)), bodies[1].toMap())
+        val changed = printerSelection("print", "printerChanged")
+        reply = changed.reply()
+        try { c.print(id, choice, "plate-1", estimate.destinationId); fail() } catch (e: CompanionException) { assertEquals(changed.sentence, e.message) }
     }
 
     @Test fun printerSettingsSendExactChoicesAndKeepTheReportedResult() = runBlocking {

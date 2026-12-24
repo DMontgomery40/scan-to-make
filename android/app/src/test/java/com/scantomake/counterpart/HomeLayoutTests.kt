@@ -291,7 +291,8 @@ class HomeLayoutTests {
         compose.onNode(hasContentDescription("Your copy in 2 parts, each in its own colour")).assertExists()
         val notAvailable = hasTestTag("gallery-stage-parts") and androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "not available")
         compose.waitUntil(5_000) { compose.onAllNodes(notAvailable).fetchSemanticsNodes().isNotEmpty() }
-        assertTrue("the stage asked for the part's mesh: ${fake.paths}", fake.paths.any { "/current/parts/part-1.stl" in it })
+        // The parts are asked for together, and the first refusal calls off the rest: either can be the one that was sent.
+        assertTrue("the stage asked for a part's mesh: ${fake.paths}", fake.paths.any { "/current/parts/part-" in it })
         // Its meshes didn't come: the stage keeps the design's picture, never an empty stage.
         compose.onNode(hasTestTag("gallery-stage-picture")).assertExists()
         compose.onNode(notAvailable).assertExists()
@@ -2281,5 +2282,507 @@ class HomeLayoutTests {
         compose.onNodeWithText("Dock 2 · 0.2 mm High Flow").assertExists()
         compose.onAllNodes(hasText("The printer isn't answering right now.", substring = true)).assertCountEquals(0)
         compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
+    }
+
+    // MARK: Default printer (#913). David, Dec 23: "it won't let me change default printer"
+
+    /** A computer with two printers that keeps its default, as `GET` and `POST …/default` answer it. */
+    private inner class DefaultPrinterComputer(var default: String = P1S, val capable: Boolean = true) {
+        var beforeSaving: suspend () -> Unit = {}
+        /** What the computer answers a save with instead, after (true) or without keeping it. */
+        var refusal: (() -> HttpReply)? = null
+        var keepsRefused = false
+        var printers = printerSelection("defaultPrinter", "before").rows("destinations")
+        val capabilities: Map<String, Any> get() = if (capable) printerSelection("defaultPrinter", "health", "capabilities") else emptyMap()
+        private fun list() = mapOf("defaultDestinationId" to default, "destinations" to printers)
+        val catalog get() = WireJson.decodeFromJsonElement<PrinterCatalog>(com.scantomake.counterpart.core.toJson(list()))
+        /** What the project endpoints answer, by path (the print sheet's tests). */
+        var project: suspend (String, com.scantomake.counterpart.net.HttpRequest) -> HttpReply? = { _, _ -> null }
+        val transport = SuspendingTransport { request ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/healthz" -> json(200, mapOf("status" to "ok", "capabilities" to capabilities))
+                path == "/v1/objects/printers" -> json(200, list())
+                path.startsWith("/v1/objects/printers/") && path.endsWith("/default") -> {
+                    beforeSaving()
+                    val refused = refusal
+                    if (refused == null || keepsRefused) default = path.removePrefix("/v1/objects/printers/").removeSuffix("/default")
+                    refused?.invoke() ?: json(200, list())
+                }
+                else -> project(path, request) ?: json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        val saves: List<String> get() = transport.paths.filter { it.endsWith("/default") }
+        fun connect() {
+            useCompanion(transport)
+            state.loaded.value = true
+            state.capabilities.value = capabilities.keys
+            state.capabilitiesLoaded.value = true
+            state.catalog.value = catalog
+        }
+    }
+
+    private fun waitForDefault(printer: String) = compose.waitUntil(5_000) {
+        compose.onAllNodes(hasTestTag("default-printer") and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("printer-card-$printer"))).fetchSemanticsNodes().size == 1
+    }
+
+    /** Home → Printers → Make Default: it waits, moves the badge when the computer has it, and is still there after a reload. */
+    @Test fun thePrintersScreenMakesAnotherPrinterTheDefaultWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val saving = kotlinx.coroutines.CompletableDeferred<Unit>()
+        computer.beforeSaving = { saving.await() }
+        computer.printers += JsonObject(computer.printers[1] + mapOf("id" to JsonPrimitive("a1"), "name" to JsonPrimitive("A1"), "state" to JsonPrimitive("offline")))
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent {
+            WithApp {
+                var showPrinters by remember { mutableStateOf(false) }
+                if (showPrinters) PrintersScreen(back = { showPrinters = false })
+                else HomeScreen(open = { _, _ -> }, newProject = {}, printers = { showPrinters = true }, settings = {})
+            }
+        }
+        compose.onNodeWithContentDescription("Printers", substring = true).performClick()
+        waitForDefault(P1S)
+        compose.onNodeWithText("Projects print here unless you choose another printer for them.").assertExists()
+        compose.onAllNodesWithTag("make-default-$P1S").assertCountEquals(0)
+
+        // While the computer saves it: the old default stays marked, and nothing else can be chosen.
+        compose.onNodeWithContentDescription("Make H3C the default printer").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithTag("make-default-$H3C").assertIsNotEnabled().assertTextEquals("Saving…")
+        compose.onNodeWithTag("make-default-a1").assertIsNotEnabled()
+        waitForDefault(P1S)
+        saving.complete(Unit)
+        waitForDefault(H3C)
+        assertEquals(listOf("POST /v1/objects/printers/$H3C/default"), computer.saves)
+        compose.onNodeWithTag("make-default-$P1S").assertTextEquals("Make Default").assertIsEnabled()
+
+        // Leaving and coming back reads the computer's list again: the choice is still there.
+        val reads = computer.transport.paths.count { it == "GET /v1/objects/printers" }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Printers", substring = true).performClick()
+        compose.waitUntil(5_000) { computer.transport.paths.count { it == "GET /v1/objects/printers" } > reads }
+        waitForDefault(H3C)
+
+        // An offline printer can be the default too, and the first one can have it back.
+        compose.onNodeWithTag("make-default-a1").performScrollTo().performClick()
+        waitForDefault("a1")
+        compose.onNodeWithTag("make-default-$P1S").performScrollTo().performClick()
+        waitForDefault(P1S)
+        assertEquals(listOf(H3C, "a1", P1S), computer.saves.map { it.removeSuffix("/default").substringAfterLast('/') })
+    }
+
+    /** A connection that only shows status can't print, so it is never offered or sent; the others still are. */
+    @Test fun aStatusOnlyPrinterIsNeverOfferedAsTheDefaultWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val watched = printerSelection("defaultPrinter", "statusOnly", "destination")
+        val id = watched.getValue("id").jsonPrimitive.content
+        computer.printers += watched
+        computer.refusal = { printerSelection("defaultPrinter", "statusOnly", "refused").reply() }
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        waitForDefault(P1S)
+        compose.onNodeWithTag("printer-card-$id").performScrollTo().assertExists()
+        compose.onAllNodesWithTag("make-default-$id").assertCountEquals(0)
+        compose.onNodeWithTag("make-default-$H3C").assertIsEnabled()
+
+        // The computer finds out that the H3C only shows status as its button is pressed: nothing is sent for it.
+        val press = compose.onNodeWithTag("make-default-$H3C").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!
+        computer.printers = computer.printers.map { if (it["id"] == JsonPrimitive(H3C)) JsonObject(it + ("capabilities" to watched.getValue("capabilities"))) else it }
+        compose.runOnUiThread { state.catalog.value = computer.catalog; press() }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag("make-default-$H3C").assertCountEquals(0)
+        assertEquals(emptyList<String>(), computer.saves)
+    }
+
+    /** A refused save says why on that printer, keeps the old default and can be tried again. */
+    @Test fun aDefaultTheComputerCouldntSaveSaysWhyAndCanBeTriedAgainWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val refusal = printerSelection("defaultPrinter", "notSaved")
+        val words = refusal.sentence
+        computer.refusal = { refusal.reply() }
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-$H3C").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(words) and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("printer-card-$H3C"))).fetchSemanticsNodes().size == 1 }
+        waitForDefault(P1S)
+        computer.refusal = null
+        compose.onNodeWithTag("make-default-$H3C").assertIsEnabled().performClick()
+        waitForDefault(H3C)
+        compose.onAllNodes(hasText(words)).assertCountEquals(0)
+    }
+
+    /** The save arrived but its answer didn't: the list is read again, and shows the default the computer has. */
+    @Test fun aDefaultWhoseAnswerWasLostShowsWhatTheComputerHasWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        computer.refusal = { throw TransportException("timeout") }
+        computer.keepsRefused = true
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-$H3C").performScrollTo().performClick()
+        waitForDefault(H3C)
+        compose.waitForIdle()
+        compose.onAllNodes(hasText(com.scantomake.counterpart.api.CompanionException.unreachable.message)).assertCountEquals(0)
+        assertEquals("sent once", 1, computer.saves.size)
+    }
+
+    /** The printer was removed on the computer meanwhile: its card goes, and the reason is still said. */
+    @Test fun aDefaultForAPrinterThatWasRemovedSaysSoWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val refusal = printerSelection("defaultPrinter", "gone")
+        val words = refusal.sentence
+        computer.refusal = { computer.printers = computer.printers.take(1); refusal.reply() }
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        compose.onNodeWithTag("make-default-$H3C").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("printer-card-$H3C").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText(words).assertExists()
+        waitForDefault(P1S)
+    }
+
+    /** An older computer keeps the default itself: the badge stays, and the screen says how to change it from here. */
+    @Test fun anOlderComputersDefaultIsShownWithoutAButtonWithProjectsPresent() {
+        val computer = DefaultPrinterComputer(capable = false)
+        computer.connect()
+        state.projects.value = listOf(project("a", "Existing project", "ready"))
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        waitForDefault(P1S)
+        compose.onAllNodesWithTag("make-default-$H3C").assertCountEquals(0)
+        compose.onNodeWithText("Update Counterpart on your computer to change the default printer here.").assertExists()
+    }
+
+    private fun printing(computer: DefaultPrinterComputer, pinned: String? = null, print: (com.scantomake.counterpart.net.HttpRequest) -> HttpReply = { objectReply(stl(PROJECT, "Caliper card", state = "printing")) }) {
+        var pin = pinned
+        fun card() = stl(PROJECT, "Caliper card", pin?.let { ",\"printerDestinationId\":\"$it\"" } ?: "")
+        computer.project = { path, request ->
+            val on = pin ?: computer.default
+            when (path) {
+                "/v1/objects/$PROJECT/printer" -> { pin = WireJson.parseToJsonElement(String(request.body!!)).jsonObject["destinationId"]!!.jsonPrimitive.content; objectReply(card()) }
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to listOf(printerSelection("spools", "omitted").rows("filaments")[0] + mapOf("name" to "Black on $on", "destinationId" to on))))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                // The computer names the printer it sliced for.
+                "/v1/objects/$PROJECT/estimate" -> json(200, printerSelection("print", "estimate") + ("destinationId" to "sliced-on-$on"))
+                "/v1/objects/$PROJECT/print" -> print(request)
+                else -> null
+            }
+        }
+        computer.connect()
+        state.projects.value = listOf(card(), stl(T_CLIP, "Cable clip"))
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+    }
+
+    private fun waitForPreview(computer: DefaultPrinterComputer, count: Int = 1) {
+        compose.waitUntil(10_000) { computer.transport.paths.count { it.endsWith("/estimate") } >= count }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Print") and isEnabled() and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private fun pressPrint() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).performClick()
+    private fun DefaultPrinterComputer.pins() = transport.paths.filter { it == "POST /v1/objects/$PROJECT/printer" }
+    private fun DefaultPrinterComputer.printed(): JsonObject {
+        compose.waitUntil(5_000) { transport.paths.any { it.endsWith("/$PROJECT/print") } }
+        return WireJson.parseToJsonElement(String(synchronized(transport.calls) { transport.calls.last { it.url.endsWith("/$PROJECT/print") } }.body!!)).jsonObject
+    }
+
+    /** Opening Print on a project without its own printer previews on the default and pins nothing; Print names the printer
+     *  the computer said it sliced for. */
+    @Test fun openingPrintNeverPinsTheDefaultAndPrintNamesThePreviewsPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer)
+        waitForPreview(computer)
+        compose.onNodeWithText("Black on $P1S", substring = true).assertExists()
+        pressPrint()
+        assertEquals("sliced-on-$P1S", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        assertEquals(emptyList<String>(), computer.pins())
+    }
+
+    /** An older computer refuses keys it doesn't know: it is never sent one. */
+    @Test fun anOlderComputerIsNotSentTheExpectedPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer(capable = false)
+        printing(computer)
+        waitForPreview(computer)
+        pressPrint()
+        assertNull(computer.printed()["expectedDestinationId"])
+        assertEquals(emptyList<String>(), computer.pins())
+    }
+
+    /** The default moves while Print is open: a project without its own printer follows it, spools and preview included. A
+     *  printer picked in the sheet is then the project's own. */
+    @Test fun printFollowsANewDefaultUntilAPrinterIsPickedWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer)
+        waitForPreview(computer)
+        computer.default = H3C
+        state.catalog.value = computer.catalog
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on $H3C", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 2)
+        // The printer already in use isn't a new choice.
+        compose.onNodeWithTag("print-destination-$H3C").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), computer.pins())
+        compose.onNodeWithTag("print-destination-$P1S").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on $P1S", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 3)
+        assertEquals(1, computer.pins().size)
+        pressPrint()
+        assertEquals("sliced-on-$P1S", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+    }
+
+    /** A project with its own printer stays on it when the default moves. */
+    @Test fun aProjectWithItsOwnPrinterKeepsItWhenTheDefaultMovesWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        printing(computer, pinned = P1S)
+        waitForPreview(computer)
+        computer.default = H3C
+        state.catalog.value = computer.catalog
+        compose.waitForIdle()
+        pressPrint()
+        assertEquals("sliced-on-$P1S", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        assertEquals(emptyList<String>(), computer.pins())
+        assertEquals(1, computer.transport.paths.count { it.endsWith("/estimate") })
+    }
+
+    /** The default moved and this phone hadn't heard: the computer refuses, the sheet says why and previews on the new one. */
+    @Test fun aPrintRefusedBecauseTheDefaultMovedShowsWhyAndTheNewPrinterWithProjectsPresent() {
+        val computer = DefaultPrinterComputer()
+        val refusal = printerSelection("print", "printerChanged")
+        val words = refusal.sentence
+        printing(computer) { refusal.reply() }
+        waitForPreview(computer)
+        computer.default = H3C
+        pressPrint()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(words)).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("sliced-on-$P1S", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Black on $H3C", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitForPreview(computer, 2)
+        compose.onNodeWithText(words).assertExists()
+        assertEquals(emptyList<String>(), computer.pins())
+    }
+
+    // MARK: Loaded spools that can't be used (#912). David, Dec 23: "it only listed 4 slots of ams for the h3c"
+
+    /** The H3C's nine docks, answering with a case of the shared `spools` (or, for a model in two colours, `colours`). */
+    private inner class NineDocks(var answer: JsonObject, val parts: Boolean = false) {
+        var answers = true
+        /** The printer the project is on; the P1S always has two spools, one suggested. */
+        var on = H3C
+        val estimates = mutableListOf<JsonObject>()
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/printer" -> { on = WireJson.parseToJsonElement(String(request.body!!)).jsonObject["destinationId"]!!.jsonPrimitive.content; objectReply(card()) }
+                "/v1/objects/$PROJECT/filaments" -> if (!answers) json(503, mapOf("error" to mapOf("code" to "unavailable", "message" to "x", "sentence" to "The H3C did not answer.")))
+                    else json(200, if (on == P1S) printerSelection("spools", "omitted") else if (parts) printerSelection("spools", "recovered") else answer)
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, if (parts) answer else mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate" -> { synchronized(estimates) { estimates.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject) }
+                    json(200, printerSelection("print", "estimate")) }
+                else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unexpected request")))
+            }
+        }
+        private fun card() = stl(PROJECT, "Caliper card", ",\"printerDestinationId\":\"$on\"", model = if (parts) "current/parts.3mf" else "current/part.stl")
+        fun openPrint(): NineDocks {
+            useCompanion(transport)
+            state.projects.value = listOf(card(), stl(T_CLIP, "Cable clip"))
+            state.loaded.value = true
+            state.catalog.value = WireJson.decodeFromJsonElement<PrinterCatalog>(printerSelection("defaultPrinter", "saved"))
+            compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+            return this
+        }
+        fun sliced(): Int = synchronized(estimates) { estimates.size }
+    }
+    private val JsonObject.slot: Int get() = getValue("slot").jsonPrimitive.content.toInt()
+    /** The same spools with none of them suggested, so the person has to choose. */
+    private fun JsonObject.unsuggested() = JsonObject(this + ("filaments" to JsonArray(rows("filaments").map { JsonObject(it - "suggested" - "suggestion") })))
+    private fun waitForText(text: String) = compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    private fun blockedRows() = compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("a blocked spool") {
+        it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.TestTag) { "" }.startsWith("unavailable-spool-") })
+    private fun printIsHeld(docks: NineDocks) {
+        compose.waitForIdle()
+        compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).assertIsNotEnabled()
+        assertEquals("nothing is sliced without a spool", 0, docks.sliced())
+    }
+    /** The spools scroll sideways inside the page: bring their line on screen first. */
+    private fun pressDock(dock: Int) {
+        compose.onNodeWithText("Choose a spool to see the preview.").performScrollTo()
+        compose.onNodeWithText("Filament").performScrollTo()
+        compose.onNodeWithText("AMS-3H $dock").performScrollTo().performClick()
+    }
+    /** Each blocked spool says what the computer sent, no more, and pressing it chooses nothing. Dock 5's spool has no name, material, colour or id. */
+    private fun allAreBlocked(rows: List<JsonObject>, dots: Boolean = true) {
+        blockedRows().assertCountEquals(rows.size)
+        assertEquals("one row the printer knows nothing about", 1, rows.count { "name" !in it })
+        for (row in rows) {
+            val node = compose.onNodeWithTag("unavailable-spool-${row.slot}")
+            node.performScrollTo().assertIsNotEnabled()
+            fun word(key: String) = row[key]?.jsonPrimitive?.content
+            assertEquals(listOf(listOfNotNull(word("label"), word("name")).joinToString(" · "), word("reason")),
+                node.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].map { it.text })
+            compose.onAllNodesWithTag("unavailable-colour-${row.slot}", useUnmergedTree = true).assertCountEquals(if (dots && "colour" in row) 1 else 0)
+            node.performClick()
+        }
+    }
+
+    /** Every one of nine spools can be chosen, the ninth too. The computer sends no blocked list, as an older one does. */
+    @Test fun allNineLoadedSpoolsCanBeChosenWithProjectsPresent() {
+        val docks = NineDocks(JsonObject(printerSelection("spools", "recovered").unsuggested() - "unavailable")).openPrint()
+        waitForText("Choose a spool to see the preview.")
+        for (dock in 1..9) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        blockedRows().assertCountEquals(0)
+        compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
+        printIsHeld(docks)
+        pressDock(9)
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        assertEquals(36, docks.estimates.last()["filament"]!!.jsonObject.slot)
+    }
+
+    /** Four usable and five blocked: all nine show, only the four can be chosen. */
+    @Test fun fourUsableAndFiveBlockedSpoolsAllShowWithProjectsPresent() {
+        val docks = NineDocks(printerSelection("spools", "mixed").unsuggested()).openPrint()
+        waitForText("Choose a spool to see the preview.")
+        for (dock in listOf(1, 4, 6, 8)) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        assertEquals(5, docks.answer.rows("unavailable").size)
+        allAreBlocked(docks.answer.rows("unavailable"))
+        printIsHeld(docks)
+        pressDock(4)
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        assertEquals(31, docks.estimates.last()["filament"]!!.jsonObject.slot)
+        blockedRows().assertCountEquals(5)
+    }
+
+    /** All nine blocked: each still shows with its reason, Print waits, and Read Again finds them once they are checked. */
+    @Test fun nineBlockedSpoolsHoldPrintUntilTheyRecoverWithProjectsPresent() {
+        val blocked = printerSelection("spools", "blocked")
+        val docks = NineDocks(blocked).openPrint()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-problem").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithTag("spool-problem").assertTextEquals(blocked.getValue("problem").jsonPrimitive.content)
+        assertEquals(9, blocked.rows("unavailable").size)
+        allAreBlocked(blocked.rows("unavailable"))
+        compose.onAllNodes(hasText("No loaded spools were reported.")).assertCountEquals(0)
+        printIsHeld(docks)
+        // The computer's words are optional.
+        docks.answer = JsonObject(blocked - "problem")
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        waitForText(com.scantomake.counterpart.ui.NO_USABLE_SPOOL)
+        printIsHeld(docks)
+
+        docks.answer = printerSelection("spools", "recovered")
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        assertEquals("the suggested one", 28, docks.estimates.last()["filament"]!!.jsonObject.slot)
+        blockedRows().assertCountEquals(0)
+        compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
+    }
+
+    /** The chosen spool is blocked when the spools are read again, and nothing blocked follows to another printer. */
+    @Test fun aSpoolThatBecomesBlockedIsUnchosenAndAnotherPrinterStartsCleanWithProjectsPresent() {
+        val mixed = printerSelection("spools", "mixed").unsuggested()
+        val docks = NineDocks(mixed).openPrint()
+        waitForText("Choose a spool to see the preview.")
+        pressDock(4)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Print") and isEnabled() and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        docks.answer = JsonObject(mapOf("filaments" to JsonArray(mixed.rows("filaments").filter { it.slot != 31 }),
+            "unavailable" to JsonArray(mixed.rows("unavailable") + printerSelection("spools", "blocked").rows("unavailable").single { it.slot == 31 })))
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { blockedRows().fetchSemanticsNodes().size == 6 }
+        compose.onNodeWithText("Choose a spool to see the preview.").assertExists()
+        compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).assertIsNotEnabled()
+        assertEquals(1, docks.sliced())
+        // A read that fails keeps nothing from the one before.
+        docks.answers = false
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        waitForText("The H3C did not answer.")
+        blockedRows().assertCountEquals(0)
+        compose.onAllNodes(hasText("AMS-3H 1")).assertCountEquals(0)
+        docks.answers = true
+
+        compose.onNodeWithTag("print-destination-$P1S").performScrollTo().performClick()
+        waitForText("A1")
+        blockedRows().assertCountEquals(0)
+        compose.waitUntil(10_000) { docks.sliced() == 2 }
+        assertEquals(P1S, docks.estimates.last()["filament"]!!.jsonObject["destinationId"]!!.jsonPrimitive.content)
+    }
+
+    /** A multi-colour model's spool list holds all nine too: the five blocked ones are in it, disabled, with their reasons. */
+    @Test fun aPartsSpoolListHoldsTheBlockedSpoolsWithProjectsPresent() {
+        val docks = NineDocks(printerSelection("colours", "mixed"), parts = true).openPrint()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        blockedRows().assertCountEquals(0)
+        compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").performScrollTo().performClick()
+        allAreBlocked(docks.answer.rows("unavailable"), dots = false)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").assertExists()
+        compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 2 }
+        assertEquals(listOf(31, 33), docks.estimates.last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
+    }
+
+    /** Every spool blocked for a multi-colour model: they stand under its parts with the reasons, and recover together. */
+    @Test fun aMultiColourModelWithEverySpoolBlockedHoldsPrintUntilTheyRecoverWithProjectsPresent() {
+        val blocked = printerSelection("colours", "blocked")
+        val docks = NineDocks(blocked, parts = true).openPrint()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-problem").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithTag("spool-problem").assertTextEquals(blocked.getValue("problem").jsonPrimitive.content)
+        compose.onNodeWithContentDescription("Spool for body, No usable spool").assertIsNotEnabled()
+        allAreBlocked(blocked.rows("unavailable"))
+        printIsHeld(docks)
+        docks.answer = JsonObject(blocked - "problem")
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        waitForText(com.scantomake.counterpart.ui.NO_USABLE_SPOOL)
+        printIsHeld(docks)
+        docks.answer = printerSelection("colours", "recovered")
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        compose.onNodeWithContentDescription("Spool for letters, AMS-3H 5 · Spool 5").assertExists()
+        blockedRows().assertCountEquals(0)
+        compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
+    }
+
+    private fun waitForRefusal(words: String) {
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("spool-problem") and hasText(words)).fetchSemanticsNodes().size == 1 }
+    }
+
+    /** The computer refuses the model with spools still on offer. No choice lifts that: Print waits until a read without it. */
+    @Test fun aRefusedMultiColourModelHoldsPrintWhateverIsChosenWithProjectsPresent() {
+        val refused = printerSelection("colours", "refused")
+        val words = refused.getValue("problem").jsonPrimitive.content
+        val docks = NineDocks(refused, parts = true).openPrint()
+        waitForRefusal(words)
+        compose.onNodeWithContentDescription("Spool for letters, Choose a spool").performScrollTo().performClick()
+        compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        // Every part has a spool now.
+        compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").assertExists()
+        compose.onNodeWithContentDescription("Spool for letters, AMS-3H 4 · Spool 4").assertExists()
+        compose.mainClock.advanceTimeBy(2_000)
+        waitForRefusal(words)
+        printIsHeld(docks)
+
+        // Without the refusal the second part only needs a spool, and gets one.
+        docks.answer = JsonObject(refused - "problem")
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-problem").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription("Spool for letters, Choose a spool")).fetchSemanticsNodes().size == 1 }
+        printIsHeld(docks)
+        compose.onNodeWithContentDescription("Spool for letters, Choose a spool").performScrollTo().performClick()
+        compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        assertEquals(listOf(28, 31), docks.estimates.last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
+    }
+
+    /** The same for one colour, with a spool suggested and another picked. */
+    @Test fun aRefusedModelInOneColourHoldsPrintWhateverIsChosenWithProjectsPresent() {
+        val mixed = printerSelection("spools", "mixed")
+        val problem = printerSelection("spools", "blocked").getValue("problem")
+        val docks = NineDocks(JsonObject(mixed + ("problem" to problem))).openPrint()
+        waitForRefusal(problem.jsonPrimitive.content)
+        compose.onNodeWithText("Filament").performScrollTo()
+        compose.onNodeWithText("AMS-3H 4").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(2_000)
+        waitForRefusal(problem.jsonPrimitive.content)
+        compose.onAllNodes(hasText("Choose a spool to see the preview.")).assertCountEquals(0)
+        printIsHeld(docks)
+        docks.answer = mixed
+        compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
     }
 }

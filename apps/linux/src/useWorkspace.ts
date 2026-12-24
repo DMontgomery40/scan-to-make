@@ -35,14 +35,17 @@ export function useWorkspace(enabled: boolean) {
     }[]
   >([]);
   const order = useRef(new ReadOrder());
+  // The catalog has its own order: a project's change never discards a printer read, nor the reverse.
+  const printerOrder = useRef(new ReadOrder());
+  const defaultWrites = useRef(0);
   const reading = useRef(false);
+  const readAgain = useRef(false);
   const cursor = useRef(0);
   // #691: per project, the events that said its design files changed in place; each read carries it to the stage.
   const designRevisions = useRef<Record<string, number>>({});
-  const refresh = useCallback(async () => {
-    if (reading.current) return;
-    reading.current = true;
+  const read = useCallback(async () => {
     const ticket = order.current.begin();
+    const printerTicket = printerOrder.current.begin();
     try {
       const [a, b] = await Promise.all([
         call<{ objects: Project[] }>("objects.list"),
@@ -60,7 +63,6 @@ export function useWorkspace(enabled: boolean) {
             ),
           ),
         );
-        setCatalog(b);
         setConnected(true);
         if (!hasCapabilities.current) {
           void call<{ capabilities?: Record<string, unknown> }>("status.get").then(
@@ -73,12 +75,51 @@ export function useWorkspace(enabled: boolean) {
         }
         setError("");
       }
+      if (printerOrder.current.accept(printerTicket)) setCatalog(b);
     } catch (e) {
       setConnected(false);
       setError(String(e));
+    }
+  }, []);
+  const refresh = useCallback(async () => {
+    // The read under way may have begun before the change this one is for (another device's default printer): read again.
+    if (reading.current) {
+      readAgain.current = true;
+      return;
+    }
+    reading.current = true;
+    try {
+      do {
+        readAgain.current = false;
+        await read();
+      } while (readAgain.current);
     } finally {
       reading.current = false;
     }
+  }, [read]);
+  /** #913: the companion keeps the choice and answers with the catalog that has it. */
+  const setDefaultPrinter = useCallback(async (destinationId: string) => {
+    const write = ++defaultWrites.current;
+    try {
+      const next = await call<PrinterCatalog>("printers.setDefault", { destinationId });
+      if (!Array.isArray(next?.destinations)) throw new Error("The companion returned an invalid reply.");
+      // Reads that began before this answer, and the answer to an earlier choice, are out of date.
+      if (write === defaultWrites.current) {
+        printerOrder.current.invalidate();
+        setCatalog(next);
+      }
+      return next;
+    } finally {
+      // Another device may have chosen since: the read after the answer settles it.
+      void refresh();
+    }
+  }, [refresh]);
+  /** A read of the printers alone, which fails out loud, for a change nobody could confirm. */
+  const reloadPrinters = useCallback(async () => {
+    const ticket = printerOrder.current.begin();
+    const next = await call<PrinterCatalog>("objects.printers");
+    if (printerOrder.current.accept(ticket)) setCatalog(next);
+    return next;
   }, []);
   const apply = useCallback((project: Project) => {
     order.current.invalidate();
@@ -191,6 +232,8 @@ export function useWorkspace(enabled: boolean) {
           }
         } catch {
           if (live) {
+            // The companion may come back as another version.
+            hasCapabilities.current = false;
             if (eventsConnected) {
               eventsConnected = false;
               schedulePoll();
@@ -231,6 +274,8 @@ export function useWorkspace(enabled: boolean) {
     recordMcpNotice,
     jobs,
     refresh,
+    setDefaultPrinter,
+    reloadPrinters,
     apply,
     mutate,
   };
