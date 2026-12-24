@@ -1336,3 +1336,56 @@ test('HTTP POST /v1/objects/plate arranges finished STL projects and enforces sc
     ],
   })).status, 403);
 });
+
+test('phone and local control require explicit boolean consent to start a partial draft', async t => {
+  const {call, service} = await fixture(t, {mac: true, reconstruct: async input => {
+    await writeFile(input.output, 'usdz');
+    return {status: 'done'};
+  }});
+  const dispatch = createControlDispatcher({auth: {listDevices: async () => []}, companionVersion: 'test', objects: service});
+  for (const method of ['status.get', 'health']) assert.equal((await dispatch(method, {})).capabilities.allowIncompleteCapture, true);
+  for (const local of [false, true]) {
+    const {id} = await service.create();
+    const path = '/v1/objects/' + id;
+    const images = Array.from({length: 22}, (_, i) => String(i).padStart(4, '0') + '.heic');
+    await service.declareCapture(id, {version: 1, images, depthRequired: false, source: 'object-capture'}, 'source-phone');
+    for (const name of images.slice(0, 21)) await service.addCapturePhoto(id, name, Buffer.from(name), 'source-phone');
+    for (const [device, allowed] of [['source-phone', true], ['another-phone', false]]) {
+      const detail = (await call('GET', path, undefined, undefined, device)).json.object;
+      const list = (await call('GET', '/v1/objects', undefined, undefined, device)).json.objects;
+      const expected = {source: 'object-capture', images, canStartIncomplete: allowed};
+      assert.deepEqual(detail.captureDeclared, expected);
+      assert.deepEqual(list.find(row => row.id === id).captureDeclared, expected);
+    }
+    const mac = (await dispatch('objects.get', {id})).object;
+    assert.deepEqual(mac.captureDeclared, {source: 'object-capture', images, canStartIncomplete: true});
+    assert.equal((await dispatch('objects.list', {})).objects.find(row => row.id === id).captureDeclared.canStartIncomplete, true);
+    assert.equal((await service.get(id)).captureDeclared.canStartIncomplete, undefined);
+    const consent = {allowIncompleteCapture: true, expectedCapture: {received: 21, total: 22}};
+    await service.receive(id, async () => {
+      assert.match((await dispatch('objects.get', {id})).object.progress, /Receiving/);
+      await assert.rejects(dispatch('objects.start', {id, ...consent}), /Wait for the upload/);
+      assert.equal((await call('POST', path + '/start', consent)).status, 409);
+    });
+    assert.equal((await dispatch('objects.get', {id})).object.progress, undefined);
+    assert.equal((await call('POST', path + '/start', {})).status, 409);
+    assert.equal((await call('POST', path + '/start', {allowIncompleteCapture: false})).status, 409);
+    assert.equal((await call('POST', path + '/start', {allowIncompleteCapture: 'true'})).status, 400);
+    assert.equal((await call('POST', path + '/start', {...consent, captureManifest: {}})).status, 400);
+    assert.equal((await call('POST', path + '/start', consent, undefined, 'another-phone')).status, 409);
+    await assert.rejects(dispatch('objects.start', {id}), {code: 'conflict'});
+    await assert.rejects(dispatch('objects.start', {id, allowIncompleteCapture: 1}), {code: 'invalid-request'});
+    const reply = local ? await dispatch('objects.start', {id, ...consent}) : (await call('POST', path + '/start', consent)).json;
+    assert.equal(reply.object.state, 'touching-up');
+    assert.equal(reply.object.captureCompletion.frameCount, 21);
+    assert.equal((await service.settled(id)).state, 'ready');
+  }
+});
+
+test('a legacy declaration with no owner permits the paired phone to confirm', async t => {
+  const {call, service} = await fixture(t, {mac: true});
+  const {id} = await service.create();
+  await service.declareCapture(id, {version: 1, source: 'object-capture', images: ['0001.heic'], depthRequired: false});
+  const draft = (await call('GET', '/v1/objects/' + id)).json.object;
+  assert.equal(draft.captureDeclared.canStartIncomplete, true);
+});

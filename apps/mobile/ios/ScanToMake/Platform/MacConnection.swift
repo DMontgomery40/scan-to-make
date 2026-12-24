@@ -152,6 +152,15 @@ typealias MacError = CompanionError
         return sent
     }
 
+    /// The user skipped only the missing scan frames. Keep any separately chosen reference photos.
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
+        try await sendChosen(id, Self.pendingPhotos(id))
+        let started = try await client.startIncompleteCapture(id, capture: capture)
+        Self.clearPending(id)
+        Self.setPendingDeclare(project: id, run: nil)
+        return started
+    }
+
     /// Sends a finished scan's own files without starting the project, so choosing Copy or Fit doesn't
     /// wait for the largest transfer. Chosen photos stay for Send, so their thumbnails stay put here.
     func uploadProject(_ id: String) async throws {

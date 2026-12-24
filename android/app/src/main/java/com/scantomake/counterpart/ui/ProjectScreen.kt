@@ -482,7 +482,35 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             }
             if (words.phase == ProjectPhase.Draft && id !in sending) {
                 val uploadedPhotos = project.capture?.size ?: 0
-                if (uploadedPhotos > 0) {
+                val partial = project.incompleteCapture
+                if (partial != null) {
+                    val capabilities by state.capabilities.collectAsState()
+                    val loaded by state.capabilitiesLoaded.collectAsState()
+                    val supported = "allowIncompleteCapture" in capabilities
+                    val guidance = when {
+                        !partial.enough -> "At least 20 are needed to skip missing photos. Retry the upload from the phone that recorded the scan."
+                        loaded && !supported -> "Update Counterpart on your computer to start with the photos that arrived."
+                        supported && !partial.canStart -> "Finish sending from the phone that recorded the scan. You can start with the received photos on that phone or your Mac."
+                        else -> "Retry the upload from the phone that recorded the scan to send the rest."
+                    }
+                    Text("${partial.summary} $guidance", Modifier.testTag("draft-uploaded-count"), color = Palette.secondary, fontSize = 13.sp)
+                    if (partial.enough && supported && partial.canStart) {
+                        var confirm by remember(id, partial) { mutableStateOf(false) }
+                        SecondaryButton(partial.action, Modifier.fillMaxWidth().testTag("start-partial-capture"), enabled = acts) { confirm = true }
+                        if (confirm) AlertDialog(
+                            onDismissRequest = { confirm = false },
+                            title = { Text("${partial.action}?") },
+                            text = { Text(partial.confirmation) },
+                            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+                            confirmButton = {
+                                TextButton(enabled = acts, onClick = {
+                                    confirm = false
+                                    state.sendInBackground(id) { state.show(app.companion.startIncompleteCapture(id, partial)) }
+                                }) { Text("Skip remaining photos and start") }
+                            },
+                        )
+                    }
+                } else if (uploadedPhotos > 0) {
                     Text(
                         "$uploadedPhotos ${if (uploadedPhotos == 1) "photo" else "photos"} already on your computer. Send finishes the rest without re-scanning.",
                         Modifier.testTag("draft-uploaded-count"), color = Palette.secondary, fontSize = 13.sp,
@@ -495,7 +523,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     )
                 }
             }
-            if (ProjectAction.FinishSending in words.actions && id !in sending) PrimaryButton("Send to Your Computer", Modifier.fillMaxWidth().testTag("finish-sending"), enabled = acts) {
+            if (ProjectAction.FinishSending in words.actions && id !in sending && project.captureDeclared?.canStartIncomplete != false) PrimaryButton("Send to Your Computer", Modifier.fillMaxWidth().testTag("finish-sending"), enabled = acts) {
                 state.sendInBackground(id) {
                     state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList()) { arrived, total ->
                         state.setSendCounts(id, arrived, total)

@@ -206,13 +206,14 @@ export function createControlDispatcher(services: ControlServices) {
           if(!services.printerCheck)throw new ControlFailure('unavailable');
           return services.printerCheck.get(parameters[method].parse(raw).start);
         }
+        case 'health':
         case 'status.get': {
           // Never waits on a probe: a capability whose check is still running is false and named in `checking`,
           // so the first status after an update answers at once (#751) and a later one has the settled value.
           const reconstruction = services.objects ? reconstructionReadinessNow() : {ok:false};
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
           pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:!!capture?.scanProcessing,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
-            objectsCreate:!!services.objects,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
+            objectsCreate:!!services.objects,allowIncompleteCapture:!!services.objects?.objectCaptureImages,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
             events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,makeFromScanPhotos:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
         }
@@ -370,7 +371,7 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.settings.get') return {settings: projectSettingsView(await objects.get(parameters[method].parse(raw).id))};
             const {id, ...patch} = parameters[method].parse(raw);
             const updated = await objects.setProjectSettings(id, patch);
-            return {settings: projectSettingsView(updated), object: {...publicObject(objects.named(updated)), directory: objects.dir(updated.id)}};
+            return {settings: projectSettingsView(updated), object: {...publicObject(objects.named(updated), 'local'), directory: objects.dir(updated.id)}};
           } catch (error) {
             if (error instanceof ObjectNotFoundError) throw new ControlFailure('not-found');
             if (error instanceof InvalidStateError) throw new ControlFailure('conflict', error.message);
@@ -391,9 +392,13 @@ export function createControlDispatcher(services: ControlServices) {
             // The Mac app is on this Mac: it gets each object's folder to read the renders and model from.
             // A new project whose first files are arriving from the phone says so (`progress`), so the Mac shows it as
             // sending; one with no files and nothing arriving is a draft still on the phone.
-            const projectRow = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(o), directory: objects.dir(o.id),
+            const projectRow = (o: Awaited<ReturnType<typeof objects.get>>) => ({...publicObject(o, 'local'), directory: objects.dir(o.id),
               ...(o.state === 'new' && !o.progress && objects.receiving(o.id) ? {progress: RECEIVING} : {})});
             const local = (o: Awaited<ReturnType<typeof objects.get>>) => projectRow(objects.named(o));
+            if (method === 'objects.start') {
+              const {id, ...options} = parameters[method].parse(raw);
+              return {object: local(await objects.start(id, undefined, undefined, options))};
+            }
             if (method === 'objects.addStarter') return {object: local(await objects.addStarter(parameters[method].parse(raw).starterId))};
             if (method === 'objects.duplicate') return {object: local(await objects.duplicate(parameters[method].parse(raw).id))};
             if (method === 'objects.makePlate') return {object: local(await objects.makePlate(parameters[method].parse(raw)))};
@@ -499,7 +504,6 @@ export function createControlDispatcher(services: ControlServices) {
             const params = parameters[method].parse(raw) as {id: string; destinationId?: string; note?: string; bestGuess?: boolean} & import('./objects/service.js').PrintOptions;
             const object = method === 'objects.get' ? await objects.view(params.id)
               : method === 'objects.selectPrinter' ? await objects.selectPrinter(params.id, params.destinationId!)
-              : method === 'objects.start' ? await objects.start(params.id)
               : method === 'objects.answerCloseup' ? await objects.answerCloseup(params.id, {bestGuess: params.bestGuess!, photoNames: (params as {photoNames?: string[]}).photoNames, ...((params as {text?: string}).text ? {text: (params as {text?: string}).text} : {}),
                 ...((params as {sizes?: {id: string; mm: number}[]}).sizes ? {sizes: (params as {sizes?: {id: string; mm: number}[]}).sizes} : {}),
                 ...((params as {measured?: string[]}).measured ? {measured: (params as {measured?: string[]}).measured} : {})})

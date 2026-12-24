@@ -390,6 +390,72 @@ final class CompanionClientTests: XCTestCase {
         return CompanionClient(pairing: PairingClient(store: store, transport: fake), transport: fake, deviceModel: "iPhone18,2", cache: cache)
     }
 
+    func testIncompleteCaptureUsesOnlyReceivedFramesAndOnlyExplicitStartsSendConsent() async throws {
+        let data = try fixture("partial-capture.json")
+        var draft = try JSONDecoder().decode(Project.self, from: data)
+        let partial = try XCTUnwrap(draft.incompleteCapture)
+        XCTAssertTrue(partial.enough)
+        XCTAssertTrue(partial.canStart)
+        XCTAssertEqual(partial.action, "Start with 20 photos")
+        XCTAssertTrue(partial.confirmation.contains("20 of 23"))
+        XCTAssertTrue(partial.confirmation.contains("remaining 3 will be skipped"))
+        let fake = FakeTransport { _, _ in json(200, ["object": ["id": draft.id, "createdAtMs": 1, "updatedAtMs": 2, "state": "touching-up"]]) }
+        let mac = try client(fake)
+        _ = try await mac.start(draft.id)
+        _ = try await mac.startIncompleteCapture(draft.id, capture: partial)
+        let bodies = try fake.calls.map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0.request.httpBody!) as? [String: Any]) }
+        XCTAssertTrue(bodies[0].isEmpty)
+        XCTAssertEqual(bodies[1]["allowIncompleteCapture"] as? Bool, true)
+        let expected = try XCTUnwrap(bodies[1]["expectedCapture"] as? [String: Any])
+        XCTAssertEqual(expected["received"] as? Int, 20)
+        XCTAssertEqual(expected["total"] as? Int, 23)
+        XCTAssertEqual(expected["run"] as? String, partial.run)
+        XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(draft.id)/start")
+
+        draft.capture?.removeLast()
+        let short = try XCTUnwrap(draft.incompleteCapture)
+        XCTAssertFalse(short.enough)
+        do {
+            _ = try await mac.startIncompleteCapture(draft.id, capture: short)
+            XCTFail("An incomplete scan needs at least 20 photos")
+        } catch let failure as CompanionError { XCTAssertTrue(failure.message.contains("20")) }
+        XCTAssertEqual(fake.calls.count, 2)
+        draft.state = .failed
+        XCTAssertNil(draft.incompleteCapture)
+        draft.state = .new
+        draft.capture = draft.captureDeclared?.images
+        XCTAssertNil(draft.incompleteCapture)
+        draft.capture = []
+        XCTAssertNil(draft.incompleteCapture)
+        draft.capture = nil
+        XCTAssertNil(draft.incompleteCapture)
+        draft.capture = ["foreign.heic"]
+        XCTAssertNil(draft.incompleteCapture)
+        draft.captureDeclared = nil
+        XCTAssertNil(draft.incompleteCapture)
+    }
+
+    func testAnotherDeviceCanReadTheCountsButCannotStartAnIncompleteCapture() async throws {
+        let data = try fixture("partial-capture.json")
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var declared = try XCTUnwrap(body["captureDeclared"] as? [String: Any])
+        let fake = FakeTransport { _, _ in XCTFail("A read-only phone sent a start"); return json(409, [:]) }
+        let mac = try client(fake)
+        for allowed: Bool? in [false, nil] {
+            declared["canStartIncomplete"] = allowed
+            body["captureDeclared"] = declared
+            let draft = project(body)
+            let capture = try XCTUnwrap(draft.incompleteCapture)
+            XCTAssertEqual(capture.received, 20)
+            XCTAssertFalse(capture.canStart)
+            do {
+                _ = try await mac.startIncompleteCapture(draft.id, capture: capture)
+                XCTFail("A read-only phone cannot confirm")
+            } catch let failure as CompanionError { XCTAssertEqual(failure.code, "conflict") }
+        }
+        XCTAssertTrue(fake.calls.isEmpty)
+    }
+
     func testCapabilityFlagsFromHealth() async throws {
         let fake = FakeTransport { _, _ in HTTPReply(status: 200, body: Data(#"{"status":"ok","protocolVersion":"0.1.0","capabilities":{"genericConfirmations":true,"structuredPasses":false}}"#.utf8)) }
         let flags = try await client(fake).capabilities()

@@ -280,6 +280,12 @@ class CompanionClient(
     suspend fun updateDraft(id: String, instructions: String, kind: String? = null, fit: ProjectFit? = null): Project =
         one(request("PATCH", "/v1/objects/$id", draftBody(instructions, kind, fit)))
 
+    suspend fun startIncompleteCapture(id: String, capture: IncompleteCapture): Project {
+        require(capture.canStart && capture.enough && capture.received < capture.total)
+        val expected = jsonOf("received" to capture.received, "total" to capture.total, "run" to capture.run)
+        return one(request("POST", "/v1/objects/$id/start", jsonOf("allowIncompleteCapture" to true, "expectedCapture" to expected)))
+    }
+
     suspend fun start(id: String, captureManifest: JsonObject? = null): Project =
         one(request("POST", "/v1/objects/$id/start", if (captureManifest != null) jsonOf("captureManifest" to captureManifest) else JsonObject(emptyMap())))
     /** Stops an active or queued pass for this project (`POST /v1/objects/:id/cancel-pass`). */

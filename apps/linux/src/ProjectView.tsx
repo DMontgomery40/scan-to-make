@@ -467,6 +467,58 @@ function InheritedHistoryView({ project, projects, onOpen }: { project: Project;
     </div>
   );
 }
+function incompleteCapture(p: Project) {
+  const declared = p.captureDeclared;
+  if (p.state !== "new" || p.progress?.trim() || declared?.source !== "object-capture") return null;
+  const frames = p.capture;
+  if (!Array.isArray(frames) || !frames.length || !Array.isArray(declared.images)) return null;
+  const received = frames.length, total = declared.images.length;
+  const names = new Set(declared.images);
+  if (received >= total || names.size !== total || new Set(frames).size !== received || frames.some(name => !names.has(name))) return null;
+  return { id: p.id, received, total, run: declared.run, canStart: declared.canStartIncomplete === true };
+}
+
+function IncompleteCapture({ capture, supported, loaded, mutate }: {
+  capture: NonNullable<ReturnType<typeof incompleteCapture>>;
+  supported: boolean;
+  loaded: boolean;
+  mutate: Mutate;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const { id, received, total, run, canStart } = capture;
+  const summary = `${received} of ${total} scan photos arrived.`;
+  const label = `Start with ${received} photos`;
+  return (
+    <section className="question" aria-label="Scan upload">
+      <p>{summary} Finish sending from the phone that recorded the scan.</p>
+      {received < 20 ? (
+        <p>At least 20 photos are needed to skip missing photos. Retry the upload.</p>
+      ) : !loaded ? null : !supported ? (
+        <p>To start with these photos, update Counterpart on a Mac that supports Object Capture.</p>
+      ) : !canStart ? (
+        <p>Start with the received photos on the phone that recorded the scan or on your Mac.</p>
+      ) : (
+        <button onClick={() => setConfirm(true)}>{label}</button>
+      )}
+      {confirm && canStart && supported && received >= 20 && (
+        <Modal title={label + "?"} onClose={() => setConfirm(false)}>
+          <p>{summary} The remaining {total - received} will be skipped. The model may have gaps.</p>
+          <div className="actions">
+            <button onClick={() => setConfirm(false)}>Cancel</button>
+            <Action run={async () => {
+              await mutate("objects.start", {
+                id, allowIncompleteCapture: true,
+                expectedCapture: { received, total, run },
+              });
+              setConfirm(false);
+            }}>Skip remaining photos and start</Action>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 /** The project page; which design is on the stage is its own state (#616: undefined is the page's own). */
 export function ProjectView(props: Omit<Parameters<typeof ProjectPage>[0], "viewing" | "onView">) {
   const [viewing, setViewing] = useState<string>();
@@ -538,6 +590,7 @@ export function ProjectPage({
   const queue = changes.queue.filter((q) => q.projectId === p.id);
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
+  const incomplete = incompleteCapture(p);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
   const savedTarget = p.printerDestinationId ? resolvedPrinter(printers, p.printerDestinationId) : undefined;
   const missingTarget = !!p.printerDestinationId && !savedTarget;
@@ -760,6 +813,13 @@ export function ProjectPage({
               )}
             </section>
           )}
+          {incomplete && !earlier && (
+            <IncompleteCapture
+              key={JSON.stringify(incomplete)}
+              capture={incomplete} loaded={capabilities !== undefined}
+              supported={capabilities?.allowIncompleteCapture === true} mutate={mutate}
+            />
+          )}
           <footer className="project-bar">
             <button
               disabled={!!earlier}
@@ -768,10 +828,10 @@ export function ProjectPage({
             >
               Ask for changes…
             </button>
-            {p.state === "new" && (
+            {p.state === "new" && !incomplete && (
               <Action
                 className="primary"
-                disabled={!!earlier}
+                disabled={!!earlier || !!p.progress?.trim()}
                 run={() => mutate("objects.start", { id: p.id })}
               >
                 Start making

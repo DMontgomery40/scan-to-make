@@ -209,6 +209,8 @@ struct ProjectView: View {
                 if failure.needsPairing { store.onPair(); return }
                 problem = failure.message
             } catch { problem = CompanionError.unreachable.message }
+            // A failed retry can still have delivered more frames. Confirm only the Mac's latest count.
+            if problem != nil, object?.state == .new { await reload() }
         }
     }
 
@@ -872,8 +874,15 @@ struct ProjectView: View {
                             openConfirmation: { confirming = object.printConfirmation.map { IdentifiedProject(id: $0.id) } })
         case .needsYou: askCard(object)
         case .failed: failedCard(object, words)
-        case .draft where store.stoppedScanWords(object) != nil: stoppedScanCard(object)
-        case .draft: draftCard(object, words)
+        case .draft:
+            if object.captureDeclared?.canStartIncomplete == false, let partial = object.incompleteCapture {
+                incompleteCapturePrompt(object, partial)
+                    .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
+            } else if store.stoppedScanWords(object) != nil {
+                stoppedScanCard(object)
+            } else {
+                draftCard(object, words)
+            }
         case .sent: sentCard(words)
         // After a finished print, on a Mac that keeps the answer.
         case .printed where words.actions.contains(.itWorks) && store.projectSettings: didItFitCard(object)
@@ -1203,6 +1212,7 @@ struct ProjectView: View {
         VStack(alignment: .leading, spacing: 12) {
             Label(store.stoppedScanWords(object) ?? "", systemImage: "photo.stack").font(.headline)
                 .accessibilityIdentifier("stopped-scan")
+            if let partial = object.incompleteCapture { incompleteCapturePrompt(object, partial) }
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
@@ -1232,11 +1242,22 @@ struct ProjectView: View {
         .glassEffect(.regular, in: .rect(cornerRadius: 24))
     }
 
+    private func incompleteCapturePrompt(_ object: Project, _ partial: Project.IncompleteCapture) -> some View {
+        IncompleteCapturePrompt(capture: partial, supported: store.macCapabilities.contains("allowIncompleteCapture"),
+                                loaded: store.capabilitiesLoaded) {
+            act { try await store.startIncompleteCapture(object.id, capture: partial) }
+        }
+        .id(partial)
+        .disabled(working || away || store.sending.contains(object.id))
+    }
+
     private func draftCard(_ object: Project, _ words: ProjectWords) -> some View {
         let uploadedPhotos = object.capture?.count ?? 0
         return VStack(alignment: .leading, spacing: 12) {
             Label(words.status, systemImage: "square.and.pencil").font(.headline)
-            if uploadedPhotos > 0 {
+            if let partial = object.incompleteCapture {
+                incompleteCapturePrompt(object, partial)
+            } else if uploadedPhotos > 0 {
                 Text("\(uploadedPhotos) \(uploadedPhotos == 1 ? "photo" : "photos") already on your Mac. Send finishes the rest without re-scanning.")
                     .font(.footnote).foregroundStyle(.secondary)
             }

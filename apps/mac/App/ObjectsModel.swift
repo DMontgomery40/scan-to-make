@@ -59,6 +59,7 @@ protocol ObjectsCompanion: Sendable {
     func print(_ id: String, checked: Bool) async throws -> Project
     func answerPrintConfirmation(_ id: String, confirmationId: String, answer: PrintConfirmationAnswer) async throws -> Project
     func start(_ id: String) async throws -> Project
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project
     func cancelPass(_ id: String) async throws -> Project
     func delete(_ id: String) async throws
     func spareFilaments() async throws -> [SpareFilament]
@@ -93,6 +94,7 @@ protocol ObjectsCompanion: Sendable {
 }
 
 extension ObjectsCompanion {
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project { throw ControlClientError.unavailable }
     func locate(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
     func cancelPass(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
     func spareFilaments() async throws -> [SpareFilament] { [] }
@@ -216,6 +218,9 @@ struct SocketObjects: ObjectsCompanion {
     func print(_ id: String, checked: Bool) async throws -> Project { try await ControlClient(socketPath:path).printObject(id, checked:checked) }
     func answerPrintConfirmation(_ id: String, confirmationId: String, answer: PrintConfirmationAnswer) async throws -> Project {
         try await ControlClient(socketPath:path).answerPrintConfirmation(id, confirmationId:confirmationId, answer:answer)
+    }
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
+        try await ControlClient(socketPath: path).startIncompleteCapture(id, capture: capture)
     }
     func start(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).startObject(id) }
     func cancelPass(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).cancelPass(id) }
@@ -1039,6 +1044,22 @@ struct SocketObjects: ObjectsCompanion {
             // A refusal usually means the object moved on (another device, or a finished step): show where it is now.
             await refresh()
             return false
+        }
+    }
+
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async {
+        guard capabilities?.allowIncompleteCapture == true, capture.enough, capture.canStart, !working.contains(id),
+              let project = objects.first(where: { $0.id == id }), ObjectWords.isDraft(project),
+              project.incompleteCapture == capture else { return }
+        operations.insert(id)
+        defer { operations.remove(id) }
+        if problem?.id == id { problem = nil }
+        do {
+            applyReply(try await companion.startIncompleteCapture(id, capture: capture))
+            wake()
+        } catch {
+            problem = Problem(id: id, text: Self.sentence(for: error))
+            await refresh()
         }
     }
 
