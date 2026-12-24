@@ -2553,3 +2553,37 @@ test('Mac shutdown cancels in-flight 3MF settings and never publishes the late r
   assert.equal(cleaned,true);
   assert.equal((await f.store.get(f.object.id)).current.ownSettings, undefined);
 });
+
+test('moving a partial declaration to another part invalidates the old plate mapping', async t => {
+  const model = platedDesign(['stand', 'pads'], {settings: false});
+  const assigned = name => ({...model, colours: [{name, colour: '#111111', material: 'PETG'}]});
+  const f = await plated(t, [assigned('stand'), {...assigned('pads'), sameMesh: true}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates: model.project.plates.map(plate => ({
+    ...plate, sliced: false, objects: plate.parts.map(part => part.name),
+    parts: plate.parts.map(({name, filament, object_id}) => ({name, filament, object: object_id})),
+  }))});
+  const before = await f.service.colourMapping(f.object.id);
+  assert.equal(before.filaments[0].material, 'PETG');
+  const moved = await f.correct();
+  assert.equal(moved.versions.length, 2);
+  assert.equal(moved.current.filaments[0].name, 'pads');
+  const now = await f.service.colourMapping(f.object.id);
+  assert.notEqual(now.modelVersion, before.modelVersion);
+  assert.notEqual(now.filaments[0].material, 'PETG');
+  await assert.rejects(f.service.estimate(f.object.id, {filaments: [before.trays[0]], filamentsModelVersion: before.modelVersion}), /The model changed since you chose/);
+  await f.service.selectPlate(f.object.id, 0, 1);
+  assert.equal((await f.service.colourMapping(f.object.id)).filaments[0].material, 'PETG');
+});
+
+test('a capped pass that first declares materials prints on its own revision', async t => {
+  const model = platedDesign(), limit = {kind: 'absolute', value: 3_600_000};
+  const f = await plated(t, [{...model, colours: undefined}, {...model, limit}]);
+  const stopped = await f.correct();
+  assert.equal(stopped.state, 'failed');
+  assert.equal(stopped.versions[0].result.filaments, undefined);
+  assert.equal(stopped.current.filaments.length, 2);
+  await f.finish();
+  const after = await f.service.get(f.object.id);
+  assert.equal(after.versions.length, 2);
+  assert.equal(after.prints.at(-1).versionId, after.versions[1].id);
+});

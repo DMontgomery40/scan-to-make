@@ -566,3 +566,34 @@ test('what is said of one plate leaves the other plate’s print and answer on t
   assert.equal((await version()).printedAtMs, undefined, 'the last plate taken back takes the design’s date');
   assert.equal((await version()).outcome, undefined);
 });
+
+test('an explicit refusal replaces a finished verdict even if the old receipt is missing', async t => {
+  const base = {...platedDesign(), colours: COLOURS, receipt: run()};
+  const refusal = 'Spread the load.';
+  const f = await setup(t, [base, {...base, sameMesh: true, receipt: run({}, {ready: false, final: false, final_refused: [refusal], draft_reasons: [refusal]})}]);
+  await f.service.setStatus(f.object.id, 'works');
+  await rm(join(f.store.dir(f.object.id), f.object.versions[0].result.design.result));
+  const corrected = await f.correct();
+  assert.deepEqual(draftsOf(corrected), [undefined, [refusal]]);
+  assert.equal(corrected.outcome, undefined);
+  assert.equal(corrected.state, 'ready');
+});
+
+test('a byte-identical 3MF leaves a finished design finished when no STL comparison was supplied', async t => {
+  const base = {...platedDesign(), colours: COLOURS, receipt: run()};
+  const f = await setup(t, [base, {...base, receipt: unmarked()}]);
+  await f.service.setStatus(f.object.id, 'works');
+  const corrected = await f.correct();
+  assert.deepEqual([corrected.state, corrected.outcome, corrected.current.draft, draftsOf(corrected)], ['confirmed', 'works', undefined, [undefined]]);
+});
+
+test('returning to an earlier file with other materials starts its plates over', async t => {
+  const a = {...platedDesign(), colours: COLOURS, receipt: run()}, b = {...a, ...platedDesign(['stand', 'pads'], {mark: 'taller'})};
+  const f = await setup(t, [a, b, {...a, colours: [{...COLOURS[0], material: 'ABS'}, COLOURS[1]]}]);
+  await f.printed(f.object.versions[0].modelSha256, 0);
+  assert.equal((await f.shown()).plates[0].status, 'printed');
+  await f.correct();
+  const back = await f.correct();
+  assert.equal(back.versions.length, 3);
+  assert.equal((await f.shown()).plates[0].status, 'not-printed');
+});

@@ -577,11 +577,11 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: Filam
   // The pass declares colours in project filament order. Two plates can call the
   // same filament by different part names, and a wall can use another part's spool.
   if (declared.length === count)
-    return {count, lookup: (_name?: string, index?: number) => index ? declared[index - 1] : undefined};
+    return {count, byIndex: true, lookup: (_name?: string, index?: number) => index ? declared[index - 1] : undefined};
   // Some designs omit unused slots. An unnumbered mesh could occupy a gap.
   if (declared.length === used.length && file.every(part => part.index)) {
     const inUse = new Map(used.map((index, i) => [index, declared[i]]));
-    return {count, lookup: (_name?: string, index?: number) => index ? inUse.get(index) : undefined};
+    return {count, byIndex: true, lookup: (_name?: string, index?: number) => index ? inUse.get(index) : undefined};
   }
   const key = (value?: string) => value?.trim().toLowerCase();
   const unique = <U extends {name?: string}>(names: U[]) => {
@@ -606,7 +606,7 @@ function declaredFilaments<T extends {name?: string}>(declared: T[], file: Filam
     }
     else unnumbered.set(name, entry);
   }
-  return {count, lookup: (name?: string, index?: number) => index ? byFilament.get(index) : unnumbered.get(key(name) ?? '')};
+  return {count, byIndex: false, lookup: (name?: string, index?: number) => index ? byFilament.get(index) : unnumbered.get(key(name) ?? '')};
 }
 /**
  * What a pass declared for each filament of its design, over all the plates the MCP lists. The print sheet and the part
@@ -2418,9 +2418,9 @@ export class ObjectService {
     for (const version of [...(object.versions ?? [])].reverse()) {
       const {draft, filaments, design} = version.result;
       if (version.modelSha256 !== modelSha256 || !draft !== !current.draft) continue;
-      // One sealed before its colours were kept with it doesn't say: that is no other design.
-      if (filaments && current.filaments && !sameFilaments(filaments, current.filaments)) continue;
-      if (!redeclared(await this.#standing(object.id, design), now)) return version;
+      if (!sameFilaments(filaments, current.filaments)) continue;
+      const then = await this.#standing(object.id, design);
+      if (!redeclared(then, now) && !rejudged(then, now)) return version;
     }
     return undefined;
   }
@@ -4616,9 +4616,14 @@ export class ObjectService {
       let filaments = arranged ? before.current!.filaments : result.partColours?.length ? result.partColours : known?.filaments;
       // The colours aren't in the file, so the same bytes declared in others are another design (and so is a new purpose,
       // material or load, or another verdict of the engine). A part only called something else is not: it keeps its name.
-      // A design sealed before its colours were kept with it has the project's.
-      const sealedFilaments = sameSealed ? newest.result.filaments ?? (sameFile ? before.current?.filaments : undefined) : undefined;
-      const recoloured = sameSealed && !!filaments?.length && !sameFilaments(sealedFilaments, filaments);
+      const sealedFilaments = sameSealed ? newest.result.filaments : undefined;
+      let recoloured = sameSealed && !!filaments?.length && !sameFilaments(sealedFilaments, filaments);
+      if (recoloured && sameFile && partsBytes && filaments && sameFilaments(sealedFilaments, filaments, true)) {
+        // Only a label changed. The same mapping as the print sheet determines whether that label selects a part.
+        // Without a list we cannot prove the old assignment still holds.
+        const listed = await this.#plateFilaments(before, partsBytes).catch(() => undefined);
+        if (listed?.plates.length && designFilaments(filaments, listed).byIndex) recoloured = false;
+      }
       if (!recoloured && sealedFilaments) filaments = sealedFilaments;
       const [sealedAs, madeAs] = await Promise.all([this.#standing(id, newest?.result.design), codeStanding(result.design)]);
       const declaredAnew = redeclared(sealedAs, madeAs), judgedAnew = rejudged(sealedAs, madeAs);
@@ -4627,9 +4632,11 @@ export class ObjectService {
       // when its run is. One that left the mesh alone: a final run clears a draft (#790 (c)), a draft stays one, with this
       // pass's reasons when it brought any, and a finished design becomes one only when something else was declared, or the
       // engine now refuses it. A run that just wasn't marked final leaves it finished (the pass keeps the reasons, below).
-      const draft = result.status === 'done' ? passDraft
-        : !sameShape || result.finalRun ? undefined
-        : passDraft && (before.current?.draft || edited || (judgedAnew && madeAs.refused)) ? passDraft : before.current?.draft;
+      // A designer copy can start from a 3MF with no STL comparison, so a completed pass may still be identical.
+      const unchangedFile = sameShape || (result.status === 'done' && sameSealed && sameFile);
+      const draft = !unchangedFile ? (result.status === 'done' || madeAs.refused ? passDraft : undefined)
+        : result.finalRun ? undefined
+        : passDraft && (before.current?.draft || edited || madeAs.refused) ? passDraft : before.current?.draft;
       distinct = !!newest && (recoloured || declaredAnew || (judgedAnew && (!!draft || !!result.finalRun)) || !!draft !== !!newest.result.draft);
       if (sameShape && (edited || distinct)) result = {...result, status: 'done'};
       // #874 P2-7: the same file in the same colours keeps its parts listed (their files stay) until they're made again.
@@ -4705,7 +4712,7 @@ export class ObjectService {
       state: state === 'ready' && !changed && o.outcome === 'works' ? 'confirmed' : state, progress: undefined,
       ...(current ? {current} : {}),
       ...(changed || syncedResult || learned ? {versions: updateHistory(o)} : {}),
-      ...(changed && beforeSeal.versions?.at(-1)?.modelSha256 === version.modelSha256 ? platesStartAgain({...o, current}) : {}),
+      ...(changed && beforeSeal.versions?.some(v => v.modelSha256 === version.modelSha256) ? platesStartAgain({...o, current}) : {}),
       // A copy's new model is no longer the kept designer file: its plate selection (and sliced plate) went with it.
       // A design on several plates has its own: the one chosen before while its file is the same, else the first.
       ...(current && o.kind !== 'published' && (o.publishedSelection || current.plateFile) ? {publishedSelection: selectionAfterPass(o, current)} : {}),

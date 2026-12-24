@@ -37,15 +37,15 @@ export async function colourFileChanged(previous: DesignVersion | undefined, thr
 
 type Filaments = NonNullable<StmObject['current']>['filaments'];
 /**
- * Whether two declarations print a file in the same colours and materials. They go by filament order, so a part only
- * called something else is the same one; the same names in another order are not (a name can say which filament it is).
+ * A name may be the only link between a declaration and its part. Ignore a new label only when the file
+ * confirms both declarations map by index. A reordering of labels already present still counts as a change.
  */
-export function sameFilaments(a: Filaments, b: Filaments): boolean {
+export function sameFilaments(a: Filaments, b: Filaments, byIndex = false): boolean {
   if (!a?.length || !b?.length) return !a?.length && !b?.length;
   const said = (value?: string) => value?.trim().toLowerCase() || undefined;
   const names = a.map(entry => said(entry.name));
   return a.length === b.length && b.every((entry, i) => said(entry.colour) === said(a[i]!.colour) && said(entry.material) === said(a[i]!.material)
-    && (!said(entry.name) || said(entry.name) === names[i] || !names.includes(said(entry.name))));
+    && (said(entry.name) === names[i] || (byIndex && !names.includes(said(entry.name)))));
 }
 
 const exists = async (file: string) => stat(file).then(s => s.isFile(), () => false);
