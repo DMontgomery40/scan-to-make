@@ -3,7 +3,7 @@ import Foundation
 // PROJECT_READS
 
 struct Project {
-    enum State { case new, touchingUp }
+    enum State { case new, touchingUp, failed }
     var id = "object-1"
     var state = State.new
     var scan: String?
@@ -48,6 +48,7 @@ struct ChosenPhoto: Equatable { var id: String }
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
         fatalError("Retrying a draft cannot reuse a different project")
     }
+    func get(_ id: String) async throws -> Project { Project(id: id) }
     static var removedRun: String?
     static func isRemoved(_ project: String, _ run: String, _ defaults: UserDefaults) -> Bool { run == removedRun }
     static let removedWhileSending = MacError(code: "scan-removed", message: "Removed during upload")

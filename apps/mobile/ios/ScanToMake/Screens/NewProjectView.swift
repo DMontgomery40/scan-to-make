@@ -787,7 +787,10 @@ struct NewObjectView: View {
                 }
                 var made: Project
                 if let existing = seededCreated {
-                    made = existing
+                    let refreshTicket = store.startRequest()
+                    made = try await store.mac.get(existing.id)
+                    store.replace(made, ticket: refreshTicket)
+                    seededCreated = made
                 } else {
                     let createTicket = store.startRequest()
                     do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: deferred) }
@@ -802,7 +805,8 @@ struct NewObjectView: View {
                     try await store.mac.sendChosen(made.id, extraPhotos, forMessage: false)
                     photos = []
                 }
-                if deferred {
+                let needsStart = made.state == .new || ((made.state == .touchingUp || made.state == .failed) && made.scan == nil)
+                if deferred && needsStart {
                     let startTicket = store.startRequest()
                     made = try await store.mac.start(made.id)
                     store.replace(made, ticket: startTicket)

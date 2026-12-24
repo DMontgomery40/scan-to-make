@@ -533,15 +533,24 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                     if (sendPhotos.isNotEmpty() && !hasCapability("makeFromScanPhotos")) {
                         throw CompanionException("needs-update", "Update Counterpart on your computer to attach extra photos when making something from an existing scan.")
                     }
-                    var made = createdSeed ?: app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = deferred).also {
-                        state.show(it)
-                        if (deferred) createdSeed = it
+                    var made = if (createdSeed != null) {
+                        app.companion.get(createdSeed!!.id).also {
+                            state.show(it)
+                            createdSeed = it
+                        }
+                    } else {
+                        app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = deferred).also {
+                            state.show(it)
+                            if (deferred) createdSeed = it
+                        }
                     }
                     if (sendPhotos.isNotEmpty()) {
                         Media.sendPhotos(app.uploader, made.id, sendPhotos, forMessage = false)
                         extraPhotos = emptyList()
                     }
-                    if (deferred) {
+                    val needsStart = made.state == Project.State.New ||
+                        ((made.state == Project.State.TouchingUp || made.state == Project.State.Failed) && made.scan == null)
+                    if (deferred && needsStart) {
                         made = app.companion.start(made.id)
                         state.show(made)
                     }

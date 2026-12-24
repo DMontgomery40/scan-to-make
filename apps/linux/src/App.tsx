@@ -739,7 +739,11 @@ function NewProject({
                 const hadDeferred = !!seededDraft;
                 const deferred = hadDeferred || seedPhotos.length > 0;
                 let object = seededDraft;
-                if (!object) {
+                if (object) {
+                  const latest = await call<{ object: Project }>("objects.get", { id: object.id });
+                  object = latest.object;
+                  setSeededDraft(object);
+                } else {
                   const created = await call<{ object: Project }>(
                     "objects.makeFromScan",
                     makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred),
@@ -763,7 +767,10 @@ function NewProject({
                     setInputs((all) => all.filter((x) => !tokenSet.has(x.token)));
                   }
                 }
-                if (deferred) {
+                const needsStart =
+                  finalObject.state === "new" ||
+                  ((finalObject.state === "touching-up" || finalObject.state === "failed") && !finalObject.scan);
+                if (deferred && needsStart) {
                   const started = await call<{ object: Project }>("objects.start", { id: object.id });
                   finalObject = started.object;
                 }
