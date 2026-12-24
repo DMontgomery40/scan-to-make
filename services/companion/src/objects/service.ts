@@ -12,7 +12,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {basename, dirname, extname, isAbsolute, join, relative} from 'node:path';
 import {type PrintAsk, DispatchedPrintError, PrinterMcpError, STATUS_ONLY_MESSAGE, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
-  type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput} from '@scan-to-make/printer-handoff';
+  type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput, type FilamentPresetMatch} from '@scan-to-make/printer-handoff';
 import type {PrintEstimate, PrintSettings, ProjectStatus, ProjectSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PrintMonitorRunner, matchJob, milestonesFor, type EventDraft, type MonitorClock, type MonitorEnd, type MonitorTarget} from '../printing/monitor.js';
 import {checkPrintFrame, claudeVisionJudge} from '../printing/camera-check.js';
@@ -74,6 +74,7 @@ export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
 import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
 import {conflictingSpools, readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision, type UnavailableTray} from './filament-proposal.js';
+import {identifySpool, type SpoolPhoto} from './filament-identify.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
@@ -879,9 +880,17 @@ export class ObjectService {
     return spools;
   }
 
+  identifyFilament(photo:SpoolPhoto, destinationId?:string) {
+    const target = destinationId ? {destinationId} : {};
+    return identifySpool(photo, this.#deps.modelAccess,
+      async () => (await this.filamentPresets(target)).presets,
+      match => this.filamentPresets({...target, match}));
+  }
+
   /** Read installed slicer system and user filament presets with pre-filled defaults from the printer MCP. */
-  async filamentPresets(options: {destinationId?: string; material?: string; query?: string} = {}): Promise<{
+  async filamentPresets(options: {destinationId?: string; material?: string; query?: string; match?: FilamentPresetMatch} = {}): Promise<{
     slicer?: string; model?: string; nozzleDiameter?: string; presets: FilamentPreset[]; fallbackDefaults: Record<string, FilamentPreset['settings']>;
+    matchedMaterial?: string; matchedPreset?: FilamentPreset;
   }> {
     const catalog = this.#deps.printerCatalog;
     const candidates = [
@@ -896,15 +905,22 @@ export class ObjectService {
         const raw = await services.runner.filamentPresets({
           ...(options.material ? {material: options.material} : {}),
           ...(options.query ? {query: options.query} : {}),
+          ...(options.match ? {match: options.match} : {}),
         });
         const parsed = FilamentPresetsResponseSchema.safeParse(raw);
         if (parsed.success) {
+          const {matchedMaterial, matchSupported, presets} = parsed.data;
+          // A current MCP can decline a proposed ID. Only a legacy catalog needs an exact lookup.
+          const matchedPreset = parsed.data.matchedPreset ?? (!matchSupported && !matchedMaterial && options.match?.basePreset
+            ? presets.find(p => p.id === options.match?.basePreset) : undefined);
           return {
             slicer: parsed.data.slicer,
             ...(parsed.data.model ? {model: parsed.data.model} : {}),
             ...(parsed.data.nozzleDiameter ? {nozzleDiameter: parsed.data.nozzleDiameter} : {}),
-            presets: parsed.data.presets,
-            fallbackDefaults: defaultsFromPresets(parsed.data.presets),
+            presets,
+            ...(matchedMaterial ? {matchedMaterial} : {}),
+            ...(matchedPreset ? {matchedPreset} : {}),
+            fallbackDefaults: defaultsFromPresets(presets),
           };
         }
       } catch (error) {

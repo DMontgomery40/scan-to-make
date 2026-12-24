@@ -48,6 +48,13 @@ function fakeAgent() {
       case 'session/set_model': return send({id,result:{}});
       case 'session/prompt': {
         promptCount++;
+        if (fixture.mode==='vision') {
+          audit({attachment:params.prompt[1]});
+          if(fixture.ask) await ask('run_command','execute',{CommandLine:'ignored'});
+          const fence=String.fromCharCode(96).repeat(3);
+          update(answer(fixture.text??(fence+'json\n{"material":"PLA","finish":"Silk"}\n'+fence)));
+          return send({id,result:{stopReason:'end_turn'}});
+        }
         if (fixture.mode==='stall') {
           process.on('SIGTERM',()=>{});
           setInterval(()=>{},30000);
@@ -179,6 +186,35 @@ test('cancelling a stuck ACP request reaps the worker before removing its profil
   assert.ok(log.some(r=>r.method==='session/prompt'));
   assert.throws(()=>process.kill(log[0].pid,0),{code:'ESRCH'});
   await cleaned();
+});
+
+test('label vision uses one ACP prompt with a direct image and no MCPs',async()=>{
+  const {params,audit,cleaned}=await fixture({mode:'vision'});
+  const photo=Buffer.from([255,216,255]);
+  await writeFile(join(params.cwd,'spool.jpeg'),photo);
+  const result=await runProjectModel({cwd:params.cwd,visionImage:'spool.jpeg',mcpConfig:{mcpServers:{}},
+    args:['--tools','','--json-schema','{"type":"object"}','Read the label']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.resultEvent.structured_output?.finish,'Silk');
+  const requests=await audit();
+  assert.equal(requests.filter(row=>row.method==='session/prompt').length,1);
+  assert.deepEqual(requests.find(row=>row.method==='session/new').servers,[]);
+  assert.deepEqual(requests.at(-1).attachment,{type:'image',mimeType:'image/jpeg',data:photo.toString('base64')});
+  await cleaned();
+});
+
+test('label vision reports malformed ACP output without a provider failure and stops at the first tool',async()=>{
+  for(const scenario of [{mode:'vision',text:'not JSON'},{mode:'vision',ask:true},{mode:'tool'}]){
+    const {params,cleaned}=await fixture(scenario);
+    await writeFile(join(params.cwd,'spool.jpeg'),Buffer.from([255,216,255]));
+    const result=await runProjectModel({cwd:params.cwd,visionImage:'spool.jpeg',mcpConfig:{mcpServers:{}},maxToolCalls:1,
+      args:['--tools','','--json-schema','{"type":"object"}','Read the label']},
+      {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+    assert.ok(result.resultEvent.is_error);
+    if(scenario.text)assert.equal(result.exitCode,0);
+    else assert.deepEqual(result.limit,{kind:'tool-calls',value:0});
+    await cleaned();
+  }
 });
 
 test('project worker requests Neon, assembles only its own chunks and returns a structured result', async()=>{

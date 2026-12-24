@@ -5,7 +5,7 @@ import type {ElicitResult, Tool} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 import {
   printerHandoffConfigSchema,
-  type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrinterPrintOptions,
+  type FilamentOpacity, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrinterPrintOptions,
 } from './config.js';
 import type {ElicitationContext, ElicitationRelay} from './elicitation.js';
 import {slicedFacts, type SliceEstimate, type SliceSettings} from './slice-estimate.js';
@@ -89,6 +89,15 @@ export interface ProcessAndPrintInput {
   material?: string;
   selection?: PrinterSelection;
   signal?: AbortSignal;
+}
+
+/** Label evidence for the optional match argument of counterpart_filament_presets. */
+export interface FilamentPresetMatch {
+  material: string;
+  finish?: string;
+  vendor?: string;
+  opacity?: FilamentOpacity;
+  basePreset?: string;
 }
 
 /** `counterpart_propose_filaments` arguments (docs/protocols/mcp-contract.md). */
@@ -424,10 +433,11 @@ export class PrinterHandoffRunner {
   }
 
   /** Read installed slicer system and user filament presets with editable defaults (`counterpart_filament_presets`). */
-  async filamentPresets(input: {material?: string; query?: string} = {}, signal?: AbortSignal): Promise<unknown> {
+  async filamentPresets(input: {material?: string; query?: string; match?: FilamentPresetMatch} = {}, signal?: AbortSignal): Promise<unknown> {
     return this.#use(async (session, shared) => {
       await session.connect({...(signal ? {signal} : {}), failFast: shared});
       if (!session.hasTool('counterpart_filament_presets')) fail('filament-presets-unavailable');
+      const matchSupported = Object.hasOwn(session.getTool('counterpart_filament_presets').inputSchema.properties ?? {}, 'match');
       const selection = this.#config.selection;
       const args = {
         ...defined(routeArgs(this.#config)),
@@ -435,8 +445,12 @@ export class PrinterHandoffRunner {
         nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
         ...(input.material ? {material: input.material} : {}),
         ...(input.query ? {query: input.query} : {}),
+        ...(input.match && matchSupported ? {match: input.match} : {}),
       };
-      return resultValue(await call(session, 'counterpart_filament_presets', args, {...(signal ? {signal} : {}), failFast: shared}));
+      const result = resultValue(await call(session, 'counterpart_filament_presets', args, {...(signal ? {signal} : {}), failFast: shared}));
+      // Local metadata distinguishes an explicit no-match (both fields optional) from a legacy catalog.
+      return input.match && result && typeof result === 'object' && !Array.isArray(result)
+        ? {...result, matchSupported} : result;
     });
   }
 

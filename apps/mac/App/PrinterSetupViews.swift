@@ -868,6 +868,8 @@ struct MacPrinterSpoolsSection: View {
 
 /// Assigns a Filament Library entry (or clears) a non-RFID AMS or external slot via `printers.setSlot`.
 struct MacSlotFilamentSheet: View {
+    @State private var canScan = false
+    @State private var scan: FilamentPhotoScan?
     let printer: PrinterDestination
     let place: SpoolPlaces.Place
     let address: MacSpoolSlotAddress
@@ -895,6 +897,13 @@ struct MacSlotFilamentSheet: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            if canScan, let library, library.count < 256 {
+                Button("Scan New Spool Photo…", systemImage: "camera.viewfinder") {
+                    Task { await scanNewSpool() }
+                }
+                .disabled(saving != nil)
+                if saving == "scan" { ProgressView("Reading spool label…").controlSize(.small) }
             }
             TextField("Find a name, brand or material", text: $query).textFieldStyle(.roundedBorder)
             ScrollView {
@@ -937,7 +946,21 @@ struct MacSlotFilamentSheet: View {
         }
         .padding(20).frame(width: 480)
         .interactiveDismissDisabled(saving != nil)
-        .task { await load() }
+        .task { await load(); canScan = await MacSpoolPhoto.available(socketPath) }
+        .sheet(isPresented: Binding(get: { scan != nil }, set: { if !$0 { scan = nil } })) {
+            if let result = scan {
+                SpareFilamentLibrary(socketPath: socketPath, presetPrinter: printer.id, scan: result) { updated in
+                    scan = nil
+                    guard let added = updated.last else {
+                        library = nil
+                        problem = "Couldn’t confirm the save. Reload the library before assigning."
+                        return
+                    }
+                    library = updated
+                    setSlot(added.id)
+                }
+            }
+        }
     }
 
     private func load() async {
@@ -948,6 +971,17 @@ struct MacSlotFilamentSheet: View {
         } catch {
             if !Task.isCancelled { problem = error.localizedDescription }
         }
+    }
+
+    private func scanNewSpool() async {
+        guard saving == nil else { return }
+        saving = "choosing"
+        defer { saving = nil }
+        guard let url = await MacSpoolPhoto.choose() else { return }
+        saving = "scan"
+        problem = nil
+        do { scan = try await MacSpoolPhoto.read(url, socketPath: socketPath, printer: printer.id) }
+        catch { problem = error.localizedDescription }
     }
 
     private func setSlot(_ libraryId: String?) {

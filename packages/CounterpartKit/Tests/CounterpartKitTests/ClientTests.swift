@@ -1353,6 +1353,27 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(resumedShares.last, 1)
     }
 
+    func testSpoolPhotoSendsRawImageAndReturnsNewDraft() async throws {
+        let fixture = try XCTUnwrap(Bundle.module.url(forResource: "filament-photo", withExtension: "json", subdirectory: "Fixtures"))
+        let data = try Data(contentsOf: fixture)
+        let image = Data([255, 216, 255])
+        let fake = FakeTransport { request, _ in
+            XCTAssertEqual(request.url?.path, "/v1/filaments/identify")
+            XCTAssertEqual(request.url?.query, "destinationId=h3c")
+            XCTAssertEqual(request.httpMethod, "POST")
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "image/jpeg")
+            XCTAssertEqual(request.httpBody, image)
+            return HTTPReply(status: 200, body: data)
+        }
+        let result = try await client(fake).identifyFilament(image, contentType: "image/jpeg", destinationId: "h3c")
+        XCTAssertNil(result.draft.id)
+        XCTAssertEqual(result.draft.finish, "Silk")
+        XCTAssertEqual(result.draft.basePreset, "Generic PLA Silk")
+        XCTAssertEqual(result.draft.settings.nozzleTemp, 215)
+        XCTAssertEqual(result.draft.settings.wipe, true)
+        XCTAssertEqual(result.warnings, ["Check the plate temperature."])
+    }
+
     func testSpareFilamentLibraryRoutesValidationAndOlderCompanionRefusal() async throws {
         var form = SpareFilamentForm()
         XCTAssertNotNil(form.problem)

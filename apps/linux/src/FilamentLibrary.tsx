@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  call,
+  identifyFilamentPhoto,
   listFilaments,
   filamentPresets,
   importFilaments,
@@ -25,6 +27,16 @@ import type {
   SpareFilamentDraft,
 } from "./types";
 import { Modal, Swatch } from "./ui";
+
+function usePhotoScan() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    void call<{ capabilities?: { filamentPhotoScan?: boolean } }>("status.get")
+      .then((status) => setAvailable(status.capabilities?.filamentPhotoScan === true))
+      .catch(() => {});
+  }, []);
+  return available;
+}
 
 export function FilamentLibrary({
   settingsVersion = 0,
@@ -59,6 +71,26 @@ export function Library({
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const available = usePhotoScan();
+  const [reading, setReading] = useState(false);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  async function scan() {
+    setBusy(true);
+    setReading(true);
+    setError("");
+    try {
+      const result = await identifyFilamentPhoto();
+      if (result) {
+        setWarnings(result.warnings);
+        edit({ ...result.draft, id: undefined });
+      }
+    } catch (e) {
+      setError(writeMessage(e));
+    } finally {
+      setBusy(false);
+      setReading(false);
+    }
+  }
   const [reload, setReload] = useState(0);
   const lastSettingsVersion = useRef(settingsVersion);
   useEffect(() => {
@@ -90,6 +122,7 @@ export function Library({
 
   const problem = draft && spareProblem(draft);
   function cancel() {
+    setWarnings([]);
     edit(undefined);
     remove(undefined);
     setError("");
@@ -152,6 +185,12 @@ export function Library({
         if (!busy) (draft || removing ? cancel : onClose)();
       }}
     >
+      {available && !draft?.id && !removing && spools && (
+        <button disabled={busy || spools.length >= 256} onClick={() => void scan()}>
+          {reading ? "Reading spool label…" : "Choose Spool Photo…"}
+        </button>
+      )}
+      {draft && warnings.length > 0 && <p role="status">{warnings.join(" ")}</p>}
       {draft ? (
         <Editor draft={draft} edit={edit} busy={busy} problem={problem} />
       ) : removing ? (
@@ -333,11 +372,13 @@ const sections = {
 };
 
 function Editor({
+  destinationId,
   draft,
   edit,
   busy,
   problem,
 }: {
+  destinationId?: string;
   draft: SpareFilamentDraft;
   edit: (value: SpareFilamentDraft) => void;
   busy: boolean;
@@ -347,7 +388,7 @@ function Editor({
   const [query, setQuery] = useState("");
   useEffect(() => {
     let live = true;
-    void filamentPresets().then(
+    void filamentPresets({ destinationId }).then(
       (result) => {
         if (live) setCatalog(result);
       },
@@ -358,7 +399,7 @@ function Editor({
     return () => {
       live = false;
     };
-  }, []);
+  }, [destinationId]);
   const matches = (value: string) =>
     value.toLowerCase().includes(query.trim().toLowerCase());
   const presets =
@@ -597,6 +638,77 @@ function Editor({
           {problem}
         </p>
       )}
+    </>
+  );
+}
+
+export function ScanSlotPhoto({
+  destinationId, disabled, assign, onReading, unconfirmed,
+}: {
+  destinationId: string;
+  disabled: boolean;
+  assign: (spools: SpareFilament[]) => void;
+  onReading: (reading: boolean) => void;
+  unconfirmed: () => void;
+}) {
+  const available = usePhotoScan();
+  const [draft, edit] = useState<SpareFilamentDraft>();
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!available) return null;
+  const problem = draft && spareProblem(draft);
+  async function scan() {
+    setError("");
+    setBusy(true);
+    onReading(true);
+    try {
+      const result = await identifyFilamentPhoto(destinationId);
+      if (result) {
+        edit({ ...result.draft, id: undefined });
+        setWarnings(result.warnings);
+      }
+    } catch (e) {
+      setError(writeMessage(e));
+    } finally {
+      setBusy(false);
+      onReading(false);
+    }
+  }
+  async function save() {
+    if (!draft || busy || disabled || problem) return;
+    setBusy(true);
+    try {
+      const { spools } = await saveFilament(cleanDraft(draft));
+      if (!spools?.at(-1)?.id) throw new Error();
+      edit(undefined);
+      setError("");
+      assign(spools);
+    } catch (e) {
+      if (uncertainWrite(e)) {
+        edit(undefined);
+        unconfirmed();
+      } else setError(writeMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return draft ? (
+    <Modal title="Add Filament" onClose={() => { if (!busy) edit(undefined); }}>
+      {warnings.length > 0 && <p role="status">{warnings.join(" ")}</p>}
+      <Editor destinationId={destinationId} draft={draft} edit={edit} busy={busy} problem={problem} />
+      {error && <p role="alert">{error}</p>}
+      <div className="dialog-actions">
+        <button disabled={busy} onClick={() => edit(undefined)}>Cancel</button>
+        <button disabled={busy || disabled || !!problem} className="primary" onClick={() => void save()}>Save and Assign</button>
+      </div>
+    </Modal>
+  ) : (
+    <>
+      <button disabled={busy || disabled} onClick={() => void scan()}>
+        {busy ? "Reading spool label…" : "Scan New Spool Photo…"}
+      </button>
+      {error && <p role="alert">{error}</p>}
     </>
   );
 }

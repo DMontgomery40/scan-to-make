@@ -1,5 +1,46 @@
 import Foundation
 
+/// A photo can only create a new draft. Never decode a library ID from a scan.
+public struct FilamentPhotoScan: Decodable, Sendable {
+    public let draft: SpareFilamentForm
+    public let confidence: String
+    public let warnings: [String]
+    public let matchedPreset: FilamentPreset?
+
+    public init(from decoder: Decoder) throws {
+        struct Draft: Decodable {
+            let material, colour: String
+            let name, vendor, finish, basePreset, filamentId, notes, source: String?
+            let opacity: FilamentOpacity?
+            let settings: FilamentSlicerSettings?
+        }
+        struct Reply: Decodable {
+            let draft: Draft
+            let confidence: String
+            let warnings: [String]?
+            let matchedPreset: FilamentPreset?
+        }
+        let reply = try Reply(from: decoder)
+        let fields = reply.draft
+        var form = SpareFilamentForm()
+        form.material = fields.material
+        form.colour = fields.colour
+        form.opacity = fields.opacity ?? .infer(colour: fields.colour)
+        form.name = fields.name ?? ""
+        form.vendor = fields.vendor ?? ""
+        form.finish = fields.finish ?? ""
+        form.basePreset = fields.basePreset
+        form.filamentId = fields.filamentId
+        form.settings = fields.settings ?? .init()
+        form.notes = fields.notes ?? ""
+        form.source = fields.source
+        draft = form
+        confidence = reply.confidence
+        warnings = reply.warnings ?? []
+        matchedPreset = reply.matchedPreset
+    }
+}
+
 /// A refusal in one sentence a screen can show as it is.
 public struct CompanionError: Error, Equatable, Sendable {
     public var code: String
@@ -110,7 +151,7 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
             if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
-            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/import" { return "projects:write" }
+            if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/identify" || path == "/v1/filaments/import" { return "projects:write" }
             if is_("/v1/printers/mcp/[^/]+/update") { return "projects:write" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/route") { return "printer-handoff:use" }
             if is_("/v1/objects/printers/[A-Za-z0-9_-]{1,256}/(mcp|default|slot)") { return "projects:write" }
@@ -458,6 +499,19 @@ public final class CompanionClient: @unchecked Sendable {
     public func spareFilaments() async throws -> [SpareFilament] {
         try await request("GET", "/v1/filaments", as: SparesReply.self).spools
     }
+    public func identifyFilament(_ photo: Data, contentType: String, destinationId: String? = nil) async throws -> FilamentPhotoScan {
+        guard !photo.isEmpty, photo.count <= 15 * 1024 * 1024,
+              ["image/jpeg", "image/png", "image/heic", "image/webp"].contains(contentType) else {
+            throw CompanionError(code: "invalid-photo", message: "Choose a JPEG, PNG, HEIC or WebP photo up to 15 MB.")
+        }
+        var components = URLComponents()
+        components.path = "/v1/filaments/identify"
+        if let destinationId { components.queryItems = [URLQueryItem(name: "destinationId", value: destinationId)] }
+        guard let path = components.string else { throw CompanionError.transport("invalid-request") }
+        let reply = try await send("POST", path, body: photo, contentType: contentType, timeout: 130)
+        return try Self.decode(reply, path: components.path, as: FilamentPhotoScan.self)
+    }
+
     public func filamentPresets(destinationId: String? = nil, material: String? = nil, query: String? = nil) async throws -> FilamentPresetsCatalog {
         var components = URLComponents()
         components.path = "/v1/filaments/presets"

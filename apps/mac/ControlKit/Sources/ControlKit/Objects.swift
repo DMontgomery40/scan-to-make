@@ -18,6 +18,12 @@ public extension ControlClient {
         return result.spools
     }
 
+    func identifyFilament(path: String, destinationId: String? = nil) async throws -> FilamentPhotoScan {
+        var params = ["path": JSONValue.string(path)]
+        if let destinationId { params["destinationId"] = .string(destinationId) }
+        return try await call("filaments.identify", params)
+    }
+
     func filamentPresets(destinationId: String? = nil, material: String? = nil, query: String? = nil) async throws -> FilamentPresetsCatalog {
         var params: [String: JSONValue] = [:]
         if let destinationId, !destinationId.isEmpty { params["destinationId"] = .string(destinationId) }
@@ -712,6 +718,7 @@ public extension ControlClient {
     /// time for the reply to arrive. `events.wait` sets its own from `timeoutMs`.
     static func timeout(for method: String) -> TimeInterval {
         switch method {
+        case "filaments.identify": return 130
         case "objects.estimate": return 640 // it slices: 630 s on the companion
         case "objects.makePlate": return 190 // load, place and verify the selected models: 180 s on the companion
         case "objects.addFile": return 130 // 120 s on the companion: a model file up to 64 MB is read, hashed and kept

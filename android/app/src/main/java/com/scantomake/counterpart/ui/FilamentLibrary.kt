@@ -1,6 +1,15 @@
 package com.scantomake.counterpart.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.scantomake.counterpart.api.CompanionClient
+import com.scantomake.counterpart.app.Media
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -85,8 +94,12 @@ fun FilamentLibraryScreen(back: () -> Unit) {
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
     val changes by state.settingsChanges.collectAsState()
+    val capabilities by state.capabilities.collectAsState()
+    var scan by remember { mutableStateOf<CompanionClient.PhotoScan?>(null) }
+    var scanning by remember { mutableStateOf(false) }
     var spools by remember { mutableStateOf<List<SpareFilament>?>(null) }
     var form by remember { mutableStateOf<SpareFilamentForm?>(null) }
+    LaunchedEffect(form == null) { if (form == null) scan = null }
     var imported by remember { mutableStateOf<String?>(null) }
     var invalidFields by remember { mutableStateOf(emptySet<String>()) }
     var removing by remember { mutableStateOf<SpareFilament?>(null) }
@@ -146,6 +159,13 @@ fun FilamentLibraryScreen(back: () -> Unit) {
             Text(FILAMENT_LIBRARY_LINE, color = Palette.secondary, fontSize = 14.sp)
             val editing = form
             val list = spools
+            if ("filamentPhotoScan" in capabilities && list != null && editing?.id == null) {
+                SpoolPhotoPicker("Scan Spool Photo", null, !busy && list.size < SpareFilamentForm.LIBRARY_LIMIT,
+                    { scanning = it; busy = it }) {
+                    scan = it; form = it.draft; invalidFields = emptySet(); problem = null
+                }
+                if (editing != null) scan?.warnings?.forEach { Text(it, color = Palette.secondary) }
+            }
             if (editing == null && list != null) {
                 SecondaryButton("Import from Slicer", Modifier.fillMaxWidth(), enabled = !busy) {
                     change({
@@ -157,7 +177,9 @@ fun FilamentLibraryScreen(back: () -> Unit) {
                 imported?.let { Text(it, color = Palette.filament) }
             }
             when {
-                editing != null -> SpareEditor(editing, list?.size ?: 0, !busy, { form = it }, invalidFields) { invalidFields = it }
+                editing != null -> androidx.compose.runtime.key(scan) {
+                    SpareEditor(editing, list?.size ?: 0, !busy, { form = it }, invalidFields) { invalidFields = it }
+                }
                 list == null -> if (!reading && !busy) SecondaryButton("Reload Library", Modifier.fillMaxWidth().testTag("reload-filament-library"), icon = CIcons.Refresh) { problem = null; reload++ }
                     else Text("Reading your filament library…", color = Palette.secondary)
                 list.isEmpty() -> GlassCard(Modifier.fillMaxWidth()) {
@@ -183,7 +205,7 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (editing != null) {
                 SecondaryButton("Cancel", Modifier.weight(1f), enabled = !busy) { form = null; problem = null }
-                PrimaryButton(if (busy) "Saving…" else "Save", Modifier.weight(1f).testTag("save-spare-filament"),
+                PrimaryButton(if (scanning) "Reading…" else if (busy) "Saving…" else "Save", Modifier.weight(1f).testTag("save-spare-filament"),
                     enabled = !busy && invalidFields.isEmpty() && editing.problem(list?.size ?: 0) == null) { change({ client.saveSpareFilament(editing) }, saving = true) }
             } else if (list != null) {
                 PrimaryButton("Add Spool…", Modifier.fillMaxWidth().testTag("add-spare-filament"), icon = CIcons.Add,
@@ -240,12 +262,13 @@ internal fun FilamentSwatch(hex: String?, diameter: Int, opacity: FilamentOpacit
 }
 
 @Composable
-private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, fallback: (String, FilamentSlicerSettings) -> Unit) {
-    var catalog by remember { mutableStateOf<FilamentPresetsCatalog?>(null) }
+private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, destinationId: String? = null,
+                         fallback: (String, FilamentSlicerSettings) -> Unit) {
+    var catalog by remember(destinationId) { mutableStateOf<FilamentPresetsCatalog?>(null) }
     var query by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        try { catalog = Counterpart.instance.companion.filamentPresets() }
+    var error by remember(destinationId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(destinationId) {
+        try { catalog = Counterpart.instance.companion.filamentPresets(destinationId = destinationId) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "Couldn’t load presets. Check your computer’s connection and try again." }
     }
@@ -286,7 +309,7 @@ private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, fa
 
 @Composable
 private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Boolean, change: (SpareFilamentForm) -> Unit,
-                        invalid: Set<String>, validate: (Set<String>) -> Unit) {
+                        invalid: Set<String>, destinationId: String? = null, validate: (Set<String>) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var revision by remember { mutableStateOf(0) }
     fun apply(next: SpareFilamentForm) {
@@ -295,7 +318,7 @@ private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Bool
         revision++
         picking = false
     }
-    if (picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }) { material, settings ->
+    if (picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }, destinationId = destinationId) { material, settings ->
         apply(form.copy(material = material, settings = settings, basePreset = null, filamentId = null,
             opacity = FilamentOpacity.infer(null, material), vendor = "", source = "manual"))
     }
@@ -419,4 +442,105 @@ private fun SlicerEditor(settings: FilamentSlicerSettings, enabled: Boolean, upd
             field("Required nozzle hardness (HRC)", requiredNozzleHrc, 0, 100) { copy(requiredNozzleHrc = it?.toInt()) }
         }
     }
+}
+
+@Composable
+internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Boolean, busy: (Boolean) -> Unit,
+                              done: (CompanionClient.PhotoScan) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var pending by rememberSaveable { mutableStateOf<File?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun read(uri: android.net.Uri, camera: File? = null) {
+        reading = true
+        busy(true)
+        error = null
+        scope.launch {
+            try {
+                val scan = withContext(Dispatchers.IO) {
+                    val type = if (camera != null) "image/jpeg" else context.contentResolver.getType(uri).orEmpty()
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val output = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (output.size() + count > 15 * 1024 * 1024)
+                                throw CompanionException("too-large", "Choose a photo up to 15 MB.")
+                            output.write(buffer, 0, count)
+                        }
+                        output.toByteArray()
+                    } ?: throw java.io.IOException()
+                    Counterpart.instance.companion.identifyFilament(bytes, type, destination)
+                }
+                done(scan)
+            } catch (e: CancellationException) { throw e }
+            catch (e: CompanionException) { error = e.message }
+            catch (_: Exception) { error = "Couldn’t read the photo. Try another or enter the filament manually." }
+            finally { camera?.delete(); reading = false; busy(false) }
+        }
+    }
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { read(it) } }
+    val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val file = pending
+        pending = null
+        if (ok && file != null) read(android.net.Uri.fromFile(file), file) else file?.delete()
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) error = "Allow camera access or choose a photo."
+        else try {
+            val (file, uri) = Media.newPhotoTarget(context)
+            pending = file
+            take.launch(uri)
+        } catch (_: Exception) { pending?.delete(); pending = null; error = "Camera unavailable. Choose a photo." }
+    }
+    SecondaryButton(if (reading) "Reading spool label…" else title, Modifier.fillMaxWidth(),
+        enabled = enabled && !reading, icon = CIcons.Camera) { menu = true }
+    error?.let { Text(it, color = Palette.needsYou) }
+    if (menu) AlertDialog(onDismissRequest = { menu = false }, title = { Text("Scan Spool Photo") },
+        text = {
+            Column {
+                Text("Your computer’s AI provider will read the label. Review the details before saving.")
+                TextButton({ menu = false; permission.launch(android.Manifest.permission.CAMERA) }) { Text("Take Photo") }
+                TextButton({ menu = false; choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Choose Photo") }
+            }
+        }, confirmButton = { TextButton({ menu = false }) { Text("Cancel") } })
+}
+
+@Composable
+internal fun ScannedSlotEditor(scan: CompanionClient.PhotoScan, count: Int, cancel: () -> Unit,
+                               destinationId: String? = null, saved: (List<SpareFilament>) -> Unit) {
+    var form by remember { mutableStateOf(scan.draft) }
+    var invalid by remember { mutableStateOf(emptySet<String>()) }
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var uncertain by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(onDismissRequest = { if (!saving) cancel() }, title = { Text("Add Filament") }, text = {
+        Column {
+            error?.let { Text(it, color = Palette.needsYou) }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                scan.warnings.forEach { Text(it, color = Palette.secondary) }
+                SpareEditor(form, count, !saving, { form = it }, invalid, destinationId = destinationId) { invalid = it }
+            }
+        }
+    }, dismissButton = { TextButton(cancel, enabled = !saving) { Text("Cancel") } }, confirmButton = {
+        TextButton({
+            saving = true
+            scope.launch {
+                try {
+                    val result = Counterpart.instance.companion.saveSpareFilament(form)
+                    if (result.isEmpty()) throw CompanionException.unreachable
+                    saved(result)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    uncertain = e !is CompanionException || e.isUnreachable
+                    error = if (uncertain) FILAMENT_LIBRARY_UNCONFIRMED else e.message
+                } finally { saving = false }
+            }
+        }, enabled = !saving && !uncertain && invalid.isEmpty() && form.problem(count) == null) { Text("Save and Assign") }
+    })
 }

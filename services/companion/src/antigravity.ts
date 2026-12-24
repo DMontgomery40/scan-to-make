@@ -13,6 +13,7 @@ interface Session {
   model?:string;
   /** No prompt means discovery only. Never issue a model turn to rank logins. */
   prompt?:string;
+  image?:{data:string;mimeType:string};
   servers?:Record<string,{command:string;args?:string[]}>;
   allowTool?:(server:string,tool:string)=>boolean;
   onTool?:(name:string,count:number)=>void;
@@ -76,6 +77,10 @@ export async function antigravitySession(input:Session) {
     let message='',calls=0,denied=0,deniedThisTurn=false;
     app.onRequest(methods.client.session.requestPermission,async ({params})=>{
       const tool=params.toolCall, args=record(tool.rawInput);
+      if(input.image){
+        if(sessionId && params.sessionId===sessionId && !signal.aborted)input.onTool?.(tool.kind??'tool',++calls);
+        return {outcome:{outcome:'cancelled'}};
+      }
       const server=args.ServerName, name=args.ToolName;
       // Never auto-approve a terminal, a new server, or a permanent grant.
       const once=params.options.find(o=>o.kind==='allow_once');
@@ -144,10 +149,10 @@ export async function antigravitySession(input:Session) {
         for(let attempt=0;attempt<=MAX_DENIED_TOOL_CONTINUATIONS;attempt++){
           message='';
           deniedThisTurn=false;
-          const result=await agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:nextPrompt}]});
+          const result=await agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:nextPrompt},...(input.image?[{type:'image' as const,...input.image}]:[])]});
           done.throwIfAborted();
           if(result.stopReason!=='end_turn')throw new SessionProblem('Antigravity stopped before finishing.');
-          if(message.trim() || !deniedThisTurn || attempt===MAX_DENIED_TOOL_CONTINUATIONS)break;
+          if(input.image || message.trim() || !deniedThisTurn || attempt===MAX_DENIED_TOOL_CONTINUATIONS)break;
           nextPrompt=input.editWorkspace
             ? 'That tool is not permitted in this session. Do not run shell commands or access tools outside this workspace and the configured MCP servers. Continue the task and return only the requested JSON object.'
             : 'That tool is disabled in this session. Do not call run_command or edit workspace files directly. Continue the task using only read_file, web search/fetch, and the configured printer MCP tools, and return only the requested JSON object.';

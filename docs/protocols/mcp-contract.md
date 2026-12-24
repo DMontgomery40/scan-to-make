@@ -97,6 +97,10 @@ for the print sheet. Only `problems` carries printer faults.
 
 ### Spool decisions
 
+For a spool photo, Companion reads the installed catalog from `counterpart_filament_presets` and gives the vision provider its preset IDs and materials. If the tool advertises `match` in its input schema, a second read sends that object with a required `material` string and optional `finish`, `vendor`, `opacity` (`opaque`, `translucent` or `clear`) and `basePreset` ID. The printer MCP receives only these label fields. It chooses the canonical material and the best installed preset.
+
+The `counterpart/1` catalog can return `matchedMaterial` (a material code) and `matchedPreset` (a full preset in the same shape as a `presets` entry) independently. Companion keeps the label material if the code is absent and applies validated label overrides to the returned settings. If the MCP supports matching but omits `matchedPreset`, the draft has no preset. For an older tool, Companion omits `match` and accepts only an exact `basePreset` ID in the returned catalog.
+
 In `counterpart_print_progress`, `activeFilament.slot` is the machine address and `label` is its display location.
 `name` comes with `nameSource` of `rfid` or `manual`. Without that pair, the client shows the reported material.
 `color` is a six-digit display swatch, independent of the spool name.
@@ -129,7 +133,7 @@ Snake_case names the same sources use for something else.
 
 | Names | What |
 |---|---|
-| `agent_message` `command_execution` `mcp_tool_call` `response_item` `turn_context` `structured_output` `tool_use` `tool_use_id` `tool_result` `tool_call_id` `is_error` `total_cost_usd` `session_id` `num_turns` `duration_api_ms` `error_during_execution` `input_schema` `max_tokens` `media_type` `image_url` `fetch_url` `read_file` `view_image` `web_search` `messages` `role` `content` `system` `tools` `model` `name` `description` `data` `result` | Claude Code, Codex and model-API stream, message and tool shapes |
+| `agent_message` `command_execution` `mcp_tool_call` `response_item` `turn_context` `structured_output` `tool_use` `tool_use_id` `tool_result` `tool_call_id` `is_error` `total_cost_usd` `session_id` `num_turns` `duration_api_ms` `error_during_execution` `input_schema` `tool_choice` `max_tokens` `media_type` `image_url` `fetch_url` `read_file` `view_image` `web_search` `messages` `role` `content` `system` `tools` `model` `name` `description` `data` `result` | Claude Code, Codex and model-API stream, message and tool shapes |
 | `agent_message_chunk` `tool_call` `end_turn` | Antigravity ACP session updates and stop reason |
 | `allow_once` `reject_once` `call_mcp_tool` `write_file` `replace_file_content` `edit_file` | ACP permission choices and operations. Each approved call belongs to the active session, with file edits confined to the sealed attempt. |
 | `needs_closeup` `needs_file` `scale_to_reference` `target_mm` | the design pass's own outcome and the app's scan cleanup |

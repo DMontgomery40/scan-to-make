@@ -132,7 +132,7 @@ export class ModelAccessService {
       try {
         const path = join(dir,'request.json');
         // No caller environment or redaction secrets cross into the keyed helper.
-        await writeFile(path,JSON.stringify({args:inv.args,cwd:inv.cwd,mcpConfig:inv.mcpConfig,timeoutMs:options.timeoutMs,inactivityMs:options.inactivityMs,maxToolCalls:options.maxToolCalls}),{mode:0o600});
+        await writeFile(path,JSON.stringify({visionImage:options.visionImage,args:inv.args,cwd:inv.cwd,mcpConfig:inv.mcpConfig,timeoutMs:options.timeoutMs,inactivityMs:options.inactivityMs,maxToolCalls:options.maxToolCalls}),{mode:0o600});
         const result = await this.worker(choice,['project',path],{signal:options.signal,timeoutMs:(options.timeoutMs ?? TOUCHUP_TIMEOUT_MS)+15000,onProgress:options.onProgress});
         if (result.exitCode !== 0) throw new Error('The selected AI worker could not start. Check its login or API key in Settings.');
         const run = JSON.parse(result.stdout) as WorkerRun;

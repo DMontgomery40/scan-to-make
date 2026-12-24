@@ -59,6 +59,14 @@ export const importSelected = (id: string, tokens: string[]) =>
 export const releaseInputs = (tokens: string[]) =>
   invoke("release_inputs", { tokens });
 
+export type SpoolPhotoScan = {
+  draft: SpareFilamentDraft;
+  warnings: string[];
+  confidence: "high" | "medium" | "low";
+};
+export const identifyFilamentPhoto = (destinationId?: string) =>
+  invoke<SpoolPhotoScan | null>("identify_filament_photo", { destinationId });
+
 type Library = { spools: SpareFilament[] };
 export type PrinterFilaments = SpoolLimits & { filaments: Filament[] };
 export const filamentPresets = (

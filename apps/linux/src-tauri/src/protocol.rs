@@ -252,7 +252,7 @@ pub fn deadline(method: &str, params: &Value) -> u64 {
     // Allow delivery time beyond most companion deadlines. Never retry a write.
     match method {
         "objects.correct" | "printers.route" => 27_000,
-        "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {
+        "filaments.identify" | "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {
             132_000
         }
         "objects.makePlate" => 180_000,
@@ -482,6 +482,12 @@ mod tests {
             assert!(validate("filaments.save", &args).is_err());
         }
     }
+    #[test]
+    fn photo_paths_are_native_only() {
+        assert!(validate("filaments.identify", &json!({"path":"/tmp/file.jpg"})).is_err());
+        assert!(deadline("filaments.identify", &json!({})) > 120_000);
+    }
+
     #[test]
     fn validates_spare_filaments() {
         let id = uuid::Uuid::new_v4().to_string();

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import CounterpartKit
 #if canImport(ControlKit)
 import ControlKit
@@ -283,6 +284,10 @@ struct FilamentDraft: Equatable {
 /// Your filaments, kept on this Mac: what each one is, how it looks and the slicer settings it prints with. Designs can
 /// suggest them, a print can use their settings, and a printer's slot can be set to one.
 struct SpareFilamentLibrary: View {
+    @State private var canScan = false
+    @State private var scanning = false
+    @State private var warnings: [String] = []
+    private let onAdded: (([SpareFilament]) -> Void)?
     static let settingsChangedNotification = Notification.Name("com.scantomake.mac.settingsChanged")
     @Environment(\.dismiss) private var dismiss
     private let socketPath: String
@@ -306,7 +311,15 @@ struct SpareFilamentLibrary: View {
     private static let materials = ["PLA", "PETG", "TPU", "ABS", "ASA", "PC", "PA", "PLA-CF", "PETG-CF", "PA-CF"]
     private static let finishes = ["Basic", "Matte", "Silk", "Translucent", "Glow", "Wood", "Marble", "CF"]
 
-    init(socketPath: String, presetPrinter: String? = nil) {
+    init(socketPath: String, presetPrinter: String? = nil, scan: FilamentPhotoScan? = nil,
+         onAdded: (([SpareFilament]) -> Void)? = nil) {
+        self.onAdded = onAdded
+        if let scan {
+            _draft = State(initialValue: FilamentDraft(scan.draft))
+            _editing = State(initialValue: true)
+            _warnings = State(initialValue: scan.warnings)
+            _canScan = State(initialValue: true)
+        }
         self.socketPath = socketPath
         self.presetPrinter = presetPrinter
     }
@@ -317,6 +330,13 @@ struct SpareFilamentLibrary: View {
                 Text(editing ? (draft.form.id == nil ? "Add Filament" : "Edit Filament") : "Filament Library")
                     .font(.title2.bold())
                 Spacer()
+                if canScan && (!editing || draft.form.id == nil) {
+                    Button("Choose Spool Photo…", systemImage: "camera.viewfinder") {
+                        Task { await scanPhoto() }
+                    }
+                    .disabled(!editing && (spools?.count ?? 256) >= 256)
+                    .help("Choose a label photo or drop one on the Add Filament form.")
+                }
                 if !editing {
                     Button("Import from Slicer", systemImage: "square.and.arrow.down") {
                         Task { await perform(.bringIn) }
@@ -335,8 +355,13 @@ struct SpareFilamentLibrary: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("import-result")
             }
-            if editing { editor }
-            else if let spools { library(spools) }
+            if scanning { ProgressView("Reading spool label…").controlSize(.small) }
+            if editing {
+                editor.dropDestination(for: URL.self, isEnabled: canScan && !busy && draft.form.id == nil) { urls, _ in
+                    guard urls.count == 1, let url = urls.first, url.isFileURL else { return }
+                    Task { await scanPhoto(url) }
+                }
+            } else if let spools { library(spools) }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -344,11 +369,14 @@ struct SpareFilamentLibrary: View {
                 Text(issue).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                if busy { ProgressView().controlSize(.small) }
+                if busy && !scanning { ProgressView().controlSize(.small) }
                 Spacer()
                 if editing {
-                    Button("Cancel") { editing = false; problem = nil }.keyboardShortcut(.cancelAction)
-                    Button("Save") { Task { await perform(.save(draft.saved)) } }
+                    Button("Cancel") {
+                        if onAdded != nil { dismiss() }
+                        else { editing = false; problem = nil }
+                    }.keyboardShortcut(.cancelAction)
+                    Button(onAdded == nil ? "Save" : "Save and Assign") { Task { await perform(.save(draft.saved)) } }
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction).disabled(draft.problem != nil)
                         .accessibilityIdentifier("save-spare-filament")
@@ -368,7 +396,12 @@ struct SpareFilamentLibrary: View {
         }
         .padding(24).frame(width: 620, height: editing ? 640 : 500).tint(.filament)
         .disabled(busy).interactiveDismissDisabled(busy || editing)
-        .task { await perform(.read) }
+        .task {
+            if onAdded == nil {
+                await perform(.read)
+                canScan = await MacSpoolPhoto.available(socketPath)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: Self.settingsChangedNotification)) { _ in
             if busy || editing || removing != nil { pendingReload = true; return }
             pendingReload = false
@@ -425,6 +458,10 @@ struct SpareFilamentLibrary: View {
     private var editor: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if !warnings.isEmpty {
+                    Text(warnings.joined(separator: " ")).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack {
                     Button("Start from Slicer Preset…", systemImage: "slider.horizontal.3") {
                         pickingPreset = true
@@ -570,7 +607,27 @@ struct SpareFilamentLibrary: View {
         Task { await perform(.read) }
     }
 
+    private func scanPhoto(_ url: URL? = nil) async {
+        guard !busy else { return }
+        busy = true
+        problem = nil
+        defer { busy = false; scanning = false }
+        do {
+            let picked: URL?
+            if let url { picked = url }
+            else { picked = await MacSpoolPhoto.choose() }
+            guard let picked else { return }
+            scanning = true
+            let scan = try await MacSpoolPhoto.read(picked, socketPath: socketPath, printer: presetPrinter)
+            draft = FilamentDraft(scan.draft)
+            warnings = scan.warnings
+            note = nil
+            editing = true
+        } catch { problem = error.localizedDescription }
+    }
+
     private func edit(_ spool: SpareFilament?) {
+        warnings = []
         problem = nil; note = nil
         draft = FilamentDraft(SpareFilamentForm(spool))
         editing = true
@@ -588,7 +645,13 @@ struct SpareFilamentLibrary: View {
                 spools = try await client.spareFilaments()
             case .save(let saved):
                 let client = try ControlClient(socketPath: socketPath)
-                spools = try await client.saveSpareFilament(saved); search = ""; editing = false
+                let updated = try await client.saveSpareFilament(saved)
+                if let onAdded {
+                    guard updated.last != nil else { throw ControlClientError.invalidResponse }
+                    onAdded(updated)
+                    return
+                }
+                spools = updated; search = ""; editing = false
             case .remove(let id):
                 let client = try ControlClient(socketPath: socketPath)
                 spools = try await client.removeSpareFilament(id)
@@ -602,6 +665,10 @@ struct SpareFilamentLibrary: View {
         } catch {
             if case .read = operation { problem = error.localizedDescription }
             else if error is ControlClientError || (error as? ControlRemoteError)?.code == "timed-out" {
+                if onAdded != nil {
+                    onAdded?([])
+                    return
+                }
                 editing = false
                 spools = nil
                 problem = "Counterpart couldn’t confirm the change. Reload the library to check your filaments."
@@ -703,5 +770,28 @@ struct MacFilamentPresetPicker: View {
             .buttonStyle(.plain)
             Divider()
         }
+    }
+}
+
+@MainActor enum MacSpoolPhoto {
+    static func available(_ socketPath: String) async -> Bool {
+        guard let client = try? ControlClient(socketPath: socketPath) else { return false }
+        return (try? await client.status().capabilities.filamentPhotoScan) == true
+    }
+
+    static func choose() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.jpeg, .png, .heic, .webP]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a spool label for your AI provider to read. Review the details before saving."
+        guard await panel.begin() == .OK else { return nil }
+        return panel.url
+    }
+
+    static func read(_ url: URL, socketPath: String, printer: String?) async throws -> FilamentPhotoScan {
+        let client = try ControlClient(socketPath: socketPath, timeout: ControlClient.timeout(for: "filaments.identify"))
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        return try await client.identifyFilament(path: url.path, destinationId: printer)
     }
 }

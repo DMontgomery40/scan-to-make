@@ -3485,3 +3485,11 @@ test("slotUpdateOutcome confirms applied/unchanged/absent and surfaces mismatch/
   assert.equal(slotUpdateOutcome({ result: { status: "mismatch" } }).ok, false);
   assert.equal(slotUpdateOutcome({ result: { status: "unconfirmed" } }).ok, false);
 });
+
+test("choosing a spool photo leaves the shared request permits free until a file is selected", () => {
+  const main = readFileSync(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
+  const command = main.split("async fn identify_filament_photo(")[1]!.split("#[tauri::command]")[0]!;
+  const picker = command.search(/\.pick_file\(\)\s*\.await/);
+  const permit = command.indexOf(".try_acquire()");
+  assert.ok(picker >= 0 && picker < permit && permit < command.indexOf('request(&app, "filaments.identify"'));
+});
