@@ -447,8 +447,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (method === 'GET') { await authorize(READ); return send(response, 200, {objects: (await service.list()).map(shown)}); }
           if (method === 'POST') {
             await authorize(WRITE);
-            const input = await json<{instructions?: unknown; kind?: unknown; url?: unknown; starterId?: unknown; fit?: unknown}>(request);
-            const {instructions, kind, url: link, starterId} = input;
+            const input = await json<{instructions?: unknown; kind?: unknown; url?: unknown; starterId?: unknown; fit?: unknown; destinationId?: unknown}>(request);
+            const {instructions, kind, url: link, starterId, destinationId} = input;
             const fit = input.fit === undefined ? undefined : FitSchema.safeParse(input.fit);
             if (fit && !fit.success) throw new HttpFailure(400, 'invalid-request');
             if (starterId !== undefined) {
@@ -458,7 +458,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > 8000)) throw new HttpFailure(400, 'invalid-request');
             if (kind !== undefined && kind !== 'fit' && kind !== 'copy' && kind !== 'published') throw new HttpFailure(400, 'invalid-request');
             if (link !== undefined && (typeof link !== 'string' || link.length > 2048)) throw new HttpFailure(400, 'invalid-request');
-            return send(response, 201, {object: shown(await service.create(instructions, kind, link, fit?.data))});
+            if (destinationId !== undefined && (typeof destinationId !== 'string' || !destinationId.length || destinationId.length > 256)) throw new HttpFailure(400, 'invalid-request');
+            return send(response, 201, {object: shown(await service.create(instructions, kind, link, fit?.data, destinationId))});
           }
           throw new HttpFailure(405, 'method-not-allowed');
         }

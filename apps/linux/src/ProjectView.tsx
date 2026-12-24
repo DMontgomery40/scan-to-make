@@ -519,6 +519,7 @@ export function ProjectPage({
   const [camera, setCamera] = useState(false);
   const [stop, setStop] = useState(false);
   const [uncertain, setUncertain] = useState(false);
+  const [switchingPrinter, setSwitchingPrinter] = useState(false);
   // This note's id across every try at sending it (queue.ts noteAttempt).
   const attempt = useRef<NoteAttempt | undefined>(undefined);
   const [error, setError] = useState("");
@@ -532,8 +533,15 @@ export function ProjectPage({
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
+  const targetPrinter = resolvedPrinter(printers, p.printerDestinationId ?? defaultDestinationId) ?? printers[0];
   const spool = p.print?.live?.activeFilament;
   const spoolText = activeSpoolText(spool);
+  const formatPrinterOption = (printer: Printer) => {
+    const model = printer.model?.trim();
+    return model && !printer.name.toLowerCase().includes(model.toLowerCase())
+      ? `${printer.name} (${model})`
+      : printer.name;
+  };
 
   return (
     <>
@@ -546,6 +554,32 @@ export function ProjectPage({
           <p className={`status ${earlier ? "" : p.status?.tint ?? ""}`}>{words(shown)}</p>
         </div>
         <div className="toolbar">
+          {printers.length > 1 && (
+            <select
+              aria-label="Target printer"
+              data-testid="project-target-printer"
+              value={targetPrinter?.id ?? ""}
+              disabled={active || waits || switchingPrinter}
+              onChange={(e) => {
+                const next = e.target.value;
+                if (!next || next === targetPrinter?.id) return;
+                setSwitchingPrinter(true);
+                setError("");
+                void mutate("objects.selectPrinter", {
+                  id: p.id,
+                  destinationId: next,
+                })
+                  .catch((err) => setError(String(err)))
+                  .finally(() => setSwitchingPrinter(false));
+              }}
+            >
+              {printers.map((printer) => (
+                <option key={printer.id} value={printer.id}>
+                  {formatPrinterOption(printer)}
+                </option>
+              ))}
+            </select>
+          )}
           <Action run={() => openProject(p.id, "folder")}>Files</Action>
           <select
             aria-label="Open in a modeling app"

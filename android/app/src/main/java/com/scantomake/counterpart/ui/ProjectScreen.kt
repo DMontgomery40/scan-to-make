@@ -116,6 +116,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     val state = AppState.of(context)
     val scope = rememberCoroutineScope()
     val projects by state.projects.collectAsState()
+    val catalog by state.catalog.collectAsState()
     val failures by state.sendFailures.collectAsState()
     val sending by state.sending.collectAsState()
     val sendCounts by state.sendCounts.collectAsState()
@@ -146,6 +147,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     // An earlier design on the stage (#616): its own pictures and state; the project's actions wait for the newest.
     var viewingDesign by remember(id) { mutableStateOf<String?>(null) }
 
+    LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     LaunchedEffect(id) { state.library.opened(id); if (state.reload(id)?.code == "not-found") back() }
     // The link came back (the event stream's recovery): the page reads the project again by itself.
     // Keyed on the link itself (review B1): a recovery through Checking or a new pairing still reloads once it answers.
@@ -315,6 +317,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             }
             if (version == null) {
                 Text(words.earlierPrintLine ?: words.status, fontSize = 17.sp)
+                val busyWithWork = project.state == Project.State.TouchingUp || project.state == Project.State.Printing
+                TargetPrinterPicker(
+                    catalog = catalog,
+                    selectedDestinationId = project.printerDestinationId,
+                    enabled = acts && !busyWithWork,
+                    onSelect = { nextId -> run("printer") { state.show(app.companion.selectPrinter(id, nextId)) } },
+                )
             } else {
                 Text(if (DesignHistory(project).hasNewerVersion) "Show the current design to print or ask for changes." else "Show the newest design to print or ask for changes.", color = Palette.secondary, fontSize = 14.sp)
             }

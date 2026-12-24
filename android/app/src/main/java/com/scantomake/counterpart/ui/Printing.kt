@@ -153,9 +153,11 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var pauseText by remember { mutableStateOf("") }
     var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
     val colour = chosenSpool?.let { chosen -> filaments?.firstOrNull(chosen::isSameSpool) }?.let { PrintColour.Tray(it) }
-    // Loaded spools that can't print now, each with the computer's reason, and its words when none suits (#912).
+    // Loaded spools that can't print now, each with the computer's reason, its words when none suits (#912),
+    // and any non-blocking notice (such as a missing required material when other spools are loaded).
     var unavailable by remember { mutableStateOf<List<UnavailableSpool>>(emptyList()) }
     var spoolProblem by remember { mutableStateOf<String?>(null) }
+    var spoolNotice by remember { mutableStateOf<String?>(null) }
     // A multi-colour model: each part's spool, as the printer MCP proposes it.
     var mapping by remember { mutableStateOf<ColourMapping?>(null) }
     // The last spool proposed or picked for each part, kept as `chosenSpool` is, and what they were for: a pass that
@@ -281,7 +283,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
         val target = destination?.id
-        feedProblem = null; filaments = null; unavailable = emptyList(); spoolProblem = null; selectingPrinter = canPrepare; printerProblem = null
+        feedProblem = null; filaments = null; unavailable = emptyList(); spoolProblem = null; spoolNotice = null; selectingPrinter = canPrepare; printerProblem = null
         if (!canPrepare) { spoolReads.cancel(); return@LaunchedEffect }
         var selected = false
         try {
@@ -298,6 +300,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             filaments = list
             unavailable = loaded.unavailable.filter { it.destinationId == target }
             spoolProblem = loaded.problem?.takeIf { it.isNotBlank() }
+            spoolNotice = loaded.notice?.takeIf { it.isNotBlank() }
             if (chosenSpool == null) chosenSpool = list.singleOrNull { it.suggested == true }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (e: CompanionException) { if (spoolReads.isCurrent(read)) feedProblem = e.message }
@@ -581,6 +584,17 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
 
             if (!published && parts == null) {
+                spoolNotice?.let { notice ->
+                    GlassCard(Modifier.fillMaxWidth().testTag("spool-notice"), padding = 12.dp) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(CIcons.Warning, null, tint = Palette.needsYou, modifier = Modifier.size(18.dp))
+                                Text(notice, color = Palette.needsYou, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            }
+                            ReadSpoolsAgain(enabled = !working) { feedAttempt++ }
+                        }
+                    }
+                }
                 tray?.let { selected ->
                     GlassCard(Modifier.fillMaxWidth().testTag("selected-spool-header").semantics(mergeDescendants = true) {}, padding = 10.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -598,7 +612,11 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 }
                 if (!list.isNullOrEmpty()) {
                     if (spoolRefusal != null) Text(spoolRefusal, Modifier.testTag("spool-problem"), color = Palette.needsYou)
-                    else if (spoolNeeded) Text("Choose a spool to see the preview.", color = Palette.secondary)
+                    else if (spoolNeeded) Text(
+                        if (spoolNotice != null) "Load the required material and tap Read Again, or choose a spool above to override."
+                        else "Choose a spool to see the preview.",
+                        color = Palette.secondary,
+                    )
                 }
                 feedNote?.let {
                     Text(it, color = Palette.secondary, fontSize = 13.sp)

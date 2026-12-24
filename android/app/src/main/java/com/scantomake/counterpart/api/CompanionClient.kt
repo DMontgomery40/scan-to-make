@@ -273,8 +273,8 @@ class CompanionClient(
         one(request("POST", "/v1/objects/$id/plate-selection", jsonOf("fileIndex" to fileIndex, "plateIndex" to plateIndex)))
 
     /** Creates a project. `kind` is `fit`, `copy` or `published` (with a model page `url`). */
-    suspend fun create(instructions: String, kind: String? = null, url: String? = null, fit: ProjectFit? = null): Project =
-        one(request("POST", "/v1/objects", createBody(instructions, kind, url, fit)))
+    suspend fun create(instructions: String, kind: String? = null, url: String? = null, fit: ProjectFit? = null, destinationId: String? = null): Project =
+        one(request("POST", "/v1/objects", createBody(instructions, kind, url, fit, destinationId)))
 
     /** A draft's fit choice is sent every time: the fields, or null when the draft is no longer a fit. */
     suspend fun updateDraft(id: String, instructions: String, kind: String? = null, fit: ProjectFit? = null): Project =
@@ -329,8 +329,8 @@ class CompanionClient(
     suspend fun rename(id: String, title: String) = changeProjectSettings(id, jsonOf("title" to title))
     suspend fun duplicate(id: String) = one(request("POST", "/v1/objects/$id/duplicate", JsonObject(emptyMap())))
     /** Make something else from this project's scan (design §3.3): the computer copies the scan into a new project. */
-    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null) =
-        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit)))
+    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null) =
+        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId)))
     /** Where the scanned object sits in a fit part made before passes said: a short pass that changes no geometry (docs/protocols/seats.md). */
     suspend fun locate(id: String) = one(request("POST", "/v1/objects/$id/locate", JsonObject(emptyMap())))
 

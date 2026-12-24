@@ -25,11 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.rotate
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scantomake.counterpart.MainActivity
 import com.scantomake.counterpart.api.CompanionException
+import com.scantomake.counterpart.api.PrinterCatalog
+import com.scantomake.counterpart.api.PrinterDestination
 import com.scantomake.counterpart.api.Project
 import com.scantomake.counterpart.api.ProjectFit
 import com.scantomake.counterpart.api.PublishedModelLink
@@ -79,6 +85,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     val app = Counterpart.instance
     val state = AppState.of(context)
     val known by state.projects.collectAsState()
+    val catalog by state.catalog.collectAsState()
     // A kept scan (design §3.3): the page's ("Make something else from this scan"), or one chosen below.
     var picked by remember { mutableStateOf(seed) }
     val prefs = app.prefs
@@ -94,6 +101,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     var draftId by remember { mutableStateOf(prefs.getString("CounterpartNewDraftId", "") ?: "") }
     var scanned by remember { mutableStateOf(false) }
     var scanUse by remember { mutableStateOf(job) }
+    var selectedPrinterId by remember { mutableStateOf<String?>(null) }
     val sizes = remember { FitSizes("lookup") }
     var pendingCamera by remember { mutableStateOf<File?>(null) }
     // The draft is kept while New holds a kept scan instead: everything it remembers sits above this, so choosing a
@@ -104,8 +112,16 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     }
     val link = PublishedModelLink.find(text)
 
+    LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     LaunchedEffect(text) { prefs.edit().putString("CounterpartNewDraft", text).apply() }
     LaunchedEffect(draftId) { scanned = draftId.isNotEmpty() && Media.captureFinished(context, draftId) }
+
+    val effectiveDestinationId = remember(catalog, selectedPrinterId) {
+        catalog?.let { c ->
+            if (c.destinations.isEmpty()) null
+            else (c.resolved(selectedPrinterId)?.id ?: c.destinations.first().id)
+        }
+    }
 
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val f = pendingCamera; pendingCamera = null
@@ -136,7 +152,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     suspend fun draft(): Project {
         if (draftId.isNotEmpty()) {
             try {
-                val saved = app.companion.get(draftId)
+                var saved = app.companion.get(draftId)
                 if (saved.state == Project.State.New) {
                     val wanted = text.trim(); val wantedKind = chosenKind(); val fit = fitChoice()
                     // The fit choice isn't read back, so a fit draft is always sent again with it.
@@ -144,7 +160,11 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
                         requireFitFields(fit)
                         val updated = app.companion.updateDraft(saved.id, wanted.ifBlank { saved.instructions ?: "" }, wantedKind, fit)
                         if (wantedKind != null && updated.kind != wantedKind) throw CompanionException("needs-update", "Update Counterpart on your computer so a scan can become a fit instead of a copy.")
-                        return updated
+                        saved = updated
+                    }
+                    val targetDest = effectiveDestinationId
+                    if (targetDest != null && saved.printerDestinationId != targetDest) {
+                        saved = app.companion.selectPrinter(saved.id, targetDest)
                     }
                     return saved
                 }
@@ -154,8 +174,8 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
             state.loadCapabilities()
             if (!state.capabilitiesLoaded.value) throw CompanionException.unreachable
             if ("publishedModels" !in state.capabilities.value) throw CompanionException("published-models-unavailable", "Update Counterpart on your computer to get the designer’s file.")
-            app.companion.create(text, "published", link)
-        } else { val fit = fitChoice(); requireFitFields(fit); app.companion.create(text.trim(), kind(), fit = fit) }
+            app.companion.create(text, "published", link, destinationId = effectiveDestinationId)
+        } else { val fit = fitChoice(); requireFitFields(fit); app.companion.create(text.trim(), kind(), fit = fit, destinationId = effectiveDestinationId) }
         draftId = created.id
         prefs.edit().putString("CounterpartNewDraftId", created.id).apply()
         state.show(created)
@@ -210,6 +230,12 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
             Text("What do you need?", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().focusRequester(describeFocus).testTag("describe"), minLines = 3, maxLines = 6,
                 placeholder = { Text(if (job == "copy") "Copy this. Close up the bottom." else "A hook for my stroller handle…") })
+            TargetPrinterPicker(
+                catalog = catalog,
+                selectedDestinationId = selectedPrinterId,
+                enabled = working == null,
+                onSelect = { selectedPrinterId = it },
+            )
             Text("Describe it, scan it, or both. Your computer can look up published sizes, like a phone or a mic. Paste a MakerWorld or Printables link to print a published model.",
                 color = Palette.secondary, fontSize = 13.sp)
             if (link != null) GlassCard(Modifier.fillMaxWidth()) {
@@ -348,11 +374,20 @@ fun FitSizeChoice(sizes: FitSizes, asked: Boolean, focus: FocusRequester, enable
 private fun SeededNewProject(source: Project, close: () -> Unit, removable: Boolean, started: (String) -> Unit) {
     val app = Counterpart.instance
     val state = AppState.of(LocalContext.current)
+    val catalog by state.catalog.collectAsState()
     val scope = rememberCoroutineScope()
     var use by remember { mutableStateOf<String?>(null) }
     var words by remember { mutableStateOf("") }
+    var selectedPrinterId by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
+    val effectiveDestinationId = remember(catalog, selectedPrinterId) {
+        catalog?.let { c ->
+            if (c.destinations.isEmpty()) null
+            else (c.resolved(selectedPrinterId)?.id ?: c.destinations.first().id)
+        }
+    }
     // A kept scan's checked sizes go with it, so a fit made from it starts on the scan's size (the companion's own
     // make-from-scan case); Look up and I measured stay a tap away, as in New after a scan.
     val sizes = remember { FitSizes("scan") }
@@ -383,6 +418,12 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             Text("What do you need?", fontWeight = FontWeight.SemiBold)
             OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().testTag("describe"), minLines = 3,
                 placeholder = { Text(if (use == "copy") "Copy this. Close up the bottom." else "A belt case for it…") })
+            TargetPrinterPicker(
+                catalog = catalog,
+                selectedDestinationId = selectedPrinterId,
+                enabled = !working,
+                onSelect = { selectedPrinterId = it },
+            )
             problem?.let { Text(it, color = Palette.failed, fontSize = 14.sp) }
         }
         PrimaryButton(when { use == null -> "Choose what this scan becomes"; use == "fit" && words.isBlank() -> "Say what it should fit"; use == "copy" -> ScanLineage.COPY_CHOICE; else -> "Send" },
@@ -392,7 +433,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             working = true; problem = null
             scope.launch {
                 try {
-                    val made = app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null)
+                    val made = app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = effectiveDestinationId)
                     state.show(made); started(made.id)
                 } catch (e: CompanionException) {
                     problem = if (e.code == "not-found") "Update Counterpart on your computer to make something else from a scan you already have." else e.message
@@ -440,5 +481,69 @@ fun SourceTile(icon: ImageVector, title: String, detail: String, tint: Color, mo
         Spacer(Modifier.height(4.dp))
         Text(title, fontWeight = FontWeight.SemiBold)
         Text(detail, color = Palette.secondary, fontSize = 12.sp)
+    }
+}
+
+/**
+ * Target printer selector shown only when more than one printer is configured. With zero or one printer, the app
+ * omits the picker to keep project creation and project detail uncluttered.
+ */
+@Composable
+fun TargetPrinterPicker(
+    catalog: PrinterCatalog?,
+    selectedDestinationId: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val destinations = catalog?.destinations.orEmpty()
+    if (destinations.size <= 1) return
+    val current = catalog?.resolved(selectedDestinationId) ?: destinations.first()
+    var expanded by remember { mutableStateOf(false) }
+    val subtitle = { d: PrinterDestination ->
+        listOfNotNull(d.model?.takeIf { it.isNotBlank() && !d.name.contains(it, ignoreCase = true) }, d.stateWords.takeIf { it != "Not checked yet" })
+            .joinToString(" · ")
+    }
+    Box(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f).clip(RoundedCornerShape(14.dp)).background(Palette.card)
+                .clickable(enabled = enabled, role = Role.Button) { expanded = true }
+                .heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp)
+                .testTag("target-printer-picker")
+                .semantics { contentDescription = "Target printer: ${current.name}" },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(CIcons.Printer, null, tint = Palette.filament)
+            Column(Modifier.weight(1f)) {
+                Text("Target printer", fontSize = 12.sp, color = Palette.secondary)
+                Text(current.name, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                subtitle(current).takeIf { it.isNotEmpty() }?.let {
+                    Text(it, fontSize = 12.sp, color = Palette.secondary)
+                }
+            }
+            Icon(CIcons.Chevron, null, Modifier.size(18.dp).rotate(90f), tint = Palette.secondary)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            destinations.forEach { d ->
+                val chosen = d.id == current.id
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(d.name, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+                            subtitle(d).takeIf { it.isNotEmpty() }?.let {
+                                Text(it, fontSize = 12.sp, color = Palette.secondary)
+                            }
+                        }
+                    },
+                    trailingIcon = if (chosen) ({ Icon(CIcons.Check, null, tint = Palette.filament) }) else null,
+                    modifier = Modifier.testTag("target-printer-option-${d.id}"),
+                    onClick = {
+                        expanded = false
+                        if (d.id != current.id) onSelect(d.id)
+                    },
+                )
+            }
+        }
     }
 }

@@ -243,6 +243,45 @@ export const PrintEstimateSchema = z.strictObject({
 });
 export type PrintEstimate = z.infer<typeof PrintEstimateSchema>;
 
+export const FilamentChoiceSchema = z.strictObject({
+  slot: z.number().int().min(0).max(4095),
+  colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/),
+  opacity: z.enum(['opaque', 'translucent', 'clear']).optional(),
+  material: z.string().min(1).max(128),
+  name: text(256),
+  filamentId: text(128),
+  destinationId: text(256),
+  label: text(64).optional(),
+  feed: text(32).optional(),
+  manualFeedNote: text(1024).optional(),
+  suggested: z.boolean().optional(),
+  suggestion: text(1024).optional(),
+});
+export type FilamentChoice = z.infer<typeof FilamentChoiceSchema>;
+
+export const UnavailableFilamentSchema = z.strictObject({
+  slot: z.number().int().min(0).max(4095),
+  label: text(64),
+  feed: text(32),
+  destinationId: text(256),
+  reason: text(500),
+  name: text(256).optional(),
+  material: text(128).optional(),
+  colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/).optional(),
+  filamentId: text(128).optional(),
+  opacity: z.enum(['opaque', 'translucent', 'clear']).optional(),
+});
+export type UnavailableFilament = z.infer<typeof UnavailableFilamentSchema>;
+
+/** `objects.filaments` and `GET /v1/objects/<id>/filaments`: selectable spools, blocked spools, and any refusal or notice. */
+export const FilamentMenuSchema = z.strictObject({
+  filaments: z.array(FilamentChoiceSchema).max(64),
+  unavailable: z.array(UnavailableFilamentSchema).max(64).optional(),
+  problem: z.string().min(1).max(500).optional(),
+  notice: z.string().min(1).max(500).optional(),
+});
+export type FilamentMenu = z.infer<typeof FilamentMenuSchema>;
+
 /** What a destination's installed MCP can do, read from its `initialize` reply and tool list. */
 export const PrinterCapabilitiesSchema = z.strictObject({
   statusOnly: z.literal(true).optional(),

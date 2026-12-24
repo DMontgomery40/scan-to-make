@@ -386,7 +386,7 @@ interface BlockedSpools {
   problem?: string;
 }
 /** The print sheet's spools for a one-colour model. */
-export interface FilamentMenu extends BlockedSpools {filaments: FilamentChoice[]}
+export interface FilamentMenu extends BlockedSpools {filaments: FilamentChoice[]; notice?: string}
 /** A loaded tray; `profile` is absent when the MCP resolves no slicer profile for it (usable for a sliced file, not for slicing). */
 type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['nozzle']};
 interface JobColour {
@@ -1178,7 +1178,7 @@ export class ObjectService {
    * project saying the scan is being brought over; the files follow (an APFS clone where it can, a copy elsewhere), and
    * its pass starts when they are all here. The source is not changed.
    */
-  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit}): Promise<StmObject> {
+  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string}): Promise<StmObject> {
     return this.#gate(sourceId, async () => {
       const source = await this.get(sourceId);
       if (!source.scan) throw new InvalidStateError(source.capture?.length
@@ -1191,8 +1191,9 @@ export class ObjectService {
       if (source.captureDeclared) throw new InvalidStateError(SCAN_STILL_ARRIVING);
       const words = request.instructions?.trim();
       if (request.kind === 'fit' && !words) throw new InvalidStateError('Say what it should hold, mount or adapt to.');
+      const chosen = this.#resolveNewDestination(request.destinationId);
       const title = projectTitle(source);
-      const created = await this.#newProject(words, request.kind, request.kind === 'fit' ? request.fit : undefined);
+      const created = await this.#newProject(words, request.kind, request.kind === 'fit' ? request.fit : undefined, chosen);
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
@@ -1426,17 +1427,27 @@ export class ObjectService {
     return next;
   }
 
-  /** Duplicates use their source's printer. Only a fresh project starts with a choice from current reports. */
-  #newProject(instructions?: string, kind?: 'fit' | 'copy' | 'published', fit?: Fit) {
-    return this.#deps.store.create(instructions, kind, fit, this.#deps.printers?.newProjectDestination?.());
+  #resolveNewDestination(destinationId?: string): string | undefined {
+    if (destinationId === undefined) return undefined;
+    const catalog = this.#deps.printerCatalog;
+    if (!catalog) return destinationId;
+    const chosen = catalog.canonical(destinationId);
+    if (!chosen) throw new InvalidStateError('Unknown printer.');
+    return chosen;
   }
 
-  async create(instructions?: string, kind?: 'fit' | 'copy' | 'published', url?: string, fit?: Fit) {
+  /** Duplicates use their source's printer. Only a fresh project starts with a choice from current reports. */
+  #newProject(instructions?: string, kind?: 'fit' | 'copy' | 'published', fit?: Fit, destinationId?: string) {
+    return this.#deps.store.create(instructions, kind, fit, destinationId ?? this.#deps.printers?.newProjectDestination?.());
+  }
+
+  async create(instructions?: string, kind?: 'fit' | 'copy' | 'published', url?: string, fit?: Fit, destinationId?: string) {
     const link = url ? publishedLink(url) : undefined;
     if (url && !link) throw new InvalidStateError('Choose a published model page.');
     if (kind === 'published' && !link) throw new InvalidStateError('Add the published model’s link.');
+    const chosen = this.#resolveNewDestination(destinationId);
     // How the size is settled belongs to a fit with words; anything else has none to keep.
-    const created = await this.#newProject(instructions, link ? 'published' : kind, !link && kind === 'fit' && instructions?.trim() ? fit : undefined);
+    const created = await this.#newProject(instructions, link ? 'published' : kind, !link && kind === 'fit' && instructions?.trim() ? fit : undefined, chosen);
     return this.#changed(link ? await this.#deps.store.update(created.id, o => ({...o, credit: {url: link.url, site: link.site}})) : created);
   }
   async list(options?: {incremental: boolean}) {
@@ -1761,10 +1772,11 @@ export class ObjectService {
     if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const suggested = !problem && (!previous || pick.selectedSlot === previous.slot)
       ? pick.selectedSlot : undefined;
+    const notice = !blocking && problem ? problem : undefined;
     return {filaments: proposal.trays.map(tray => {
       const {profile: _profile, nozzle: _nozzle, ...choice} = ObjectService.#choice(tray, destinationId);
       return {...choice, ...(tray.slot === suggested ? {suggested:true, suggestion:pick.note} : {})};
-    }), ...ObjectService.#blocked(proposal, destinationId, blocking)};
+    }), ...(notice ? {notice} : {}), ...ObjectService.#blocked(proposal, destinationId, blocking)};
   }
 
   /**
