@@ -80,6 +80,31 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var photos: [String]
     /// An in-hand scan's photos, rebuilt into the scan on the Mac.
     public var capture: [String]?
+    public struct CaptureDeclaration: Codable, Equatable, Sendable {
+        public let source: String
+        public let images: [String]
+        public let run: String?
+    }
+    public var captureDeclared: CaptureDeclaration?
+
+    /// Only the server's received frames count. The phone's local upload progress can be ahead.
+    public struct IncompleteCapture: Hashable, Sendable {
+        public let received: Int
+        public let total: Int
+        public let run: String?
+        public var enough: Bool { received >= 20 }
+        public var action: String { "Start with \(received) photos" }
+        public var summary: String { "\(received) of \(total) scan photos arrived." }
+        public var confirmation: String { "\(summary) The remaining \(total - received) will be skipped. The model may have gaps." }
+    }
+    public var incompleteCapture: IncompleteCapture? {
+        guard state == .new, let declared = captureDeclared, declared.source == "object-capture" else { return nil }
+        let frames = capture ?? []
+        guard frames.count < declared.images.count, Set(frames).count == frames.count,
+              Set(declared.images).isSuperset(of: frames) else { return nil }
+        return IncompleteCapture(received: frames.count, total: declared.images.count, run: declared.run)
+    }
+
     /// Depth files that go with `capture`, kept apart from the viewable images.
     public var captureDepth: [String]?
     /// What the Mac is doing right now, in words, while that takes longer than a moment.
@@ -218,7 +243,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, createdAtMs, updatedAtMs, instructions, state, scan, photos, capture, captureDepth, progress, passes, current, question
+        case id, createdAtMs, updatedAtMs, instructions, state, scan, photos, capture, captureDeclared, captureDepth, progress, passes, current, question
         case failure, canRetryCleanup, print, printerDestinationId, printConfirmation, status, title, kind, ask, directory, settings, outcome, archived, picture, pictures, pictureStates, scanFiles, scanFrom, inherited, versions, prints, historyRestored, credit, files, plates, printCheckId, publishedSelection, completion, pendingFollowup, pendingMessageId, messages, requestPhotos, pendingPhotos, reconstructionReview
     }
 
@@ -253,6 +278,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         scan = optional(String.self, .scan)
         photos = optional([String].self, .photos) ?? []
         capture = optional([String].self, .capture)
+        captureDeclared = optional(CaptureDeclaration.self, .captureDeclared)
         captureDepth = optional([String].self, .captureDepth)
         progress = optional(String.self, .progress)
         passes = optional([Pass].self, .passes) ?? []

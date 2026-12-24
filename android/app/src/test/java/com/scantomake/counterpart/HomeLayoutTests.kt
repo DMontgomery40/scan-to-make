@@ -2152,6 +2152,33 @@ class HomeLayoutTests {
         compose.onNodeWithTag("sending-counts").performScrollTo().assertTextEquals("53 of 105")
     }
 
+    @Test fun interruptedCaptureNeedsCapabilityAndConfirmationBeforeStarting() {
+        val data = parseObject(kitFixture("partial-capture.json").readText())!!
+        val draft = requireNotNull(Project.decode(data))
+        val fake = answerProject(data)
+        state.projects.value = listOf(draft)
+        state.loaded.value = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.capabilitiesLoaded.value = true
+        state.capabilities.value = emptySet()
+        compose.setContent { WithApp {
+            com.scantomake.counterpart.ui.ProjectScreen(draft.id, back = {}, print = {}, printing = {}, scan = {})
+        } }
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("Update Counterpart", substring = true)
+        compose.onNodeWithTag("start-partial-capture").assertDoesNotExist()
+        state.capabilities.value = setOf("allowIncompleteCapture")
+        compose.onNodeWithTag("finish-sending").performScrollTo().assertExists()
+        compose.onNodeWithTag("start-partial-capture").performScrollTo().performClick()
+        compose.onNodeWithText("The remaining 3 will be skipped", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(fake.paths.none { it.endsWith("/start") })
+        compose.onNodeWithTag("start-partial-capture").performScrollTo().performClick()
+        compose.onNodeWithText("Skip remaining photos and start").performClick()
+        compose.waitUntil(5000) { fake.paths.any { it.endsWith("/start") } }
+        assertEquals(1, fake.paths.count { it.endsWith("/start") })
+    }
+
     // MARK: H3C-era parity: Filament Library, Print Together, offline printers and late spool replies
 
     /** A companion whose answers may wait: a spool read that is still out while the person picks another printer. */

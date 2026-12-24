@@ -1219,3 +1219,42 @@ test("PrintSheet clears prior automatic selection on redesign to material-not-lo
     },
   );
 });
+
+test("partial capture needs capability, 20 photos, and a fresh confirmation", async () => {
+  const images = Array.from({ length: 24 }, (_, i) => String(i).padStart(4, "0") + ".heic");
+  const calls: unknown[] = [];
+  const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
+  await withDesktop(() => ({}), async (page, show) => {
+    const render = (count: number, supported: boolean, state = "new") => show(
+      <ProjectView
+        project={{ ...stl, current: undefined, state, capture: images.slice(0, count),
+          captureDeclared: { source: "object-capture", images, run: "scan-1" } }}
+        printers={[]} capabilities={{ allowIncompleteCapture: supported }} changes={changes}
+        apply={() => {}} onBack={() => {}} mutate={async (method, params) => { calls.push({ method, params }); return {}; }}
+      />,
+    );
+    await render(19, true);
+    expect(page.textContent).toContain("At least 20 photos");
+    expect(page.textContent).not.toContain("Start with 19 photos");
+    await render(20, false);
+    expect(page.textContent).toContain("update Counterpart");
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    await render(20, true);
+    await press(page, "Start with 20 photos");
+    expect(page.querySelector("dialog")?.textContent).toContain("20 of 24 scan photos arrived. The remaining 4 will be skipped");
+    await press(page, "Cancel");
+    await press(page, "Start with 20 photos");
+    await render(21, true);
+    expect(page.querySelector("dialog")).toBeNull();
+    expect(calls).toEqual([]);
+    await press(page, "Start with 21 photos");
+    await press(page, "Skip remaining photos and start");
+    expect(calls).toEqual([{ method: "objects.start", params: {
+      id: stl.id, allowIncompleteCapture: true, expectedCapture: { received: 21, total: 24, run: "scan-1" },
+    } }]);
+    await render(24, true);
+    expect(page.textContent).not.toContain("Start with 24 photos");
+    await render(20, true, "failed");
+    expect(page.textContent).not.toContain("Start with 20 photos");
+  });
+});

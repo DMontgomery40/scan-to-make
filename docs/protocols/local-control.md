@@ -19,7 +19,7 @@ Errors use `{v:1,id,error:{code,message}}`; malformed envelopes may have `id:nul
 
 | Method | Parameters | Result |
 |---|---|---|
-| `status.get` | `{}` | Protocol/companion version, transport, paired device count and capability booleans as above; `name`, the Mac's name as people know it ("Mac mini", as in `/healthz`), when the companion has one; `appBuild` and `appPayload`, the build (`CFBundleVersion`) and payload of the Mac app that launched it (#850: an app replaced by hand restarts a companion that isn't its own; absent before #850 and never on `/healthz`). |
+| `status.get` or `health` | `{}` | Protocol/companion version, transport, paired device count and capability booleans as above; `name`, the Mac's name as people know it ("Mac mini", as in `/healthz`), when the companion has one; `appBuild` and `appPayload`, the build (`CFBundleVersion`) and payload of the Mac app that launched it (#850: an app replaced by hand restarts a companion that isn't its own; absent before #850 and never on `/healthz`). |
 | `jobs.active` | `{}` | `{items:[{kind,id,projectName,status}]}`. Current cleanup queue and handoffs in this companion process. Status is `queued` or `running`. No history or model files. |
 | `jobs.list` | `{projectId?,cursor?,limit?}` | `{items:[{kind,projectId,projectName,job}],nextCursor?}`. Default limit 50; range 1–100. |
 | `devices.list` | `{}` | `{devices:[{deviceId,deviceName,scopes,pairedAt,lastRefreshedAt,expiresAt,pairedVia:{transport,login}}]}`. No tokens or token hashes. |
@@ -65,6 +65,7 @@ The Mac app shows the same projects as the phone and drives them through these m
 
 | Flag | Meaning | Status |
 |---|---|---|
+| `allowIncompleteCapture` | A confirmed partial start for an interrupted Object Capture upload with at least 20 received photos. | #907 |
 | `objectsCreate` | `objects.create`, `objects.addFile` and `objects.correct` `photos` | PR 1 |
 | `printSettings` | `objects.print` settings, `objects.estimate`, destination `state` and `capabilities`, `settings.*` | PR 2 |
 | `printControl` | `objects.pausePrint`, `objects.resumePrint`, `objects.cancelPrint`, `objects.camera`, `printers.camera`, the print monitor | PR 2 |
@@ -95,7 +96,7 @@ Destination `capabilities.materialChoice` (PR 5) says the same per printer; what
 | `objects.create` | `{instructions?: string ≤ 8000, kind?: "fit"\|"copy"\|"published", url?: string ≤ 2048}` | `{object}` (`kind` from PR 4) | PR 1 |
 | `objects.addFile` | `{id, kind: "photos"\|"scan"\|"model", path, forMessage?: boolean}` | `{object, photoName?}` | PR 1 |
 | `objects.answerAsk` | `{id, askId, choices: [optionId]}` | `{object}`; chooses the published file/plate | PR 7 |
-| `objects.start` | `{id}` | `{object}` | |
+| `objects.start` | `{id, allowIncompleteCapture?, expectedCapture?}` | `{object}` | Only send `allowIncompleteCapture: true` after confirmation. Use the same counts and run as the [phone start](objects-api.md). |
 | `objects.makeFromScan` | `{id, kind: "fit"\|"copy", instructions?, fit?}` | `{object}` with `scanFrom` and read-only `inherited` history snapshot; same semantics as `POST …/make-from-scan` (objects-api.md) | |
 | `objects.correct` | `{id, note: string 1–4000, photoNames?: string[] ≤ 100, photos?: [path] ≤ 24, messageId?: string}` (`messageId` with `capabilities.messageIds`: a note is recorded once per id, objects-api.md) | `{object}`: a new pass (`photos` PR 1) | |
 | `objects.answerCloseup` | `{id, bestGuess: boolean, text?: string ≤ 2000, photoNames?: string[] ≤ 100, sizes?: [{id, mm}] 1–6, measured?: string[] ≤ 6}` (omitted names select none; an empty answer is refused; `measured` is the ids the person typed, as over HTTP, #622) | `{object}`: a new pass (`text` PR 4) | |

@@ -28,6 +28,40 @@ private func failure(_ request: [String: Any], _ code: String) throws -> Data {
 }
 
 final class ObjectsClientTests: XCTestCase {
+    func testStartWithReceivedPhotosUsesConfirmedDraftAndOptInCapability() async throws {
+        var capabilities: [String: Bool] = ["capture": true, "cleanup": true, "printerHandoff": true]
+        func decoded() throws -> ControlStatus.Capabilities {
+            try JSONDecoder().decode(ControlStatus.Capabilities.self, from: JSONSerialization.data(withJSONObject: capabilities))
+        }
+        XCTAssertFalse(try decoded().allowIncompleteCapture)
+        capabilities["allowIncompleteCapture"] = true
+        XCTAssertTrue(try decoded().allowIncompleteCapture)
+
+        let names = (0..<24).map { String(format: "%04d.heic", $0) }
+        let run = "6b1f5a52-6a8f-4d43-9a4e-0f6f6f2a1c01"
+        let draft: [String: Any] = [
+            "id": id, "state": "new", "createdAtMs": 1, "updatedAtMs": 2, "capture": Array(names.prefix(20)),
+            "captureDeclared": ["source": "object-capture", "images": names, "run": run]
+        ]
+        let project = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: draft))
+        XCTAssertTrue(ObjectWords.isDraft(project))
+        XCTAssertEqual(ObjectWords(project).status, "20 of 24 scan photos arrived.")
+        let capture = try XCTUnwrap(project.incompleteCapture)
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "objects.start")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["id"] as? String, id)
+            XCTAssertEqual(params["allowIncompleteCapture"] as? Bool, true)
+            let expected = try XCTUnwrap(params["expectedCapture"] as? [String: Any])
+            XCTAssertEqual(expected["received"] as? Int, 20)
+            XCTAssertEqual(expected["total"] as? Int, 24)
+            XCTAssertEqual(expected["run"] as? String, run)
+            return [try objectReply(request)]
+        }
+        _ = try await ControlClient(socketPath: server.path).startIncompleteCapture(id, capture: capture)
+        withExtendedLifetime(server) {}
+    }
+
     func testFilamentLibraryReadsAddsEditsAndRemovesWithoutAProjectOrPrinter() async throws {
         let spool: [String: Any] = ["id": id, "material": "PLA Wood", "name": "Walnut", "colour": "#7C4F35", "opacity": "opaque",
                                     "vendor": "Bambu Lab", "settings": ["nozzleTemp": 220, "maxVolumetricSpeed": 18]]

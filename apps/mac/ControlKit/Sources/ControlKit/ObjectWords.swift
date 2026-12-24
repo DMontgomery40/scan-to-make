@@ -105,13 +105,11 @@ public struct ObjectWords: Sendable, Equatable {
     /// or a scan", it says what comes next, and this Mac also takes a model file.
     public static let draftLine = "Draft · add photos or a model"
 
-    /// A project started on the phone or this Mac with nothing sent: new, no scan, photos or capture on this Mac, and nothing
-    /// arriving. The companion says when the first files are arriving (`progress`, control socket only); it keeps no
-    /// other trace of an upload in progress, so this never guesses from how old the project is.
+    /// An empty draft or a declared upload with photos missing. While files arrive, control reports `progress`.
     public static func isDraft(_ object: Project) -> Bool {
-        object.state == .new && object.scan == nil && object.photos.isEmpty && (object.capture ?? []).isEmpty
-            && (object.captureDepth ?? []).isEmpty
-            && (object.progress ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard object.state == .new, (object.progress ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        return object.incompleteCapture != nil || (object.scan == nil && object.photos.isEmpty
+            && (object.capture ?? []).isEmpty && (object.captureDepth ?? []).isEmpty)
     }
 
     /// The poll and sleep decision needs only the phase and the two busy
@@ -138,7 +136,7 @@ public struct ObjectWords: Sendable, Equatable {
         // The companion's own words when it sends them ("Getting ready · Heating", "The printer stopped: …"): never a
         // percent built here from the printer's raw progress, which can read 3% before printing has begun.
         let said = object.status?.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        status = draft ? Self.draftLine : said?.isEmpty == false ? said! : done ? "It works" : words.line
+        status = draft ? (object.incompleteCapture?.summary ?? Self.draftLine) : said?.isEmpty == false ? said! : done ? "It works" : words.line
         // The sidebar groups rows by phase, so a row never repeats its section's heading.
         row = draft || done ? status : ProjectWords.row(object, line: status)
         // A new project waits on the phone; the Mac can't tell an upload from an abandoned draft, so it isn't busy

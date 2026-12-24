@@ -732,7 +732,15 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'start': {
             const input = await json<unknown>(request, 128 * 1024);
             if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HttpFailure(400, 'invalid-request');
-            object = await service.start(id, (input as {captureManifest?: unknown}).captureManifest, sender);
+            const {captureManifest, allowIncompleteCapture, expectedCapture} = input as Record<string, unknown>;
+            if (allowIncompleteCapture === undefined || allowIncompleteCapture === false) {
+              object = await service.start(id, captureManifest, sender);
+              break;
+            }
+            const options = parameters['objects.start'].safeParse({id, allowIncompleteCapture, expectedCapture});
+            if (!options.success || captureManifest !== undefined) throw new HttpFailure(400, 'invalid-request');
+            // Only local control can act without the identity of the declaring phone.
+            object = await service.start(id, undefined, sender ?? '', options.data);
             break;
           }
           case 'cancel-pass': {

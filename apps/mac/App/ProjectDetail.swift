@@ -426,7 +426,15 @@ struct ProjectDetail: View {
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
         }
-        if let confirmation = object.printConfirmation {
+        if let partial = object.incompleteCapture {
+            IncompleteCapturePrompt(capture: partial, supported: model.capabilities?.allowIncompleteCapture == true,
+                                    loaded: model.capabilities != nil) {
+                Task { await model.startIncompleteCapture(object.id, capture: partial) }
+            }
+            .id(partial)
+            .disabled(blocked)
+            .padding(12).glassEffect(.regular, in: .rect(cornerRadius: 14))
+        } else if let confirmation = object.printConfirmation {
             PrintConfirmationForm(object: object, question: confirmation, model: model).id(object.id + ":" + confirmation.id)
         } else {
             switch words.stage {

@@ -619,6 +619,14 @@ import CounterpartKit
         return try await mac.sendProject(id, photos: MacConnection.pendingPhotos(id))
     }
 
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project? {
+        guard macCapabilities.contains("allowIncompleteCapture"), capture.enough,
+              project(id)?.incompleteCapture == capture, sending.insert(id).inserted else { return nil }
+        defer { sending.remove(id) }
+        sendFailures[id] = nil
+        return try await mac.startIncompleteCapture(id, capture: capture)
+    }
+
     /// A finished scan uploading while its use is still being chosen. It starts no pass.
     private var uploadTasks: [String: Task<Void, Never>] = [:]
     func beginUpload(_ id: String, _ body: @escaping @MainActor () async throws -> Void) {

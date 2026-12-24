@@ -149,6 +149,14 @@ export class InvalidCaptureManifestError extends Error {
  * preview until that rebuild replaces it.
  */
 export type CaptureSource = 'object-capture';
+interface StartOptions {
+  allowIncompleteCapture?: boolean;
+  expectedCapture?: {received: number; total: number; run?: string};
+}
+interface PassOptions {
+  note?: string; messageId?: string; photos?: string[]; trigger?: NonNullable<StmObject['passes'][number]['trigger']>; locate?: boolean;
+  partialCapture?: NonNullable<StmObject['captureCompletion']>;
+}
 export interface CaptureManifest {version: 1; images: string[]; depthRequired: boolean; cameraMetadataRequired?: boolean; scaleQualificationRequired?: boolean; source?: CaptureSource}
 
 export {InvalidCaptureCameraError} from './capture-camera.js';
@@ -2201,7 +2209,7 @@ export class ObjectService {
 
   /**
    * A walk-around's every image, named before the phone sends any of them (`source: 'object-capture'`). Until a start
-   * with the same manifest completes it, no start or pass runs on part of it, and frames outside the list are refused.
+   * with the same manifest or an explicitly confirmed partial start, no pass runs. Frames outside the list are refused.
    */
   declareCapture(id: string, value: unknown, sender?: string): Promise<StmObject> {
     return this.#gate(id, async () => {
@@ -2387,8 +2395,40 @@ export class ObjectService {
     return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
-  /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */
-  start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> { return this.#gate(id, () => this.#start(id, captureManifest, sender)); }
+  /** Normal starts still require every declared frame. Only an explicit confirmation can seal a subset. */
+  start(id: string, captureManifest?: unknown, sender?: string, options: StartOptions = {}): Promise<StmObject> {
+    return this.#gate(id, async () => {
+      if (options.allowIncompleteCapture !== true) return this.#start(id, captureManifest, sender);
+      if (captureManifest !== undefined) throw new InvalidCaptureManifestError();
+      const object = await this.get(id), declared = object.captureDeclared, images = object.capture ?? [];
+      if (object.state !== 'new' || !declared || images.length >= declared.images.length)
+        throw new InvalidStateError('Only a draft with missing scan photos can start this way. Refresh the project.');
+      // A local control request has no device id. A phone must own the declaration as for a full start.
+      if (sender !== undefined) requireCaptureSender(object, sender);
+      if (!this.objectCaptureImages) throw new InvalidStateError(SCANS_NEED_A_MAC);
+      if (images.length < 20)
+        throw new InvalidStateError(`Only ${images.length} of ${declared.images.length} photos arrived. At least 20 photos are needed. Retry the upload from your phone.`);
+      const expected = options.expectedCapture;
+      if (expected && (expected.received !== images.length || expected.total !== declared.images.length || expected.run !== declared.run))
+        throw new InvalidStateError('The scan changed. Refresh the project and check the photo count before starting.');
+      const allowed = new Set(declared.images), received = new Set(images);
+      if (declared.source !== 'object-capture' || allowed.size !== declared.images.length
+          || received.size !== images.length || images.some(name => !allowed.has(name))
+          || object.captureDepth?.length || object.captureCamera || object.reconstructionReview
+          || passKind(object) === 'published' || object.scanFrom || (object.scan && object.scanSource !== 'phone-preview'))
+        throw new InvalidStateError(CAPTURE_PENDING);
+      // Object Capture reads the directory itself. An orphaned file must never join the confirmed set.
+      const files = await readdir(join(this.dir(id), 'capture'), {withFileTypes: true}).catch(() => []);
+      const inputs = await reconstructionInputs(this.dir(id));
+      if (inputs.cameraMetadata || inputs.objectRegion || inputs.measurement
+          || files.length !== images.length || files.some(file => !file.isFile() || !received.has(file.name)))
+        throw new InvalidStateError(CAPTURE_PENDING);
+      const partialCapture = {version: 1 as const, source: declared.source, depthRequired: false, frameCount: images.length,
+        sha256: captureDigest(object, false, false, false, declared.source), completedAtMs: this.#now()};
+      // Validate the candidate through the usual pass checks. Commit it only together with the running state.
+      return this.#pass({...object, captureDeclared: undefined, captureCompletion: partialCapture}, {partialCapture});
+    });
+  }
   async #start(id: string, captureManifest?: unknown, sender?: string): Promise<StmObject> {
     let object = await this.get(id);
     // Made from another project's scan whose files never all came (a failure, or a restart halfway): Try Again brings them.
@@ -4234,7 +4274,7 @@ export class ObjectService {
     catch (error) { if (error instanceof PrinterUpdatingError) throw new InvalidStateError(error.message); throw error; }
   }
 
-  async #pass(object: StmObject, opts: {note?: string; messageId?: string; photos?: string[]; trigger?: NonNullable<StmObject['passes'][number]['trigger']>; locate?: boolean}): Promise<StmObject> {
+  async #pass(object: StmObject, opts: PassOptions): Promise<StmObject> {
     if (this.#deleting.has(object.id)) throw new InvalidStateError('This project is being deleted.');
     // Scope the software gate to the printer MCP this pass actually runs on so another MCP package can update without waiting.
     const destination = this.#destinationId(object);
@@ -4243,7 +4283,7 @@ export class ObjectService {
     catch (error) { release(); throw error; }
   }
 
-  async #reservedPass(object: StmObject, opts: {note?: string; messageId?: string; photos?: string[]; trigger?: NonNullable<StmObject['passes'][number]['trigger']>; locate?: boolean}, release: () => void, destination?:string): Promise<StmObject> {
+  async #reservedPass(object: StmObject, opts: PassOptions, release: () => void, destination?:string): Promise<StmObject> {
     await this.#requireCaptureCompletion(object);
     const kind: PassKind = passKind(object);
     const touchup = this.#touchupAsked(object, opts.note, kind);
@@ -4257,7 +4297,7 @@ export class ObjectService {
     const store = this.#deps.store, dir = store.dir(object.id);
     const fromCurrent = opts.note !== undefined && object.current !== undefined;
     // Keep the decision: once this pass makes a model, a copy with nothing scanned would otherwise read as a copy again.
-    if (object.kind !== kind) object = await store.update(object.id, o => ({...o, kind}));
+    if (object.kind !== kind) object = opts.partialCapture ? {...object, kind} : await store.update(object.id, o => ({...o, kind}));
     // A capture is rebuilt into scan/scan.usdz on this Mac first, once: a handheld scan, or every photo of an iPhone
     // Object Capture session, whose phone-made model is only a preview until then. Its photos also show the touch-up the object.
     const objectCapture = object.captureCompletion?.source === 'object-capture';
@@ -4282,6 +4322,7 @@ export class ObjectService {
     // project that then finishes must not keep it "open". A locate takes nothing's place and leaves it as it was.
     const supersedes = SUPERSEDES_A_QUESTION.has(opts.trigger ?? 'new');
     const running = await store.update(object.id, o => ({...o, state: 'touching-up', question: undefined, failure: undefined, pendingFollowup: undefined, pendingMessageId: undefined,
+      ...(opts.partialCapture ? {kind, captureDeclared: undefined, captureCompletion: opts.partialCapture} : {}),
       ...(supersedes && o.ask?.status === 'open' ? {ask: {...o.ask, status: 'answered' as const}} : {}),
       // A locate pass changes nothing: Marked Done stays marked, and what it clears for the run comes back at its end.
       ...(o.completion && !opts.locate ? {completion: {...o.completion, undone: true}} : {}),
