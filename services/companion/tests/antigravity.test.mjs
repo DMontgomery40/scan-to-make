@@ -24,7 +24,7 @@ function fakeAgent() {
   const answer = text => ({sessionUpdate:'agent_message_chunk',content:{type:'text',text}});
   const options = [{kind:'allow_always',name:'Always',optionId:'persist'}, {kind:'allow_once',name:'Once',optionId:'single'},
     {kind:'reject_once',name:'No',optionId:'deny'}];
-  let next = 100;
+  let next = 100, promptCount = 0;
   const permissions = new Map();
   const ask = (name, kind, rawInput, session=sessionId, choices=options) => new Promise(done => {
     const id = ++next;
@@ -39,7 +39,7 @@ function fakeAgent() {
       if (permissions.has(id)) permissions.get(id)(result?.outcome?.optionId ?? result?.outcome?.outcome ?? error?.code);
       return;
     }
-    audit({method, model:params?.modelId, servers:params?.mcpServers});
+    audit({method, model:params?.modelId, servers:params?.mcpServers, prompt:params?.prompt?.[0]?.text});
     switch (method) {
       case 'initialize':
         return send({id,result:{protocolVersion:1, agentCapabilities:{}, authMethods:[],agentInfo:{name:'agy',version:'fixture'}}});
@@ -47,6 +47,7 @@ function fakeAgent() {
         return send({id,result:{sessionId,models:{availableModels:[{modelId:fixture.model ?? 'gemini-4-neon-high'}]}}});
       case 'session/set_model': return send({id,result:{}});
       case 'session/prompt': {
+        promptCount++;
         if (fixture.mode==='stall') {
           process.on('SIGTERM',()=>{});
           setInterval(()=>{},30000);
@@ -55,6 +56,20 @@ function fakeAgent() {
         if (fixture.mode==='quota')
           return send({id,error:{code:-32603,message:'Quota exhausted. Secret customer text.'}});
         if (fixture.mode==='limit') update(answer('x'.repeat(524289)));
+        if (fixture.mode==='deny-then-recover' && promptCount===1) {
+          update({sessionUpdate:'tool_call',toolCallId:'deny-1',title:'run_command',kind:'execute',rawInput:{CommandLine:'ls'}});
+          await ask('run_command','execute',{CommandLine:'ls'});
+          return send({id,result:{stopReason:'end_turn'}});
+        }
+        if (fixture.mode==='always-deny') {
+          update({sessionUpdate:'tool_call',toolCallId:'deny-'+promptCount,title:'run_command',kind:'execute',rawInput:{CommandLine:'ls'}});
+          await ask('run_command','execute',{CommandLine:'ls'});
+          return send({id,result:{stopReason:'end_turn'}});
+        }
+        if (fixture.mode==='fenced-prose') {
+          update(answer('Done! Here is the JSON:\n```json\n{"status":"done","summary":"Recovered cleanly"}\n```'));
+          return send({id,result:{stopReason:'end_turn'}});
+        }
         if (fixture.mode==='permission') {
           const tool={ServerName:'printer',ToolName:'get_dimension'};
           const mcp = (input,session,opts) => ask('call_mcp_tool','execute',input,session,opts);
@@ -203,5 +218,40 @@ test('stopping at the tool budget retains the work already counted', async()=>{
   assert.equal(result.toolCalls,1);
   assert.equal(result.limit?.kind,'tool-calls');
   assert.ok(result.resultEvent.is_error);
+  await cleaned();
+});
+
+test('a denied built-in tool ending with an empty turn triggers a continuation prompt and recovers', async()=>{
+  const {params,audit,cleaned}=await fixture({mode:'deny-then-recover'});
+  const result=await runProjectModel({cwd:params.cwd,mcpConfig:{mcpServers:{}},
+    args:['-p','--append-system-prompt','Fixture','--json-schema','{"type":"object"}','Test']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.resultEvent.structured_output?.summary,'47.13 mm ✓',JSON.stringify(result.resultEvent));
+  const prompts=(await audit()).filter(r=>r.method==='session/prompt');
+  assert.equal(prompts.length,2);
+  assert.match(prompts[0].prompt,/run_command.*disabled/i);
+  assert.match(prompts[1].prompt,/disabled in this session/i);
+  await cleaned();
+});
+
+test('repeatedly denied tools stop after bounded continuations with a non-misleading error', async()=>{
+  const {params,audit,cleaned}=await fixture({mode:'always-deny'});
+  const result=await runProjectModel({cwd:params.cwd,mcpConfig:{mcpServers:{}},
+    args:['-p','--append-system-prompt','Fixture','--json-schema','{"type":"object"}','Test']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.resultEvent.is_error,true);
+  assert.match(result.resultEvent.result,/blocked tool/i);
+  assert.doesNotMatch(result.resultEvent.result,/login and usage limit/i);
+  const prompts=(await audit()).filter(r=>r.method==='session/prompt');
+  assert.equal(prompts.length,4);
+  await cleaned();
+});
+
+test('project worker extracts fenced JSON even when preceded by brief text', async()=>{
+  const {params,cleaned}=await fixture({mode:'fenced-prose'});
+  const result=await runProjectModel({cwd:params.cwd,mcpConfig:{mcpServers:{}},
+    args:['-p','--append-system-prompt','Fixture','--json-schema','{"type":"object"}','Test']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.resultEvent.structured_output?.summary,'Recovered cleanly');
   await cleaned();
 });
