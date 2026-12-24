@@ -134,20 +134,41 @@ export function Picture({
 }
 /** The neutral material every layout uses for a part with no spool. */
 export const NEUTRAL_MATERIAL = 0x94949a;
+function materialPropsFor(tint?: string, opacity?: FilamentOpacity) {
+  if (opacity === "clear") {
+    return { hex: 0xdce6f2, alpha: 0.32, roughness: 0.18, transparent: true };
+  }
+  const match = tint ? /^#([0-9a-fA-F]{6})/.exec(tint.trim()) : null;
+  const hex = match ? parseInt(match[1]!, 16) : NEUTRAL_MATERIAL;
+  const alpha = opacity === "translucent" ? 0.62 : 1;
+  return {
+    hex,
+    alpha,
+    roughness: opacity === "translucent" ? 0.35 : 0.6,
+    transparent: alpha < 1,
+  };
+}
 /**
  * `tint` is the spool the part prints in (`#RRGGBB`); without one, the neutral material every layout uses. `parts` (#691)
  * draws several meshes in one frame instead, each in its own tint, centred together so they keep their places.
+ * `partTints` updates per-part colors/opacities instantaneously without recreating WebGL or re-parsing STLs.
  */
 export function ModelStage({
   bytes,
   tint,
   opacity,
   parts,
+  partTints,
+  compact = false,
+  onError,
 }: {
   bytes?: Uint8Array;
   tint?: string;
   opacity?: FilamentOpacity;
   parts?: { bytes: Uint8Array; tint?: string; opacity?: FilamentOpacity }[];
+  partTints?: { tint?: string; opacity?: FilamentOpacity }[];
+  compact?: boolean;
+  onError?: (message: string) => void;
 }) {
   const element = useRef<HTMLDivElement>(null);
   const action = useRef<(a: string) => void>(() => {});
@@ -165,6 +186,10 @@ export function ModelStage({
   tintRef.current = tint;
   const opacityRef = useRef(opacity);
   opacityRef.current = opacity;
+  const partTintsRef = useRef(partTints);
+  partTintsRef.current = partTints;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
   const [error, setError] = useState("");
   const [facts, setFacts] = useState("");
   useEffect(() => {
@@ -231,15 +256,17 @@ export function ModelStage({
           const scene = new T.Scene();
           const model = new T.Group();
           geometries.forEach((geometry, i) => {
-            const colour = pieces[i]!.tint;
-            const op = pieces[i]!.opacity;
-            const alpha = op === "clear" ? 0.35 : op === "translucent" ? 0.65 : 1;
+            const liveOverride = partTintsRef.current?.[i];
+            const props = materialPropsFor(
+              liveOverride?.tint ?? pieces[i]!.tint,
+              liveOverride?.opacity ?? pieces[i]!.opacity,
+            );
             const material = new T.MeshStandardMaterial({
-              color: colour ? parseInt(colour.slice(1), 16) : NEUTRAL_MATERIAL,
+              color: props.hex,
               metalness: 0.08,
-              roughness: op === "clear" ? 0.25 : 0.6,
-              transparent: alpha < 1,
-              opacity: alpha,
+              roughness: props.roughness,
+              transparent: props.transparent,
+              opacity: props.alpha,
               side: T.DoubleSide,
             });
             materials.push(material);
@@ -325,34 +352,51 @@ export function ModelStage({
           geometries.forEach((g) => g.dispose());
           materials.forEach((m) => m.dispose());
           renderer?.dispose();
-          setError(
+          const msg =
             e instanceof Error
               ? e.message
-              : "3D preview unavailable on this graphics driver.",
-          );
+              : "3D preview unavailable on this graphics driver.";
+          setError(msg);
+          onErrorRef.current?.(msg);
         }
       })
-      .catch((e) => setError(String(e)));
+      .catch((e) => {
+        const msg = String(e);
+        setError(msg);
+        onErrorRef.current?.(msg);
+      });
     return () => {
       disposed = true;
       cleanup();
     };
   }, [bytes, parts]);
   useEffect(() => {
-    if (parts || !sceneState.current) return;
-    const hex = tint ? parseInt(tint.slice(1), 16) : NEUTRAL_MATERIAL;
-    const alpha = opacity === "clear" ? 0.35 : opacity === "translucent" ? 0.65 : 1;
+    if (!sceneState.current) return;
+    if (parts) {
+      if (!partTints) return;
+      sceneState.current.materials.forEach((material, i) => {
+        const props = materialPropsFor(partTints[i]?.tint, partTints[i]?.opacity);
+        material.color.setHex(props.hex);
+        material.transparent = props.transparent;
+        material.opacity = props.alpha;
+        material.roughness = props.roughness;
+        material.needsUpdate = true;
+      });
+      sceneState.current.render();
+      return;
+    }
+    const props = materialPropsFor(tint, opacity);
     for (const material of sceneState.current.materials) {
-      material.color.setHex(hex);
-      material.transparent = alpha < 1;
-      material.opacity = alpha;
-      material.roughness = opacity === "clear" ? 0.25 : 0.6;
+      material.color.setHex(props.hex);
+      material.transparent = props.transparent;
+      material.opacity = props.alpha;
+      material.roughness = props.roughness;
       material.needsUpdate = true;
     }
     sceneState.current.render();
-  }, [tint, opacity, parts]);
+  }, [tint, opacity, parts, partTints]);
   return (
-    <div className="model-view">
+    <div className={compact ? "model-view compact" : "model-view"}>
       <div className="canvas" ref={element} />
       {error && (
         <p role="alert" className="stage-error">
@@ -360,31 +404,34 @@ export function ModelStage({
         </p>
       )}
       <div className="orbit-tools" aria-label="3D view controls">
-        <button onClick={() => action.current("left")} aria-label="Orbit left">
+        <button type="button" onClick={() => action.current("left")} aria-label="Orbit left">
           ↶
         </button>
         <button
+          type="button"
           onClick={() => action.current("right")}
           aria-label="Orbit right"
         >
           ↷
         </button>
-        <button onClick={() => action.current("in")} aria-label="Zoom in">
+        <button type="button" onClick={() => action.current("in")} aria-label="Zoom in">
           +
         </button>
-        <button onClick={() => action.current("out")} aria-label="Zoom out">
+        <button type="button" onClick={() => action.current("out")} aria-label="Zoom out">
           −
         </button>
-        <button onClick={() => action.current("reset")}>Reset view</button>
+        <button type="button" onClick={() => action.current("reset")}>Reset view</button>
       </div>
-      <details className="graphics">
-        <summary>Rendering details</summary>
-        {facts}
-        <p>
-          WebKit may mask the GPU identity. System graphics diagnostics are
-          authoritative.
-        </p>
-      </details>
+      {!compact && (
+        <details className="graphics">
+          <summary>Rendering details</summary>
+          {facts}
+          <p>
+            WebKit may mask the GPU identity. System graphics diagnostics are
+            authoritative.
+          </p>
+        </details>
+      )}
     </div>
   );
 }

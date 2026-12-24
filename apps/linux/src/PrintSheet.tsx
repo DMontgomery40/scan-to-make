@@ -1,9 +1,14 @@
 import { PlatePlanner, planPlate, type PlatePlan } from "./PlatePlanner";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { call, listFilaments } from "./bridge";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { artifact, call, listFilaments } from "./bridge";
+import { ModelStage } from "./Stage";
+import { filePath, partMesh } from "./gallery";
 import {
+  activePlateParts,
   canSelectPlate,
   opacityFor,
+  resolvePartTints,
+  stageTint,
   tintedColour,
   plateEligible, polymerFamily,
   isMonitoring, printerStatus, printDestination,
@@ -173,7 +178,7 @@ function ProjectPrint({
     if (ownSettings && !qualityPicked) setQuality("standard");
     if (ownSettings && !strengthPicked) setStrength("standard");
   }, [ownSettings, qualityPicked, strengthPicked]);
-  const [copies, setCopies] = useState(initial.copies ?? 1);
+  const [copies, setCopies] = useState(() => Math.max(1, initial.copies ?? 1));
   const [pauses, setPauses] = useState(
     initial.pauseBeforeLayers?.join(", ") ?? "",
   );
@@ -198,6 +203,11 @@ function ProjectPrint({
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateKey, setEstimateKey] = useState<string>();
   const [retainedEstimate, setRetainedEstimate] = useState<Estimate>();
+  const [previewMode, setPreviewMode] = useState<"color" | "sliced">("color");
+  const [meshBytes, setMeshBytes] = useState<Uint8Array>();
+  const [partMeshes, setPartMeshes] = useState<{ bytes: Uint8Array }[]>();
+  const [meshFailed, setMeshFailed] = useState(false);
+  const [meshLoading, setMeshLoading] = useState(false);
   const [estimating, setEstimating] = useState(false);
   const [error, setError] = useState("");
   const [changing, setChanging] = useState(false);
@@ -391,6 +401,84 @@ function ProjectPrint({
       ? retainedEstimate
       : undefined;
   const displayedEstimate = shown ? currentEstimate : retainedValid;
+  const plateParts = useMemo(
+    () => activePlateParts(project, frozen),
+    [project.current?.parts, project.plates, project.kind, project.publishedSelection?.plateIndex, frozen],
+  );
+  const singleMeshPath = useMemo(
+    () => (plateParts.length ? undefined : partMesh(project)),
+    [plateParts.length, project.current?.model, project.current?.mergedMesh, project.kind],
+  );
+  const partMeshKey = plateParts.map((p) => p.mesh).join("|");
+  useEffect(() => {
+    let live = true;
+    setMeshBytes(undefined);
+    setPartMeshes(undefined);
+    setMeshFailed(false);
+    if (!canRead) {
+      setMeshLoading(false);
+      return;
+    }
+    if (plateParts.length) {
+      setMeshLoading(true);
+      void Promise.all(plateParts.map((p) => artifact(project.id, p.mesh))).then(
+        (all) => {
+          if (!live) return;
+          setPartMeshes(all.map((bytes) => ({ bytes })));
+          setMeshLoading(false);
+        },
+        () => {
+          if (!live) return;
+          setMeshFailed(true);
+          setMeshLoading(false);
+        },
+      );
+    } else if (singleMeshPath) {
+      setMeshLoading(true);
+      void artifact(project.id, filePath(project, singleMeshPath)).then(
+        (data) => {
+          if (!live) return;
+          setMeshBytes(data);
+          setMeshLoading(false);
+        },
+        () => {
+          if (!live) return;
+          setMeshFailed(true);
+          setMeshLoading(false);
+        },
+      );
+    } else {
+      setMeshLoading(false);
+    }
+    return () => {
+      live = false;
+    };
+  }, [project.id, frozenModel, project.designRevision, partMeshKey, singleMeshPath, canRead]);
+  const hasLocalMesh = !meshFailed && (!!partMeshes?.length || !!meshBytes);
+  const hasLocalMeshRef = useRef(hasLocalMesh);
+  hasLocalMeshRef.current = hasLocalMesh;
+  const livePartTints = useMemo(() => {
+    if (!plateParts.length) return undefined;
+    const chosenByIndex: Record<number, { colour: string; opacity?: import("./types").FilamentOpacity } | undefined> = {};
+    mapping?.filaments.forEach((part, i) => {
+      const chosen = mapped?.[i] ?? mapping.trays.find((t) => t.slot === mappingSlots[part.index]);
+      const override = profileFor(part.index, chosen);
+      if (override) chosenByIndex[part.index] = { colour: override.colour, opacity: override.opacity };
+      else if (chosen) chosenByIndex[part.index] = { colour: chosen.colour, opacity: chosen.opacity };
+    });
+    return resolvePartTints(plateParts, mapping?.filaments ?? [], chosenByIndex).map((t) => ({
+      tint: t.hex,
+      opacity: t.opacity,
+    }));
+  }, [plateParts, mapping, mapped, mappingSlots, library, profiles, canUseProfiles, caps?.filaments]);
+  const liveSingleTint = useMemo(() => {
+    if (selectedProfile) return stageTint(selectedProfile.colour, selectedProfile.opacity);
+    if (selectedSpool) return stageTint(selectedSpool.colour, selectedSpool.opacity);
+    return stageTint();
+  }, [selectedProfile, selectedSpool]);
+  const stageTintSummary = livePartTints
+    ? livePartTints.map((t) => `${t.tint}·${t.opacity}`).join(",")
+    : `${liveSingleTint.hex}·${liveSingleTint.opacity}`;
   const liveColours = (
     mapping
       ? mapping.filaments.flatMap((part, i) => {
@@ -452,7 +540,10 @@ function ProjectPrint({
       if (ticket === sequence.current && currentKey.current === submittedKey) {
         setEstimate(value);
         setEstimateKey(submittedKey);
-        if (shownSlice(value)) setRetainedEstimate(value);
+        if (shownSlice(value)) {
+          setRetainedEstimate(value);
+          setPreviewMode("sliced");
+        }
       }
     } catch (e) {
       // The sheet moved on to newer settings (the companion stops this slice for them): this answer, a failure
@@ -486,6 +577,7 @@ function ProjectPrint({
     setError("");
     setEstimating(false);
     sequence.current++;
+    if (hasLocalMeshRef.current) setPreviewMode("color");
   }, [key, ready]);
   return (
     <Modal
@@ -512,7 +604,31 @@ function ProjectPrint({
           {/* What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
               design render or a thumbnail the file carried along. */}
           <section className="what-will-print" aria-label="What will print">
-            <h3>What will print</h3>
+            <div className="preview-header">
+              <h3>{previewMode === "sliced" ? "What will print" : "Preview"}</h3>
+              {!offline && !monitoring && (
+                <div className="preview-mode-switch" role="tablist" aria-label="Preview mode" data-testid="print-preview-mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === "color"}
+                    className={previewMode === "color" ? "selected" : ""}
+                    onClick={() => setPreviewMode("color")}
+                  >
+                    Color Preview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={previewMode === "sliced"}
+                    className={previewMode === "sliced" ? "selected" : ""}
+                    onClick={() => setPreviewMode("sliced")}
+                  >
+                    Sliced Preview
+                  </button>
+                </div>
+              )}
+            </div>
             {liveColours.length > 0 && !offline && !monitoring && (
               <div
                 className="live-preview-colours"
@@ -532,6 +648,38 @@ function ProjectPrint({
               <p className="notice" role="status">{printer.name} is offline. Choose another printer or wait for it to reconnect.</p>
             ) : monitoring ? (
               <p>This connection shows printer status only. Choose another printer to preview or print this model.</p>
+            ) : previewMode === "color" && hasLocalMesh ? (
+              <>
+                <div
+                  className="print-3d-preview"
+                  data-testid="print-3d-stage"
+                  data-stage-tints={stageTintSummary}
+                >
+                  {partMeshes?.length ? (
+                    <ModelStage
+                      parts={partMeshes}
+                      partTints={livePartTints}
+                      compact
+                      onError={() => setMeshFailed(true)}
+                    />
+                  ) : (
+                    <ModelStage
+                      bytes={meshBytes}
+                      tint={liveSingleTint.hex}
+                      opacity={liveSingleTint.opacity}
+                      compact
+                      onError={() => setMeshFailed(true)}
+                    />
+                  )}
+                </div>
+                <small>
+                  {estimating
+                    ? "Slicing it to show you…"
+                    : !shown
+                      ? "Instant 3D color preview. Click Slice to Print to verify the sliced file."
+                      : "Instant 3D color preview. Switch to Sliced Preview to inspect the G-code."}
+                </small>
+              </>
             ) : displayedEstimate?.preview ? (
               <>
                 {displayedEstimate.preview.views.map((view) => {
@@ -579,6 +727,8 @@ function ProjectPrint({
                       : "Drawn from the sliced file Print sends."}
                 </small>
               </>
+            ) : meshLoading && previewMode === "color" ? (
+              <p>Loading 3D preview…</p>
             ) : estimating ? (
               <p>Slicing it to show you…</p>
             ) : currentEstimate ? (

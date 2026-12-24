@@ -1,5 +1,5 @@
 import { FilamentLibrary } from "./FilamentLibrary";
-import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
+import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, slotUpdateOutcome, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -1532,22 +1532,28 @@ function PrinterInventory({ printer, close }: { printer: Printer; close: () => v
               external: true as const,
               ...(target === "external" ? {} : { nozzle: target as "main" | "deputy" }),
             };
-      const result = await setPrinterSlot({
+      const reply = await setPrinterSlot({
         destinationId: printer.id,
         ...address,
         libraryFilamentId: selected.id,
       });
-      setInventory(result.spools);
-      setMessage(
-        result.spools
-          ? "Slot declaration sent. Check the reported spools above."
-          : "Declaration sent. Refresh to check the printer.",
-      );
-      setProfile("");
+      if (reply.spools) setInventory(reply.spools);
+      const outcome = slotUpdateOutcome(reply);
+      if (outcome.ok) {
+        setMessage(outcome.text);
+        setProfile("");
+      } else {
+        setError(outcome.text);
+      }
     } catch (e) {
       if (uncertainWrite(e)) {
         setInventory(undefined);
-        setError("Couldn’t confirm the change. Refresh to check the slot before trying again.");
+        const detail = writeMessage(e).trim();
+        setError(
+          detail && detail !== "[object Object]"
+            ? `${detail} Refresh to check the slot before trying again.`
+            : "Couldn’t confirm the change. Refresh to check the slot before trying again.",
+        );
       } else setError(writeMessage(e));
     } finally {
       setBusy(false);

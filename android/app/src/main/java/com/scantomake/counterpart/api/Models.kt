@@ -188,12 +188,13 @@ data class Project(
                 fun text(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 val mesh = text("mesh")?.takeIf { it.isNotEmpty() && !it.startsWith("/") && ".." !in it.split("/") } ?: return emptyList()
                 val plate = o["plate"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() ?: return emptyList() }
-                Part(text("id") ?: mesh, text("name"), text("colour"), plate, mesh)
+                val filament = o["filament"]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.content?.toIntOrNull() }
+                Part(text("id") ?: mesh, text("name"), text("colour"), plate, mesh, filament)
             }
         }
     }
-    /** One part of a multi-part design (#691): `plate` is 0-based, absent for a plain 3MF (on every plate). */
-    data class Part(val id: String, val name: String?, val colour: String?, val plate: Int?, val mesh: String)
+    /** One part of a multi-part design (#691): `plate` is 0-based, absent for a plain 3MF (on every plate). `filament` is the 1-based MCP filament index when reported. */
+    data class Part(val id: String, val name: String?, val colour: String?, val plate: Int?, val mesh: String, val filament: Int? = null)
     /**
      * #788: why a design is a draft, in the printer MCP's own words (`final_refused`, or its failing purpose requirements),
      * shown as given and never interpreted. None from an MCP before engine round 4. Reasons that aren't words are left out.
@@ -531,6 +532,35 @@ internal fun compactSpoolCaption(label: String?, material: String?, name: String
 /** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */
 @Serializable
 data class LoadedSpools(val filaments: List<PrinterFilament> = emptyList(), val unavailable: List<UnavailableSpool> = emptyList(), val problem: String? = null)
+
+/** Result of declaring or clearing a non-RFID filament slot (`POST /v1/objects/printers/<id>/slot`). */
+data class SlotUpdateReply(
+    val status: String? = null,
+    val message: String? = null,
+    val spools: LoadedSpools? = null,
+) {
+    /** True only when the MCP confirmed the write (`applied` / `unchanged`) or an older mock omitted `status`. */
+    val isConfirmed: Boolean get() = status == null || status == "applied" || status == "unchanged"
+}
+
+/** User-facing result of a filament slot update: error when `mismatch`/`unconfirmed`/other failure, status otherwise. */
+data class SlotUpdateOutcome(val isError: Boolean, val text: String)
+
+fun slotUpdateOutcome(reply: SlotUpdateReply): SlotUpdateOutcome {
+    if (reply.isConfirmed) {
+        return SlotUpdateOutcome(
+            isError = false,
+            text = if (reply.spools == null) "Slot updated. Read the spools again to verify." else "Slot updated.",
+        )
+    }
+    val detail = reply.message?.trim()?.takeIf { it.isNotEmpty() }
+    val fallback = when (reply.status) {
+        "mismatch" -> "The printer reported a different spool than requested. Check the slot and try again."
+        "unconfirmed" -> "The printer didn’t confirm the slot update. Refresh the loaded spools to check."
+        else -> "Couldn’t confirm the slot update."
+    }
+    return SlotUpdateOutcome(isError = true, text = detail ?: fallback)
+}
 
 /** One part of a multi-colour model with the spool the printer MCP proposes for it (`GET /v1/objects/<id>/colour-mapping`). */
 @Serializable

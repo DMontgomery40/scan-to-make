@@ -33,7 +33,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertAll
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
@@ -3374,5 +3376,121 @@ class HomeLayoutTests {
             """{"destinationId":"h3c","items":[{"id":"$threeMfId","updatedAtMs":9,"filament":1},{"id":"$threeMfId","updatedAtMs":9,"filament":2}]}""",
             sentBody,
         )
+    }
+
+    private fun asciiTriangleStl(): ByteArray = """
+        solid tri
+        facet normal 0 0 1
+          outer loop
+            vertex 0 0 0
+            vertex 10 0 0
+            vertex 0 10 0
+          endloop
+        endfacet
+        endsolid tri
+    """.trimIndent().toByteArray()
+
+    @Test fun printSheetSendsExplicitCopiesOneOnEstimateAndPrintAndRendersInstant3dColorPreviewBeforeSlicing() {
+        val estimates = mutableListOf<JsonObject>()
+        val prints = mutableListOf<JsonObject>()
+        val stlBytes = asciiTriangleStl()
+        val h3cSpools = listOf(
+            mapOf("slot" to 28, "colour" to "#22AA44", "material" to "PLA", "name" to "Green PLA", "filamentId" to "GFA00",
+                "destinationId" to H3C, "label" to "AMS-3H 1 · 0.4 mm Standard", "feed" to "ams", "suggested" to true),
+            mapOf("slot" to 34, "colour" to "#FF44AA80", "material" to "PETG", "name" to "Translucent Pink PETG", "filamentId" to "GFG02",
+                "destinationId" to H3C, "label" to "AMS-3H 7 · 0.4 mm High Flow", "feed" to "ams", "opacity" to "translucent"),
+            mapOf("slot" to 248, "colour" to "#00000000", "material" to "PETG", "name" to "Clear PETG", "filamentId" to "GFG00",
+                "destinationId" to H3C, "label" to "8-Ext", "feed" to "external", "opacity" to "clear"),
+        )
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/model.stl" -> HttpReply(200, stlBytes)
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to h3cSpools))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate" -> {
+                    synchronized(estimates) { estimates.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject) }
+                    json(200, printerSelection("print", "estimate") + ("destinationId" to H3C))
+                }
+                "/v1/objects/$PROJECT/print" -> {
+                    synchronized(prints) { prints.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject) }
+                    objectReply(stl(PROJECT, "Bracket", state = "printing"))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.capabilities.value = setOf("printCopies")
+        state.projects.value = listOf(stl(PROJECT, "Bracket", ",\"printerDestinationId\":\"$H3C\""))
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(H3C, "H3C", backend = "bambu-printer-mcp", state = "ready",
+            capabilities = PrinterDestination.Capabilities(filaments = "ams", quality = true, strength = true, copies = true))), H3C)
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+
+        // Instant 3D Color Preview loads local STL mesh and tints immediately with 0 estimates!
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("print-3d-mesh").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("print-color-preview").assert(hasStateDescription("#22AA44·opaque"))
+        assertEquals("0 auto-slices on open with 3D preview", 0, synchronized(estimates) { estimates.size })
+
+        // Switching to translucent pink and clear updates the 3D mesh tint instantaneously with 0 slices.
+        compose.onNodeWithTag("spool-chip-34").performScrollTo().performClick()
+        compose.onNodeWithTag("print-color-preview").assert(hasStateDescription("#FF44AA·translucent"))
+        compose.onNodeWithTag("spool-chip-248").performScrollTo().performClick()
+        compose.onNodeWithTag("print-color-preview").assert(hasStateDescription("#DCE6F2·clear"))
+        assertEquals("still 0 slices after live 3D color swaps", 0, synchronized(estimates) { estimates.size })
+
+        // Explicit Slice to Print & Print BOTH send copies = 1 explicitly even though Copies was untouched at 1.
+        tapSlice()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("print-submit") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(JsonPrimitive(1), synchronized(estimates) { estimates.single()["copies"] })
+
+        compose.onNodeWithTag("print-submit").performClick()
+        compose.waitUntil(10_000) { synchronized(prints) { prints.isNotEmpty() } }
+        assertEquals(JsonPrimitive(1), synchronized(prints) { prints.single()["copies"] })
+    }
+
+    @Test fun printerSettingsSurfacesMismatchUnconfirmedAndThrownSlotDeclarationErrors() {
+        val spoolId = "b30336b0-0000-4000-a000-000000000099"
+        val printer = PrinterDestination(H3C, "H3C", backend = "bambu-printer-mcp", state = "ready",
+            capabilities = PrinterDestination.Capabilities(filaments = "ams"))
+        var slotReply: HttpReply = HttpReply(200, """{"result":{"status":"mismatch","message":"Printer reported PLA instead of PETG."},"spools":{"filaments":[]}}""".toByteArray())
+        val transport = FakeTransport { request, _ ->
+            val path = request.url.substringAfter(":9077")
+            when {
+                path == "/v1/objects/printers/$H3C/route" -> HttpReply(200, """{"route":null}""".toByteArray())
+                path == "/v1/objects/printers/$H3C/filaments" -> HttpReply(200, """{"filaments":[]}""".toByteArray())
+                path == "/v1/filaments" -> HttpReply(200, """{"spools":[{"id":"$spoolId","material":"PETG","colour":"#1188CC","name":"Blue PETG"}]}""".toByteArray())
+                path == "/v1/objects/printers/$H3C/slot" -> slotReply
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.capabilities.value = setOf("filamentLibrary")
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.PrinterSettingsControls(printer, state) } }
+
+        compose.onNodeWithText("Show Loaded Spools").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Assign Non-RFID Spool").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Assign Non-RFID Spool").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("External spool").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("External spool").performClick()
+        compose.onNodeWithText("Choose a profile").performClick()
+        compose.onNodeWithText("Blue PETG", substring = true).performClick()
+
+        // Mismatch result surfaces message as an error, never "Slot updated."
+        compose.onNodeWithText("Assign to Slot").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("slot-error").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("slot-error").assertTextEquals("Printer reported PLA instead of PETG.")
+        compose.onAllNodesWithTag("slot-status").assertCountEquals(0)
+
+        // Thrown companion error (HTTP 409) surfaces message as an error, never swallowed.
+        slotReply = json(409, mapOf("error" to mapOf("code" to "conflict", "message" to "Slot write was unconfirmed by printer.")))
+        compose.onNodeWithText("Assign to Slot").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag("slot-error") and hasText("Slot write was unconfirmed by printer.")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithTag("slot-status").assertCountEquals(0)
+
+        // Confirmed "applied" status shows "Slot updated." and clears error.
+        slotReply = HttpReply(200, """{"result":{"status":"applied"},"spools":{"filaments":[]}}""".toByteArray())
+        compose.onNodeWithText("Assign to Slot").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("slot-status").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("slot-status").assertTextEquals("Slot updated.")
+        compose.onAllNodesWithTag("slot-error").assertCountEquals(0)
     }
 }

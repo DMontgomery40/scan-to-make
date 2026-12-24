@@ -68,8 +68,13 @@ export const importFilaments = (options: { destinationId?: string; presetIds?: s
   call<Library & { imported: number }>("filaments.import", options);
 export const printerFilaments = (destinationId: string) =>
   call<PrinterFilaments>("printers.filaments", { destinationId });
+export interface SlotUpdateResult {
+  status?: string;
+  message?: string;
+  [key: string]: unknown;
+}
 export const setPrinterSlot = (input: SlotDeclaration) =>
-  call<{ result: unknown; spools?: PrinterFilaments }>("printers.setSlot", input);
+  call<{ result?: SlotUpdateResult | unknown; spools?: PrinterFilaments }>("printers.setSlot", input);
 export const listFilaments = () => call<Library>("filaments.list");
 export const saveFilament = (draft: SpareFilamentDraft) => call<Library>("filaments.save", draft);
 export const removeFilament = (id: string) => call<Library>("filaments.remove", { id });

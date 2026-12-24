@@ -37,6 +37,10 @@ import {
   offeredChoices,
   printRequest,
   shownSlice,
+  stageTint,
+  matchPartFilamentIndex,
+  resolvePartTints,
+  slotUpdateOutcome,
   guardPlate,
   parseLayers,
   searchProject,
@@ -3347,4 +3351,66 @@ test("a companion that names no send is told only that it was checked, and nothi
     assert.equal(sent.at(-1)![0],"objects.print");
     assert.ok(!("checked" in sent.at(-1)![1]) && !("printCheckId" in sent.at(-1)![1]));
   });
+});
+
+test("explicit copies = 1 is sent on both estimate and print when the printer supports copies", () => {
+  const choices = offeredChoices(
+    { destinationId: "h3c", quality: "standard", strength: "standard", copies: 1, pauseBeforeLayers: [] },
+    { capabilities: { copies: true }, sliced: false, savedCopies: false },
+  );
+  assert.equal(choices.copies, 1);
+  assert.equal(estimateRequest("o1", choices).copies, 1);
+  assert.equal(printRequest("o1", choices, "a".repeat(64)).copies, 1);
+  // Even undefined or 0 copies normalizes to explicit 1 when printer offers copies.
+  const normalized = offeredChoices(
+    { destinationId: "h3c", quality: "standard", strength: "standard", copies: undefined, pauseBeforeLayers: [] },
+    { capabilities: { copies: true }, sliced: false, savedCopies: false },
+  );
+  assert.equal(normalized.copies, 1);
+  assert.equal(estimateRequest("o1", normalized).copies, 1);
+  assert.equal(printRequest("o1", normalized, "a".repeat(64)).copies, 1);
+});
+
+test("multi-part 3D preview matches part.filament index first before name/colour and handles opaque/translucent/clear", () => {
+  const filaments = [
+    { index: 1, name: "Letters", colour: "#FF0000" },
+    { index: 2, name: "Accent", colour: "#222222" },
+    { index: 3, name: "Trim", colour: "#0000FF" },
+  ];
+  const parts = [
+    // Explicit `filament: 2` MUST take priority even though name & colour match filament 1!
+    { id: "p1", name: "Letters", colour: "#FF0000", filament: 2, mesh: "current/parts/p1.stl" },
+    { id: "p2", name: "Trim", colour: "#0000FF", mesh: "current/parts/p2.stl" },
+    { id: "p3", name: "Other", colour: "#FF0000", mesh: "current/parts/p3.stl" },
+  ];
+  assert.equal(matchPartFilamentIndex(parts[0]!, 0, filaments), 2);
+  assert.equal(matchPartFilamentIndex(parts[1]!, 1, filaments), 3);
+  assert.equal(matchPartFilamentIndex(parts[2]!, 2, filaments), 1);
+
+  const tints = resolvePartTints(parts, filaments, {
+    1: { colour: "#1188CC80", opacity: "translucent" },
+    2: { colour: "#00000000", opacity: "clear" },
+    3: { colour: "#22AA44", opacity: "opaque" },
+  });
+  assert.deepEqual(tints[0], { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" });
+  assert.deepEqual(tints[1], { hex: "#22AA44", alpha: 1, opacity: "opaque" });
+  assert.deepEqual(tints[2], { hex: "#1188CC", alpha: 0.62, opacity: "translucent" });
+  assert.deepEqual(stageTint("#00000000", "clear"), { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" });
+});
+
+test("slotUpdateOutcome confirms applied/unchanged/absent and surfaces mismatch/unconfirmed messages as errors", () => {
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "applied" }, spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "unchanged" }, spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ spools: { filaments: [] } }), { ok: true, text: "Slot updated." });
+  assert.deepEqual(slotUpdateOutcome({ result: { status: "applied" } }), { ok: true, text: "Slot updated. Refresh to verify the reported spools." });
+  assert.deepEqual(
+    slotUpdateOutcome({ result: { status: "mismatch", message: "Printer still reports PLA in dock 2." }, spools: { filaments: [] } }),
+    { ok: false, text: "Printer still reports PLA in dock 2." },
+  );
+  assert.deepEqual(
+    slotUpdateOutcome({ result: { status: "unconfirmed", message: "Printer did not confirm the slot write." } }),
+    { ok: false, text: "Printer did not confirm the slot write." },
+  );
+  assert.equal(slotUpdateOutcome({ result: { status: "mismatch" } }).ok, false);
+  assert.equal(slotUpdateOutcome({ result: { status: "unconfirmed" } }).ok, false);
 });

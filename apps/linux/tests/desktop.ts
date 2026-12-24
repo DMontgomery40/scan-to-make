@@ -20,6 +20,7 @@ async function withDesktop(
   companion: {
     capabilities?: Record<string, unknown>;
     events?: () => Promise<unknown>;
+    readArtifact?: (id: string, path: string) => ArrayBuffer | Promise<ArrayBuffer>;
   } = {},
 ) {
   const { parseHTML } = await import("linkedom");
@@ -55,6 +56,11 @@ async function withDesktop(
     if (command === "host_action") return { configured: true, running: true };
     if (command === "load_change_queue") return [];
     if (command === "save_change_queue") return;
+    if (command === "read_artifact") {
+      const { id, path } = args as { id: string; path: string };
+      if (companion.readArtifact) return companion.readArtifact(id, path);
+      throw new Error("artifact not mocked");
+    }
     assert.equal(command, "control");
     const { method, params } = args as {
       method: string;

@@ -67,13 +67,20 @@ class MeshSurfaceView(context: Context, private val background: FloatArray = flo
         requestRender()
     }
 
-    /** #691: several meshes in one frame (a multi-part design's parts), each in its own colour (linear 0–1 RGB). */
+    /** #691: several meshes in one frame (a multi-part design's parts), each in its own colour (linear 0–1 RGB or RGBA). */
     fun showParts(parts: List<Pair<StlMesh, FloatArray>>) {
         if (parts.isEmpty()) return
         val lo = FloatArray(3) { a -> parts.minOf { it.first.boundsMin[a] } }
         val hi = FloatArray(3) { a -> parts.maxOf { it.first.boundsMax[a] } }
         azimuth = 35f; elevation = 22f; zoom = 1f
         queueEvent { renderer.setMeshes(parts, lo, hi) }
+        requestRender()
+    }
+
+    /** Updates per-piece RGBA tints instantaneously without re-uploading geometry or resetting orbit/zoom. */
+    fun updateColours(colours: List<FloatArray>) {
+        if (colours.isEmpty()) return
+        queueEvent { renderer.setColours(colours) }
         requestRender()
     }
 
@@ -113,6 +120,12 @@ class MeshSurfaceView(context: Context, private val background: FloatArray = flo
             radius = if (r > 0f && r.isFinite()) r * sqrt(2f) else 1f
         }
 
+        fun setColours(colours: List<FloatArray>) {
+            pieces = pieces.mapIndexed { i, piece ->
+                Triple(piece.first, piece.second, colours.getOrNull(i) ?: piece.third)
+            }
+        }
+
         fun setHighlight(box: MeshHighlight?) {
             lineCount = 0; axisLineCount = 0; axisLineStart = 0
             if (box == null || box.min.size != 3 || box.max.size != 3) return
@@ -150,6 +163,8 @@ class MeshSurfaceView(context: Context, private val background: FloatArray = flo
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             GLES20.glClearColor(background[0], background[1], background[2], 1f)
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
             fun shader(type: Int, src: String) = GLES20.glCreateShader(type).also { GLES20.glShaderSource(it, src); GLES20.glCompileShader(it) }
             program = GLES20.glCreateProgram()
             GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, VERTEX))
@@ -180,10 +195,12 @@ class MeshSurfaceView(context: Context, private val background: FloatArray = flo
             val normLoc = GLES20.glGetAttribLocation(program, "a_Normal")
             val colourLoc = GLES20.glGetUniformLocation(program, "u_Colour")
             val flatLoc = GLES20.glGetUniformLocation(program, "u_Flat")
-            // The meshes themselves, each in its colour.
+            // The meshes themselves, each in its colour: opaque pieces first, then translucent/clear pieces.
             GLES20.glUniform1f(flatLoc, 0f)
-            for ((buffers, triangles, colour) in pieces) {
-                GLES20.glUniform4f(colourLoc, colour[0], colour[1], colour[2], 1f)
+            val ordered = pieces.sortedBy { if (it.third.size >= 4 && it.third[3] < 0.99f) 1 else 0 }
+            for ((buffers, triangles, colour) in ordered) {
+                val alpha = if (colour.size >= 4) colour[3] else 1f
+                GLES20.glUniform4f(colourLoc, colour[0], colour[1], colour[2], alpha)
                 GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, buffers[0])
                 GLES20.glVertexAttribPointer(posLoc, 3, GLES20.GL_FLOAT, false, 0, 0)
                 GLES20.glEnableVertexAttribArray(posLoc)

@@ -1,6 +1,6 @@
 import filamentFields from "./filament-fields.json";
 import { twoTruthsLine } from "./designs";
-import { filePath, picturePath } from "./gallery";
+import { drawnColour, filePath, picturePath } from "./gallery";
 import type {
   ActiveFilament,
   Estimate,
@@ -538,7 +538,7 @@ export function offeredChoices(
     copies: printer.sliced
       ? 1
       : offers("copies")
-        ? c.copies
+        ? Math.max(1, c.copies ?? 1)
         : printer.savedCopies
           ? 1
           : undefined,
@@ -1497,4 +1497,148 @@ export function plateItems(
     if (!numbers.has(group)) numbers.set(group, numbers.size + 1);
     return { id, updatedAtMs, filament: shared ? 1 : numbers.get(group)! };
   });
+}
+
+export interface StageTint {
+  hex: string;
+  alpha: number;
+  opacity: FilamentOpacity;
+}
+
+const NEUTRAL_STAGE_HEX = "#94949A";
+
+function normalizedSixHex(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const match = /^#?([0-9a-fA-F]{6})/.exec(raw.trim());
+  return match ? match[1]!.toUpperCase() : undefined;
+}
+
+/** Converts a spool or library colour + opacity into a visible 3D stage tint (frosted crystal for clear, dark-floored for opaque/translucent). */
+export function stageTint(colour?: string, opacity?: FilamentOpacity): StageTint {
+  const resolved = colour ? opacityFor(colour, opacity) : (opacity ?? "opaque");
+  if (resolved === "clear") {
+    return { hex: "#DCE6F2", alpha: 0.32, opacity: "clear" };
+  }
+  const six = normalizedSixHex(colour);
+  if (!six) return { hex: NEUTRAL_STAGE_HEX, alpha: 1, opacity: "opaque" };
+  const hex = drawnColour(`#${six}`);
+  return { hex, alpha: resolved === "translucent" ? 0.62 : 1, opacity: resolved };
+}
+
+/** The multi-part meshes belonging to the currently selected plate (0-based plate matching). */
+export function activePlateParts(
+  project: Project,
+  frozenPlateId?: string,
+): NonNullable<NonNullable<Project["current"]>["parts"]> {
+  const all: unknown = project.current?.parts;
+  if (!Array.isArray(all) || !all.length) return [];
+  const readable = (
+    part: unknown,
+  ): part is NonNullable<NonNullable<Project["current"]>["parts"]>[number] => {
+    if (!part || typeof part !== "object") return false;
+    const { mesh, plate } = part as { mesh?: unknown; plate?: unknown };
+    return (
+      typeof mesh === "string" &&
+      !!mesh &&
+      !mesh.startsWith("/") &&
+      !mesh.split("/").includes("..") &&
+      (plate === undefined || (typeof plate === "number" && Number.isInteger(plate)))
+    );
+  };
+  if (!all.every(readable)) return [];
+  const plates = project.plates ?? [];
+  const platePos =
+    plates.length > 1
+      ? (() => {
+          const idx = frozenPlateId
+            ? plates.findIndex((p) => p.id === frozenPlateId)
+            : plates.findIndex((p) => p.selected);
+          return idx >= 0 ? idx : undefined;
+        })()
+      : project.kind === "published"
+        ? project.publishedSelection?.plateIndex
+        : undefined;
+  return all.filter((part) => platePos === undefined || part.plate === undefined || part.plate === platePos);
+}
+
+/**
+ * Resolves which colour-mapping filament index drives a 3MF part:
+ * 1. Explicit MCP `part.filament` index FIRST
+ * 2. Trimmed case-insensitive `part.name` match
+ * 3. Normalized 6-hex `part.colour` match
+ * 4. Positional fallback within `filaments`
+ */
+export function matchPartFilamentIndex(
+  part: { name?: string; colour?: string; filament?: number },
+  orderIndex: number,
+  filaments: import("./types").ColourMapping["filaments"],
+): number | undefined {
+  if (typeof part.filament === "number" && Number.isInteger(part.filament)) {
+    const exact = filaments.find((f) => f.index === part.filament);
+    return exact ? exact.index : part.filament;
+  }
+  if (!filaments.length) return undefined;
+  const partName = part.name?.trim().toLowerCase();
+  if (partName) {
+    const byName = filaments.find((f) => f.name?.trim().toLowerCase() === partName);
+    if (byName) return byName.index;
+  }
+  const partHex = normalizedSixHex(part.colour);
+  if (partHex) {
+    const byColour = filaments.find((f) => normalizedSixHex(f.colour) === partHex);
+    if (byColour) return byColour.index;
+  }
+  return filaments[Math.min(orderIndex, filaments.length - 1)]?.index;
+}
+
+/** Resolves instantaneous per-part 3D stage tints from active colour mapping + chosen spools/profiles. */
+export function resolvePartTints(
+  parts: readonly { name?: string; colour?: string; filament?: number }[],
+  filaments: import("./types").ColourMapping["filaments"],
+  chosenByFilamentIndex: Record<number, { colour: string; opacity?: FilamentOpacity } | undefined>,
+): StageTint[] {
+  return parts.map((part, orderIndex) => {
+    const matched = matchPartFilamentIndex(part, orderIndex, filaments);
+    const chosen = matched !== undefined ? chosenByFilamentIndex[matched] : undefined;
+    if (chosen) return stageTint(chosen.colour, chosen.opacity);
+    if (part.colour) return stageTint(part.colour);
+    return { hex: NEUTRAL_STAGE_HEX, alpha: 1, opacity: "opaque" };
+  });
+}
+
+/**
+ * Inspects the companion's `printers.setSlot` reply: only reports success when `result.status` is
+ * "applied", "unchanged", or absent (older mocks). Surfaces `result.message` as an error/warning
+ * when `status` is "mismatch", "unconfirmed", or any other non-confirmed state.
+ */
+export function slotUpdateOutcome(reply: { result?: unknown; spools?: unknown }): {
+  ok: boolean;
+  text: string;
+} {
+  const res =
+    reply.result && typeof reply.result === "object"
+      ? (reply.result as { status?: unknown; message?: unknown })
+      : undefined;
+  const status = typeof res?.status === "string" ? res.status.trim().toLowerCase() : undefined;
+  const msg = typeof res?.message === "string" && res.message.trim() ? res.message.trim() : undefined;
+  if (!status || status === "applied" || status === "unchanged") {
+    return {
+      ok: true,
+      text: reply.spools ? "Slot updated." : "Slot updated. Refresh to verify the reported spools.",
+    };
+  }
+  if (msg) return { ok: false, text: msg };
+  if (status === "mismatch") {
+    return {
+      ok: false,
+      text: "The printer reported a different spool than requested. Check the slot and try again.",
+    };
+  }
+  if (status === "unconfirmed") {
+    return {
+      ok: false,
+      text: "The printer didn’t confirm the slot update. Refresh to check the slot.",
+    };
+  }
+  return { ok: false, text: "Couldn’t confirm the slot update." };
 }

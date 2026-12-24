@@ -1122,7 +1122,7 @@ class H3cParityClientTests {
         val blocked = c.printerFilaments("h3c").unavailable.single()
         assertTrue(blocked.isExternal)
         assertEquals(FilamentOpacity.CLEAR, blocked.resolvedOpacity)
-        assertTrue(c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)!!.filaments.isEmpty())
+        assertTrue(c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool).spools!!.filaments.isEmpty())
         assertEquals("""{"amsId":32,"trayId":1,"libraryFilamentId":"$spool"}""", String(fake.calls.last().request.body!!))
         c.setPrinterSlot("h3c", external = true, nozzle = "main", clear = true)
         assertEquals("""{"external":true,"nozzle":"main","clear":true}""", String(fake.calls.last().request.body!!))
@@ -1483,5 +1483,99 @@ class H3cParityClientTests {
         guard.cancel()
         assertFalse(guard.isCurrent(again))
         assertEquals(com.scantomake.counterpart.api.PrintReadKey("h3c", "plate-1", 11, 5), guard.start("h3c", "plate-1", 11))
+    }
+
+    @Test fun explicitCopiesOneIsSentOnBothEstimateAndPrint() {
+        val filament = PrinterFilament(28, "#1188CC", "PLA", "Blue PLA", "GFA00", "h3c")
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 1))
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 0))
+        assertEquals(3, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 3))
+        assertEquals(1, com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = true, offersCopies = false, copies = 5))
+        assertNull(com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = false, copies = 1))
+
+        val copies = com.scantomake.counterpart.api.PrintPreview.effectiveCopies(slicedOriginal = false, offersCopies = true, copies = 1)
+        val choice = PrintChoice(PrintColour.Tray(filament), copies = copies)
+        assertEquals(JsonPrimitive(1), choice.estimateBody("h3c")["copies"])
+        assertEquals(JsonPrimitive(1), choice.copy(sliceSha256 = "a".repeat(64)).body["copies"])
+    }
+
+    @Test fun projectPartDecodesFilamentIndexAndMatchesItBeforeNameOrColor() {
+        val raw = WireJson.parseToJsonElement(
+            """{"id":"11111111-1111-4111-8111-111111111111","title":"Sign","state":"ready","createdAtMs":1,"updatedAtMs":2,
+                "current":{"model":"current/sign.3mf","renders":[],"parts":[
+                  {"id":"p1","name":"Letters","colour":"#FF0000","filament":2,"mesh":"current/parts/part-1.stl"},
+                  {"id":"p2","name":"Base","colour":"#00FF00","mesh":"current/parts/part-2.stl"},
+                  {"id":"p3","name":"Trim","colour":"#0000FF","mesh":"current/parts/part-3.stl"}
+                ]}}"""
+        ).jsonObject
+        val project = requireNotNull(Project.decode(raw))
+        val parts = project.current!!.parts
+        assertEquals(listOf(2, null, null), parts.map { it.filament })
+
+        // Part 1 has name "Letters" and colour "#FF0000" (matching filament 1 by name & colour),
+        // but explicit MCP `filament: 2` MUST win over both name and colour!
+        val filaments = listOf(
+            ModelColourFilament(1, name = "Letters", colour = "#FF0000"),
+            ModelColourFilament(2, name = "Accent", colour = "#222222"),
+            ModelColourFilament(3, name = "Trim", colour = "#0000FF"),
+        )
+        assertEquals(2, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[0], 0, filaments))
+        // Part 2 has no filament index and name doesn't match, colour doesn't match -> positional fallback (index 1 -> filament 2)
+        assertEquals(2, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[1], 1, filaments))
+        // Part 3 matches by name/colour -> filament 3
+        assertEquals(3, com.scantomake.counterpart.api.PrintPreview.matchPartFilamentIndex(parts[2], 2, filaments))
+
+        val tints = com.scantomake.counterpart.api.PrintPreview.resolvePartTints(
+            parts = parts,
+            filaments = filaments,
+            chosenByFilamentIndex = mapOf(
+                1 to ("#FF0000" to FilamentOpacity.OPAQUE),
+                2 to ("#00000000" to FilamentOpacity.CLEAR),
+                3 to ("#1188CC80" to FilamentOpacity.TRANSLUCENT),
+            ),
+        )
+        assertEquals(FilamentOpacity.CLEAR, tints[0].opacity)
+        assertEquals("#DCE6F2", tints[0].hex)
+        assertEquals(FilamentOpacity.CLEAR, tints[1].opacity)
+        assertEquals(FilamentOpacity.TRANSLUCENT, tints[2].opacity)
+        assertEquals("#1188CC", tints[2].hex)
+        assertTrue(tints[2].alpha < 0.8f && tints[2].alpha > 0.4f)
+    }
+
+    @Test fun setPrinterSlotInspectsResultStatusAndSurfacesMismatchOrUnconfirmed() = runBlocking {
+        val spool = "b30336b0-0000-4000-a000-000000000001"
+        var replyJson = ""
+        val fake = FakeTransport { _, _ -> HttpReply(200, replyJson.toByteArray()) }
+        val c = client(fake)
+
+        replyJson = """{"result":{"status":"applied","message":"Slot applied."},"spools":{"filaments":[]}}"""
+        val applied = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(applied.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(applied).isError)
+        assertEquals("Slot updated.", com.scantomake.counterpart.api.slotUpdateOutcome(applied).text)
+
+        replyJson = """{"result":{"status":"unchanged"},"spools":{"filaments":[]}}"""
+        val unchanged = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(unchanged.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(unchanged).isError)
+
+        replyJson = """{"spools":{"filaments":[]}}"""
+        val legacy = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertTrue(legacy.isConfirmed)
+        assertFalse(com.scantomake.counterpart.api.slotUpdateOutcome(legacy).isError)
+
+        replyJson = """{"result":{"status":"mismatch","message":"Printer reported PLA instead of PETG in dock 2."},"spools":{"filaments":[]}}"""
+        val mismatch = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertFalse(mismatch.isConfirmed)
+        val mismatchOutcome = com.scantomake.counterpart.api.slotUpdateOutcome(mismatch)
+        assertTrue(mismatchOutcome.isError)
+        assertEquals("Printer reported PLA instead of PETG in dock 2.", mismatchOutcome.text)
+
+        replyJson = """{"result":{"status":"unconfirmed","message":"Timed out waiting for printer slot confirmation."}}"""
+        val unconfirmed = c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)
+        assertFalse(unconfirmed.isConfirmed)
+        val unconfirmedOutcome = com.scantomake.counterpart.api.slotUpdateOutcome(unconfirmed)
+        assertTrue(unconfirmedOutcome.isError)
+        assertEquals("Timed out waiting for printer slot confirmation.", unconfirmedOutcome.text)
     }
 }

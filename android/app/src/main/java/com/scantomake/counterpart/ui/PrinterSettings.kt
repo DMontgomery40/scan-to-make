@@ -9,6 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.OutlinedTextField
 import com.scantomake.counterpart.api.LoadedSpools
 import com.scantomake.counterpart.api.SpareFilament
+import com.scantomake.counterpart.api.slotUpdateOutcome
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -294,6 +295,7 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
     var library by remember { mutableStateOf(emptyList<SpareFilament>()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     var profile by remember { mutableStateOf<String?>(null) }
     var external by remember { mutableStateOf(false) }
@@ -305,10 +307,11 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
         if (busy) return
         busy = true
         message = null
+        error = null
         scope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { message = e.message ?: "Couldn’t read the printer. Check its connection." }
+            catch (e: Exception) { error = e.message ?: "Couldn’t read the printer. Check its connection." }
             finally { busy = false }
         }
     }
@@ -354,17 +357,23 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
             val valid = external || (ams.toIntOrNull() in 0..135 && tray.toIntOrNull() in 0..8)
             PrimaryButton("Assign to Slot", Modifier.fillMaxWidth(), enabled = !busy && valid && profile != null && printer.state == "ready") {
                 runChange {
-                    editing = false
-                    report = null
-                    val refreshed = client.setPrinterSlot(printer.id, ams.toIntOrNull().takeUnless { external },
+                    val reply = client.setPrinterSlot(printer.id, ams.toIntOrNull().takeUnless { external },
                         tray.toIntOrNull().takeUnless { external }, external,
                         listOf(null, "main", "deputy")[nozzle].takeIf { external }, profile)
-                    report = refreshed
-                    message = if (refreshed == null) "Slot updated. Read the spools again to verify." else "Slot updated."
+                    reply.spools?.let { report = it }
+                    val outcome = slotUpdateOutcome(reply)
+                    if (outcome.isError) {
+                        error = outcome.text
+                    } else {
+                        editing = false
+                        if (reply.spools == null) report = null
+                        message = outcome.text
+                    }
                 }
             }
             TextButton({ editing = false }, enabled = !busy) { Text("Cancel") }
         }
     }
-    message?.let { Text(it, fontSize = 13.sp) }
+    error?.let { Text(it, Modifier.testTag("slot-error"), color = Palette.failed, fontSize = 13.sp) }
+    message?.let { Text(it, Modifier.testTag("slot-status"), fontSize = 13.sp) }
 }
