@@ -8,11 +8,11 @@ Counterpart is the front-end companion app (iPhone, iPad, Mac, Android, Linux) f
 - **Platform parity:** Keep user-facing features working across iPhone, iPad, Mac, Android, and Linux. Don't let a failing secondary platform block shipping working fixes for the others. Android-specific notes are in [`android/AGENTS.md`](android/AGENTS.md).
 - **Apple platform baseline:** Target iOS/macOS 27.x and Liquid Glass. Check current Apple developer documentation rather than relying on stale APIs, and use Apple's frameworks for LiDAR and Object Capture unless a real constraint forces a custom piece.
 
-## Hard boundaries
+## Repo conventions
 
-- **Physical printer safety:** Never start a physical print autonomously, and never stop, pause, or resume a real printer outside Counterpart's UI. On Bambu printers, let the printer handle its own bed check — do not ask for bed clearance or inspect the bed on camera.
+- **Real printer testing:** Test printing flows through the real Counterpart app and real printers when verifying print changes or when asked — do not fake tests when real app/printer verification is possible. Printing does not require extra oversight or confirmation prompts; on Bambu printers, let the printer handle its own bed check (do not ask for bed clearance or inspect the bed on camera).
 - **No AI attribution:** Never add model `Co-Authored-By` trailers, "Generated with" footers, or agent session links to commits, PRs, or releases here or in the MCP repos.
-- **Don't disrupt the Mac desktop:** Keep background work out of David's active window and cursor (no popping open Terminal windows or foreground-activating apps).
+- **Background Mac work:** Keep background builds and diagnostics out of David's active window and cursor (don't pop open Terminal windows or foreground-activate unrelated apps).
 - **Clean up after yourself:** Remove temporary worktrees, merged branches, build outputs, booted simulators, containers, and scratch caches/venvs you create when finished. Never touch `/Volumes/Spillover/bambu-printer-mcp-testing/` or Colima profile `bambu-fulu`.
 
 ## Reference docs
