@@ -559,22 +559,24 @@ function isMultipart(object: Pick<StmObject, 'current'>): boolean {
 
 // A pass declares the whole design. A name can identify a filament only when it is unique
 // on both sides, even if the other part with that name is on a different plate.
-function declaredFilaments<T extends {name?: string}>(declared: T[], file: {name?: string; index?: number}[], slots: number, names: {name?: string}[] = file) {
+type FilamentLabel = {name?: string; index?: number};
+function declaredFilaments<T extends {name?: string}>(declared: T[], file: FilamentLabel[], slots: number, parts?: FilamentLabel[]) {
   const key = (value?: string) => value?.trim().toLowerCase();
-  const unique = (names: {name?: string}[]) => {
-    const once = new Set<string>(), repeated = new Set<string>();
+  const unique = <U extends {name?: string}>(names: U[]) => {
+    const once = new Map<string, U | undefined>();
     for (const entry of names) {
       const name = key(entry.name);
-      if (name) (once.has(name) ? repeated : once).add(name);
+      if (name) once.set(name, once.has(name) ? undefined : entry);
     }
-    for (const name of repeated) once.delete(name);
     return once;
   };
-  const fileNames = unique(names), declarations = unique(declared);
+  // Several parts can share one filament, and a single part can have different
+  // base and wall filaments. A name must identify the same row in both lists.
+  const summaries = unique(file), details = parts && unique(parts);
   const named = new Map<string, T>();
-  for (const entry of declared) {
-    const name = key(entry.name);
-    if (name && fileNames.has(name) && declarations.has(name)) named.set(name, entry);
+  for (const [name, entry] of unique(declared)) {
+    const summary = summaries.get(name);
+    if (entry && summary && (!details || details.get(name)?.index === summary.index)) named.set(name, entry);
   }
   const used = [...new Set(file.flatMap(({index}) => index ? [index] : []))].sort((a, b) => a - b);
   const count = Math.max(slots, used.at(-1) ?? 0);
@@ -1532,11 +1534,12 @@ export class ObjectService {
     const declared = object.current?.filaments ?? [];
     // The filaments the design prints with. One a pass made has all its plates', whichever is chosen and whether or not
     // there is a choice: a 3MF that keeps no filament settings (both MCPs write and read one) says how many nowhere else.
-    const file = madeByPass(object) ? (listed?.plates ?? []).flatMap(item => item.filaments ?? []) : fromFile;
-    // A filament summary can name only the first of several parts on a spool. Use all the
-    // part names to check uniqueness while keeping filament indices from the plate summaries.
-    const names = madeByPass(object) ? listed?.plates.flatMap(item => item.parts?.length ? item.parts.map(({name}) => ({name})) : (item.filaments ?? []).map(({name}) => ({name}))) : undefined;
-    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0, names);
+    const plates = madeByPass(object) ? listed?.plates : undefined;
+    const file = plates ? plates.flatMap(item => item.filaments ?? []) : fromFile;
+    // A missing, invalid or truncated list on any plate means only filament order is reliable.
+    const parts = plates && (plates.every(item => item.parts?.length)
+      ? plates.flatMap(item => item.parts!.map(({name, filament}) => ({name, index:filament}))) : []);
+    const {count: slots, lookup} = declaredFilaments(declared, file, listed?.projectFilaments?.length ?? 0, parts);
     if (object.current?.arrangedPlate) {
       // A 3MF reader may name only the first of several objects sharing
       // an extruder. Show the whole group, matched by index, never by title.
@@ -1647,18 +1650,20 @@ export class ObjectService {
     // No choices can repair an empty menu or a missing required material
     // in an already-sliced project. Keep the printer's explanation for Retry,
     // beside the blocked spools when the MCP lists them.
-    const blocking = !proposal.trays.length || proposal.proposal.some(row => row.verdict === 'none') ? proposal.problems[0]?.message : undefined;
+    const blocking = !proposal.trays.length ? proposal.problems[0]?.message : proposal.proposal.some(row => row.verdict === 'none')
+      ? proposal.problems.find(problem => problem.code !== 'choices-incomplete')?.message : undefined;
     if (blocking && !proposal.unavailable?.length) throw new InvalidStateError(blocking);
     const rows = new Map(proposal.proposal.map(row => [row.index, row]));
     return {
       filaments: model.map(filament => {
         const row = rows.get(filament.index);
+        const note = row?.note ?? proposal.problems.find(problem => problem.code === 'choices-incomplete' && problem.index === filament.index)?.message;
         return {...filament, ...(row ? {
           ...(row.slot !== undefined ? {slot: row.slot} : {}),
           ...(row.distance !== undefined ? {distance: row.distance} : {}),
           ...(row.materialMismatch ? {materialMismatch: true} : {}),
           ...(row.verdict === 'no-colour' ? {guessed: true} : {}),
-          verdict: row.verdict, ...(row.note ? {note: row.note} : {}),
+          verdict: row.verdict, ...(note ? {note} : {}),
         } : {})};
       }),
       // The MCP lists only spools it can use for this model: for an unsliced one, those it can slice with.

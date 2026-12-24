@@ -507,6 +507,28 @@ test('an additional part on a shared filament makes a name ambiguous across plat
   }
 });
 
+test('one part with a different wall filament cannot give its name to both filaments', async t => {
+  const colours = [{name:'Body', colour:'#111111', material:'PETG'}, {colour:'#FFD200', material:'PLA'}];
+  const f = await plated(t, [{...platedDesign(['Body'], {settings:false}), colours}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates:[{
+    index:0, name:'Plate 1', objects:['Body'], sliced:false,
+    filaments:[{index:1,name:'Body'}, {index:2,name:'body'}], parts:[{name:'Body',filament:1,object:1}],
+  }]});
+  await f.service.estimate(f.object.id);
+  assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [0,1]);
+});
+
+test('an incomplete parts list rules out matching by a name that could be repeated', async t => {
+  const colours = [{colour:'#111111', material:'PETG'}, {name:'Body', colour:'#FFD200', material:'PLA'}];
+  const f = await plated(t, [{...platedDesign(['Body','Foot'], {settings:false}), colours}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates:[
+    {index:0, name:'Plate 1', objects:['Body'], sliced:false, filaments:[{index:1,name:'Body'}], parts:[{name:'Body',filament:1,object:1}]},
+    {index:1, name:'Plate 2', objects:['Foot','Body',''], sliced:false, filaments:[{index:2,name:'Foot'}]},
+  ]});
+  await f.service.estimate(f.object.id);
+  assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [0,-1]);
+});
+
 test('the same file written again without its colours keeps them, the chosen plate and the spools chosen for it', async t => {
   for (const settings of [true, false]) {
     const design = platedDesign(['stand', 'pads'], {settings}), plain = {...design, colours: undefined};
@@ -947,6 +969,29 @@ test('the colour sheet lists blocked docks beside the four that can print, and m
   assert.equal(recovered.trays.length, 9);
   assert.deepEqual(recovered.unavailable, []);
   assert.deepEqual(recovered.filaments.map(row => row.slot), [28, 32], 'the pink letters get the pink dock back');
+});
+
+test('a missing suggestion can be completed by hand, with the printer checking the final choices', async t => {
+  const f = await dockedColours(t, [9]);
+  const propose = f.runner.proposeFilaments;
+  const message = 'Choose a spool for the letters.';
+  f.runner.proposeFilaments = async input => {
+    const answer = await propose(input);
+    if (!input.chosen) {
+      answer.proposal[1] = {index:2, verdict:'none'};
+      answer.problems = [{code:'choices-incomplete', index:2, message}];
+      delete answer.mapping;
+    }
+    return answer;
+  };
+  const mapping = await f.mapping();
+  assert.equal(mapping.problem, undefined);
+  assert.equal(mapping.filaments[1].note, message);
+  assert.deepEqual(mapping.filaments.map(row => row.slot), [28,undefined]);
+  await f.nothingRuns({message});
+  await f.service.estimate(f.object.id, {filaments: [28,32].map(slot => mapping.trays.find(tray => tray.slot === slot)),
+    filamentsModelVersion: mapping.modelVersion});
+  assert.deepEqual(f.runs.at(-1).estimate.selection.amsMapping, [28,32]);
 });
 
 test('the colour sheet lists a blocked spool the printer knows nothing about, with nothing filled in (#912)', async t => {
