@@ -266,7 +266,9 @@ private struct ProjectPrintSheet: View {
     /// plate's never count as read.
     @State private var feedFrom = ""
     @State private var mappingFrom = ""
-    /// Read Again: another read of the same spools.
+    // A read can finish between two redraws with identical spools. Restart a preview that
+    // gave way to that read even if SwiftUI never drew the intermediate loading state.
+    @State private var completedReads = 0
     @State private var feedRetry = 0
     @State private var mappingRetry = 0
     @State private var spool: Int?
@@ -1084,6 +1086,7 @@ private struct ProjectPrintSheet: View {
             loaded = latest
             spools[id] = latest
             feedFrom = feedSource
+            completedReads += 1
             feedState = .done
         } catch let failure as SpoolReportError {
             feedState = .failed(failure.rawValue)
@@ -1122,6 +1125,7 @@ private struct ProjectPrintSheet: View {
             mapping = latest
             spools[id] = latest.report
             mappingFrom = mappingSource
+            completedReads += 1
             mappingState = .done
         } catch let failure as SpoolReportError {
             mapping = nil; mappingSlots = [:]
@@ -1140,7 +1144,7 @@ private struct ProjectPrintSheet: View {
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
     /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
     private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
-    private var estimateLoadKey: String { "\(estimateKey)|\(settled)" }
+    private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
