@@ -113,6 +113,8 @@ interface CadReceipt {
   final_refused?: unknown;
   /** Engine round 4, optional: what the part is for, compiled into requirements (`pass`, `fail`, `not_modelled`). */
   purpose?: unknown;
+  /** Engine round 4, optional: whether the engine would let it be final. */
+  ready?: unknown;
   /** #790, optional: what the run is, `design` or `check` (the worker measuring a pose, a diagnostic). Absent: a design. */
   role?: unknown;
   /** #790, optional: why a run that isn't final is a draft, as the MCP says it; first among the reasons. */
@@ -209,6 +211,69 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
   if (!draft) return {design, final: true, ...project};
   const reasons = draftReasons(draft.receipt);
   return {design, draft: reasons.length ? {reasons} : {}, ...project};
+}
+
+/**
+ * What a kept code design was asked to be and what the engine found of it, read from its own parameters and receipt.
+ * Two designs can have the same mesh and still differ here: another material, a heavier phone, another use.
+ */
+export interface CodeStanding {
+  /** The parameters its script ran with. Undefined when the file is missing or can't be read. */
+  parameters?: unknown;
+  /** The receipt's `purpose`: only its plain values, never its sentences. Undefined when the receipt has none. */
+  purpose?: {declared: Record<string, unknown>; user?: unknown; loads: Record<string, unknown>[]; found: Map<string, string>};
+  /** The engine wouldn't let it be final. Undefined when the receipt doesn't say either way. */
+  refused?: boolean;
+}
+
+const rows = (value: unknown) => (Array.isArray(value) ? value : []).filter((row): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row));
+const plain = (value: unknown) => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+const pick = (from: Record<string, unknown>, keep: (value: unknown, key: string) => boolean) => Object.fromEntries(Object.entries(from).filter(([key, value]) => keep(value, key)));
+
+/** Reads a kept code design's standing. Anything that isn't there stays undefined: unknown is never a difference. */
+export async function codeStanding(design: DesignSource | undefined): Promise<CodeStanding> {
+  if (!isCodeDesign(design)) return {};
+  const read = async (path: string | undefined): Promise<unknown> => path ? readFile(path, 'utf8').then(text => JSON.parse(text) as unknown).catch(() => undefined) : undefined;
+  const [parameters, saved] = await Promise.all([read(design.parameters), read(design.result)]);
+  const receipt = saved && typeof saved === 'object' ? saved as CadReceipt : {};
+  const block = receipt.purpose && typeof receipt.purpose === 'object' && !Array.isArray(receipt.purpose) ? receipt.purpose as Record<string, unknown> : undefined;
+  const found = new Map<string, string>();
+  // A name can be on several rows (two held things): all of their answers count, in order.
+  for (const {requirement, status} of rows(block?.requirements))
+    if (typeof requirement === 'string' && typeof status === 'string') found.set(requirement, [found.get(requirement), status].filter(Boolean).join(' '));
+  const ready = receipt.ready ?? block?.ready;
+  const refused = receipt.final === true ? false : (Array.isArray(receipt.final_refused) && receipt.final_refused.length > 0) || ready === false ? true : ready === true ? false : undefined;
+  return {...(parameters === undefined ? {} : {parameters}), ...(refused === undefined ? {} : {refused}),
+    // `ready` is the verdict, not what was declared. A load's words name its case; its numbers are what a mass changes.
+    ...(block ? {purpose: {declared: pick(block, (value, key) => plain(value) && key !== 'ready'), user: block.user, found,
+      loads: rows(block.loads).map(load => pick(load, value => typeof value === 'number' || typeof value === 'boolean'))}} : {})};
+}
+
+/** The same value, whatever order an object's keys were written in and however a sentence was spaced or capitalised. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (typeof a === 'string' && typeof b === 'string') { const words = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase(); return words(a) === words(b); }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+/** The same, over the fields both have: an MCP that starts or stops writing one hasn't changed the design. */
+const sameShared = (a: Record<string, unknown>, b: Record<string, unknown>) => Object.keys(a).every(key => !Object.hasOwn(b, key) || sameValue(a[key], b[key]));
+
+/** Whether `next` declares another design than `before`: other parameters, another purpose, or other loads from it. */
+export function redeclared(before: CodeStanding, next: CodeStanding): boolean {
+  if (before.parameters !== undefined && next.parameters !== undefined && !sameValue(before.parameters, next.parameters)) return true;
+  const was = before.purpose, now = next.purpose;
+  if (!was || !now) return false;
+  return !sameShared(was.declared, now.declared) || (was.user !== undefined && now.user !== undefined && !sameValue(was.user, now.user))
+    // No loads means none were worked out, not that there are none.
+    || (was.loads.length > 0 && now.loads.length > 0 && (was.loads.length !== now.loads.length || was.loads.some((load, i) => !sameShared(load, now.loads[i]!))));
+}
+
+/** Whether the engine now says something else of it: whether it can be final, or how one of its requirements came out. */
+export function rejudged(before: CodeStanding, next: CodeStanding): boolean {
+  if (before.refused !== undefined && next.refused !== undefined && before.refused !== next.refused) return true;
+  return [...before.purpose?.found ?? []].some(([requirement, status]) => next.purpose?.found.has(requirement) && next.purpose.found.get(requirement) !== status);
 }
 
 /** A designed 3MF's plates, as printed: good only for the file whose bytes have this SHA-256. */

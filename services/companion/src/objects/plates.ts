@@ -67,6 +67,18 @@ export function retainedPlateProgress(object: StmObject): Record<string, PlatePr
 }
 
 /**
+ * Another design of the very same file (other colours, another purpose): what printed was the one before it, so its plates
+ * start again, as a changed file's do. `prints` keeps every attempt with the design it was of. A send that may have
+ * reached the printer stays on its plate: printing that one still asks the person to check the printer first.
+ */
+export function platesStartAgain(object: StmObject): Pick<StmObject, 'plateProgress' | 'print' | 'printConfirmation'> {
+  const {print, printConfirmation} = object, sha256 = object.current?.plateFile?.sha256;
+  if (!sha256) return {plateProgress: object.plateProgress, print, printConfirmation};
+  const plateProgress = Object.fromEntries(Object.entries(retainedPlateProgress(object)).filter(([id, row]) => row.uncertain || !id.startsWith(`${sha256}:`)));
+  return {plateProgress, ...(print?.uncertain || printedPlate(object)?.sha256 !== sha256 ? {print, printConfirmation} : {print: undefined, printConfirmation: undefined})};
+}
+
+/**
  * A project that prints a kept file's plates: a published model, or a designer's 3MF a copy kept as it came (#641),
  * until a pass makes a new model of it.
  */

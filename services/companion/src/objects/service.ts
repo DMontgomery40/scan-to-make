@@ -1,6 +1,6 @@
 import {bindPreview, MAX_SHOWN_RECIPES, previewIdentifiesPrinter} from './preview-printers.js';
 import {starterModelId, starterProject as bundledStarter, type StarterProject} from '../starters/catalog.js';
-import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate, selectionAfterPass} from './plates.js';
+import {acknowledgePlate, keptFile, plateNeedsPrinterCheck, platesStartAgain, projectPlates, retainedPlateProgress, selectedPlateIdentity, selectingPlate, selectionAfterPass} from './plates.js';
 import {WorkerLifetime} from '../worker-group.js';
 import {arrangePlate, checkPlateEdit, plateSource, type PlateItem} from './plate.js';
 import {copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
@@ -25,7 +25,7 @@ import type {CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PRINT_LOG, printEndFailure, printLogLine, printedOut, projectTitle, sizeText} from '../events/words.js';
 import {PassTimings, STAGE_DEFAULT_SEC, passEstimate, stageWords, type PassKind, type PassStage, type StageId} from '../touchup/stages.js';
 import type {DesignEngine} from '../touchup/invocation.js';
-import {copyDesign, isCodeDesign, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
+import {codeStanding, copyDesign, isCodeDesign, redeclared, rejudged, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
 
 type SavedDesign = NonNullable<NonNullable<StmObject['current']>['design']>;
 const absoluteDesign = (dir: string, design: CodeDesign): CodeDesign => ({script: join(dir, design.script), parameters: join(dir, design.parameters),
@@ -50,7 +50,7 @@ import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type To
 import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
-import {colourFileChanged, hash as fileSha256, printedAt, sealVersion} from './versions.js';
+import {colourFileChanged, hash as fileSha256, printedAt, sameFilaments, sealVersion, type DesignVersion} from './versions.js';
 import {answeredSizes, askKind, closedByPrint, takesScan, InvalidSizesError, mergeCheckedSizes, sizesMessage, sizesNote, withCheckedSizes} from './asks.js';
 /** An answer to an open question: photos, words, Best Guess, and for a sizes question its numbers with `measured`,
  *  the ids the person typed or edited (contracts `SizesAnswerSchema`); any together. */
@@ -1564,6 +1564,9 @@ export class ObjectService {
     const plateIndex = object.publishedSelection?.plateIndex ?? 0;
     const listed = bytes.length ? await this.#plateFilaments(object, bytes, override) : undefined;
     const plate = listed?.plates.find(item => item.index === plateIndex);
+    // `#plateSettled` chooses among the plates a file has. One that still isn't there never becomes another one unsaid.
+    if (listed?.plates.length && !plate)
+      throw new InvalidStateError('Your printer service doesn’t find this model’s chosen plate in its file, so nothing was sliced or sent. Check for an update in Settings → Printers, then open Print again.');
     // The plate, the MCP's answer and the declared colours are part of the version: choices made for one plate
     // (or before a colour-only redesign of a byte-identical 3MF) must not validate.
     const version = createHash('sha256').update(bytes)
@@ -1621,8 +1624,8 @@ export class ObjectService {
       throw new InvalidStateError('Couldn’t read this model’s plates. Check your printer service in Settings → Printers and try again.');
     }
     if (listed.plates.some(plate => !plate.filaments)) throw new McpUpdateNeeded(plateFilamentsUnavailable(runner.backend));
-    // A pass can replace the file while its parts are being made: what the MCP read must be the bytes this is kept for.
-    const unchanged = !job || await readModelFile(modelPath).then(now => now.equals(bytes), () => false);
+    // A pass can replace the file while the MCP reads it: what it read must be the bytes this is kept for.
+    const unchanged = await readModelFile(modelPath).then(now => now.equals(bytes), () => false);
     if (unchanged && (runner.session?.generation ?? 0) === generation) this.#listedPlates.set(key, listed);
     if (this.#listedPlates.size > 32) this.#listedPlates.delete(this.#listedPlates.keys().next().value!);
     return listed;
@@ -1679,7 +1682,8 @@ export class ObjectService {
 
   /** The print sheet's colour rows for a multi-part model: its filaments, the loaded spools, and the MCP's proposal for each. */
   async colourMapping(id: string): Promise<ColourMapping> {
-    const object = await this.get(id);
+    // Its rows, and the model version its choices carry, are the settled plate's: the estimate and Print read the same one.
+    const object = await this.#plateSettled(id);
     const target = {destinationId: this.#destinationId(object)};
     if (await this.#monitoring(target.destinationId)) return {filaments: [], trays: []};
     const {filaments: model, version, slicedProject} = await this.#modelData(object, target);
@@ -2403,10 +2407,28 @@ export class ObjectService {
     if (await this.#monitoring(destinationId)) throw new InvalidStateError(STATUS_ONLY_MESSAGE);
   }
 
+  /** What one of this project's kept code designs declares and how the engine judged it. */
+  #standing(id: string, design: SavedDesign | undefined) { return codeStanding(design && isCodeDesign(design) ? absoluteDesign(this.dir(id), design) : undefined); }
+
+  /** The newest kept design that is the model on the page: its bytes, its colours, what it declares, and draft or finished. */
+  async #keptDesign(object: StmObject, modelSha256: string): Promise<DesignVersion | undefined> {
+    const current = object.current;
+    if (!current) return undefined;
+    const now = await this.#standing(object.id, current.design);
+    for (const version of [...(object.versions ?? [])].reverse()) {
+      const {draft, filaments, design} = version.result;
+      if (version.modelSha256 !== modelSha256 || !draft !== !current.draft) continue;
+      // One sealed before its colours were kept with it doesn't say: that is no other design.
+      if (filaments && current.filaments && !sameFilaments(filaments, current.filaments)) continue;
+      if (!redeclared(await this.#standing(object.id, design), now)) return version;
+    }
+    return undefined;
+  }
+
   /** Prints the current model through the user's printer MCP. */
   print(id: string, options: PrintOptions = {}): Promise<StmObject> { return this.#gate(id, () => this.#print(id, options)); }
   async #print(id: string, options: PrintOptions): Promise<StmObject> {
-    const object = await this.get(id);
+    const object = await this.#plateSettled(id);
     const catalog = this.#deps.printerCatalog;
     const destinationId = this.#destinationId(object);
     const route = destinationId ?? 'current';
@@ -2486,18 +2508,20 @@ export class ObjectService {
     const manifest = await bundles.create({...(object.kind === 'published' || isMultipart(object) ? {model: {bytes: stl, format: isMultipart(object) ? '3mf' as const : 'stl' as const, ...(madeByPass(object) ? {origin: 'pass' as const} : {})}} : {stl}), prompt: '', backend: runner.backend, ...(selected ? {selection:selected} : {})});
     const printId = randomUUID();
     const plate = selectedPlateIdentity(object);
-    // Every print names the design whose bytes it slices (#616): the kept design holding exactly these bytes. A designed
+    // Every print names the design whose bytes it slices (#616): the kept design holding exactly these bytes, in these
+    // colours and declared as this one is (a pass that stopped at a limit can leave the same bytes in others). A designed
     // project's model that no design holds (made before designs were kept, a path that doesn't seal, or a checkpoint a
     // pass kept when it stopped at a limit or failed) is sealed now as its own design, so this print can't be orphaned
     // or credited to the design before it.
     const modelSha256 = createHash('sha256').update(stl).digest('hex');
-    let design = object.kind === 'published' ? object.versions?.at(-1) : [...(object.versions ?? [])].reverse().find(v => v.modelSha256 === modelSha256);
+    let design = object.kind === 'published' ? object.versions?.at(-1) : await this.#keptDesign(object, modelSha256);
     if (!design && object.kind !== 'published' && object.current) {
-      const sealed = await sealVersion(object, this.dir(id), object.current, {endedAtMs: Date.now()});
+      const distinct = !!object.versions?.some(v => v.modelSha256 === modelSha256);
+      const sealed = await sealVersion(object, this.dir(id), object.current, {endedAtMs: Date.now(), distinct});
       // A new design after earlier ones hasn't been shown to work: like a finished pass's, it drops the project's answer
       // (the earlier designs keep theirs). The first design sealed here is the model the answer was given about.
       await this.#deps.store.update(id, o => o.versions?.some(v => v.id === sealed.id) ? o
-        : {...(o.versions?.length ? (({outcome: _outcome, ...rest}) => rest)(o) : o), versions: [...(o.versions ?? []), sealed]}, {keepUpdatedAt: true});
+        : {...(o.versions?.length ? (({outcome: _outcome, ...rest}) => rest)(o) : o), ...(distinct ? platesStartAgain(o) : {}), versions: [...(o.versions ?? []), sealed]}, {keepUpdatedAt: true});
       design = sealed;
     }
     const print = {bundleId: manifest.id, printId, ...(single ? {spoolDecision:single.decision} : {}), ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
@@ -3492,6 +3516,38 @@ export class ObjectService {
     }));
   }
 
+  /**
+   * The project with the plate it prints settled, before anything is coloured, sliced or sent. A design kept without its
+   * plates (its receipt didn't say, or disagreed with its file) prints the first one, but an edit can leave a file whose
+   * only plate keeps a later number. When the printer's MCP (`list_3mf_plates`) doesn't list the plate that would print,
+   * the first it does list is chosen and kept with the design, bound to the bytes it was read from, so it is still the
+   * one after a restart, on the sealed designs of those bytes too. A plate that is listed stays, with nothing to choose,
+   * as before. A list that can't be read refuses.
+   */
+  async #plateSettled(id: string, target?: {destinationId?: string}): Promise<StmObject> {
+    const object = await this.get(id), current = object.current;
+    // A file with a receipt has its plates there. A pass or a print that is running owns the model until it ends.
+    if (!current || !isMultipart(object) || current.plateFile || object.files?.receipts?.some(file => file.path === current.model)
+        || (keptFile(object) && object.publishedSelection) || object.state === 'touching-up' || object.state === 'printing') return object;
+    const destinationId = target ? target.destinationId : this.#destinationId(object);
+    if (await this.#monitoring(destinationId) || this.#deps.printGate?.updating(destinationId ?? 'current')) return object;
+    const bytes = await this.#modelBytes(object).catch(() => undefined);
+    const listed = bytes && await this.#plateFilaments(object, bytes, {destinationId});
+    if (!bytes || !listed?.plates.length || listed.plates.some(plate => plate.index === (object.publishedSelection?.plateIndex ?? 0))) return object;
+    const plateFile = {sha256: createHash('sha256').update(bytes).digest('hex'),
+      plates: listed.plates.map(({index, name, objects, sliced}) => ({index, name, objects, sliced}))};
+    const publishedSelection = {fileIndex: 0, plateIndex: plateFile.plates[0]!.index, sliced: plateFile.plates[0]!.sliced};
+    // Only for the file the MCP read: a pass that ran since has its own, and a file changed on disk isn't this one.
+    if (!await readModelFile(join(this.dir(id), current.model)).then(again => again.equals(bytes), () => false)) return this.get(id);
+    const pass = object.passes.at(-1)?.startedAtMs;
+    this.#changed(await this.#deps.store.update(id, o => o.current?.model !== current.model || o.current.plateFile || o.state !== object.state
+        || o.passes.at(-1)?.startedAtMs !== pass || o.publishedSelection?.plateIndex !== object.publishedSelection?.plateIndex ? o
+      : {...o, publishedSelection, ...(keptFile(o) ? {} : {current: {...o.current, plateFile},
+        ...(o.versions ? {versions: o.versions.map(v => v.modelSha256 === plateFile.sha256 && !v.result.plateFile ? {...v, result: {...v.result, plateFile}} : v)} : {})})},
+      {keepUpdatedAt: true}));
+    return this.get(id);
+  }
+
   /** Slices the current model with the print sheet's settings, exactly as Print would, and reads the estimate. Never prints. */
   async estimate(id: string, request: PrintOptions & {destinationId?: string} = {}): Promise<PrintEstimate> {
     // The order requests arrived in: the steps below ask the MCP several things, so they can reach the slice out of order.
@@ -3507,7 +3563,7 @@ export class ObjectService {
     const identity = printerIdentity(catalog, route);
     await this.#requirePrintableDestination(destinationId);
     await this.#listPlates(id, destinationId);
-    const before = await this.get(id);
+    const before = await this.#plateSettled(id, {destinationId});
     await this.#askOwnSettings(before, destinationId);
     const object = await this.get(id);
     // The estimate slices exactly what Print would (`#sliceRecipe`): its file is the one Print sends.
@@ -4520,6 +4576,9 @@ export class ObjectService {
       reason: result.reason === undefined ? undefined : this.#publicText(result.reason),
       closeup: result.closeup === undefined ? undefined : this.#publicText(result.closeup)};
     let current: StmObject['current'] | undefined, seats: Seat[] | undefined, seatNote: string | undefined;
+    const sameShape = result.status === 'unchanged';
+    // Whether this pass's design is another one than the newest kept, though its file may be the very same bytes.
+    let distinct = false;
     // #788: this pass's result was a draft (the code engine's last valid run, with no run it let the worker make final).
     const passDraft: NonNullable<StmObject['current']>['draft'] = result.model && result.draft
       ? (result.draft.reasons?.length ? {reasons: result.draft.reasons} : {}) : undefined;
@@ -4541,19 +4600,40 @@ export class ObjectService {
       }
       const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl')).catch(() => undefined);
       const before = await store.get(id);
-      const sameShape = result.status === 'unchanged';
       const threeMF = join(currentDir, 'model.3mf');
       // The file this project already had, written again: what was known and declared of it still holds.
       const sameFile = !!partsSha256 && before.current?.model === join('current', 'model.3mf')
         && (before.current.plateFile?.sha256 ?? await fileSha256(threeMF).catch(() => undefined)) === partsSha256;
       if (partsBytes) await writeFile(threeMF, partsBytes);
       else await rm(threeMF, {force: true});
-      if (sameShape && await colourFileChanged(before.versions?.at(-1), result.parts ? threeMF : undefined)) {
-        result = {...result, status: 'done'};
-      }
+      const newest = before.versions?.at(-1);
       // A pass that wrote the same file again and didn't say its plates, or its colours, leaves the ones already known.
-      const plateFile = result.plateFile ?? (sameFile ? before.current?.plateFile : undefined);
-      const filaments = result.partColours?.length ? result.partColours : sameFile ? before.current?.filaments : undefined;
+      const sameSealed = !!partsSha256 && newest?.modelSha256 === partsSha256;
+      const known = sameFile ? before.current : sameSealed ? newest.result : undefined;
+      const plateFile = result.plateFile ?? known?.plateFile;
+      // A plate made from separate projects keeps its own groups: a pass never declares those again.
+      const arranged = !!result.parts && !!before.current?.arrangedPlate;
+      let filaments = arranged ? before.current!.filaments : result.partColours?.length ? result.partColours : known?.filaments;
+      // The colours aren't in the file, so the same bytes declared in others are another design (and so is a new purpose,
+      // material or load, or another verdict of the engine). A part only called something else is not: it keeps its name.
+      // A design sealed before its colours were kept with it has the project's.
+      const sealedFilaments = sameSealed ? newest.result.filaments ?? (sameFile ? before.current?.filaments : undefined) : undefined;
+      const recoloured = sameSealed && !!filaments?.length && !sameFilaments(sealedFilaments, filaments);
+      if (!recoloured && sealedFilaments) filaments = sealedFilaments;
+      const [sealedAs, madeAs] = await Promise.all([this.#standing(id, newest?.result.design), codeStanding(result.design)]);
+      const declaredAnew = redeclared(sealedAs, madeAs), judgedAnew = rejudged(sealedAs, madeAs);
+      const edited = recoloured || declaredAnew || (sameShape && await colourFileChanged(newest, result.parts ? threeMF : undefined));
+      // #788: the MCP's reasons, as given (made safe to show by the runner). A pass that made another design is a draft
+      // when its run is. One that left the mesh alone: a final run clears a draft (#790 (c)), a draft stays one, with this
+      // pass's reasons when it brought any, and a finished design becomes one only when something else was declared, or the
+      // engine now refuses it. A run that just wasn't marked final leaves it finished (the pass keeps the reasons, below).
+      const draft = result.status === 'done' ? passDraft
+        : !sameShape || result.finalRun ? undefined
+        : passDraft && (before.current?.draft || edited || (judgedAnew && madeAs.refused)) ? passDraft : before.current?.draft;
+      distinct = !!newest && (recoloured || declaredAnew || (judgedAnew && (!!draft || !!result.finalRun)) || !!draft !== !!newest.result.draft);
+      if (sameShape && (edited || distinct)) result = {...result, status: 'done'};
+      // #874 P2-7: the same file in the same colours keeps its parts listed (their files stay) until they're made again.
+      const parts = sameFile && sameFilaments(before.current?.filaments, filaments) ? before.current?.parts : undefined;
       const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
         : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
         : result.summary;
@@ -4577,19 +4657,10 @@ export class ObjectService {
         if (problem) { seats = undefined; seatNote = problem; }
       }
       current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
-        ...(result.parts && before.current?.arrangedPlate ? {arrangedPlate:true as const, filaments:before.current.filaments} :
-          result.parts && filaments ? {filaments} : {}),
-        ...(plateFile ? {plateFile} : {}),
-        // #874 P2-7: a pass that changed nothing keeps its parts listed (their files stay) until they're made again.
-        ...(result.status === 'unchanged' && result.parts && before.current?.model === join('current', 'model.3mf') && before.current.parts ? {parts: before.current.parts} : {}),
+        ...(arranged ? {arrangedPlate: true as const, filaments} : result.parts && filaments ? {filaments} : {}),
+        ...(plateFile ? {plateFile} : {}), ...(parts ? {parts} : {}),
         ...(result.changes?.length ? {changes: result.changes} : {}), ...(result.supports ? {supports: result.supports} : {}), engine, ...(design ? {design} : {}),
-        ...(seats?.length ? {seats} : {}),
-        // #788: the MCP's reasons, as given (made safe to show by the runner). A pass that changed nothing leaves the model
-        // as it was: a draft stays a draft, with this pass's reasons when it brought any (the engine's latest verdict on the
-        // same mesh); a finished design is never made a draft by it (the pass keeps the reasons, below).
-        ...(passDraft && result.status === 'done' ? {draft: passDraft}
-          // #790 (c): a final run on the same mesh clears it; the engine's latest verdict wins both ways.
-          : result.status === 'unchanged' && before.current?.draft && !result.finalRun ? {draft: passDraft ?? before.current.draft} : {})};
+        ...(seats?.length ? {seats} : {}), ...(draft ? {draft} : {})};
     }
     const ask = result.status === 'needs_closeup' ? await this.#ask(id, result) : undefined;
     const state: StmObject['state'] = result.status === 'needs_closeup' ? 'needs-closeup'
@@ -4610,11 +4681,10 @@ export class ObjectService {
     const pass = beforeSeal.passes.find(p => p.startedAtMs === startedAtMs);
     // A pass that said it changed nothing keeps the design it started from, even when its file was written again.
     const kept = result.status === 'unchanged' ? beforeSeal.versions?.at(-1) : undefined;
-    const version = kept ?? (current && (result.status === 'done' || result.status === 'unchanged') ? await sealVersion(beforeSeal, dir, current, {startedAtMs, endedAtMs: now, ...(pass?.note ? {note: pass.note} : {})}) : undefined);
+    const version = kept ?? (current && (result.status === 'done' || result.status === 'unchanged') ? await sealVersion(beforeSeal, dir, current, {startedAtMs, endedAtMs: now, distinct, ...(pass?.note ? {note: pass.note} : {})}) : undefined);
     const changed = !!version && !beforeSeal.versions?.some(v => v.id === version.id);
-    // #788: a design sealed before (an unchanged pass, or train review F6: a done pass whose model bytes match it, which
-    // sealVersion returns as it was) stays the same design, and says what the project's draft now says: set, replaced
-    // or (#790 (c)) cleared.
+    // #788: a design sealed before (an unchanged pass, or a done pass whose model bytes match it and that declares and
+    // judges it as before, which sealVersion returns as it was) stays the same design. A draft says this pass's reasons.
     const existing = version && !changed ? beforeSeal.versions?.find(v => v.id === version.id) : undefined;
     const syncedResult = existing && current && JSON.stringify(existing.result.draft) !== JSON.stringify(current.draft)
       ? (({draft: _draft, ...rest}) => current.draft ? {...rest, draft: current.draft} : rest)(existing.result) : undefined;
@@ -4635,6 +4705,7 @@ export class ObjectService {
       state: state === 'ready' && !changed && o.outcome === 'works' ? 'confirmed' : state, progress: undefined,
       ...(current ? {current} : {}),
       ...(changed || syncedResult || learned ? {versions: updateHistory(o)} : {}),
+      ...(changed && beforeSeal.versions?.at(-1)?.modelSha256 === version.modelSha256 ? platesStartAgain({...o, current}) : {}),
       // A copy's new model is no longer the kept designer file: its plate selection (and sliced plate) went with it.
       // A design on several plates has its own: the one chosen before while its file is the same, else the first.
       ...(current && o.kind !== 'published' && (o.publishedSelection || current.plateFile) ? {publishedSelection: selectionAfterPass(o, current)} : {}),
@@ -4654,7 +4725,8 @@ export class ObjectService {
         ...(result.resume ? {resume: result.resume} : {}),
         ...(result.stats.costUsd !== undefined ? {costUsd: result.stats.costUsd} : {}), dir: result.passDir}))}));
     // #691, #874 P1-1: each part's own mesh and colour, made after the project is ready (a one-colour model clears them).
-    if (result.model && updated.current) this.#queueParts(id, updated.current.model, result.parts ? updated.current.filaments : undefined);
+    // A pass that left the mesh alone keeps the parts it had when the printer service can't make them again.
+    if (result.model && updated.current) this.#queueParts(id, updated.current.model, result.parts ? updated.current.filaments : undefined, sameShape && !!updated.current.parts);
     const saving = updated.passes.find(p => p.startedAtMs === startedAtMs)?.stages?.find(item => item.id === 'saving');
     if (saving?.endedAtMs !== undefined) void this.#deps.passTimings?.record(kind, result.engine ?? 'blender', 'saving', (saving.endedAtMs - saving.startedAtMs) / 1000).catch(() => undefined);
     const size = sizeText(updated.current?.sizeMm);

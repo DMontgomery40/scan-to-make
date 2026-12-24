@@ -816,8 +816,9 @@ test('#788: an unchanged pass with no final run on a draft keeps the draft with 
 });
 
 // #790 (c): an Ask for changes on a draft whose run the engine let the worker make final, with the same mesh (the
-// worker fixed use(), not the part): the engine's latest verdict wins, so the design is no longer a draft.
-test('#788: an unchanged pass with a final run clears a draft, on the project and its newest design', async t => {
+// worker fixed use(), not the part): the engine's latest verdict wins, so the design is no longer a draft. The finished
+// one is a design of its own: what was sealed as a draft stays one.
+test('#788: a final run on a draft\'s own mesh seals a finished design beside the draft', async t => {
   const reasons = ['Model the desk as world:desk in use().'];
   const f = await setup(t, [
     {engine: 'code', result: {summary: 'A hook.', draft: {reasons}}},
@@ -829,18 +830,18 @@ test('#788: an unchanged pass with a final run clears a draft, on the project an
   await f.service.correct(object.id, 'Model the desk');
   const after = await f.service.settled(object.id);
   assert.equal(after.state, 'ready');
-  assert.equal(after.passes.at(-1).status, 'unchanged');
-  assert.equal(after.versions.length, 1, 'the same design, not a new one');
+  assert.equal(after.passes.at(-1).status, 'done', 'it finished the design, whatever its mesh');
   assert.equal(after.current.draft, undefined, 'the engine let it be final');
-  assert.equal(after.versions.at(-1).result.draft, undefined, 'the newest design, picked in its history, too');
+  assert.deepEqual(after.versions.map(version => version.result.draft), [{reasons}, undefined], 'the draft stays a draft in its history');
+  assert.equal(after.versions[0].modelSha256, after.versions[1].modelSha256);
   assert.equal(after.passes.at(-1).draft, undefined);
   assert.match(publicObject(after).status.text, /^Ready to print/);
   assert.equal(f.events.findLast(event => event.type === 'pass.ready').detail?.draft, undefined);
 });
 
-// Train review F6: a done pass whose model bytes match the newest design seals no new design (sealVersion returns
-// it), so the newest design must take the project's draft state too, or picking it shows the wrong words.
-test('#788: a done pass with the same model bytes brings the newest design\'s draft state with it, both ways', async t => {
+// Train review F6: a done pass whose model bytes match the newest design must leave the newest design saying what the
+// project says, or picking it shows the wrong words. The engine's verdict is part of a design, so each is its own.
+test('#788: a done pass with the same model bytes and another verdict seals its own design, both ways', async t => {
   const reasons = ['Model the desk as world:desk in use().'];
   const f = await setup(t, [
     {engine: 'code', result: {summary: 'A hook.'}},
@@ -853,14 +854,13 @@ test('#788: a done pass with the same model bytes brings the newest design\'s dr
   await f.service.correct(object.id, 'Check it again');
   const drafted = await f.service.settled(object.id);
   assert.equal(drafted.passes.at(-1).status, 'done');
-  assert.equal(drafted.versions.length, 1, 'the same bytes are the same design');
   assert.deepEqual(drafted.current.draft, {reasons});
-  assert.deepEqual(drafted.versions.at(-1).result.draft, {reasons}, 'the newest design says it is a draft too');
+  assert.deepEqual(drafted.versions.map(version => version.result.draft), [undefined, {reasons}], 'the finished one stays finished');
   await f.service.correct(object.id, 'Finish it');
   const finished = await f.service.settled(object.id);
-  assert.equal(finished.versions.length, 1);
   assert.equal(finished.current.draft, undefined);
-  assert.equal(finished.versions.at(-1).result.draft, undefined, 'and is no longer one');
+  assert.deepEqual(finished.versions.map(version => version.result.draft), [undefined, {reasons}, undefined]);
+  assert.deepEqual(finished.versions.slice(0, 2), drafted.versions, 'the earlier ones are as they were sealed');
 });
 
 // Review of #790 (P1): the same on a finished design never makes it a draft. The pass ends unchanged and keeps the

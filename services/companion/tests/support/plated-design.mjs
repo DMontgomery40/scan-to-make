@@ -36,7 +36,11 @@ export function onPlates({bytes, project}, indices) {
   return {bytes: Buffer.from(zipSync(files, {mtime: new Date('2026-01-01T00:00:00Z')})), project: {...project, plates: project.plates.map((plate, i) => ({...plate, index: indices[i]}))}};
 }
 
-/** `runTouchup` for a service: each pass is a code pass over the run that left the next of `designs`, read by the real runner. */
+/**
+ * `runTouchup` for a service: each pass is a code pass over the run that left the next of `designs`, read by the real
+ * runner. `parameters` is what its script ran with, and `receipt` what its receipt says besides (cad/1: `purpose`, `ready`,
+ * `final: false` for a run the worker didn't mark, with the MCP's reasons).
+ */
 export function codePasses(root, designs) {
   let n = 0;
   return async input => {
@@ -45,13 +49,13 @@ export function codePasses(root, designs) {
     const run = join(pass.dir, 'cad', 'cad-holder-1'), at = name => join(run, name);
     await mkdir(run, {recursive: true});
     await writeFile(at('holder.py'), `# design ${n}`);
-    await writeFile(at('holder.parameters.json'), '{}');
+    await writeFile(at('holder.parameters.json'), JSON.stringify(design.parameters ?? {}));
     await writeFile(at('holder.stl'), STL);
     await writeFile(at('front.png'), 'front');
     if (design.bytes) await writeFile(at('holder.3mf'), design.bytes);
     await writeFile(at('cad-result.json'), JSON.stringify({status: 'completed', final: true, valid: true, completed_at: new Date().toISOString(),
       script: at('holder.py'), parameters: at('holder.parameters.json'), stl: at('holder.stl'), renders: {front: at('front.png')},
-      ...(design.bytes ? {three_mf: at('holder.3mf')} : {}), ...(design.project ? {three_mf_project: design.project} : {})}));
+      ...(design.bytes ? {three_mf: at('holder.3mf')} : {}), ...(design.project ? {three_mf_project: design.project} : {}), ...design.receipt}));
     const answer = design.answer ?? {status: 'done', summary: 'Made.', ...(design.colours ? {parts: design.colours} : {})};
     const worker = async () => ({toolCalls: 1, stderrTail: '', exitCode: 0, seconds: 1, publicText: text => text, ...(design.limit ? {stopReason: 'time limit', limit: design.limit, sessionId: 'session-1'} : {}),
       resultEvent: {type: 'result', structured_output: answer}});

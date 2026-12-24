@@ -310,6 +310,155 @@ test('a later verified receipt reaches every sealed copy of its bytes across int
   assert.equal(last.versions[0].id, f.object.versions[0].id);
 });
 
+// Dec 24: a pass can leave the very same bytes and still have made another design. Its colours aren't in the file, and what
+// it carries, is made of and is for are in its script's declaration, which only the engine's receipt repeats.
+const PURPOSE = {declared: true, for: 'Holds a phone on the dash', modelled_on: 'A vent clip', classes: ['holder'], user: [0, -400, 200], material: 'pla', jolt_g: 1.5, press_n: 1.5,
+  within_deg: 25, requirements: [{requirement: 'tape on dash, sustained', status: 'pass', says: 'peak tension 2.1 kPa'}], loads: [{case: 'gravity', force_n: 2.35, moment_nm: 0.061, tips: false}],
+  not_checked: [], blocked: [], ready: true};
+const REASON = 'The designer didn’t mark this run final.';
+const run = (purpose, extra = {}) => ({purpose: {...PURPOSE, ...purpose}, ready: true, ...extra});
+const unmarked = (purpose, extra) => run(purpose, {final: false, draft_reasons: [REASON], ...extra});
+const COLOURS = [{name: 'stand', colour: '#111111', material: 'PETG'}, {name: 'pads', colour: '#FFD200', material: 'PLA'}];
+const draftsOf = object => object.versions.map(version => version.result.draft?.reasons);
+const swatches = result => result.parts?.map(part => part.colour);
+const parameters = async (f, version) => JSON.parse(await readFile(join(f.store.dir(f.object.id), version.result.design.parameters), 'utf8'));
+
+test('another material, payload or purpose on the same mesh is a new draft, and the finished design stays as it was', async t => {
+  const base = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, parameters: {phone_g: 240, wall: 3}, receipt: run()};
+  for (const [name, next] of [
+    ['a parameter', {parameters: {phone_g: 410, wall: 3}, receipt: unmarked()}],
+    ['the material', {receipt: unmarked({material: 'petg'})}],
+    ['the declared purpose', {receipt: unmarked({for: 'Holds a tablet on the dash'})}],
+    // The mass is only in the script: the receipt shows it as the loads worked out from it.
+    ['the payload’s mass', {receipt: unmarked({loads: [{...PURPOSE.loads[0], force_n: 4.02, moment_nm: 0.104}]})}]]) {
+    for (const sameMesh of [true, false]) {
+      const label = `${name}, ${sameMesh ? 'said unchanged' : 'said done'}`, changed = {...base, ...next, sameMesh};
+      const f = await setup(t, [base, changed, changed]);
+      await f.service.selectPlate(f.object.id, 0, 1);
+      await f.service.setStatus(f.object.id, 'works');
+      const [first] = (await f.service.get(f.object.id)).versions;
+      const after = await f.correct('Use it for something else');
+      assert.equal(after.versions.length, 2, label);
+      assert.deepEqual(after.versions[0], first, `${label}: finished, answered, and as it was sealed`);
+      assert.deepEqual(await parameters(f, after.versions[0]), base.parameters, label);
+      assert.deepEqual(await parameters(f, after.versions[1]), changed.parameters, label);
+      assert.deepEqual([after.current.draft, after.versions[1].result.draft], [{reasons: [REASON]}, {reasons: [REASON]}], `${label}: never the finished status of the one before`);
+      assert.deepEqual([after.state, after.outcome, after.versions[1].outcome, after.passes.at(-1).status], ['ready', undefined, undefined, 'done'], label);
+      assert.equal(after.versions[1].modelSha256, after.versions[0].modelSha256, label);
+      assert.equal(after.publishedSelection.plateIndex, 1, `${label}: the plate chosen in this file stays`);
+      for (const result of [after.current, ...after.versions.map(version => version.result)]) assert.deepEqual(swatches(result), ['#111111', '#FFD200'], label);
+      assert.notEqual(after.versions[0].result.parts[0].mesh, after.versions[1].result.parts[0].mesh, `${label}: each has its own copies`);
+      const again = await f.correct('Check it once more');
+      assert.deepEqual(again.versions, after.versions, `${label}: the same again is the same design`);
+      assert.deepEqual((await (await f.reopen()).get(f.object.id)).versions, after.versions, label);
+    }
+  }
+});
+
+test('a design in one piece is kept apart by what it declares too', async t => {
+  const base = {parameters: {phone_g: 240}, receipt: run()}, heavier = {parameters: {phone_g: 410}, receipt: run({material: 'petg'}), sameMesh: true};
+  const f = await setup(t, [base, heavier, heavier, {...heavier, limit: {kind: 'absolute', value: 3_600_000}}]);
+  assert.equal(f.object.current.model, 'current/model.stl');
+  const after = await f.correct('For the heavier phone');
+  assert.deepEqual(after.versions[0], f.object.versions[0]);
+  assert.deepEqual(await Promise.all(after.versions.map(version => parameters(f, version))), [base.parameters, heavier.parameters]);
+  assert.deepEqual([draftsOf(after), after.passes.at(-1).status], [[undefined, undefined], 'done'], 'a final run finishes the new one too');
+  assert.deepEqual((await f.correct()).versions, after.versions);
+  assert.deepEqual((await f.correct()).versions, after.versions, 'a pass stopped at a limit seals nothing');
+});
+
+test('a pass that declares the same thing in other words, order or spacing leaves a finished design finished', async t => {
+  const base = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, parameters: {phone_g: 240, size: {wall: 3, lip: 2}}, receipt: run()};
+  const noop = {...base, sameMesh: true};
+  const f = await setup(t, [base,
+    {...noop, parameters: {size: {lip: 2, wall: 3}, phone_g: 240}, receipt: unmarked({for: ' holds a phone  on the dash'})},
+    // A later MCP words its findings its own way, and writes a field this design's receipt never had.
+    {...noop, receipt: unmarked({environment: 'vehicle', requirements: [{...PURPOSE.requirements[0], says: 'Peak 2.1 kPa of 20 allowed.'}, {requirement: 'balance', status: 'pass'}],
+      loads: [{...PURPOSE.loads[0], case: 'its own weight', slides: false}], not_checked: ['The strength of the clamp.']})},
+    {...noop, receipt: {final: false}}, {...noop, parameters: base.parameters, receipt: run()}]);
+  await f.service.setStatus(f.object.id, 'works');
+  const {versions, current} = await f.service.get(f.object.id);
+  for (const pass of ['keys and spacing', 'the MCP’s words and new fields', 'a receipt that says nothing of it', 'the final run again']) {
+    const same = await f.correct('Does it still fit?');
+    assert.deepEqual([same.state, same.outcome, same.current.draft, same.passes.at(-1).status], ['confirmed', 'works', undefined, 'unchanged'], pass);
+    assert.deepEqual(same.versions, versions, pass);
+    assert.deepEqual([same.current.parts, same.current.filaments], [current.parts, current.filaments], pass);
+  }
+});
+
+test('the engine’s verdict on the same mesh is kept with the design it was given on', async t => {
+  const two = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS};
+  const refusal = 'Spread the tape or bring the load closer to it.';
+  const failing = {requirements: [{requirement: 'tape on dash, sustained', status: 'fail', fix: refusal}], ready: false};
+  const refused = run(failing, {ready: false, final: false, final_refused: [refusal], draft_reasons: [refusal]});
+  const f = await setup(t, [{...two, receipt: run()}, {...two, sameMesh: true, receipt: refused},
+    {...two, sameMesh: true, receipt: {...refused, final_refused: undefined, draft_reasons: ['Another way to say it.']}},
+    {...two, sameMesh: true, receipt: unmarked()}, {...two, sameMesh: true, receipt: run()}, {...two, sameMesh: true, receipt: run()}]);
+  assert.deepEqual(draftsOf(await f.correct()), [undefined, [refusal]], 'refused now: a draft, beside the one it let be final');
+  assert.deepEqual(draftsOf(await f.correct()), [undefined, ['Another way to say it.']], 'the same verdict in other words is the same draft, saying the latest');
+  const passing = await f.correct();
+  assert.deepEqual(draftsOf(passing), [undefined, ['Another way to say it.'], [REASON]], 'a requirement that passes now is another draft');
+  const finished = await f.correct();
+  assert.deepEqual(draftsOf(finished), [undefined, ['Another way to say it.'], [REASON], undefined]);
+  assert.equal(finished.current.draft, undefined);
+  assert.deepEqual(finished.versions.slice(0, 3), passing.versions);
+  assert.deepEqual((await f.correct()).versions, finished.versions);
+});
+
+test('the same file in other colours is another design; each keeps its own swatches, and a part’s new name is no change', async t => {
+  t.mock.method(console, 'error', () => {});
+  const same = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: run()}, red = [{...COLOURS[0], colour: '#FF0000'}, COLOURS[1]], abs = [red[0], {...red[1], material: 'ABS'}];
+  for (const sameMesh of [true, false]) {
+    let offline = false;
+    const f = await setup(t, [same, {...same, sameMesh, colours: [{...COLOURS[0], name: 'Cradle'}, COLOURS[1]]}, {...same, sameMesh, colours: red}],
+      {meshing: () => { if (offline) throw new Error('offline'); }});
+    await f.service.selectPlate(f.object.id, 0, 1);
+    await f.service.setStatus(f.object.id, 'works');
+    const renamed = await f.correct('Call it a cradle');
+    assert.deepEqual([renamed.versions.length, renamed.state, renamed.current.filaments], [1, 'confirmed', COLOURS]);
+    offline = true;
+    const waiting = await f.correct('Make the stand red');
+    assert.deepEqual(waiting.versions.map(version => version.result.filaments), [COLOURS, red]);
+    assert.deepEqual([waiting.versions[0], waiting.outcome], [renamed.versions[0], undefined]);
+    assert.deepEqual([swatches(waiting.current), swatches(waiting.versions[1].result)], [undefined, undefined], 'never the earlier colours under the new ones');
+    offline = false; await (await f.reopen()).resume(); await f.service.partsMeshed();
+    const landed = await f.service.get(f.object.id);
+    assert.deepEqual([landed.current, ...landed.versions.map(version => version.result)].map(swatches), [['#FF0000', '#FFD200'], ['#111111', '#FFD200'], ['#FF0000', '#FFD200']]);
+    assert.equal(landed.publishedSelection.plateIndex, 1);
+  }
+  const f = await setup(t, [same, {...same, colours: red}, {...same, colours: abs}, {...same, colours: undefined}]);
+  await f.correct();
+  const material = await f.correct('Pads in ABS');
+  assert.deepEqual(material.versions.map(version => version.result.filaments), [COLOURS, red, abs]);
+  const unsaid = await f.correct('Check it');
+  assert.deepEqual([unsaid.versions, unsaid.current.filaments], [material.versions, abs], 'colours nobody said are the ones it had');
+});
+
+test('a run that leaves a draft’s mesh alone keeps it a draft when only its colours change', async t => {
+  const two = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: unmarked()}, red = [{...COLOURS[0], colour: '#FF0000'}, COLOURS[1]];
+  const f = await setup(t, [two, {...two, sameMesh: true, colours: red}]);
+  const after = await f.correct('Make the stand red');
+  assert.deepEqual(draftsOf(after), [[REASON], [REASON]]);
+  assert.deepEqual(after.current.draft, {reasons: [REASON]});
+  assert.deepEqual(after.versions.map(version => version.result.filaments), [COLOURS, red]);
+});
+
+test('a pass that leaves the mesh alone keeps the swatches when the printer service can’t make them again', async t => {
+  t.mock.method(console, 'error', () => {});
+  let offline = false;
+  const two = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: run()};
+  const f = await setup(t, [two, {...two, sameMesh: true}, {...two, sameMesh: true, receipt: unmarked({material: 'petg'})}], {meshing: () => { if (offline) throw new Error('offline'); }});
+  offline = true;
+  for (const versions of [1, 2]) {
+    const after = await f.correct('Check it');
+    assert.equal(after.versions.length, versions);
+    for (const result of [after.current, ...after.versions.map(version => version.result)]) {
+      assert.deepEqual(swatches(result), ['#111111', '#FFD200']);
+      for (const part of result.parts) assert.ok(existsSync(join(f.store.dir(f.object.id), part.mesh)), part.mesh);
+    }
+  }
+});
+
 test('a pass that says nothing changed but wrote another 3MF is bound to the file it wrote', async t => {
   const v1 = platedDesign(), v2 = platedDesign(['stand', 'pads'], {mark: 'colours only'});
   const f = await setup(t, [v1, {...v2, sameMesh: true}, {bytes: v1.bytes}, v1, {sameMesh: true}]);

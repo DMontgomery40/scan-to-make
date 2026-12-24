@@ -35,6 +35,19 @@ export async function colourFileChanged(previous: DesignVersion | undefined, thr
   return await hash(threeMF) !== previous.modelSha256;
 }
 
+type Filaments = NonNullable<StmObject['current']>['filaments'];
+/**
+ * Whether two declarations print a file in the same colours and materials. They go by filament order, so a part only
+ * called something else is the same one; the same names in another order are not (a name can say which filament it is).
+ */
+export function sameFilaments(a: Filaments, b: Filaments): boolean {
+  if (!a?.length || !b?.length) return !a?.length && !b?.length;
+  const said = (value?: string) => value?.trim().toLowerCase() || undefined;
+  const names = a.map(entry => said(entry.name));
+  return a.length === b.length && b.every((entry, i) => said(entry.colour) === said(a[i]!.colour) && said(entry.material) === said(a[i]!.material)
+    && (!said(entry.name) || said(entry.name) === names[i] || !names.includes(said(entry.name))));
+}
+
 const exists = async (file: string) => stat(file).then(s => s.isFile(), () => false);
 const inside = (root: string, file: string) => { const path = relative(resolve(root), resolve(file)); return path !== '..' && !path.startsWith('../') && !path.startsWith('/'); };
 
@@ -53,12 +66,15 @@ const isFolder = (path: string) => stat(path).then(s => s.isDirectory(), () => f
  * Copy a finished result into a sealed folder before publishing its record. No links to mutable current/. The copy is
  * made in `versions/<id>.sealing` and renamed into place whole; a folder already sealed under the same id is reused.
  * `created` collects the ids this call sealed anew, so a caller that fails later can remove exactly those.
+ * The newest design's own bytes are that design, returned as it was, unless the caller found they are now declared or
+ * judged otherwise (`distinct`): then it is a design of its own, and the earlier one stays as it was sealed.
  */
-export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>}): Promise<DesignVersion> {
+export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>; distinct?: boolean}): Promise<DesignVersion> {
   const modelSha256 = await hash(join(dir, result.model));
   const previous = object.versions?.at(-1);
-  if (previous?.modelSha256 === modelSha256) return previous;
-  const id = designId(object.id, pass.startedAtMs ?? 'current', modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
+  if (!pass.distinct && previous?.modelSha256 === modelSha256) return previous;
+  // With no pass to tell two designs of the same bytes apart, when it was sealed does.
+  const id = designId(object.id, pass.startedAtMs ?? (pass.distinct ? `current ${pass.endedAtMs}` : 'current'), modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
   const reused = await isFolder(join(dir, prefix));
   // A temp folder left by an interrupted copy is never trusted: start it again.
   await rm(temp, {recursive: true, force: true});
