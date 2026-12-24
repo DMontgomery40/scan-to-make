@@ -14,7 +14,7 @@ final class PrinterSetupTests: XCTestCase {
         XCTAssertTrue(printer.canPreparePrint)
         let advisory = try XCTUnwrap(printer.printAdvisory)
         XCTAssertEqual(advisory.code, "authorization-control-active")
-        XCTAssertTrue(advisory.displayText.contains("Bambu Connect"))
+        XCTAssertFalse(advisory.message.isEmpty)
         XCTAssertNil(catalog.resolved("other")?.printAdvisory)
     }
 

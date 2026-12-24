@@ -26,13 +26,13 @@ final class DefaultPrinterTests: XCTestCase {
         XCTAssertNil(printers.resolved("other")?.printAdvisory)
         let advisory = try XCTUnwrap(printer.printAdvisory)
         XCTAssertEqual(advisory.code, "authorization-control-active")
-        XCTAssertTrue(advisory.message.contains("LAN MQTT"))
-        for words in ["Authorization Control is active", "LAN Only Mode", "Developer Mode", "Bambu Studio", "Bambu Connect"] {
-            XCTAssertTrue(advisory.displayText.contains(words))
-        }
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let destinations = try XCTUnwrap(wire["destinations"] as? [[String: Any]])
+        let guidance = try XCTUnwrap(destinations.first?["printAdvisory"] as? [String: String])
+        XCTAssertEqual(advisory.message, guidance["message"])
         let future = PrintAdvisory(code: "future", message: "Printer guidance")
         let destination = PrinterDestination(id: "new", name: "New printer", backend: "test", printAdvisory: future)
-        XCTAssertEqual(destination.printAdvisory?.displayText, "Printer guidance")
+        XCTAssertEqual(destination.printAdvisory?.message, "Printer guidance")
     }
 
     func testSavingSendsOnlyThePrinterAndReturnsThePrinters() async throws {

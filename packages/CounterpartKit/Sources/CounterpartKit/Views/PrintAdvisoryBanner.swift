@@ -11,7 +11,7 @@ public struct PrintAdvisoryBanner: View {
     }
 
     public var body: some View {
-        Label(advisory.displayText, systemImage: "info.circle")
+        Label(advisory.message, systemImage: "info.circle")
             .font(.callout)
             .fixedSize(horizontal: false, vertical: true)
             .padding(12)

@@ -476,7 +476,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 Row(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(16.dp)).padding(14.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(CIcons.Info, null, tint = Palette.secondary)
-                    Text(advisory.displayText, Modifier.testTag("print-advisory"), fontSize = 14.sp)
+                    Text(advisory.message, Modifier.testTag("print-advisory"), fontSize = 14.sp)
                 }
             }
             if (destination == null && catalog?.destinations?.isNotEmpty() == true)

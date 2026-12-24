@@ -9,13 +9,6 @@ public struct PrintAdvisory: Codable, Hashable, Sendable {
         self.code = code
         self.message = message
     }
-
-    public var displayText: String {
-        guard code == "authorization-control-active" else { return message }
-        return "Authorization Control is active. This connection can’t start prints. "
-            + "To keep Bambu Cloud and Handy, open the 3MF in Bambu Studio or Bambu Connect. "
-            + "To print directly, enable LAN Only Mode and Developer Mode on the printer under Settings → WLAN."
-    }
 }
 
 /// A printer configured in the user's MCPs on the Mac (`GET /v1/objects/printers`). These are

@@ -406,15 +406,7 @@ enum class ProjectStatus(val wire: String, val label: String) {
 }
 
 @Serializable
-data class PrintAdvisory(val code: String, val message: String) {
-    val displayText: String get() = when (code) {
-        "authorization-control-active" ->
-            "Authorization Control is active. This connection can’t start prints. " +
-            "To keep Bambu Cloud and Handy, open the 3MF in Bambu Studio or Bambu Connect. " +
-            "To print directly, enable LAN Only Mode and Developer Mode on the printer under Settings → WLAN."
-        else -> message
-    }
-}
+data class PrintAdvisory(val code: String, val message: String)
 
 /** A printer configured in the user's MCPs on the Mac (`GET /v1/objects/printers`). */
 @Serializable

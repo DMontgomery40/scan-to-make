@@ -2479,9 +2479,7 @@ class HomeLayoutTests {
         state.loaded.value = true
         state.catalog.value = catalog
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
-        for (words in listOf("Authorization Control is active", "Bambu Studio", "Bambu Connect", "LAN Only Mode", "Developer Mode")) {
-            compose.onNodeWithTag("print-advisory").assertTextContains(words, substring = true)
-        }
+        compose.onNodeWithTag("print-advisory").assertTextEquals(requireNotNull(printer.printAdvisory).message)
         state.catalog.value = catalog.copy(defaultDestinationId = "other")
         compose.onAllNodesWithTag("print-advisory").assertCountEquals(0)
     }

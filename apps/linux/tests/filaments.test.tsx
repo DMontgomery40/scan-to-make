@@ -402,13 +402,13 @@ test("the selected printer’s advisory is a note and a rejected command still s
       );
       await render(project);
       const note = () => page.querySelector('[role="note"]');
-      for (const words of ["Authorization Control is active", "LAN Only Mode", "Developer Mode", "Bambu Studio", "Bambu Connect"])
-        expect(note()?.textContent).toContain(words);
+      const message = advisoryCatalog.destinations[0].printAdvisory!.message;
+      expect(note()?.textContent).toBe(message);
       expect(page.querySelector('[role="alert"]')).toBeNull();
       await sliceNow(page);
       await press(page, "Print on Workshop");
       expect(page.querySelector('[role="alert"]')?.textContent).toContain(refusal);
-      expect(note()).not.toBeNull();
+      expect(note()?.textContent).toBe(message);
       await render({ ...project, printerDestinationId: "other" });
       expect(note()).toBeNull();
     },
