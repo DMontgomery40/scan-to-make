@@ -3564,6 +3564,20 @@ class HomeLayoutTests {
         assertEquals(JsonPrimitive(1), synchronized(prints) { prints.single()["copies"] })
     }
 
+    @Test fun scannedSlotPresetPickerRequestsTheSlotsPrinterCatalog() {
+        val target = "workshop-secondary"
+        val transport = FakeTransport { _, _ -> json(200, mapOf("presets" to emptyList<Any>())) }
+        useCompanion(transport)
+        val scan = CompanionClient.PhotoScan(com.scantomake.counterpart.api.SpareFilamentForm(material = "PLA"),
+            emptyList(), "high")
+        compose.setContent { WithApp {
+            com.scantomake.counterpart.ui.ScannedSlotEditor(scan, 0, cancel = {}, destinationId = target) {}
+        } }
+        compose.onNodeWithText("Start from Slicer Preset").performClick()
+        compose.waitUntil(5_000) { transport.paths.isNotEmpty() }
+        assertEquals(listOf("/v1/filaments/presets?destinationId=$target"), transport.paths.map { it.substringAfter(":9077") })
+    }
+
     @Test fun printerSettingsSurfacesMismatchUnconfirmedAndThrownSlotDeclarationErrors() {
         val spoolId = "b30336b0-0000-4000-a000-000000000099"
         val printer = PrinterDestination(H3C, "H3C", backend = "bambu-printer-mcp", state = "ready",

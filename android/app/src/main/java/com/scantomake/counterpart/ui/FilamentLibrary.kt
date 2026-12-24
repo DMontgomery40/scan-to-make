@@ -262,12 +262,13 @@ internal fun FilamentSwatch(hex: String?, diameter: Int, opacity: FilamentOpacit
 }
 
 @Composable
-private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, fallback: (String, FilamentSlicerSettings) -> Unit) {
-    var catalog by remember { mutableStateOf<FilamentPresetsCatalog?>(null) }
+private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, destinationId: String? = null,
+                         fallback: (String, FilamentSlicerSettings) -> Unit) {
+    var catalog by remember(destinationId) { mutableStateOf<FilamentPresetsCatalog?>(null) }
     var query by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        try { catalog = Counterpart.instance.companion.filamentPresets() }
+    var error by remember(destinationId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(destinationId) {
+        try { catalog = Counterpart.instance.companion.filamentPresets(destinationId = destinationId) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { error = "Couldn’t load presets. Check your computer’s connection and try again." }
     }
@@ -308,7 +309,7 @@ private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, fa
 
 @Composable
 private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Boolean, change: (SpareFilamentForm) -> Unit,
-                        invalid: Set<String>, validate: (Set<String>) -> Unit) {
+                        invalid: Set<String>, destinationId: String? = null, validate: (Set<String>) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var revision by remember { mutableStateOf(0) }
     fun apply(next: SpareFilamentForm) {
@@ -317,7 +318,7 @@ private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Bool
         revision++
         picking = false
     }
-    if (picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }) { material, settings ->
+    if (picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }, destinationId = destinationId) { material, settings ->
         apply(form.copy(material = material, settings = settings, basePreset = null, filamentId = null,
             opacity = FilamentOpacity.infer(null, material), vendor = "", source = "manual"))
     }
@@ -511,7 +512,7 @@ internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Bool
 
 @Composable
 internal fun ScannedSlotEditor(scan: CompanionClient.PhotoScan, count: Int, cancel: () -> Unit,
-                               saved: (List<SpareFilament>) -> Unit) {
+                               destinationId: String? = null, saved: (List<SpareFilament>) -> Unit) {
     var form by remember { mutableStateOf(scan.draft) }
     var invalid by remember { mutableStateOf(emptySet<String>()) }
     var saving by remember { mutableStateOf(false) }
@@ -523,7 +524,7 @@ internal fun ScannedSlotEditor(scan: CompanionClient.PhotoScan, count: Int, canc
             error?.let { Text(it, color = Palette.needsYou) }
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 scan.warnings.forEach { Text(it, color = Palette.secondary) }
-                SpareEditor(form, count, !saving, { form = it }, invalid) { invalid = it }
+                SpareEditor(form, count, !saving, { form = it }, invalid, destinationId = destinationId) { invalid = it }
             }
         }
     }, dismissButton = { TextButton(cancel, enabled = !saving) { Text("Cancel") } }, confirmButton = {
