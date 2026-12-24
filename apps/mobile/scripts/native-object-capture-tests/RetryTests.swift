@@ -45,7 +45,7 @@ struct ChosenPhoto: Equatable { var id: String }
     var stopped: KeptScan?
     func keptScan(_ id: String) -> KeptScan? { stopped ?? savedRun.map { .finished(run: $0) } }
     var client: MacConnection { self }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
         fatalError("Retrying a draft cannot reuse a different project")
     }
     static var removedRun: String?
@@ -138,6 +138,7 @@ struct ChosenPhoto: Equatable { var id: String }
     var latest: Project?
     private var reads = ProjectReads()
     func startRequest() -> Int { reads.start() }
+    var makeFromScanPhotos = true
     func reset() { reads.reset(); latest = nil }
     func project(_ id: String) -> Project? { latest?.id == id ? latest : nil }
     var uploadTasks: [String: Task<Void, Never>] = [:]
@@ -199,6 +200,7 @@ struct ChosenPhoto: Equatable { var id: String }
     @FixtureState var attached: Attached? = nil
     @FixtureState var captureWarning: String? = nil
     @FixtureState var draft = Project()
+    @FixtureState var seededCreated: Project? = nil
     @FixtureState var result: Project? = nil
     @FixtureState var failure: Error? = nil
     @FixtureState var beforeObjectReturn: (() -> Void)? = nil

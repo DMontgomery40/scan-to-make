@@ -1326,7 +1326,7 @@ struct ProjectView: View {
             // #844: at accessibility sizes Print Another's whole name beside the field was wider than the phone, and the
             // bar took the page with it (614 pt on a 402 pt iPhone). There the field and Print each take a row.
             let stacked = typeSize.isAccessibilitySize
-            let pendingPhotos = canCorrect ? (object.pendingPhotos ?? []) : []
+            let pendingPhotos = canCorrect ? (store.corrections.availablePhotos(object) ?? []) : []
             VStack(spacing: 8) {
                 if !pendingPhotos.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {

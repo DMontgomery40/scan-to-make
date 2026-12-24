@@ -143,6 +143,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     var photoSizes by remember { mutableStateOf(listOf<AskSizesForm.Answer>()) }
     var askProblem by remember { mutableStateOf<String?>(null) }
     val messagePhotos = remember { mutableStateOf(listOf<File>()) }
+    var pickingPhotos by remember { mutableStateOf(false) }
     var noteAttempt by remember { mutableStateOf<NoteAttempt?>(null) }
     // An earlier design on the stage (#616): its own pictures and state; the project's actions wait for the newest.
     var viewingDesign by remember(id) { mutableStateOf<String?>(null) }
@@ -178,9 +179,14 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        pickingPhotos = true
         scope.launch {
-            val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
-            gotPhotos(files)
+            try {
+                val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
+                gotPhotos(files)
+            } finally {
+                pickingPhotos = false
+            }
         }
     }
     val pickModel = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -523,7 +529,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     }
                 }
                 // Sends the typed note; not a page action, so it stays plain beside the page's one filled control.
-                SecondaryButton("Send Changes", Modifier.fillMaxWidth().testTag("send-changes"), enabled = note.isNotBlank() && working == null && version == null, icon = CIcons.Send) {
+                SecondaryButton("Send Changes", Modifier.fillMaxWidth().testTag("send-changes"), enabled = note.isNotBlank() && working == null && !pickingPhotos && version == null, icon = CIcons.Send) {
                     run("correct") {
                         val attempt = NoteAttempt.of(noteAttempt, note.trim(), messagePhotos.value.map { it.path }).also { noteAttempt = it }
                         val names = Media.sendPhotos(app.uploader, id, messagePhotos.value, forMessage = true)

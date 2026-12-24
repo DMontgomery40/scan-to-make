@@ -208,7 +208,7 @@ struct NewProjectPane: View {
     private func chooseSeedPhotos() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.jpeg, .png, .heic, .webP]
+        panel.allowedContentTypes = [.jpeg, .png, .heic]
         panel.prompt = "Add"
         if panel.runModal() == .OK { addSeedPhotos(panel.urls) }
     }

@@ -593,7 +593,7 @@ function NewProject({
         aria-label="Target printer"
         data-testid="new-project-target-printer"
         value={displayedDestinationId}
-        disabled={!!draft}
+        disabled={!!draft || !!seededDraft}
         onChange={(e) => setExplicitDestinationId(e.target.value)}
       >
         {printers.map((p) => (
@@ -608,6 +608,7 @@ function NewProject({
     const fitWithoutWords = scanUse === "fit" && !instructions.trim();
     const sizeMissing = scanUse === "fit" ? fitMissing(fitChoice) : undefined;
     const seedPhotos = inputs.filter((i) => i.kind === "photos");
+    const locked = !!seededDraft;
     const closeSeed = () => {
       if (inputs.length) void releaseInputs(inputs.map((i) => i.token));
       onClose();
@@ -620,11 +621,11 @@ function NewProject({
             <h3>What should this scan become?</h3>
             <p className="muted">{seed.title} · {scannedLine(seed)}</p>
           </div>
-          {!initialSeed && <button onClick={() => { setSeed(undefined); setSeededDraft(undefined); setScanUse(undefined); setFitChoice(newFitChoice()); }}>Remove</button>}
+          {!initialSeed && !locked && <button onClick={() => { setSeed(undefined); setSeededDraft(undefined); setScanUse(undefined); setFitChoice(newFitChoice()); }}>Remove</button>}
         </div>
         <div className="segmented">
           {([["copy", COPY_CHOICE], ["fit", FIT_CHOICE]] as const).map(([v, l]) => (
-            <button key={v} aria-pressed={scanUse === v} onClick={() => setScanUse(v)}>{l}</button>
+            <button key={v} aria-pressed={scanUse === v} disabled={locked} onClick={() => setScanUse(v)}>{l}</button>
           ))}
         </div>
         {scanUse === "fit" && (
@@ -632,7 +633,7 @@ function NewProject({
             Exact size
             <div className="segmented">
               {FIT_SIZE_SOURCES.map(([v, l]) => (
-                <button key={v} aria-pressed={fitChoice.source === v} onClick={() => setFitChoice({ ...fitChoice, source: v })}>{l}</button>
+                <button key={v} aria-pressed={fitChoice.source === v} disabled={locked} onClick={() => setFitChoice({ ...fitChoice, source: v })}>{l}</button>
               ))}
             </div>
             <p className="muted">{fitSizeDetail(fitChoice.source)}</p>
@@ -641,7 +642,7 @@ function NewProject({
                 {(["longest", "middle", "shortest"] as const).map((edge) => (
                   <label key={edge} className="field">
                     {edge.charAt(0).toUpperCase() + edge.slice(1)} (mm)
-                    <input inputMode="decimal" value={fitChoice[edge]} placeholder="0"
+                    <input inputMode="decimal" disabled={locked} value={fitChoice[edge]} placeholder="0"
                       onChange={(e) => setFitChoice({ ...fitChoice, [edge]: e.target.value })} />
                   </label>
                 ))}
@@ -652,7 +653,7 @@ function NewProject({
         )}
         <label className="field">
           What do you need?
-          <textarea autoFocus value={instructions} maxLength={8000}
+          <textarea autoFocus disabled={locked} value={instructions} maxLength={8000}
             placeholder={scanUse === "copy" ? "Copy this. Close up the bottom." : "A belt case for it…"}
             onChange={(e) => setInstructions(e.target.value)} />
         </label>
@@ -710,27 +711,38 @@ function NewProject({
                   "Update Counterpart on this computer to attach extra photos when making something from an existing scan.",
                 );
               }
+              const hadDeferred = !!seededDraft;
+              const deferred = hadDeferred || seedPhotos.length > 0;
               let object = seededDraft;
               if (!object) {
                 const created = await call<{ object: Project }>(
                   "objects.makeFromScan",
-                  makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, seedPhotos.length > 0),
+                  makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred),
                 );
                 object = created.object;
-                if (seedPhotos.length > 0) setSeededDraft(object);
+                if (deferred) setSeededDraft(object);
               }
               let finalObject = object;
               if (seedPhotos.length > 0) {
-                const imported = await importSelected(
-                  object.id,
-                  seedPhotos.map((i) => i.token),
-                );
-                if (imported.errors.length) throw new Error(imported.errors.join("\n"));
+                const tokens = seedPhotos.map((i) => i.token);
+                const tokenSet = new Set(tokens);
+                try {
+                  const imported = await importSelected(object.id, tokens);
+                  if (imported.object) {
+                    finalObject = imported.object;
+                    setSeededDraft(imported.object);
+                  }
+                  if (imported.errors.length) throw new Error(imported.errors.join("\n"));
+                } finally {
+                  // import_selected consumes the picker grants up front; remove them so a retry never submits expired tokens.
+                  setInputs((all) => all.filter((x) => !tokenSet.has(x.token)));
+                }
+              }
+              if (deferred) {
                 const started = await call<{ object: Project }>("objects.start", { id: object.id });
                 finalObject = started.object;
               }
               setSeededDraft(undefined);
-              setInputs([]);
               onCreated(finalObject);
             }}>
             {!scanUse ? "Choose what this scan becomes" : fitWithoutWords ? "Say what it should hold or fit" : scanUse === "copy" ? COPY_CHOICE : "Make it"}

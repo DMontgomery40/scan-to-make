@@ -518,20 +518,54 @@ test('objects.makeFromScan imports local photos and HTTP deferStart lets remote 
   assert.equal(deferred.status, 201);
   const remoteId = deferred.json.object.id;
 
-  // Uploading immediately waits for the scan copy gate and lands as request evidence while state is `new`.
+  // Uploading immediately while the scan copies lands as request evidence and is preserved once copy completes.
   const up = await fetch(`${base}/v1/objects/${remoteId}/photos?name=remote-caliper.jpg&forMessage=false`, {
     method: 'POST', headers: {'content-type': 'image/jpeg'}, body: jpg,
   });
   assert.equal(up.status, 200);
-  const afterUpload = await store.get(remoteId);
-  assert.equal(afterUpload.state, 'new');
-  assert.ok(afterUpload.photos.includes('remote-caliper.jpg'));
-  assert.ok((afterUpload.requestPhotos ?? []).includes('remote-caliper.jpg'));
-  assert.equal((afterUpload.pendingPhotos ?? []).length, 0);
+  const afterCopy = await until(() => store.get(remoteId), o => o.state === 'new', 'deferred scan copy completes');
+  assert.ok(afterCopy.photos.includes('remote-caliper.jpg'));
+  assert.ok((afterCopy.requestPhotos ?? []).includes('remote-caliper.jpg'));
+  assert.equal((afterCopy.pendingPhotos ?? []).length, 0);
 
   const started = await call('POST', `/v1/objects/${remoteId}/start`, {});
   assert.equal(started.status, 200);
   const remoteReady = await until(() => store.get(remoteId), o => o.state === 'ready', 'remote seeded with photo');
   assert.ok(remoteReady.photos.includes('remote-caliper.jpg'));
   assert.ok(inputs.at(-1).photos.some(p => p.endsWith('remote-caliper.jpg')), 'pass received the uploaded remote caliper photo');
+
+  // Invalid local photo path fails immediately without leaving an orphaned project behind.
+  const countBefore = (await store.list()).length;
+  await assert.rejects(service.makeFromScan(source.id, {kind: 'fit', instructions: 'Bad photo.', photos: ['/tmp/does-not-exist-caliper.jpg']}));
+  assert.equal((await store.list()).length, countBefore, 'no orphaned project left after invalid local photo');
+});
+
+test('explicitly attached photos are prioritized ahead of scan capture frames when building pass inputs', async t => {
+  const {service, store, inputs} = await fixture(t);
+  const source = await scanned(service, store, 'Scanned camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  // Seed 60 capture frames so naive spreadPick across [photos..., capture...] would drop most attached photos.
+  const captureNames = [];
+  for (let i = 1; i <= 60; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    captureNames.push(name);
+    await store.addFile(source.id, 'capture', name, jpg);
+  }
+  await store.update(source.id, o => ({...o, capture: captureNames}));
+
+  // Attach 8 caliper photos in a follow-up edit and verify every single one reaches the pass.
+  const root = await tempDir('priority-calipers-');
+  const caliperPaths = [];
+  for (let i = 1; i <= 8; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    caliperPaths.push(p);
+  }
+  await service.correct(source.id, 'Resize from these 8 caliper photos.', caliperPaths);
+  await service.settled(source.id);
+  const passedPhotos = inputs.at(-1).photos;
+  assert.equal(passedPhotos.length, 24);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(passedPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} in pass photos: ${JSON.stringify(passedPhotos)}`);
+  }
 });

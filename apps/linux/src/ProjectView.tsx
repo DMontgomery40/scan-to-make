@@ -968,11 +968,6 @@ export function ProjectPage({
                   >
                     Photos{attached.length ? ` (${attached.length})` : ""}…
                   </Action>
-                  {attached.length > 0 && (
-                    <button type="button" onClick={() => setAttached([])}>
-                      Clear photos
-                    </button>
-                  )}
                   <Action
                     className="primary"
                     disabled={!!earlier || !note.trim() || uncertain || !changes.loaded}

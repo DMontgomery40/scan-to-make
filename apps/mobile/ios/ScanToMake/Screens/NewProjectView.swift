@@ -191,13 +191,14 @@ struct NewObjectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     // After a scan the sheet opens on its question, first and whole (U5): nothing half-hidden above it.
-                    if holdsScan { scanUseSection }
+                    if holdsScan { scanUseSection.disabled(seededCreated != nil) }
                     VStack(alignment: .leading, spacing: 8) {
                         Text("What do you need?").font(.headline)
                         TextField(seed != nil ? (scanUse == .copy ? "Copy this. Close up the bottom." : "A belt case for it…")
                                   : job == .copy ? "Copy this. Close up the bottom." : "A hook for my stroller handle…", text: text, axis: .vertical)
                             .lineLimit(3...6)
                             .focused($describing)
+                            .disabled(seededCreated != nil)
                             .padding(14)
                             .glassEffect(.regular, in: .rect(cornerRadius: 20))
                             .accessibilityIdentifier("describe")
@@ -210,7 +211,7 @@ struct NewObjectView: View {
                         Label(publishedLink.host ?? "Published model", systemImage: "link").font(.headline)
                         Text("Your Mac will get the designer’s file and keep its credit.").font(.footnote).foregroundStyle(.secondary)
                     }
-                    targetPrinterSection
+                    targetPrinterSection.disabled(seededCreated != nil)
                     Text(seed == nil ? "Show it" : "Add photos").font(.headline)
                     if seed == nil {
                         // One way to scan: walking round it and the scan rig are the same capture.
@@ -780,29 +781,33 @@ struct NewObjectView: View {
                     throw CompanionError(code: "needs-update", message: unsupported)
                 }
                 let extraPhotos = photos
+                let deferred = seededCreated != nil || !extraPhotos.isEmpty
                 if !extraPhotos.isEmpty && !store.makeFromScanPhotos {
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to attach extra photos when making something from an existing scan.")
                 }
-                let ticket = store.startRequest()
                 var made: Project
                 if let existing = seededCreated {
                     made = existing
                 } else {
-                    do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: !extraPhotos.isEmpty) }
+                    let createTicket = store.startRequest()
+                    do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: deferred) }
                     catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
                         // A Mac from before this route: the action stays offered, and says how to get it.
                         throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")
                     }
-                    store.replace(made, ticket: ticket)
-                    if !extraPhotos.isEmpty { seededCreated = made }
+                    store.replace(made, ticket: createTicket)
+                    if deferred { seededCreated = made }
                 }
                 if !extraPhotos.isEmpty {
                     try await store.mac.sendChosen(made.id, extraPhotos, forMessage: false)
+                    photos = []
+                }
+                if deferred {
+                    let startTicket = store.startRequest()
                     made = try await store.mac.start(made.id)
-                    store.replace(made, ticket: ticket)
+                    store.replace(made, ticket: startTicket)
                 }
                 seededCreated = nil
-                photos = []
                 reuseWords = ""
                 started(made)
             }

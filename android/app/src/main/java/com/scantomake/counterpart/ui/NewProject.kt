@@ -425,14 +425,21 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
     var explicitPrinterPicked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var extraPhotos by remember { mutableStateOf(listOf<File>()) }
     var pendingCamera by remember { mutableStateOf<File?>(null) }
+    var pickingPhotos by remember { mutableStateOf(false) }
     var createdSeed by remember(source.id) { mutableStateOf<Project?>(null) }
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val locked = createdSeed != null
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        pickingPhotos = true
         scope.launch {
-            val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
-            extraPhotos = (extraPhotos + files).take(24)
+            try {
+                val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
+                extraPhotos = (extraPhotos + files).take(24)
+            } finally {
+                pickingPhotos = false
+            }
         }
     }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -470,23 +477,23 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                     Text("What should this scan become?", fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.testTag("scan-use"))
                     Text("${ProjectWords.title(source)} · ${ScanLineage.scannedLine(source)}", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.testTag("scan-use-source"))
                 }
-                if (removable) TextButton(close) { Text("Remove") }
+                if (removable && !locked) TextButton(close) { Text("Remove") }
             }
-            ScanUseChoice(ScanLineage.COPY_CHOICE, "Clean up the scan and print the same thing.", use == "copy", "scan-use-copy") { use = "copy" }
-            ScanUseChoice(ScanLineage.FIT_CHOICE, "A holder, mount, case or adapter. The scan is what it must fit, not the print.", use == "fit", "scan-use-fit") { use = "fit" }
+            ScanUseChoice(ScanLineage.COPY_CHOICE, "Clean up the scan and print the same thing.", use == "copy", "scan-use-copy") { if (!locked) use = "copy" }
+            ScanUseChoice(ScanLineage.FIT_CHOICE, "A holder, mount, case or adapter. The scan is what it must fit, not the print.", use == "fit", "scan-use-fit") { if (!locked) use = "fit" }
             Text("Your computer copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is.", color = Palette.secondary, fontSize = 13.sp)
             if (use == "fit") GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FitSizeChoice(sizes, measureAsked, measureFocus, enabled = !working)
+                FitSizeChoice(sizes, measureAsked, measureFocus, enabled = !working && !locked)
             } }
             Text("What do you need?", fontWeight = FontWeight.SemiBold)
-            OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().testTag("describe"), minLines = 3,
+            OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().testTag("describe"), enabled = !working && !locked, minLines = 3,
                 placeholder = { Text(if (use == "copy") "Copy this. Close up the bottom." else "A belt case for it…") })
             Text("Add photos", fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("seed-choose-photos"), enabled = !working && extraPhotos.size < 24, icon = CIcons.Photo) {
+                SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("seed-choose-photos"), enabled = !working && !pickingPhotos && extraPhotos.size < 24, icon = CIcons.Photo) {
                     pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && extraPhotos.size < 24, icon = CIcons.Camera) {
+                SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && !pickingPhotos && extraPhotos.size < 24, icon = CIcons.Camera) {
                     val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
                 }
             }
@@ -499,7 +506,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             TargetPrinterPicker(
                 catalog = catalog,
                 selectedDestinationId = selectedPrinterId,
-                enabled = !working,
+                enabled = !working && !locked,
                 onSelect = {
                     selectedPrinterId = it
                     explicitPrinterPicked = true
@@ -508,7 +515,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             problem?.let { Text(it, color = Palette.failed, fontSize = 14.sp) }
         }
         PrimaryButton(when { use == null -> "Choose what this scan becomes"; use == "fit" && words.isBlank() -> "Say what it should fit"; use == "copy" -> ScanLineage.COPY_CHOICE; else -> "Send" },
-            Modifier.fillMaxWidth().padding(20.dp, 8.dp).testTag("send"), enabled = ready && !working) {
+            Modifier.fillMaxWidth().padding(20.dp, 8.dp).testTag("send"), enabled = ready && !working && !pickingPhotos) {
             // "I measured" with nothing measured would send no size at all: it goes to the fields and says so there.
             if (use == "fit" && sizes.missing) { measureAsked = true; measureFocus.requestFocus(); return@PrimaryButton }
             working = true; problem = null
@@ -522,15 +529,19 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                         } else null
                     } else null
                     val sendPhotos = extraPhotos
+                    val deferred = createdSeed != null || sendPhotos.isNotEmpty()
                     if (sendPhotos.isNotEmpty() && !hasCapability("makeFromScanPhotos")) {
                         throw CompanionException("needs-update", "Update Counterpart on your computer to attach extra photos when making something from an existing scan.")
                     }
-                    var made = createdSeed ?: app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = sendPhotos.isNotEmpty()).also {
+                    var made = createdSeed ?: app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = deferred).also {
                         state.show(it)
-                        if (sendPhotos.isNotEmpty()) createdSeed = it
+                        if (deferred) createdSeed = it
                     }
                     if (sendPhotos.isNotEmpty()) {
                         Media.sendPhotos(app.uploader, made.id, sendPhotos, forMessage = false)
+                        extraPhotos = emptyList()
+                    }
+                    if (deferred) {
                         made = app.companion.start(made.id)
                         state.show(made)
                     }

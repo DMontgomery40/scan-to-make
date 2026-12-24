@@ -1203,10 +1203,18 @@ export class ObjectService {
       const chosen = this.#resolveNewDestination(request.destinationId);
       const title = projectTitle(source);
       const created = await this.#newProject(words, request.kind, request.kind === 'fit' ? request.fit : undefined, chosen);
+      try {
+        for (const path of request.photos ?? []) {
+          await this.#addFileReceipt(created.id, 'photos', path, false);
+        }
+      } catch (error) {
+        await this.#deps.store.remove(created.id).catch(() => undefined);
+        throw error;
+      }
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
-      void this.#gate(seeded.id, () => this.#bringScan(seeded.id, {photos: request.photos, deferStart: request.deferStart})).catch(() => undefined);
+      void this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart})).catch(() => undefined);
       return this.#emitChanged(seeded);
     });
   }
@@ -1216,7 +1224,7 @@ export class ObjectService {
    * the project in `new` so a remote client can upload extra photos first). On failure the project says so in words
    * that name the source, and Try Again (start) runs this again. Called inside this project's gate.
    */
-  async #bringScan(id: string, opts: {photos?: string[]; deferStart?: boolean} = {}): Promise<StmObject> {
+  async #bringScan(id: string, opts: {deferStart?: boolean} = {}): Promise<StmObject> {
     const object = await this.get(id);
     const from = object.scanFrom;
     if (!from) throw new InvalidStateError('This project has no scan to bring over.');
@@ -1246,14 +1254,17 @@ export class ObjectService {
             if (!name || name.includes('/') || name === '.' || name === '..') continue;
             const info = await lstat(join(at, name)).catch(() => undefined);
             if (!info?.isFile()) continue;
-            await copyFile(join(at, name), join(target, folder, name), fsConstants.COPYFILE_FICLONE);
+            const dest = join(target, folder, name);
+            if (folder === 'photos' && await lstat(dest).then(s => s.isFile()).catch(() => false)) continue;
+            await copyFile(join(at, name), dest, fsConstants.COPYFILE_FICLONE);
           }
         };
         await copy('scan');
         await copy('photos', photos);
         // The capture's photos, depth and camera file: a scan still on the phone's preview is rebuilt from them here.
         await copy('capture');
-        await this.#deps.store.update(id, o => ({...o, state: 'new', progress: undefined, failure: undefined, scan: source.scan, photos,
+        await this.#deps.store.update(id, o => ({...o, state: 'new', progress: undefined, failure: undefined, scan: source.scan,
+          photos: [...new Set([...photos, ...o.photos])],
           ...(source.scanSource ? {scanSource: source.scanSource} : {}), ...(source.capture?.length ? {capture: [...source.capture]} : {}),
           ...(source.captureDepth?.length ? {captureDepth: [...source.captureDepth]} : {}),
           ...(source.captureCompletion ? {captureCompletion: source.captureCompletion} : {}), ...(source.captureCamera ? {captureCamera: source.captureCamera} : {}),
@@ -1261,9 +1272,6 @@ export class ObjectService {
           scanFrom: {id: from.id, title: projectTitle(source)}}));
       });
       copied = true;
-      for (const path of opts.photos ?? []) {
-        await this.#addFileReceipt(id, 'photos', path, false);
-      }
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['scan']}});
       if (opts.deferStart) return this.#emitChanged(await this.get(id));
       return await this.#start(id);
@@ -2345,17 +2353,14 @@ export class ObjectService {
   }
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
-  addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
-    return this.#gate(id, () => this.#addPhoto(id, name, bytes, forMessage));
-  }
-  async #addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+  async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
     await this.get(id);
     await this.#deps.store.addFile(id, 'photos', name, bytes);
     return this.#emitChanged(await this.#deps.store.update(id, o => {
       if (o.photos.includes(name)) return o;
-      // With no model after an initial failure, added evidence is for Try Again.
-      // Preserve the sender's message ownership even if its upload arrives after failure.
-      const requestEvidence = !forMessage && ((o.state === 'new' && o.passes.length === 0) || (o.state === 'failed' && !o.current));
+      // With no model after an initial failure, or while a seeded scan is still being brought over before pass 1,
+      // non-message uploads count as initial request evidence. Preserve message ownership even after failure.
+      const requestEvidence = !forMessage && (((o.state === 'new' || (o.state === 'touching-up' && !o.scan)) && o.passes.length === 0) || (o.state === 'failed' && !o.current));
       return {...o, photos: [...o.photos, name], ...(requestEvidence
         ? {requestPhotos: [...(o.requestPhotos ?? []), name]}
         : {pendingPhotos: [...(o.pendingPhotos ?? []), name]})};
@@ -2392,7 +2397,7 @@ export class ObjectService {
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
     if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
     const name = photoName(path, (await this.get(id)).photos);
-    return {object: await this.#addPhoto(id, name, bytes, forMessage), photoName: name};
+    return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
   /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */
@@ -4273,8 +4278,25 @@ export class ObjectService {
       && (!object.scan || (objectCapture && object.scanSource === 'phone-preview'));
     const capturePhotos = (object.capture ?? []).map(name => join(dir, 'capture', name));
     // Preserve the original/prior context, but never let a later queued message's uploads influence this pass.
+    // Keep explicit project photos (in upload order) ahead of scan capture frames so dozens of capture frames
+    // never crowd out attached caliper/reference photos; if explicit photos themselves exceed the pass cap,
+    // retain this pass's explicit attachments and evenly spread the remainder.
     const pending = new Set(object.pendingPhotos ?? []);
-    const photos = spreadPick([...object.photos.filter(name => !pending.has(name)).map(name => join(dir, 'photos', name)), ...capturePhotos], PHOTOS_PER_PASS);
+    const available = object.photos.filter(name => !pending.has(name));
+    let selectedNames: string[];
+    if (available.length <= PHOTOS_PER_PASS) {
+      selectedNames = available;
+    } else {
+      const mustKeep = new Set((opts.photos ?? []).filter(name => available.includes(name)));
+      const kept = available.filter(name => mustKeep.has(name)).slice(0, PHOTOS_PER_PASS);
+      const rest = available.filter(name => !mustKeep.has(name));
+      const restPicked = new Set(spreadPick(rest, Math.max(0, PHOTOS_PER_PASS - kept.length)));
+      const keepSet = new Set(kept);
+      selectedNames = available.filter(name => keepSet.has(name) || restPicked.has(name));
+    }
+    const explicitPhotos = selectedNames.map(name => join(dir, 'photos', name));
+    const remainingSlots = Math.max(0, PHOTOS_PER_PASS - explicitPhotos.length);
+    const photos = [...explicitPhotos, ...(remainingSlots > 0 ? spreadPick(capturePhotos, remainingSlots) : [])];
     const startedAtMs = Date.now(), stateBefore = object.state;
     // A locate pass designs nothing: it says what it is doing (docs/protocols/seats.md).
     const passWords = (id: StageId, chosen: DesignEngine, passKindNow: PassKind) => opts.locate && id === 'working' ? 'Finding where the object sits' : stageWords(id, chosen, passKindNow);
