@@ -32,14 +32,12 @@ Make`) keep the old name.
 
 ## Docs
 
-- **Product:** the PRD, [`docs/design/overhaul/PRD.md`](docs/design/overhaul/PRD.md), with a mockup of every screen in
-  [`docs/design/overhaul/screens/`](docs/design/overhaul/screens/); the consumer journey in
-  [`docs/design/journey.md`](docs/design/journey.md).
+- **Operating & architecture:** build, test, and deploy commands in [`docs/operations.md`](docs/operations.md);
+  architecture, hosts, and paths in [`docs/infrastructure.md`](docs/infrastructure.md).
 - **Protocols:** the phone's API ([`objects-api.md`](docs/protocols/objects-api.md)), events and notifications
   ([`events.md`](docs/protocols/events.md)), the Mac app's control socket ([`local-control.md`](docs/protocols/local-control.md)),
   settings ([`settings.md`](docs/protocols/settings.md)) and CloudKit ([`cloudkit.md`](docs/protocols/cloudkit.md)).
-- **Status:** start with the working PRD, [`docs/design/overhaul/PRD.md`](docs/design/overhaul/PRD.md) (§0), then
-  [`docs/status/handoff.md`](docs/status/handoff.md).
+- **Status:** current release snapshot in [`docs/status/handoff.md`](docs/status/handoff.md).
 - **Brand:** [`docs/brand/`](docs/brand/): the app icon and the mark.
 
 ## Checks

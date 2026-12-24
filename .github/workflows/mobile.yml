@@ -89,7 +89,7 @@ jobs:
           if not kind: sys.exit("::error::No iPhone simulator type for " + runtime["name"])
           preferred = [{"identifier": kind}]
           print("SIM_RUNTIME=" + runtime["identifier"]); print("SIM_TYPE=" + preferred[-1]["identifier"])
-          # Every layout (PRD §6.1): the same build's layout tests also run at regular width on an iPad.
+          # Every layout: the same build's layout tests also run at regular width on an iPad.
           ipads = {t["identifier"]: t["name"] for t in data["devicetypes"] if t.get("productFamily") == "iPad"}
           supported = [t["identifier"] for t in runtime.get("supportedDeviceTypes", []) if t["identifier"] in ipads]
           air = [t for t in supported if ipads[t].startswith("iPad Air 11")]
@@ -131,7 +131,7 @@ jobs:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 \
             -resultBundlePath "$RESULTS/iphone.xcresult" || iphone=$?
           echo "iPhone unit and UI tests: exit $iphone"
-          # Regular width: the starters, the New button and search on the iPad layout (PRD §6.1).
+          # Regular width: the starters, the New button and search on the iPad layout.
           ipad=0
           xcodebuild test-without-building -xctestrun "${manifests[0]}" \
             -destination "platform=iOS Simulator,id=$IPAD" -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 120 -maximum-test-execution-time-allowance 300 \

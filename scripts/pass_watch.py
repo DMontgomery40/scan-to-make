@@ -8,9 +8,6 @@ is written, moved or started on the machine it reads.
     python3 scripts/pass_watch.py --host mac                 # the most recently active pass on David's Mac, live
     python3 scripts/pass_watch.py --host mac --project b8158144 --once   # that project's latest pass, as a timeline
     python3 scripts/pass_watch.py --file path/to/session.jsonl --once    # a copied transcript
-
-David, Nov 16: "don't passively wait the time while it's running is the most valauble opportunity to understand
-what it is doing, it might be in some ridic loop or using the wrong tools" (#859).
 """
 from __future__ import annotations
 
@@ -27,7 +24,7 @@ import time
 from dataclasses import dataclass, field
 
 PASS_GLOB = "~/.claude/projects/*Scan-to-Make-capture-objects-{project}*passes-pass-*/*.jsonl"
-# A turn this large is the #859 pattern: a whole design planned in one thought (pass A, Nov 11: 128,000 tokens, 24 min).
+# A turn this large matches the #859 pattern: a whole design planned in one huge thought.
 BIG_TURN_TOKENS = 20_000
 
 

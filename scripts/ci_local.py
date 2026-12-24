@@ -218,8 +218,7 @@ def load_lane(workspace=None):
 @contextlib.contextmanager
 def ios_lock(label, exclusive=False, max_minutes=10, workspace=None):
     """Hold the Mac's build lane (scripts/lane.py): one of two slots, or both when exclusive. Waiters queue in
-    arrival order and are told who holds the lane (David, 2026-11-01: load average 672 with three simulator runs
-    at once; Nov 10: two slots, so an install need not wait behind a 22-minute UI job)."""
+    arrival order and are told who holds the lane so concurrent simulator runs do not saturate the Mac."""
     lane = load_lane(workspace)
     with lane.hold(label, exclusive=exclusive, max_minutes=max_minutes,
                    log=lambda text: print(text, flush=True)) as held:
@@ -384,8 +383,7 @@ LINUX_JOBS = '/var/tmp/stm-ci'
 
 
 def run_linux(spec, workspace, directory, host):
-    """Run an ubuntu job on a Linux box from the Mac, so the Mac only does Apple work (David, 2026-11-01:
-    "i want those boxes 3 feet from being doing nothing as the project is bottlenecked by one mac box")."""
+    """Run an ubuntu job on a Linux box from the Mac so the Mac only does Apple work."""
     q = shlex.quote
     remote = output(['ssh', host, 'mkdir -p '+LINUX_JOBS+' && mktemp -d '+LINUX_JOBS+'/job-XXXXXXXX'])
     if not re.fullmatch(re.escape(LINUX_JOBS)+r'/job-[A-Za-z0-9]{8}', remote): raise RuntimeError('Unexpected remote job folder: '+remote)

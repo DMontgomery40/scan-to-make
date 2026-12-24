@@ -1,7 +1,5 @@
-// The capture companion's front proxy, which can make a run's Mac behave as a real one does on a bad day. Every
-// ux_screens capture talked to a companion on loopback that answered instantly and never refused, so the app was never
-// seen waiting for a 2–192 MB scan or being refused one. David, Nov 10, after "What you scanned" stayed blank on his
-// phone: "you are STILL ALLLOWING BAD UX TO MAKE IT THROUGH THE GATE, UNREAL".
+// The capture companion's front proxy for testing slow, refusing, or unreachable companion links.
+// Loopback captures otherwise answer immediately and never exercise waiting or failure states.
 //
 // Only the proxy the tool owns changes behaviour; the companion and the app run their shipping code unchanged.
 // A reply is a file when its content type isn't JSON (models, scans, pictures); everything else is the JSON API.

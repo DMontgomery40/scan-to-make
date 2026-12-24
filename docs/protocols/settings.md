@@ -10,13 +10,13 @@ Implemented sections:
 - `notifications.mac`: event-type → boolean overrides for Mac notifications.
 - `notifications.devices`: device ID → event-type → boolean saved phone preferences.
 - `general`: optional `openAtLogin`, `showInDock`, and `keepAwake` booleans, and `autoUpdateMcps`.
-- `general.autoUpdateMcps`: "Keep printer software up to date" (Settings → Printers; PRD §8.10). The companion's own
+- `general.autoUpdateMcps`: "Keep printer software up to date" (Settings → Printers). The companion's own
   choice, not the Mac's: it is `true` in every response unless the person turned it off (a new install and a settings
   file from before the key both read `true`), and `false` stays `false`. Off means the printer MCPs change only when
   the person presses Update or Move. On: Counterpart's own copies and its npx pins are updated in place, and a printer
   on a global npm install is moved to Counterpart's own copy (the global install is never changed). A copy the person
   manages (a git checkout, a global install reached through ssh), one on another computer, or one Counterpart can't tell
-  is never changed by itself (PRD §8.10).
+  is never changed by itself.
 
 The companion serializes load/merge/validate/write, deep-merges nested partial patches,
 retains explicit false values and unknown top-level stored sections, and emits
@@ -138,7 +138,7 @@ Design passes receive the latest spare colours grouped by material and product n
 
 ## The code design engine (`cad`)
 
-`cad` is the printer MCP's code design engine (PRD §8.9), as the companion reads it from the MCP's own `cad_status`
+`cad` is the printer MCP's code design engine, as the companion reads it from the MCP's own `cad_status`
 on the printer MCP it runs (after any Update or Move override): `{state, message, server?, seconds?, result?, canSetUp}`.
 The words are the companion's, from `cad_status`'s `ready` and `configured`, plus a `size` line from its `storage`
 (expected download and installed size before Set Up, the measured size after). A finished Set Up shows the MCP's own

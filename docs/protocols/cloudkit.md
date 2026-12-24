@@ -1,6 +1,6 @@
 # CloudKit: the phone's view of the Mac away from home
 
-Counterpart for Mac mirrors projects and events into the user's own private CloudKit database, and runs the commands the phone writes back (PRD §8.8, §9.2, §9.3, §12). There is no server and no account: everything stays in the user's iCloud. The Mac side is `apps/mac/App/CloudSync.swift` and `EventRelay.swift`.
+Counterpart for Mac mirrors projects and events into the user's own private CloudKit database, and runs the commands the phone writes back. There is no server and no account: everything stays in the user's iCloud. The Mac side is `apps/mac/App/CloudSync.swift` and `EventRelay.swift`.
 
 | | |
 |---|---|
@@ -8,7 +8,7 @@ Counterpart for Mac mirrors projects and events into the user's own private Clou
 | Database | private |
 | Zone | `Counterpart` (owner: the current user). The Mac creates it on its first save. |
 
-Delivery depends on the Mac app running (PRD §8.8). After a restart the Mac writes every missed event record; it notifies on the Mac only for events from the last ten minutes, plus `print.done`, `print.failed`, `pass.ready` and `pass.ask` that still stand, once each.
+Delivery depends on the Mac app running. After a restart the Mac writes every missed event record; it notifies on the Mac only for events from the last ten minutes, plus `print.done`, `print.failed`, `pass.ready` and `pass.ask` that still stand, once each.
 
 ## `CounterpartEvent` (the Mac writes)
 
@@ -41,7 +41,7 @@ The Mac deletes its own event records 7 days after `createdAt` (a daily sweep ov
 |---|---|---|
 | `projectId` | String | |
 | `title` | String | |
-| `state` | String | the PRD §4 stage, as CounterpartKit's `ProjectPhase` and the companion's `status.phase` spell it: `draft`, `sending`, `working`, `needs-you`, `ready`, `preparing`, `printing`, `printed`, `sent`, `failed`, `unknown` |
+| `state` | String | the project stage, as CounterpartKit's `ProjectPhase` and the companion's `status.phase` spell it: `draft`, `sending`, `working`, `needs-you`, `ready`, `preparing`, `printing`, `printed`, `sent`, `failed`, `unknown` |
 | `stateText` | String | the status line, e.g. "Printing on P1S · 42% · 38 min left" |
 | `updatedAt` | Date | |
 | `openAsk` | String? | the question while the project needs the person |
@@ -62,7 +62,7 @@ The Mac deletes its own event records 7 days after `createdAt` (a daily sweep ov
 
 ## `CounterpartMac` (the Mac writes)
 
-This Mac, published so a phone on the same Apple Account finds it and enrols by itself, with no code (PRD §5.10). `recordName` is the `macId`. The Mac rewrites it on launch, whenever one of its addresses changes, and every 5 minutes while the app runs. Each write carries a fresh enrolment token from the companion's `pairing.icloudToken`. Only the owner's Apple Account can read the private database, and the token is single-use, valid for 10 minutes and pinned to this Mac's key.
+This Mac, published so a phone on the same Apple Account finds it and enrols by itself, with no code. `recordName` is the `macId`. The Mac rewrites it on launch, whenever one of its addresses changes, and every 5 minutes while the app runs. Each write carries a fresh enrolment token from the companion's `pairing.icloudToken`. Only the owner's Apple Account can read the private database, and the token is single-use, valid for 10 minutes and pinned to this Mac's key.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -78,7 +78,7 @@ The phone reads every `CounterpartMac` record on first launch, or whenever it ha
 
 ## `CounterpartDevice` (the phone writes)
 
-The phone's Live Activity tokens when it isn't on the LAN (PRD §8.8). On the LAN they go to the companion instead (`POST /v1/devices/live-activity-tokens`). The Mac reads both and sends each push through the relay; tokens never go anywhere else.
+The phone's Live Activity tokens when it isn't on the LAN. On the LAN they go to the companion instead (`POST /v1/devices/live-activity-tokens`). The Mac reads both and sends each push through the relay; tokens never go anywhere else.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -90,7 +90,7 @@ The phone overwrites its one record whenever a token changes. The Mac reads it t
 
 ## `CounterpartCommand` (the phone writes)
 
-Written by the phone when it can't reach the Mac directly (PRD §9.3). The printer MCP's own confirmation is answered with `confirm`.
+Written by the phone when it can't reach the Mac directly. The printer MCP's own confirmation is answered with `confirm`.
 
 | Field | Type | Notes |
 |---|---|---|
@@ -110,7 +110,7 @@ Written by the phone when it can't reach the Mac directly (PRD §9.3). The print
 | `answerAsk` | `{bestGuess?, text?}`; photos answer it with `bestGuess: false` | `objects.answerCloseup` |
 | `confirm` | `{confirmationId, answer: {action, content?}}` | `objects.answerPrintConfirmation` |
 | `pause`, `resume`, `cancel` | `{}` | `objects.pausePrint`, `objects.resumePrint`, `objects.cancelPrint` |
-| `status` | `{status: "works" \| "needs-changes", note?}`: "Did it fit?" answered from a notification (PRD §9.1). Needs Changes with words carries them as `note`; the Mac sends them with `objects.correct` once the status is set (one record, because commands run concurrently) | `objects.settings.set`, then `objects.correct` |
+| `status` | `{status: "works" \| "needs-changes", note?}`: "Did it fit?" answered from a notification. Needs Changes with words carries them as `note`; the Mac sends them with `objects.correct` once the status is set (one record, because commands run concurrently) | `objects.settings.set`, then `objects.correct` |
 
 How the Mac handles a command:
 - Each command runs apart from the reader and from the others, so a `pause` waiting on the printer's confirmation doesn't hold back the `confirm` that answers it. Its results are written in order by one writer.
@@ -124,13 +124,13 @@ How the Mac handles a command:
 
 ## Schema
 
-- **`type` on `CounterpartEvent` must be Queryable.** The phone's `CKQuerySubscription`s (PRD §9.2) filter on it.
+- **`type` on `CounterpartEvent` must be Queryable.** The phone's `CKQuerySubscription`s filter on it.
 - Development builds create record types as they first save. Production needs the schema deployed.
 
 ## Before the first production deploy
 
 1. In CloudKit Console, open `iCloud.com.scantomake.counterpart` → Development and check that all five types (`CounterpartEvent`, `CounterpartProject`, `CounterpartCommand`, `CounterpartMac`, and `CounterpartDevice`) exist with the fields above (save one of each from a development build if any is missing).
 2. Add a **Queryable** index on `CounterpartEvent.type`.
-3. **Deploy Schema Changes** to Production. Developer ID and App Store builds use production (PRD §8.8).
+3. **Deploy Schema Changes** to Production. Developer ID and App Store builds use production.
 4. Use the Mac production release script, which selects `STM_ENTITLEMENTS_SUFFIX=+CloudKitProduction` and a matching Developer ID CloudKit profile, so CloudKit and command pushes both use Production. The phone's App Store Connect export must also select CloudKit Production. See [distribution](../distribution.md) for signed-artifact checks and the production Live Activity relay address.
 5. On a Mac and a phone signed in to the same iCloud account: a print event appears as a `CounterpartEvent`, the project as a `CounterpartProject`, and a `pause` command written from the phone comes back `done`.

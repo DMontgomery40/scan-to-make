@@ -1,6 +1,6 @@
 # Counterpart for Mac
 
-A normal Mac app for macOS 27 with a menu bar extra (PRD `docs/design/overhaul/PRD.md` §7). It is built from
+A normal Mac app for macOS 27 with a menu bar extra. It is built from
 SwiftUI scenes only:
 
 - `Window` "Counterpart" (`main`): the sidebar groups projects as Now, Needs you, Ready and Printed, then the
@@ -16,15 +16,14 @@ SwiftUI scenes only:
 There is a Dock icon by default; Settings → General → Show in Dock hides it (the activation policy is set once
 at launch and when that setting changes). Opened by hand, the app shows its window, or the pairing code until a
 phone is paired and set up; launched at login it stays in the menu bar. Quit reads "Quit Counterpart (your phone
-stops getting updates)", because delivery to the phone runs in this app (PRD §8.8).
+stops getting updates)", because delivery to the phone runs in this app.
 
-Every word about a project comes from `ControlKit/ObjectWords.swift` (PRD §4), which prefers the companion's own
+Every word about a project comes from `ControlKit/ObjectWords.swift`, which prefers the companion's own
 `status` line when it serves one; `packages/CounterpartKit` replaces it when that lands. Features the running
 companion lacks (its `status.get` capability flags) show a sentence saying so instead of failing.
 
-**Delivery (PRD §8.8).** `EventRelay` long-polls the companion's `events.wait` (25 s) from a cursor kept in
-UserDefaults. Each event becomes a Mac notification per Settings → General (defaults from PRD §9.1's Mac column;
-progress off), a `CounterpartEvent` record and a `CounterpartProject` upsert in the user's private CloudKit database
+**Delivery.** `EventRelay` long-polls the companion's `events.wait` (25 s) from a cursor kept in
+UserDefaults. Each event becomes a Mac notification per Settings → General (progress off by default), a `CounterpartEvent` record and a `CounterpartProject` upsert in the user's private CloudKit database
 (docs/protocols/cloudkit.md), and, when Settings → Advanced turns the relay on, a Live Activity push through
 `counterpart.dtmont.com/relay/v1` (services/relay/docs.md). After a restart, events older than ten minutes are
 synced but not shown, except `print.done`, `print.failed`, `pass.ready` and `pass.ask` that still stand, once each.
