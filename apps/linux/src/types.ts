@@ -329,13 +329,89 @@ export interface PrinterCatalog {
   defaultDestinationId?: string;
   destinations: Printer[];
 }
+export type FilamentOpacity = "opaque" | "translucent" | "clear";
+export interface FilamentSlicerSettings {
+  nozzleTempInitial?: number;
+  nozzleTemp?: number;
+  nozzleTempMin?: number;
+  nozzleTempMax?: number;
+  bedTempTexturedInitial?: number;
+  bedTempTextured?: number;
+  bedTempSmoothInitial?: number;
+  bedTempSmooth?: number;
+  bedTempCoolInitial?: number;
+  bedTempCool?: number;
+  bedTempSuperTackInitial?: number;
+  bedTempSuperTack?: number;
+  bedTempEngInitial?: number;
+  bedTempEng?: number;
+  chamberTemp?: number;
+  softeningTemp?: number;
+  flowRatio?: number;
+  maxVolumetricSpeed?: number;
+  pressureAdvance?: number | null;
+  diameterMm?: number;
+  density?: number;
+  shrinkagePct?: number;
+  costPerKg?: number;
+  fanMinSpeed?: number;
+  fanMaxSpeed?: number;
+  noCoolingFirstLayers?: number;
+  fullFanSpeedLayer?: number;
+  slowDownLayerTime?: number;
+  slowDownMinSpeed?: number;
+  overhangFanSpeed?: number;
+  auxFanSpeed?: number;
+  exhaustFanSpeed?: number;
+  retractionLength?: number | null;
+  retractionSpeed?: number | null;
+  zHop?: number | null;
+  wipe?: boolean | null;
+  wipeDistance?: number | null;
+  dryingTemp?: number | null;
+  dryingHours?: number | null;
+  requiredNozzleHrc?: number | null;
+}
+export interface FilamentPreset {
+  id: string;
+  displayName: string;
+  vendor: string;
+  material: string;
+  source: "user" | "system";
+  inherits?: string;
+  filamentId?: string;
+  defaultColour?: string;
+  defaultOpacity: FilamentOpacity;
+  settings: FilamentSlicerSettings;
+}
+export interface FilamentCatalog {
+  slicer?: string;
+  model?: string;
+  nozzleDiameter?: string;
+  presets: FilamentPreset[];
+  fallbackDefaults: Record<string, FilamentSlicerSettings>;
+}
 export interface SpareFilament {
+  opacity?: FilamentOpacity;
+  vendor?: string;
+  finish?: string;
+  basePreset?: string;
+  filamentId?: string;
+  settings?: FilamentSlicerSettings;
+  notes?: string;
+  source?: "manual" | "preset" | "slicer-import";
   id: string;
   material: string;
   colour: string;
   name?: string;
 }
-export type SpareFilamentDraft = Omit<SpareFilament, "id"> & { id?: string };
+export type SpareFilamentForm = Omit<SpareFilament, "id"> & { id?: string };
+export type SpareFilamentDraft = SpareFilamentForm;
+export type SlotDeclaration = { destinationId: string } & (
+  { external: true; nozzle?: "main" | "deputy" } | { amsId: number; trayId: number }
+) &
+  ({ libraryFilamentId: string } | { clear: true });
+
 export interface PlateLayoutItem {
   id: string;
   updatedAtMs: number;
@@ -352,6 +428,8 @@ export interface Printer {
   folder?: string;
   mcpId?: string;
   capabilities?: Record<string, unknown> & {
+    filamentPresets?: boolean;
+    customFilaments?: boolean;
     plateLayout?: boolean;
     plateFilamentLimit?: number;
   };
@@ -361,6 +439,7 @@ export interface Printer {
   incomplete?: { missing: string[]; fill: Record<string, string> };
 }
 export interface Filament {
+  opacity?: FilamentOpacity;
   slot: number;
   colour: string;
   material: string;
@@ -382,7 +461,7 @@ export interface Filament {
  */
 export interface UnavailableFilament
   extends Pick<Filament, "slot" | "destinationId">,
-    Partial<Pick<Filament, "name" | "material" | "colour" | "filamentId">> {
+    Partial<Pick<Filament, "opacity" | "name" | "material" | "colour" | "filamentId">> {
   label: string;
   feed: string;
   reason: string;
@@ -442,6 +521,8 @@ export interface Estimate {
   slicerWarning?: string;
 }
 export interface HostStatus {
+  buildId?: string | null;
+  appliedBuildId?: string | null;
   configured: boolean;
   running: boolean;
   stateDir: string;

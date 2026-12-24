@@ -7,6 +7,23 @@ import { Modal } from "./ui";
 export interface PlatePlan {
   printer: Printer;
   projects: Project[];
+  unanchored?: boolean;
+}
+
+export function topLevelPlan(
+  printers: Printer[],
+  projects: Project[],
+  defaultId?: string,
+): PlatePlan | undefined {
+  const eligible = projects.filter(plateEligible);
+  const supported = printers.filter((p) => p.capabilities?.plateLayout === true);
+  if (eligible.length < 2 || !supported.length) return;
+  const preferred = printDestination(supported, defaultId);
+  const printer =
+    preferred ??
+    supported.find((p) => printDestination(supported, p.id)) ??
+    supported[0];
+  return { printer, projects: eligible, unanchored: true };
 }
 
 export function planPlate(
@@ -32,8 +49,11 @@ export function PlatePlanner({
   printers: Printer[];
   finish: (plate?: Project) => void;
 }) {
-  const [first] = plan.projects;
-  const [selection, select] = useState(() => new Map([[first, Symbol()]]));
+  const [target, setTarget] = useState(plan.printer.id);
+  const first = plan.unanchored ? undefined : plan.projects[0];
+  const [selection, select] = useState(
+    () => new Map<Project, symbol>(first ? [[first, Symbol()]] : []),
+  );
   const [shared, setShared] = useState(false);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
@@ -42,11 +62,11 @@ export function PlatePlanner({
   const locked = busy || uncertain;
   const items = plateItems(selection, shared);
   const colors = new Set(items.map((item) => item.filament)).size;
-  const printer = printDestination(printers, plan.printer.id);
+  const printer = printDestination(printers, target);
   const limit = printer?.capabilities?.plateFilamentLimit;
   const problem =
     printer?.capabilities?.plateLayout !== true
-      ? "This printer is no longer available for Print Together. Close this window and check the printer."
+      ? "This printer is no longer available for Print Together. Choose an available printer."
       : limit !== undefined && colors > limit
         ? `This printer supports up to ${limit} colors on one plate. Share a spool or choose fewer projects.`
         : "";
@@ -82,9 +102,41 @@ export function PlatePlanner({
       }}
     >
       <p>
-        Arrange 2–64 finished STL projects on one plate for {plan.printer.name}.
-        The original projects stay unchanged.
+        Arrange 2–64 finished STL projects on one plate. The original projects
+        stay unchanged.
       </p>
+      <label className="field">
+        Printer
+        <select
+          aria-label="Print Together printer"
+          disabled={locked}
+          value={target}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            setError("");
+          }}
+        >
+          {!printers.some(
+            (p) => p.id === target && p.capabilities?.plateLayout,
+          ) && (
+            <option value={target} disabled>
+              Unavailable
+            </option>
+          )}
+          {printers
+            .filter((p) => p.capabilities?.plateLayout)
+            .map((p) => (
+              <option
+                key={p.id}
+                value={p.id}
+                disabled={!printDestination(printers, p.id)}
+              >
+                {p.name}
+                {p.state === "offline" ? " · Offline" : ""}
+              </option>
+            ))}
+        </select>
+      </label>
       <div className="segmented">
         <button
           disabled={locked}
@@ -163,7 +215,7 @@ export function PlatePlanner({
             </div>
           );
         })}
-        {filtered.length === 1 && (
+        {filtered.length === (first ? 1 : 0) && (
           <p>
             {plan.projects.length === 1
               ? "Add another finished STL project to print together."

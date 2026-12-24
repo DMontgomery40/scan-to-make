@@ -16,6 +16,10 @@ pub fn allowed(method: &str) -> bool {
             | "objects.get"
             | "objects.makePlate"
             | "filaments.list"
+            | "filaments.presets"
+            | "filaments.import"
+            | "printers.filaments"
+            | "printers.setSlot"
             | "filaments.save"
             | "filaments.remove"
             | "objects.create"
@@ -89,11 +93,82 @@ fn uuid(value: &Value) -> bool {
             })
     })
 }
+// The editor and native boundary share the numeric ranges in the companion contract.
+fn valid_slicer_settings(value: &Value) -> bool {
+    static RULES: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../src/filament-fields.json")).unwrap()
+    });
+    let Some(settings) = value.as_object() else {
+        return false;
+    };
+    let ordered = |a: &str, b: &str| {
+        value[a]
+            .as_f64()
+            .zip(value[b].as_f64())
+            .is_none_or(|(x, y)| x <= y)
+    };
+    settings.iter().all(|(key, v)| {
+        if key == "wipe" {
+            return v.is_null() || v.is_boolean();
+        }
+        let Some(rule) = RULES.get(key) else {
+            return false;
+        };
+        (rule["nullable"] == true && v.is_null())
+            || v.as_f64().is_some_and(|n| {
+                n >= rule["min"].as_f64().unwrap()
+                    && n <= rule["max"].as_f64().unwrap()
+                    && (rule["integer"] != true || n.fract() == 0.0)
+            })
+    }) && ordered("nozzleTempMin", "nozzleTempMax")
+        && ordered("nozzleTemp", "nozzleTempMax")
+        && ordered("nozzleTempInitial", "nozzleTempMax")
+        && ordered("fanMinSpeed", "fanMaxSpeed")
+}
 fn valid_params(method: &str, params: &Value) -> bool {
     let Some(fields) = params.as_object() else {
         return false;
     };
+    let bounded = |v: &Value, min, max| {
+        v.as_str()
+            .is_some_and(|s| (min..=max).contains(&s.encode_utf16().count()))
+    };
+    let destination = |v: &Value| bounded(v, 1, 256);
     match method {
+        "filaments.presets" | "filaments.import" => fields.iter().all(|(k, v)| match k.as_str() {
+            "destinationId" => destination(v),
+            "material" if method == "filaments.presets" => bounded(v, 0, 48),
+            "query" if method == "filaments.presets" => bounded(v, 0, 120),
+            "presetIds" if method == "filaments.import" => v
+                .as_array()
+                .is_some_and(|ids| ids.len() <= 128 && ids.iter().all(|id| bounded(id, 1, 200))),
+            _ => false,
+        }),
+        "printers.filaments" => fields.len() == 1 && destination(&params["destinationId"]),
+        "printers.setSlot" => {
+            let external = params["external"] == true;
+            destination(&params["destinationId"])
+                && (external || (fields.contains_key("amsId") && fields.contains_key("trayId")))
+                && ((params["clear"] == true) != fields.contains_key("libraryFilamentId"))
+                && fields.iter().all(|(k, v)| match k.as_str() {
+                    "destinationId" => true,
+                    "libraryFilamentId" => uuid(v),
+                    "clear" | "external" => v.is_boolean(),
+                    "amsId" => !external && v.as_u64().is_some_and(|n| n <= 135),
+                    "trayId" => !external && v.as_u64().is_some_and(|n| n <= 8),
+                    "nozzle" => external && matches!(v.as_str(), Some("main" | "deputy")),
+                    _ => false,
+                })
+        }
+        "objects.estimate" | "objects.print" => {
+            params.get("libraryFilamentId").is_none_or(uuid)
+                && params.get("libraryFilamentIds").is_none_or(|v| {
+                    v.as_array().is_some_and(|ids| {
+                        (1..=64).contains(&ids.len())
+                            && ids.iter().all(|id| id.is_null() || uuid(id))
+                    })
+                })
+        }
         "filaments.list" => fields.is_empty(),
         "filaments.remove" => fields.len() == 1 && uuid(&params["id"]),
         "filaments.save" => {
@@ -104,16 +179,30 @@ fn valid_params(method: &str, params: &Value) -> bool {
                     !s.is_empty() && s.encode_utf16().count() <= max && !invalid.is_match(s)
                 })
             };
-            fields
-                .keys()
-                .all(|k| matches!(k.as_str(), "id" | "material" | "colour" | "name"))
-                && params.get("id").is_none_or(uuid)
-                && label(&params["material"], 48)
-                && params.get("name").is_none_or(|v| label(v, 80))
+            label(&params["material"], 48)
                 && params["colour"].as_str().is_some_and(|s| {
-                    s.len() == 7
+                    matches!(s.len(), 7 | 9)
                         && s.starts_with('#')
                         && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                && fields.iter().all(|(k, v)| match k.as_str() {
+                    "material" | "colour" => true,
+                    "id" => uuid(v),
+                    "name" => label(v, 80),
+                    "vendor" => label(v, 64),
+                    "finish" => label(v, 48),
+                    "basePreset" => label(v, 200),
+                    "notes" => label(v, 240),
+                    "filamentId" => v.as_str().is_some_and(|s| {
+                        (1..=32).contains(&s.trim().len())
+                            && s.trim()
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                    }),
+                    "source" => matches!(v.as_str(), Some("manual" | "preset" | "slicer-import")),
+                    "opacity" => matches!(v.as_str(), Some("opaque" | "translucent" | "clear")),
+                    "settings" => valid_slicer_settings(v),
+                    _ => false,
                 })
         }
         "printers.setDefault" => {
@@ -162,6 +251,9 @@ pub fn deadline(method: &str, params: &Value) -> u64 {
     // Allow delivery time beyond most companion deadlines. Never retry a write.
     match method {
         "objects.correct" | "printers.route" => 27_000,
+        "filaments.import" | "filaments.presets" | "printers.filaments" | "printers.setSlot" => {
+            132_000
+        }
         "objects.makePlate" => 180_000,
         // Its slice may take 600 s on the companion (630 s with what it reads first).
         "objects.estimate" => 632_000,
@@ -315,7 +407,11 @@ mod tests {
     #[test]
     fn validates_the_default_printer() {
         assert!(validate("printers.setDefault", &json!({"destinationId":"workshop"})).is_ok());
-        assert!(validate("printers.setDefault", &json!({"destinationId":"x".repeat(256)})).is_ok());
+        assert!(validate(
+            "printers.setDefault",
+            &json!({"destinationId":"x".repeat(256)})
+        )
+        .is_ok());
         for bad in [
             json!({}),
             json!([]),
@@ -332,6 +428,58 @@ mod tests {
             deadline("printers.setDefault", &json!({})),
             deadline("printers.chooseMcp", &json!({}))
         );
+    }
+    #[test]
+    fn filament_controls_accept_only_structured_inputs() {
+        let id = uuid::Uuid::new_v4().to_string();
+        for (method, args) in [
+            (
+                "filaments.presets",
+                json!({"material":"PLA","query":"Silk"}),
+            ),
+            ("filaments.import", json!({"presetIds":["PLA"]})),
+            ("printers.filaments", json!({"destinationId":"h3c"})),
+            (
+                "printers.setSlot",
+                json!({"destinationId":"h3c","amsId":0,"trayId":8,"libraryFilamentId":id}),
+            ),
+            (
+                "printers.setSlot",
+                json!({"destinationId":"h3c","external":true,"nozzle":"deputy","clear":true}),
+            ),
+        ] {
+            assert!(validate(method, &args).is_ok());
+            assert!(validate(method, &json!({"path":"/tmp"})).is_err());
+        }
+        assert!(validate(
+            "printers.setSlot",
+            &json!({"destinationId":"h","amsId":0,"trayId":9,"clear":true})
+        )
+        .is_err());
+        for method in ["objects.estimate", "objects.print"] {
+            assert!(validate(method, &json!({"libraryFilamentIds":[null,id]})).is_ok());
+            assert!(validate(method, &json!({"libraryFilamentId":id})).is_ok());
+            assert!(validate(method, &json!({"libraryFilamentIds":["bad"]})).is_err());
+        }
+    }
+    #[test]
+    fn rich_spool_settings_and_opacity() {
+        let mut args = json!({"material":"PETG","colour":"#00AAFF80","opacity":"translucent","vendor":"Test","source":"preset","basePreset":"Test PETG","settings":{"wipe":false,"pressureAdvance":null,"flowRatio":0.96}});
+        assert!(validate("filaments.save", &args).is_ok());
+        args["colour"] = json!("#00000000");
+        args["opacity"] = json!("clear");
+        assert!(validate("filaments.save", &args).is_ok());
+        for bad in [
+            json!({"fanMinSpeed":90,"fanMaxSpeed":80}),
+            json!({"nozzleTempMin":250,"nozzleTempMax":220}),
+            json!({"nozzleTemp":351}),
+            json!({"wipe":1}),
+            json!({"density":null}),
+            json!({"other":0}),
+        ] {
+            args["settings"] = bad;
+            assert!(validate("filaments.save", &args).is_err());
+        }
     }
     #[test]
     fn validates_spare_filaments() {
@@ -351,7 +499,7 @@ mod tests {
             ("name", json!("x".repeat(81))),
             ("material", json!("a\nb")),
             ("material", json!("x".repeat(49))),
-            ("colour", json!("#AAFFFF00")),
+            ("colour", json!("#AAFFFF0")),
             ("colour", json!("#zzzzzz")),
             ("slot", json!(1)),
         ] {

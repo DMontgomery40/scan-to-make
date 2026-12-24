@@ -10,6 +10,10 @@ import {
   type PickedInput,
 } from "./bridge";
 import { ModelStage, Picture } from "./Stage";
+import { PlatePlanner, topLevelPlan, type PlatePlan } from "./PlatePlanner";
+import { PrintSheet } from "./PrintSheet";
+import { Library } from "./FilamentLibrary";
+import { WhatsNew, useReleaseNotes } from "./WhatsNew";
 import { ProjectView } from "./ProjectView";
 import { Settings, Pairing } from "./Settings";
 import { Question } from "./Question";
@@ -48,6 +52,9 @@ export function App() {
   const [checking, setChecking] = useState(true);
   const [preview, setPreview] = useState<Uint8Array>();
   const [selected, setSelected] = useState<string>();
+  const [plan,setPlan] = useState<PlatePlan>();
+  const [plate,setPlate] = useState<Project>();
+  const [library,setLibrary] = useState(false);
   const [settings, setSettings] = useState(false);
   const [creating, setCreating] = useState(false);
   /** New, holding a project's scan (design §3.3). */
@@ -111,6 +118,13 @@ export function App() {
       (filter !== "working" || ["touching-up", "printing"].includes(p.state)),
   );
   const printerStatus = printerSummary(workspace.printers, workspace.projects);
+  const together = topLevelPlan(workspace.printers,workspace.projects,workspace.defaultDestinationId);
+  const printing = workspace.jobs.some(j => j.kind === "print") ||
+    workspace.printers.some(p => p.state === "printing") ||
+    workspace.projects.some(p => p.state === "printing" || p.printConfirmation);
+  const news = useReleaseNotes(status, !!status?.running && workspace.connected && workspace.activityReady &&
+    !printing && !workspace.questions.length && !selected && !preview && !settings && !creating &&
+    !invitation && !plan && !plate && !library);
   const visible = eligible.filter((p) => searchProject(p, search));
   return (
     <div className="app">
@@ -156,6 +170,8 @@ export function App() {
             + New project
           </button>
         )}
+        {status?.running && together &&
+          <button className="nav" onClick={()=>setPlan(together)}>Print Together…</button>}
         <div className="sidebar-projects">
           {projectGroups(workspace.projects).map((group) => (
             <section key={group.title} aria-label={group.title}>
@@ -459,8 +475,21 @@ export function App() {
           </>
         )}
       </main>
+      {news.open && <WhatsNew onClose={()=>news.setOpen(false)}
+        library={()=>{news.setOpen(false); setLibrary(true);}}
+        printers={()=>{news.setOpen(false); setSettings(true);}}
+        plan={together ? ()=>{news.setOpen(false); setPlan(together);} : undefined} />}
+      {library && <Library settingsVersion={workspace.settingsVersion} onClose={()=>setLibrary(false)} />}
+      {plan && <PlatePlanner plan={plan} printers={workspace.printers} finish={made=>{
+        setPlan(undefined);
+        if (made) { open(made); setPlate(made); }
+      }} />}
+      {plate && <PrintSheet createdPlate project={workspace.projects.find(p=>p.id===plate.id) ?? plate}
+        printers={workspace.printers} projects={workspace.projects} defaultDestinationId={workspace.defaultDestinationId}
+        capabilities={workspace.capabilities} apply={workspace.apply} onClose={()=>setPlate(undefined)} />}
       {settings && (
         <Settings
+          onWhatsNew={()=>{setSettings(false); news.setOpen(true);}}
           printers={workspace.printers}
           mcpNotices={workspace.mcpNotices}
           settingsVersion={workspace.settingsVersion}

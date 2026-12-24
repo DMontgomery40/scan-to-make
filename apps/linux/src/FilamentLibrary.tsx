@@ -1,29 +1,61 @@
 import { useEffect, useRef, useState } from "react";
 import {
   listFilaments,
+  filamentPresets,
+  importFilaments,
   removeFilament,
   saveFilament,
   uncertainWrite,
   writeMessage,
 } from "./bridge";
-import { spareProblem } from "./domain";
-import type { SpareFilament, SpareFilamentDraft } from "./types";
-import { Modal } from "./ui";
+import fields from "./filament-fields.json";
+import {
+  fromPreset,
+  opacityFor,
+  tintedColour,
+  slicerSummary,
+  spoolLabels,
+  spareProblem,
+} from "./domain";
+import type {
+  FilamentCatalog,
+  FilamentOpacity,
+  FilamentSlicerSettings,
+  SpareFilament,
+  SpareFilamentDraft,
+} from "./types";
+import { Modal, Swatch } from "./ui";
 
-export function FilamentLibrary({ settingsVersion = 0 }: { settingsVersion?: number }) {
+export function FilamentLibrary({
+  settingsVersion = 0,
+}: {
+  settingsVersion?: number;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button onClick={() => setOpen(true)}>Filament Library…</button>
-      {open && <Library settingsVersion={settingsVersion} onClose={() => setOpen(false)} />}
+      {open && (
+        <Library
+          settingsVersion={settingsVersion}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
 
-function Library({ settingsVersion, onClose }: { settingsVersion: number; onClose: () => void }) {
+export function Library({
+  settingsVersion,
+  onClose,
+}: {
+  settingsVersion: number;
+  onClose: () => void;
+}) {
   const [spools, setSpools] = useState<SpareFilament[]>();
   const [draft, edit] = useState<SpareFilamentDraft>();
   const [removing, remove] = useState<SpareFilament>();
+  const [feedback, setFeedback] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -62,26 +94,29 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
     remove(undefined);
     setError("");
   }
-  async function submit() {
+  async function submit(importing = false) {
     if (busy || problem) return;
-    const change = draft
-      ? () =>
-          saveFilament({
-            ...(draft.id ? { id: draft.id } : {}),
-            material: draft.material.trim(),
-            colour: draft.colour.toUpperCase(),
-            ...(draft.name?.trim() ? { name: draft.name.trim() } : {}),
-          })
-      : removing
-        ? () => removeFilament(removing.id)
-        : undefined;
+    const change = importing
+      ? () => importFilaments()
+      : draft
+        ? () => saveFilament(cleanDraft(draft))
+        : removing
+          ? () => removeFilament(removing.id)
+          : undefined;
     if (!change) return;
+    setFeedback("");
     setBusy(true);
     setError("");
     try {
       const result = await change();
       if (!Array.isArray(result?.spools)) throw new Error();
       setSpools(result.spools);
+      if ("imported" in result)
+        setFeedback(
+          result.imported
+            ? `Imported ${result.imported} user preset${result.imported === 1 ? "" : "s"}.`
+            : "Imported 0 presets. No new user presets were found.",
+        );
       setSearch("");
       cancel();
     } catch (e) {
@@ -98,8 +133,8 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
     }
   }
   const matches = spools?.filter((spool) =>
-    [spool.material, spool.colour, spool.name].some((text) =>
-      text?.toLowerCase().includes(search.trim().toLowerCase()),
+    [spool.material, spool.colour, spool.name, spool.vendor, spool.finish].some(
+      (text) => text?.toLowerCase().includes(search.trim().toLowerCase()),
     ),
   );
   return (
@@ -117,66 +152,8 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
         if (!busy) (draft || removing ? cancel : onClose)();
       }}
     >
-      <p>
-        Counterpart can suggest these spares when designing a project. To print
-        with one, load it into your printer first.
-      </p>
       {draft ? (
-        <>
-          <label className="field">
-            Material
-            <input
-              aria-label="Material"
-              placeholder="PLA Wood"
-              maxLength={48}
-              required
-              disabled={busy}
-              value={draft.material}
-              onInput={(e) =>
-                edit({ ...draft, material: e.currentTarget.value })
-              }
-            />
-          </label>
-          <div className="library-row">
-            <input
-              type="color"
-              aria-label="Color"
-              disabled={busy}
-              value={
-                /^#[0-9a-f]{6}$/i.test(draft.colour) ? draft.colour : "#808080"
-              }
-              onInput={(e) =>
-                edit({ ...draft, colour: e.currentTarget.value.toUpperCase() })
-              }
-            />
-            <label className="field">
-              Hex color
-              <input
-                aria-label="Hex color"
-                placeholder="#RRGGBB"
-                maxLength={7}
-                required
-                disabled={busy}
-                value={draft.colour}
-                onInput={(e) =>
-                  edit({ ...draft, colour: e.currentTarget.value })
-                }
-              />
-            </label>
-          </div>
-          <label className="field">
-            Name (optional)
-            <input
-              aria-label="Spool name"
-              placeholder="Walnut"
-              maxLength={80}
-              disabled={busy}
-              value={draft.name ?? ""}
-              onInput={(e) => edit({ ...draft, name: e.currentTarget.value })}
-            />
-          </label>
-          {problem && <small>{problem}</small>}
-        </>
+        <Editor draft={draft} edit={edit} busy={busy} problem={problem} />
       ) : removing ? (
         <p>
           {removing.name ?? removing.material} ({removing.colour}) will be
@@ -184,6 +161,17 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
         </p>
       ) : spools ? (
         <>
+          <p>Use a saved profile when slicing or declaring a loaded spool.</p>
+          <button
+            disabled={busy || spools.length >= 256}
+            onClick={() => void submit(true)}
+          >
+            Import from Slicer
+          </button>
+          <small className="import-note">
+            Adds user presets from Bambu Studio, OrcaSlicer or PrusaSlicer.
+          </small>
+          {feedback && <p role="status">{feedback}</p>}
           <label className="field">
             Find a material, color or name
             <input
@@ -203,26 +191,36 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
             )}
             {matches?.map((s) => (
               <div key={s.id} className="library-row">
-                <span
-                  className="swatch"
-                  style={{ backgroundColor: s.colour }}
-                />
+                <Swatch colour={s.colour} opacity={s.opacity} />
                 <div>
-                  <strong>{s.name ?? s.material}</strong>
+                  <strong>{s.name ?? s.material}</strong>{" "}
+                  <span className="opacity-badge">
+                    {opacityFor(s.colour, s.opacity)}
+                  </span>
                   <br />
                   <small>
                     {s.name && s.material + " · "}
                     {s.colour}
+                    {s.vendor && " · " + s.vendor}
+                    {s.finish && " · " + s.finish}
+                    {slicerSummary(s.settings) && (
+                      <>
+                        <br />
+                        {slicerSummary(s.settings)}
+                      </>
+                    )}
                   </small>
                 </div>
                 <button
                   aria-label={"Edit " + (s.name ?? s.material)}
+                  disabled={busy}
                   onClick={() => edit(s)}
                 >
                   Edit…
                 </button>
                 <button
                   aria-label={"Remove " + (s.name ?? s.material)}
+                  disabled={busy}
                   onClick={() => remove(s)}
                 >
                   Remove
@@ -266,7 +264,7 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
             {spools ? (
               <button
                 className="primary"
-                disabled={spools.length >= 256}
+                disabled={busy || spools.length >= 256}
                 onClick={() => edit({ material: "", colour: "#808080" })}
               >
                 Add Spool…
@@ -282,5 +280,323 @@ function Library({ settingsVersion, onClose }: { settingsVersion: number; onClos
         )}
       </div>
     </Modal>
+  );
+}
+
+function cleanDraft(draft: SpareFilamentDraft) {
+  const next = {
+    ...draft,
+    colour: tintedColour(draft.colour, opacityFor(draft.colour, draft.opacity)),
+  };
+  for (const key of Object.keys(spoolLabels) as (keyof typeof spoolLabels)[]) {
+    const value = draft[key]?.trim();
+    if (value) next[key] = value;
+    else delete next[key];
+  }
+  if (!next.opacity) delete next.opacity;
+  return next;
+}
+
+const sections = {
+  "Temperatures (°C)": Object.keys(fields).filter(
+    (key) => /Temp/.test(key) && key !== "dryingTemp",
+  ),
+  "Flow & Speed": [
+    "flowRatio",
+    "maxVolumetricSpeed",
+    "pressureAdvance",
+    "diameterMm",
+    "density",
+    "shrinkagePct",
+    "costPerKg",
+  ],
+  Cooling: [
+    "fanMinSpeed",
+    "fanMaxSpeed",
+    "noCoolingFirstLayers",
+    "fullFanSpeedLayer",
+    "slowDownLayerTime",
+    "slowDownMinSpeed",
+    "overhangFanSpeed",
+    "auxFanSpeed",
+    "exhaustFanSpeed",
+  ],
+  "Retraction & Drying": [
+    "retractionLength",
+    "retractionSpeed",
+    "zHop",
+    "wipeDistance",
+    "dryingTemp",
+    "dryingHours",
+    "requiredNozzleHrc",
+  ],
+};
+
+function Editor({
+  draft,
+  edit,
+  busy,
+  problem,
+}: {
+  draft: SpareFilamentDraft;
+  edit: (value: SpareFilamentDraft) => void;
+  busy: boolean;
+  problem?: string;
+}) {
+  const [catalog, setCatalog] = useState<FilamentCatalog>();
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    let live = true;
+    void filamentPresets().then(
+      (result) => {
+        if (live) setCatalog(result);
+      },
+      () => {
+        if (live) setCatalog({ presets: [], fallbackDefaults: {} });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const matches = (value: string) =>
+    value.toLowerCase().includes(query.trim().toLowerCase());
+  const presets =
+    catalog?.presets?.filter((p) =>
+      matches([p.displayName, p.material, p.vendor, p.id].join(" ")),
+    ) ?? [];
+  const defaults = Object.entries(catalog?.fallbackDefaults ?? {}).filter(
+    ([name]) => matches(name),
+  );
+  const opacity = opacityFor(draft.colour, draft.opacity);
+  const changeSettings = (patch: FilamentSlicerSettings) =>
+    edit({ ...draft, settings: { ...draft.settings, ...patch } });
+  const label = (key: keyof typeof spoolLabels) => {
+    const [title, max] = spoolLabels[key];
+    return (
+      <label className="field">
+        {title}
+        <input
+          aria-label={title}
+          maxLength={max}
+          required={key === "material"}
+          value={draft[key] ?? ""}
+          onInput={(e) => edit({ ...draft, [key]: e.currentTarget.value })}
+        />
+      </label>
+    );
+  };
+  return (
+    <>
+      <fieldset className="profile-editor" disabled={busy}>
+        <strong>Start from Slicer Preset</strong>
+        <div className="profile-grid">
+          <label className="field">
+            Search presets
+            <input
+              type="search"
+              value={query}
+              onInput={(e) => setQuery(e.currentTarget.value)}
+              placeholder="Material, vendor or name"
+            />
+          </label>
+          <label className="field">
+            Preset
+            <select
+              aria-label="Start from Slicer Preset"
+              value=""
+              onChange={(e) => {
+                const value = e.target.value;
+                const preset = presets.find((p) => "preset:" + p.id === value);
+                const fallback = defaults.find(
+                  ([name]) => "default:" + name === value,
+                );
+                if (preset) edit({ id: draft.id, ...fromPreset(preset) });
+                else if (fallback)
+                  edit({
+                    id: draft.id,
+                    material: fallback[0],
+                    settings: { ...fallback[1] },
+                    colour: draft.colour,
+                    opacity: draft.opacity,
+                    source: "manual",
+                  });
+              }}
+            >
+              <option value="" disabled>
+                {!catalog
+                  ? "Reading presets…"
+                  : presets.length || defaults.length
+                    ? "Choose a preset…"
+                    : "No matches"}
+              </option>
+              {(["user", "system"] as const).map((source) => {
+                const group = presets.filter((p) => p.source === source);
+                return (
+                  !!group.length && (
+                    <optgroup
+                      key={source}
+                      label={
+                        source === "user" ? "User Presets" : "System Presets"
+                      }
+                    >
+                      {group.map((p) => (
+                        <option key={p.id} value={"preset:" + p.id}>
+                          {p.displayName} · {p.vendor}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )
+                );
+              })}
+              {!!defaults.length && (
+                <optgroup label="Material defaults">
+                  {defaults.map(([name]) => (
+                    <option key={name} value={"default:" + name}>
+                      {name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </label>
+        </div>
+        {catalog && !catalog.presets?.length && (
+          <small>
+            No installed presets available.{" "}
+            {defaults.length
+              ? "Choose material defaults or enter settings below."
+              : "Enter settings below."}
+          </small>
+        )}
+        <div className="profile-grid">
+          {label("material")}
+          {label("name")}
+          {label("vendor")}
+          {label("finish")}
+        </div>
+        <div className="library-row">
+          <Swatch colour={draft.colour} opacity={opacity} />
+          <label className="field">
+            Opacity
+            <select
+              aria-label="Opacity"
+              value={opacity}
+              onChange={(e) => {
+                const next = e.target.value as FilamentOpacity;
+                edit({
+                  ...draft,
+                  opacity: next,
+                  colour: tintedColour(draft.colour, next),
+                });
+              }}
+            >
+              <option value="opaque">Opaque</option>
+              <option value="translucent">Translucent</option>
+              <option value="clear">Clear</option>
+            </select>
+          </label>
+          <input
+            type="color"
+            aria-label="Tint color"
+            disabled={opacity === "clear"}
+            value={tintedColour(draft.colour, "opaque")}
+            onInput={(e) =>
+              edit({
+                ...draft,
+                colour: tintedColour(
+                  e.currentTarget.value + draft.colour.slice(7),
+                  opacity,
+                ),
+              })
+            }
+          />
+          <label className="field">
+            Hex color
+            <input
+              aria-label="Hex color"
+              maxLength={9}
+              value={draft.colour}
+              onInput={(e) => {
+                const colour = e.currentTarget.value;
+                edit({
+                  ...draft,
+                  colour,
+                  opacity:
+                    colour.length === 9
+                      ? opacityFor(colour)
+                      : opacity === "clear"
+                        ? "opaque"
+                        : draft.opacity,
+                });
+              }}
+            />
+          </label>
+        </div>
+        <div className="profile-grid">
+          {label("basePreset")}
+          {label("filamentId")}
+        </div>
+        {label("notes")}
+        <small>Leave settings blank to inherit slicer values.</small>
+        {Object.entries(sections).map(([title, keys]) => (
+          <details key={title}>
+            <summary>{title}</summary>
+            <div className="profile-grid">
+              {(keys as (keyof typeof fields)[]).map((key) => {
+                const rule = fields[key];
+                return (
+                  <label key={key} className="field">
+                    {rule.label}
+                    <input
+                      type="number"
+                      aria-label={rule.label}
+                      min={rule.min}
+                      max={rule.max}
+                      step={"integer" in rule ? 1 : "any"}
+                      value={draft.settings?.[key] ?? ""}
+                      placeholder="Inherit"
+                      onInput={(e) =>
+                        changeSettings({
+                          [key]:
+                            e.currentTarget.value === ""
+                              ? undefined
+                              : Number(e.currentTarget.value),
+                        })
+                      }
+                    />
+                  </label>
+                );
+              })}
+              {keys.includes("wipeDistance") && (
+                <label className="field">
+                  Wipe
+                  <select
+                    value={String(draft.settings?.wipe ?? "")}
+                    onChange={(e) =>
+                      changeSettings({
+                        wipe:
+                          e.target.value === ""
+                            ? undefined
+                            : e.target.value === "true",
+                      })
+                    }
+                  >
+                    <option value="">Inherit</option>
+                    <option value="true">On</option>
+                    <option value="false">Off</option>
+                  </select>
+                </label>
+              )}
+            </div>
+          </details>
+        ))}
+      </fieldset>
+      {problem && (
+        <p className="error" role="alert">
+          {problem}
+        </p>
+      )}
+    </>
   );
 }

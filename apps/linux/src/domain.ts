@@ -1,3 +1,4 @@
+import filamentFields from "./filament-fields.json";
 import { twoTruthsLine } from "./designs";
 import { filePath, picturePath } from "./gallery";
 import type {
@@ -6,7 +7,7 @@ import type {
   Field,
   Plate,
   PlateLayoutItem,
-  SpareFilamentDraft,
+  SpareFilamentDraft, FilamentOpacity, FilamentPreset, FilamentSlicerSettings,
   Filament,
   PrintOptions,
   Project,
@@ -512,6 +513,8 @@ export interface PrintChoices {
   pauseBeforeLayers: number[];
   /** A multi-colour model: one spool per part, in the model's order, and the model version they were chosen for. */
   spools?: Filament[];
+  libraryFilamentId?: string;
+  libraryFilamentIds?: (string | null)[];
   modelVersion?: string;
 }
 /**
@@ -553,6 +556,8 @@ export function estimateRequest(id: string, c: PrintChoices) {
     quality: c.quality,
     strength: c.strength,
     ...(c.copies !== undefined ? { copies: c.copies } : {}),
+    ...(c.libraryFilamentId ? { libraryFilamentId: c.libraryFilamentId } : {}),
+    ...(c.libraryFilamentIds?.some(Boolean) ? { libraryFilamentIds: c.libraryFilamentIds } : {}),
     ...(c.spools?.length
       ? { filaments: c.spools, filamentsModelVersion: c.modelVersion }
       : c.filament
@@ -1338,13 +1343,112 @@ export function makeFromScanParams(id: string, kind: "fit" | "copy", instruction
   return { id, kind, ...(words ? { instructions: words } : {}), ...(fit ? { fit } : {}) };
 }
 
-export function spareProblem({material, colour, name}: SpareFilamentDraft) {
-  const invalid = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
-  if (!material.trim() || material.trim().length > 48 || invalid.test(material.trim()))
-    return "Enter a material with 1–48 printable characters.";
-  if (!/^#[0-9a-f]{6}$/i.test(colour)) return "Enter a color as #RRGGBB.";
-  if (name && (name.trim().length > 80 || invalid.test(name.trim())))
-    return "Use up to 80 printable characters for the name.";
+export const spoolLabels = {
+  material: ["Material", 48],
+  name: ["Spool name", 80],
+  vendor: ["Vendor", 64],
+  finish: ["Finish", 48],
+  basePreset: ["Base preset", 200],
+  filamentId: ["Filament ID", 32],
+  notes: ["Notes", 240],
+} as const;
+export function spareProblem(draft: SpareFilamentDraft) {
+  for (const key of Object.keys(spoolLabels) as (keyof typeof spoolLabels)[]) {
+    const value = draft[key]?.trim() ?? "";
+    const [label, max] = spoolLabels[key];
+    if (
+      (key === "material" && !value) ||
+      value.length > max ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)
+    )
+      return `Enter 1–${max} printable characters for ${label.toLowerCase()}.`;
+    if (key === "filamentId" && value && !/^[A-Za-z0-9_-]+$/.test(value))
+      return "Use letters, numbers, hyphens or underscores for the filament ID.";
+  }
+  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(draft.colour))
+    return "Enter a color as #RRGGBB or #RRGGBBAA.";
+  if (draft.opacity !== undefined && !["opaque", "translucent", "clear"].includes(draft.opacity))
+    return "Choose an opacity.";
+  if (draft.source !== undefined && !["manual", "preset", "slicer-import"].includes(draft.source))
+    return "Unknown profile source.";
+  const s = draft.settings;
+  if (!s) return;
+  for (const [key, value] of Object.entries(s)) {
+    if (value === undefined) continue;
+    if (key === "wipe") {
+      if (value !== null && typeof value !== "boolean") return "Choose a wipe setting.";
+      continue;
+    }
+    if (!Object.hasOwn(filamentFields, key)) return "Unknown slicer setting.";
+    const rule = filamentFields[key as keyof typeof filamentFields];
+    if (value === null && "nullable" in rule) continue;
+    if (
+      typeof value !== "number" ||
+      !Number.isFinite(value) ||
+      value < rule.min ||
+      value > rule.max ||
+      ("integer" in rule && !Number.isInteger(value))
+    )
+      return `${rule.label} must be ${"integer" in rule ? "a whole number " : ""}between ${rule.min} and ${rule.max}.`;
+  }
+  if (
+    s.nozzleTempMax !== undefined &&
+    [s.nozzleTempMin, s.nozzleTempInitial, s.nozzleTemp].some(
+      (n) => n !== undefined && n > s.nozzleTempMax!,
+    )
+  )
+    return "Minimum and printing temperatures cannot exceed the maximum nozzle temperature.";
+  if (s.fanMinSpeed !== undefined && s.fanMaxSpeed !== undefined && s.fanMinSpeed > s.fanMaxSpeed)
+    return "Minimum fan speed cannot exceed maximum fan speed.";
+}
+
+export function opacityFor(colour: string, explicit?: FilamentOpacity): FilamentOpacity {
+  const alpha = colour.length === 9 ? parseInt(colour.slice(7), 16) : 255;
+  return explicit ?? (alpha === 0 ? "clear" : alpha < 240 ? "translucent" : "opaque");
+}
+export function tintedColour(colour: string, opacity: FilamentOpacity) {
+  if (opacity === "clear") return "#00000000";
+  const rgb = /^#[0-9a-f]{6}/i.test(colour) ? colour.slice(0, 7) : "#808080";
+  return (
+    opacity === "opaque" ? rgb : opacityFor(colour) === "translucent" ? colour : rgb + "80"
+  ).toUpperCase();
+}
+export function fromPreset(p: FilamentPreset): SpareFilamentDraft {
+  return {
+    name: p.displayName.slice(0, 80),
+    vendor: p.vendor.slice(0, 64),
+    material: p.material,
+    opacity: p.defaultOpacity,
+    colour: tintedColour(p.defaultColour ?? "#808080", p.defaultOpacity),
+    source: "preset",
+    basePreset: p.id,
+    filamentId: p.filamentId,
+    settings: { ...p.settings },
+  };
+}
+export function slicerSummary(s?: FilamentSlicerSettings) {
+  if (!s) return "";
+  const bed =
+    s.bedTempTextured ??
+    s.bedTempSmooth ??
+    s.bedTempCool ??
+    s.bedTempSuperTack ??
+    s.bedTempEng ??
+    s.bedTempTexturedInitial;
+  const temps = [s.nozzleTemp ?? s.nozzleTempInitial, bed]
+    .filter((n) => n !== undefined)
+    .map((n) => n + "°C")
+    .join(" / ");
+  return [temps, s.maxVolumetricSpeed && s.maxVolumetricSpeed + " mm³/s"].filter(Boolean).join(" · ");
+}
+
+// Mirror the companion's polymer families for display. It checks the live spool again at dispatch.
+export function polymerFamily(material: string) {
+  const name = material.trim().toUpperCase().replace(/\s+/g, " ");
+  const composite = /^(PLA|PETG|ABS|ASA|PA(?:6|12|HT)?)[- ]?(CF|GF)\b/.exec(name);
+  if (composite) return (composite[1].startsWith("PA") ? "PA" : composite[1]) + "-CF";
+  if (/^(PA|PA6|PA12|PAHT|NYLON)\b/.test(name)) return "PA";
+  return /^(PLA|PETG|TPU|ABS|ASA|PC|PVA|BVOH|HIPS|PP)\b/.exec(name)?.[1] ?? name;
 }
 
 export function plateEligible(project: Project) {

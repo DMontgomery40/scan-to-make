@@ -1272,3 +1272,131 @@ fieldset.waits:disabled { opacity: 0.6; }
 }
 .print-layout > * { min-width: 0; }
 .print-layout select { max-width: 100%; }
+
+.profile-editor {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.profile-editor details {
+  border-top: 1px solid #d8e0d1;
+  padding: 12px 0;
+}
+.profile-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.profile-grid {
+  display: grid;
+  gap: 0 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));
+}
+.profile-editor .field {
+  min-width: 0;
+  margin: 8px 0;
+}
+.profile-editor .field > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.profile-editor .library-row {
+  flex-wrap: wrap;
+}
+.profile-editor .library-row label {
+  flex-basis: 125px;
+}
+.import-note {
+  display: block;
+  margin-top: 6px;
+}
+.opacity-badge {
+  padding: 2px 7px;
+  font-size: 11px;
+  background: #e2ebda;
+  border-radius: 10px;
+  text-transform: capitalize;
+}
+.swatch {
+  display: inline-block;
+  vertical-align: middle;
+  overflow: hidden;
+}
+.swatch > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.swatch.translucent,
+.swatch.clear {
+  background: repeating-conic-gradient(#c4ccd2 0 25%, white 0 50%) 0 / 9px 9px;
+  border-color: #87989e;
+}
+.swatch.translucent > span,
+.swatch.clear > span {
+  background-image: linear-gradient(145deg, transparent 25%, #ffffff96 38%, transparent 48%);
+  box-shadow: inset 0 1px 3px #ffffffbf;
+}
+.swatch.clear > span {
+  box-shadow:
+    inset 0 0 0 2px #fff,
+    inset 0 0 0 3px #8dabb7;
+}
+.spool-group {
+  border-top: 1px solid #d8e0d1;
+  margin: 12px 0;
+}
+.spool-group h4 {
+  margin: 10px 0;
+}
+.spool-rack {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
+  gap: 8px;
+}
+.spool-rack > div {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  border-radius: 10px;
+  padding: 10px;
+  background: #eaf0e5;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.spool-rack .swatch {
+  width: 24px;
+  height: 24px;
+}
+.default-printer .field {
+  position: relative;
+  cursor: pointer;
+}
+.default-printer select {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+.default-printer .field:focus-within {
+  outline: 2px solid #4b8050;
+  outline-offset: 4px;
+}
+.default-selection {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid #b8c6af;
+  border-radius: 10px;
+  background: white;
+  overflow-wrap: anywhere;
+}
+.slot-editor {
+  margin-top: 16px;
+}
+.slot-editor summary {
+  cursor: pointer;
+  font-weight: 600;
+}

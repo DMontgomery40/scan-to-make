@@ -1,0 +1,507 @@
+import { expect, test } from "vitest";
+import { act } from "react";
+import {
+  withDesktop,
+  desktopButton,
+  press,
+  fillInput,
+  chooseOption,
+  waitForSlice,
+} from "./desktop";
+import { App } from "../src/App";
+import { Library } from "../src/FilamentLibrary";
+import { topLevelPlan } from "../src/PlatePlanner";
+import { PrintSheet, compatibleProfiles } from "../src/PrintSheet";
+import { Settings } from "../src/Settings";
+import { shouldShowRelease } from "../src/WhatsNew";
+import {
+  fromPreset,
+  spareProblem,
+  tintedColour,
+  opacityFor,
+  slicerSummary,
+} from "../src/domain";
+import fields from "../src/filament-fields.json";
+import type { FilamentPreset, Project } from "../src/types";
+
+const settings = {
+  nozzleTemp: 248,
+  nozzleTempMax: 260,
+  bedTempTextured: 72,
+  maxVolumetricSpeed: 6,
+  pressureAdvance: null,
+  fanMinSpeed: 10,
+  fanMaxSpeed: 45,
+  wipe: false,
+  dryingTemp: 55,
+};
+const preset: FilamentPreset = {
+  id: "teal",
+  displayName: "Sea glass",
+  source: "user",
+  vendor: "Studio",
+  material: "PETG Translucent",
+  defaultColour: "#1188CC77",
+  defaultOpacity: "translucent",
+  filamentId: "PETG_1",
+  settings,
+};
+const profile = {
+  ...fromPreset(preset),
+  id: "b30336b0-0000-4000-a000-000000000001",
+};
+const other = {
+  ...profile,
+  id: "b30336b0-0000-4000-a000-000000000002",
+  material: "PLA",
+};
+const printer = {
+  id: "p",
+  name: "H3C",
+  backend: "test",
+  state: "ready",
+  capabilities: { plateLayout: true, customFilaments: true, filaments: "ams" },
+};
+const stl = {
+  id: "a",
+  title: "Stand",
+  state: "ready",
+  passes: [],
+  photos: [],
+  instructions: "",
+  printerDestinationId: "p",
+  updatedAtMs: 1,
+  createdAtMs: 1,
+  current: { model: "part.stl", renders: [] },
+} as unknown as Project;
+const rack = Array.from({ length: 9 }, (_, i) => ({
+  destinationId: "p",
+  slot: 28 + i,
+  label: "AMS-3H " + (i + 1) + " · 0.4 mm Standard",
+  name: "Teal",
+  filamentId: "PETG",
+  material: "PETG",
+  colour: "#1188CC77",
+  feed: "ams",
+  suggested: i === 0,
+}));
+const external = {
+  ...rack[0],
+  slot: 248,
+  feed: "external",
+  label: "8-Ext",
+  suggested: false,
+  colour: "#00000000",
+};
+const loaded = { filaments: [external, ...rack] };
+const input = (page: HTMLElement, name: string) =>
+  page.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
+
+test("all numeric editor ranges, linked limits and metadata match the companion", () => {
+  for (const [key, rule] of Object.entries(fields)) {
+    for (const value of [rule.min, rule.max])
+      expect(
+        spareProblem({ ...profile, settings: { [key]: value } }),
+      ).toBeUndefined();
+    for (const value of [rule.min - 1, rule.max + 1, NaN])
+      expect(
+        spareProblem({ ...profile, settings: { [key]: value } }),
+      ).toBeTruthy();
+  }
+  for (const bad of [
+    { nozzleTempMin: 220, nozzleTempMax: 210 },
+    { nozzleTempInitial: 251, nozzleTempMax: 250 },
+    { fanMinSpeed: 60, fanMaxSpeed: 30 },
+    { fanMinSpeed: 1.2 },
+  ])
+    expect(spareProblem({ ...profile, settings: bad })).toBeTruthy();
+  for (const bad of [
+    { notes: "x".repeat(241) },
+    { vendor: "x".repeat(65) },
+    { filamentId: "bad id" },
+    { basePreset: "bad\nlabel" },
+    { finish: "x".repeat(49) },
+  ])
+    expect(spareProblem({ ...profile, ...bad })).toBeTruthy();
+  expect(spareProblem(profile)).toBeUndefined();
+  expect(slicerSummary(settings)).toBe("248°C / 72°C · 6 mm³/s");
+  expect(opacityFor("#abc12380")).toBe("translucent");
+  expect(tintedColour("#abc123", "clear")).toBe("#00000000");
+});
+
+test("search, prefill, edit and save all slicer settings, then import with count feedback", async () => {
+  const writes: unknown[] = [];
+  await withDesktop(
+    (method, params) => {
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "filaments.presets")
+        return {
+          presets: [
+            { ...preset, source: "system", id: "plain", displayName: "Plain" },
+            preset,
+          ],
+          fallbackDefaults: {},
+        };
+      writes.push([method, params]);
+      return {
+        spools: [profile],
+        imported: method === "filaments.import" ? 1 : undefined,
+      };
+    },
+    async (page, show) => {
+      await show(<Library settingsVersion={0} onClose={() => {}} />);
+      await press(page, "Add Spool…");
+      expect(
+        [...page.querySelectorAll("optgroup")].map((g) =>
+          g.getAttribute("label"),
+        ),
+      ).toEqual(["User Presets", "System Presets"]);
+      await fillInput(page, 'input[type="search"]', "sea");
+      expect(page.querySelectorAll("optgroup")).toHaveLength(1);
+      await chooseOption(
+        page,
+        '[aria-label="Start from Slicer Preset"]',
+        "preset:teal",
+      );
+      expect(input(page, "Vendor").value).toBe("Studio");
+      expect(input(page, "Nozzle other layers").value).toBe("248");
+      expect(
+        page.querySelectorAll('details input[type="number"]'),
+      ).toHaveLength(Object.keys(fields).length);
+      await fillInput(page, '[aria-label="Minimum fan (%)"]', "80");
+      expect(desktopButton(page, "Save").disabled).toBe(true);
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(
+        "fan speed",
+      );
+      await fillInput(page, '[aria-label="Minimum fan (%)"]', "20");
+      await press(page, "Save");
+      expect(writes[0]).toEqual([
+        "filaments.save",
+        { ...fromPreset(preset), settings: { ...settings, fanMinSpeed: 20 } },
+      ]);
+      expect(page.querySelector(".swatch.translucent")).toBeTruthy();
+      expect(page.textContent).toContain("248°C / 72°C · 6 mm³/s");
+      await press(page, "Import from Slicer");
+      expect(writes[1]).toEqual(["filaments.import", {}]);
+      expect(page.textContent).toContain("Imported 1 user preset.");
+    },
+  );
+});
+
+test("offline defaults come from the companion and clear removes the tint", async () => {
+  await withDesktop(
+    (method) =>
+      method === "filaments.list"
+        ? { spools: [] }
+        : { presets: [], fallbackDefaults: { PETG: settings } },
+    async (page, show) => {
+      await show(<Library settingsVersion={0} onClose={() => {}} />);
+      await press(page, "Add Spool…");
+      await chooseOption(
+        page,
+        '[aria-label="Start from Slicer Preset"]',
+        "default:PETG",
+      );
+      expect(input(page, "Nozzle other layers").value).toBe("248");
+      await chooseOption(page, '[aria-label="Opacity"]', "clear");
+      expect(input(page, "Hex color").value).toBe("#00000000");
+      expect(page.querySelector(".swatch.clear")).toBeTruthy();
+    },
+  );
+});
+
+test("nine docks and 8-Ext have separate groups and non-RFID assignment sends the chosen address", async () => {
+  const writes: unknown[] = [];
+  await withDesktop(
+    (method, params) => {
+      if (method === "printers.mcps") return { packages: [] };
+      if (method === "printers.filaments") return loaded;
+      if (method === "filaments.list") return { spools: [profile] };
+      if (method === "printers.setSlot") {
+        writes.push(params);
+        return { spools: loaded };
+      }
+      return { route: null };
+    },
+    async (page, show) => {
+      await show(
+        <Settings
+          printers={[printer]}
+          onClose={() => {}}
+          onRefresh={async () => {}}
+          onPair={async () => {}}
+          mcpNotices={{}}
+          recordMcpNotice={() => {}}
+        />,
+      );
+      await press(page, "Loaded filaments…");
+      expect(
+        page.querySelectorAll(
+          '[aria-label="Loaded spools"] .swatch.translucent',
+        ),
+      ).toHaveLength(9);
+      const ext = page.querySelector('[aria-label="External spool"]')!;
+      expect(ext.textContent).toContain("8-Ext");
+      expect(ext.querySelector(".swatch.clear")).toBeTruthy();
+      await fillInput(page, '.slot-editor input[max="135"]', "32");
+      await fillInput(page, '.slot-editor input[max="8"]', "8");
+      await chooseOption(page, '[aria-label="Loaded profile"]', profile.id);
+      await press(page, "Assign to slot");
+      await chooseOption(page, ".slot-editor select", "deputy");
+      await chooseOption(page, '[aria-label="Loaded profile"]', profile.id);
+      await press(page, "Assign to slot");
+      expect(writes).toEqual([
+        {
+          destinationId: "p",
+          amsId: 32,
+          trayId: 8,
+          libraryFilamentId: profile.id,
+        },
+        {
+          destinationId: "p",
+          external: true,
+          nozzle: "deputy",
+          libraryFilamentId: profile.id,
+        },
+      ]);
+    },
+  );
+});
+
+test("live AMS filters by polymer family, fixed and unknown feeds accept all profiles", () => {
+  const profiles = [profile, other, { ...profile, material: "PETG-CF" }];
+  expect(compatibleProfiles(profiles, "ams", rack[0])).toEqual([profile]);
+  for (const feed of ["single", "none", undefined])
+    expect(compatibleProfiles(profiles, feed)).toEqual(profiles);
+});
+
+for (const multiple of [false, true])
+  test(
+    "re-estimate and print use the same " +
+      (multiple ? "ordered profiles" : "single profile"),
+    async () => {
+      const project = multiple
+        ? { ...stl, current: { model: "parts.3mf", renders: [] } }
+        : stl;
+      const calls: Record<string, unknown>[] = [];
+      const sha = "f".repeat(64);
+      await withDesktop(
+        (method, params) => {
+          if (method === "filaments.list") return { spools: [profile, other] };
+          if (method === "objects.filaments") return loaded;
+          if (method === "objects.colourMapping")
+            return multiple
+              ? {
+                  modelVersion: "one",
+                  trays: rack,
+                  filaments: [
+                    { index: 1, name: "Base", slot: 28 },
+                    { index: 2, name: "Lid", slot: 29 },
+                  ],
+                }
+              : { trays: [], filaments: [] };
+          if (method === "objects.estimate" || method === "objects.print")
+            calls.push(params);
+          if (method === "objects.estimate")
+            return {
+              destinationId: "p",
+              sliceSha256: sha,
+              preview: {
+                sha256: sha,
+                views: [
+                  { name: "top", label: "Top", png: "", width: 1, height: 1 },
+                ],
+              },
+            };
+          return { object: project };
+        },
+        async (page, show) => {
+          await show(
+            <PrintSheet
+              project={project}
+              printers={[printer]}
+              apply={() => {}}
+              onClose={() => {}}
+            />,
+          );
+          await waitForSlice();
+          const picker = multiple
+            ? '[aria-label="Profile for Lid"]'
+            : '[aria-label="Filament Library profile"]';
+          expect(page.querySelectorAll(picker + " option")).toHaveLength(2);
+          await chooseOption(page, picker, profile.id);
+          expect(desktopButton(page, "Print on H3C").disabled).toBe(true);
+          await waitForSlice();
+          await press(page, "Print on H3C");
+          expect(calls).toHaveLength(3);
+          const key = multiple ? "libraryFilamentIds" : "libraryFilamentId";
+          expect(calls[0][key]).toBeUndefined();
+          expect(calls[1][key]).toEqual(
+            multiple ? [null, profile.id] : profile.id,
+          );
+          expect(calls[2][key]).toEqual(calls[1][key]);
+          expect(calls[2].sliceSha256).toBe(sha);
+        },
+      );
+    },
+  );
+
+test("sidebar Print Together bypasses an offline default and allows another target", async () => {
+  const printers = [
+    { ...printer, id: "old", state: "offline" },
+    printer,
+    { ...printer, id: "second", name: "Second" },
+  ];
+  const projects = [stl, { ...stl, id: "b", title: "Hook" }];
+  const plate = {
+    ...stl,
+    id: "new",
+    title: "Stand and hook",
+    printerDestinationId: "second",
+    current: { model: "plate.3mf", renders: [] },
+  };
+  let sent: unknown;
+  expect(topLevelPlan(printers, [stl])).toBeUndefined();
+  expect(topLevelPlan([], projects)).toBeUndefined();
+  await withDesktop(
+    (method, params) => {
+      if (method === "objects.makePlate") {
+        sent = params;
+        return { object: plate };
+      }
+      if (method === "objects.colourMapping")
+        return { filaments: [], trays: [] };
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "objects.list") return { objects: projects };
+      if (method === "objects.printers")
+        return { destinations: printers, defaultDestinationId: "old" };
+      if (method === "printers.mcps") return { packages: [] };
+      return { items: [] };
+    },
+    async (page, show) => {
+      await show(<App />);
+      await press(page, "Print Together…");
+      expect(input(page, "Print Together printer").value).toBe("p");
+      await chooseOption(
+        page,
+        '[aria-label="Print Together printer"]',
+        "second",
+      );
+      expect(input(page, "Print Together printer").value).toBe("second");
+      expect(page.querySelectorAll(".library-row input:disabled")).toHaveLength(
+        0,
+      );
+      for (const checkbox of page.querySelectorAll<HTMLInputElement>(
+        ".library-row input",
+      )) {
+        await act(async () => {
+          checkbox.checked = true;
+          checkbox.click();
+        });
+      }
+      await press(page, "Create Plate");
+      expect(sent).toMatchObject({
+        destinationId: "second",
+        items: [{ id: "a" }, { id: "b" }],
+      });
+      expect(page.textContent).toContain("Plate created.");
+      await press(page, "Cancel");
+      await press(page, "⚙ Settings");
+      await press(page, "About");
+      await press(page, "What’s New");
+      await press(page, "Open Filament Library");
+      expect(page.querySelector("dialog h2")?.textContent).toBe(
+        "Filament Library",
+      );
+    },
+  );
+});
+
+test("release notes skip first launch and downgrades, defer busy upgrades and appear once", () => {
+  let version: string | null = null;
+  const storage = {
+    getItem: () => version,
+    setItem: (_: string, v: string) => {
+      version = v;
+    },
+  };
+  expect(shouldShowRelease(storage, "1.9.0", true)).toBe(false);
+  expect(shouldShowRelease(storage, "1.10.0", false)).toBe(false);
+  expect(shouldShowRelease(storage, "1.10.0", true)).toBe(true);
+  expect(shouldShowRelease(storage, "1.10.0", true)).toBe(false);
+  expect(shouldShowRelease(storage, "1.9.0", true)).toBe(false);
+  expect(shouldShowRelease(storage, "1.10.0", true)).toBe(false);
+});
+
+test("Linux prereleases sharing a package version use each build once", () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, v: string) => {
+      values.set(key, v);
+    },
+  };
+  const check = (buildId: string, idle = true, appliedBuildId?: string) =>
+    shouldShowRelease(storage, "0.1.0", idle, { buildId, appliedBuildId });
+  expect(check("first")).toBe(false);
+  expect(check("first")).toBe(false);
+  expect(check("next", false)).toBe(false);
+  expect(check("next")).toBe(true);
+  expect(check("first")).toBe(false);
+  expect(check("next")).toBe(false);
+  values.clear();
+  expect(check("next", false, "first")).toBe(false);
+  expect(check("next", true, "first")).toBe(true);
+});
+
+test("an active print or open Settings sheet defers upgrade notes until the workspace is free", async () => {
+  let printing = true;
+  let notify!: (event: unknown) => void;
+  const events = () =>
+    new Promise((resolve) => {
+      notify = resolve;
+    });
+  const values = new Map([["counterpart.linux.lastRelease", "0.9.0"]]);
+  await withDesktop(
+    (method) => {
+      if (method === "objects.list")
+        return {
+          objects: [{ ...stl, state: printing ? "printing" : "ready" }],
+        };
+      if (method === "objects.printers") return { destinations: [] };
+      if (method === "printers.mcps") return { packages: [] };
+      return { items: [] };
+    },
+    async (page, show) => {
+      Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        value: {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, v: string) => values.set(key, v),
+        },
+      });
+      try {
+        await show(<App />);
+        expect(page.querySelector("dialog")).toBeNull();
+        await press(page, "⚙ Settings");
+        printing = false;
+        await act(async () => {
+          notify({ events: [], reset: true, next: 1 });
+        });
+        expect(page.querySelectorAll("dialog")).toHaveLength(1);
+        expect(values.get("counterpart.linux.lastRelease")).toBe("0.9.0");
+        await act(async () => {
+          page
+            .querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!
+            .click();
+        });
+        expect(page.querySelector("dialog h2")?.textContent).toBe("What’s New");
+        await press(page, "Done");
+        expect(page.querySelector("dialog")).toBeNull();
+      } finally {
+        Reflect.deleteProperty(window, "localStorage");
+      }
+    },
+    { events },
+  );
+});
