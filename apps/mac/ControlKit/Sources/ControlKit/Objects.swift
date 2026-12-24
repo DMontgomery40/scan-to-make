@@ -433,6 +433,15 @@ public extension ControlClient {
     func startObject(_ id: String) async throws -> Project {
         let result: ObjectReply = try await call("objects.start", ["id": .string(id)]); return result.object
     }
+    func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
+        guard capture.enough, capture.canStart else { throw ControlClientError.invalidResponse }
+        var expected: [String: JSONValue] = ["received": .number(Double(capture.received)), "total": .number(Double(capture.total))]
+        if let run = capture.run { expected["run"] = .string(run) }
+        let result: ObjectReply = try await call("objects.start", [
+            "id": .string(id), "allowIncompleteCapture": .bool(true), "expectedCapture": .object(expected)
+        ])
+        return result.object
+    }
     /// Cancels an active or queued design/cleanup pass (`objects.cancelPass`).
     func cancelPass(_ id: String) async throws -> Project {
         let result: ObjectReply = try await call("objects.cancelPass", ["id": .string(id)]); return result.object
