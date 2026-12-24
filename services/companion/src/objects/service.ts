@@ -1187,7 +1187,7 @@ export class ObjectService {
    * project saying the scan is being brought over; the files follow (an APFS clone where it can, a copy elsewhere), and
    * its pass starts when they are all here. The source is not changed.
    */
-  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string}): Promise<StmObject> {
+  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string; photos?: string[]; deferStart?: boolean}): Promise<StmObject> {
     return this.#gate(sourceId, async () => {
       const source = await this.get(sourceId);
       if (!source.scan) throw new InvalidStateError(source.capture?.length
@@ -1206,16 +1206,17 @@ export class ObjectService {
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
-      void this.#gate(seeded.id, () => this.#bringScan(seeded.id)).catch(() => undefined);
+      void this.#gate(seeded.id, () => this.#bringScan(seeded.id, {photos: request.photos, deferStart: request.deferStart})).catch(() => undefined);
       return this.#emitChanged(seeded);
     });
   }
 
   /**
-   * Copies the scan from the project `scanFrom` names into this one, then starts its pass. On failure the project says
-   * so in words that name the source, and Try Again (start) runs this again. Called inside this project's gate.
+   * Copies the scan from the project `scanFrom` names into this one, then starts its pass (unless `deferStart` holds
+   * the project in `new` so a remote client can upload extra photos first). On failure the project says so in words
+   * that name the source, and Try Again (start) runs this again. Called inside this project's gate.
    */
-  async #bringScan(id: string): Promise<StmObject> {
+  async #bringScan(id: string, opts: {photos?: string[]; deferStart?: boolean} = {}): Promise<StmObject> {
     const object = await this.get(id);
     const from = object.scanFrom;
     if (!from) throw new InvalidStateError('This project has no scan to bring over.');
@@ -1260,7 +1261,11 @@ export class ObjectService {
           scanFrom: {id: from.id, title: projectTitle(source)}}));
       });
       copied = true;
+      for (const path of opts.photos ?? []) {
+        await this.#addFileReceipt(id, 'photos', path, false);
+      }
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['scan']}});
+      if (opts.deferStart) return this.#emitChanged(await this.get(id));
       return await this.#start(id);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -2340,7 +2345,10 @@ export class ObjectService {
   }
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
-  async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+  addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+    return this.#gate(id, () => this.#addPhoto(id, name, bytes, forMessage));
+  }
+  async #addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
     await this.get(id);
     await this.#deps.store.addFile(id, 'photos', name, bytes);
     return this.#emitChanged(await this.#deps.store.update(id, o => {
@@ -2384,7 +2392,7 @@ export class ObjectService {
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
     if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
     const name = photoName(path, (await this.get(id)).photos);
-    return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
+    return {object: await this.#addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
   /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */

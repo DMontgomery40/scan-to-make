@@ -66,12 +66,13 @@ fun draftBody(instructions: String, kind: String?, fit: ProjectFit?): JsonObject
 }
 
 /** "Make something else from this scan" (design §3.3): the kind chosen, the words, and a fit's size choice. */
-fun makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = null): JsonObject {
+fun makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = null, deferStart: Boolean = false): JsonObject {
     val text = instructions.trim()
     val json = LinkedHashMap<String, JsonElement>()
     json["kind"] = JsonPrimitive(if (kind == "fit") "fit" else "copy")
     if (text.isNotEmpty()) json["instructions"] = JsonPrimitive(text)
     if (fit != null && kind == "fit" && text.isNotEmpty()) json["fit"] = fit.json
     destinationId?.trim()?.takeIf { it.isNotEmpty() }?.let { json["destinationId"] = JsonPrimitive(it) }
+    if (deferStart) json["deferStart"] = JsonPrimitive(true)
     return JsonObject(json)
 }

@@ -195,7 +195,7 @@ private actor FakeObjects: ObjectsCompanion {
         await beforeDuplicateReply?()
         return try decode(copied)
     }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String?, photos: [URL] = []) async throws -> Project {
         if let actionError { throw actionError }
         madeFits.append(fit)
         createdDestinations.append(destinationId)

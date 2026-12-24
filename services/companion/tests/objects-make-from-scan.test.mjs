@@ -495,3 +495,43 @@ test('a multi-part design lists its merged mesh only while the file is there, on
   await store.update(project.id, o => ({...o, kind: 'fit', current: {...o.current, model: 'current/model.stl'}}));
   assert.equal((await call('GET', `/v1/objects/${project.id}`)).json.object.current.mergedMesh, undefined, 'an STL design is its own mesh');
 });
+
+test('objects.makeFromScan imports local photos and HTTP deferStart lets remote clients upload photos before starting', async t => {
+  const {call, service, store, inputs, base} = await fixture(t);
+  const source = await scanned(service, store, 'Original camera case.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const root = await tempDir('make-from-scan-photos-');
+  const localPhoto = join(root, 'caliper.jpg');
+  await writeFile(localPhoto, jpg);
+
+  // Local control: photos are imported into the seeded project before the pass starts.
+  const localMade = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Snugger case with calipers.', photos: [localPhoto]});
+  const localReady = await until(() => store.get(localMade.id), o => o.state === 'ready', 'local seeded with photo');
+  assert.ok(localReady.photos.some(name => name.includes('caliper')), `expected caliper photo in ${JSON.stringify(localReady.photos)}`);
+  assert.ok(inputs.at(-1).photos.some(p => p.includes('caliper')), 'pass received the attached caliper photo');
+
+  // HTTP rejects local host paths (`photos`), but accepts `deferStart: true` so remote clients upload photos then start.
+  const rejected = await call('POST', `/v1/objects/${source.id}/make-from-scan`, {kind: 'fit', instructions: 'Remote case.', photos: [localPhoto]});
+  assert.equal(rejected.status, 400);
+
+  const deferred = await call('POST', `/v1/objects/${source.id}/make-from-scan`, {kind: 'fit', instructions: 'Remote case with caliper.', deferStart: true});
+  assert.equal(deferred.status, 201);
+  const remoteId = deferred.json.object.id;
+
+  // Uploading immediately waits for the scan copy gate and lands as request evidence while state is `new`.
+  const up = await fetch(`${base}/v1/objects/${remoteId}/photos?name=remote-caliper.jpg&forMessage=false`, {
+    method: 'POST', headers: {'content-type': 'image/jpeg'}, body: jpg,
+  });
+  assert.equal(up.status, 200);
+  const afterUpload = await store.get(remoteId);
+  assert.equal(afterUpload.state, 'new');
+  assert.ok(afterUpload.photos.includes('remote-caliper.jpg'));
+  assert.ok((afterUpload.requestPhotos ?? []).includes('remote-caliper.jpg'));
+  assert.equal((afterUpload.pendingPhotos ?? []).length, 0);
+
+  const started = await call('POST', `/v1/objects/${remoteId}/start`, {});
+  assert.equal(started.status, 200);
+  const remoteReady = await until(() => store.get(remoteId), o => o.state === 'ready', 'remote seeded with photo');
+  assert.ok(remoteReady.photos.includes('remote-caliper.jpg'));
+  assert.ok(inputs.at(-1).photos.some(p => p.endsWith('remote-caliper.jpg')), 'pass received the uploaded remote caliper photo');
+});

@@ -176,7 +176,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         val f = pendingCamera; pendingCamera = null
         if (ok && f != null && f.length() > 0) gotPhotos(listOf(f)) else f?.delete()
     }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(12)) { uris ->
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
             val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
@@ -504,15 +504,23 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             if (ProjectAction.MakeIt in words.actions) SecondaryButton("Make It", Modifier.fillMaxWidth(), enabled = acts) { run("start") { state.show(Media.sendProject(context, app.uploader, app.companion, id, emptyList())) } }
             if (ProjectAction.Retry in words.actions && page.main != MainAction.Retry) SecondaryButton("Try Again", Modifier.fillMaxWidth().testTag("retry"), icon = CIcons.Refresh, enabled = acts, onClick = retry)
 
-            // Ask for changes: a new pass with your words (and photos).
+            // Ask for changes: a new pass with your words (and photos from library or camera).
             if (ProjectAction.Correct in words.actions) GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Ask for changes", fontWeight = FontWeight.SemiBold)
                 OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 2, placeholder = { Text("Make the hole 2 mm wider…") })
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SecondaryButton("Add Photo", enabled = acts, icon = CIcons.Camera) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("choose-change-photos"), enabled = acts && messagePhotos.value.size < 24, icon = CIcons.Photo) {
+                        forAsk = false; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    }
+                    SecondaryButton("Take Photo", Modifier.weight(1f).testTag("take-change-photo"), enabled = acts && messagePhotos.value.size < 24, icon = CIcons.Camera) {
                         forAsk = false; val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
                     }
-                    if (messagePhotos.value.isNotEmpty()) Text("${messagePhotos.value.size} photo(s)", color = Palette.secondary)
+                }
+                if (messagePhotos.value.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("change-photos-count")) {
+                        Text(if (messagePhotos.value.size == 1) "1 photo attached" else "${messagePhotos.value.size} photos attached", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { messagePhotos.value = emptyList() }, enabled = acts) { Text("Clear") }
+                    }
                 }
                 // Sends the typed note; not a page action, so it stays plain beside the page's one filled control.
                 SecondaryButton("Send Changes", Modifier.fillMaxWidth().testTag("send-changes"), enabled = note.isNotBlank() && working == null && version == null, icon = CIcons.Send) {

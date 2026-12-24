@@ -69,6 +69,9 @@ final class ScanLineageTests: XCTestCase {
 
         let targetedFit = CompanionClient.makeFromScanBody(kind: "fit", instructions: "A case", fit: ProjectFit(sizeSource: .scan, measured: []), destinationId: " h3c ")
         XCTAssertEqual(targetedFit["destinationId"] as? String, "h3c")
+        XCTAssertNil(targetedFit["deferStart"])
+        let deferredFit = CompanionClient.makeFromScanBody(kind: "fit", instructions: "A case", fit: ProjectFit(sizeSource: .scan, measured: []), destinationId: "h3c", deferStart: true)
+        XCTAssertEqual(deferredFit["deferStart"] as? Bool, true)
         let emptyTarget = CompanionClient.makeFromScanBody(kind: "copy", instructions: "", fit: nil, destinationId: "   ")
         XCTAssertNil(emptyTarget["destinationId"])
 

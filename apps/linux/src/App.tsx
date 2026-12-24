@@ -572,6 +572,7 @@ function NewProject({
   // so the companion's offline-printer recovery stays intact.
   const [explicitDestinationId, setExplicitDestinationId] = useState<string>();
   const [draft, setDraft] = useState<Project>();
+  const [seededDraft, setSeededDraft] = useState<Project>();
   const [inputs, setInputs] = useState<PickedInput[]>([]);
   const [error, setError] = useState("");
   const defaultListedId =
@@ -584,6 +585,7 @@ function NewProject({
       : undefined;
   const displayedDestinationId = resolvedExplicitId ?? defaultListedId;
   const supportsTargetOnCreate = capabilities?.targetPrinterOnCreate === true;
+  const supportsMakeFromScanPhotos = capabilities?.makeFromScanPhotos === true;
   const targetPrinterField = printers.length > 1 && (
     <label className="field">
       Target printer
@@ -605,15 +607,20 @@ function NewProject({
   if (seed) {
     const fitWithoutWords = scanUse === "fit" && !instructions.trim();
     const sizeMissing = scanUse === "fit" ? fitMissing(fitChoice) : undefined;
+    const seedPhotos = inputs.filter((i) => i.kind === "photos");
+    const closeSeed = () => {
+      if (inputs.length) void releaseInputs(inputs.map((i) => i.token));
+      onClose();
+    };
     return (
-      <Modal title="New project" onClose={onClose}>
+      <Modal title="New project" onClose={closeSeed}>
         <div className="seed-scan">
           <Picture id={seed.id} path={seed.pictures?.scan ?? seed.picture} alt={`The scan from ${seed.title}`} />
           <div>
             <h3>What should this scan become?</h3>
             <p className="muted">{seed.title} · {scannedLine(seed)}</p>
           </div>
-          {!initialSeed && <button onClick={() => { setSeed(undefined); setScanUse(undefined); setFitChoice(newFitChoice()); }}>Remove</button>}
+          {!initialSeed && <button onClick={() => { setSeed(undefined); setSeededDraft(undefined); setScanUse(undefined); setFitChoice(newFitChoice()); }}>Remove</button>}
         </div>
         <div className="segmented">
           {([["copy", COPY_CHOICE], ["fit", FIT_CHOICE]] as const).map(([v, l]) => (
@@ -649,6 +656,35 @@ function NewProject({
             placeholder={scanUse === "copy" ? "Copy this. Close up the bottom." : "A belt case for it…"}
             onChange={(e) => setInstructions(e.target.value)} />
         </label>
+        <div className="actions">
+          <Action
+            onError={setError}
+            run={async () => {
+              const picked = await pickInputs("photos");
+              setInputs((all) => [...all, ...picked].slice(0, 24));
+            }}
+          >
+            Add photos{seedPhotos.length ? ` (${seedPhotos.length})` : ""}…
+          </Action>
+        </div>
+        {seedPhotos.length > 0 && (
+          <div className="selected-inputs">
+            {seedPhotos.map((i) => (
+              <p key={i.token}>
+                {i.name}{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void releaseInputs([i.token]);
+                    setInputs((all) => all.filter((x) => x.token !== i.token));
+                  }}
+                >
+                  Remove
+                </button>
+              </p>
+            ))}
+          </div>
+        )}
         {targetPrinterField}
         <p className="muted">
           {scanUse ? "Your computer copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is."
@@ -656,7 +692,7 @@ function NewProject({
         </p>
         {error && <p className="error">{error}</p>}
         <div className="dialog-actions">
-          <button onClick={onClose}>Cancel</button>
+          <button onClick={closeSeed}>Cancel</button>
           <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing} onError={setError}
             run={async () => {
               let targetToSend: string | undefined;
@@ -669,11 +705,33 @@ function NewProject({
                   );
                 }
               }
-              const { object } = await call<{ object: Project }>(
-                "objects.makeFromScan",
-                makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend),
-              );
-              onCreated(object);
+              if (seedPhotos.length > 0 && !supportsMakeFromScanPhotos) {
+                throw new Error(
+                  "Update Counterpart on this computer to attach extra photos when making something from an existing scan.",
+                );
+              }
+              let object = seededDraft;
+              if (!object) {
+                const created = await call<{ object: Project }>(
+                  "objects.makeFromScan",
+                  makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, seedPhotos.length > 0),
+                );
+                object = created.object;
+                if (seedPhotos.length > 0) setSeededDraft(object);
+              }
+              let finalObject = object;
+              if (seedPhotos.length > 0) {
+                const imported = await importSelected(
+                  object.id,
+                  seedPhotos.map((i) => i.token),
+                );
+                if (imported.errors.length) throw new Error(imported.errors.join("\n"));
+                const started = await call<{ object: Project }>("objects.start", { id: object.id });
+                finalObject = started.object;
+              }
+              setSeededDraft(undefined);
+              setInputs([]);
+              onCreated(finalObject);
             }}>
             {!scanUse ? "Choose what this scan becomes" : fitWithoutWords ? "Say what it should hold or fit" : scanUse === "copy" ? COPY_CHOICE : "Make it"}
           </Action>

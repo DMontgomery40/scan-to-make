@@ -27,6 +27,8 @@ struct NewObjectView: View {
     @State private var problem: String?
     @State private var askedForDescription = false
     @State private var created: Project?
+    /// A project already created by `makeFromScan(..., deferStart: true)` if extra-photo upload or start failed, so retry never duplicates it.
+    @State private var seededCreated: Project?
     @State private var attached: Attached?
     @State private var scanUse: ScanUse?
     @State private var explicitPrinterId: String?
@@ -209,41 +211,30 @@ struct NewObjectView: View {
                         Text("Your Mac will get the designer’s file and keep its credit.").font(.footnote).foregroundStyle(.secondary)
                     }
                     targetPrinterSection
-                    // A kept scan is the whole of what's shown: the Mac has it, its photos and its checked sizes.
+                    Text(seed == nil ? "Show it" : "Add photos").font(.headline)
                     if seed == nil {
-                    Text("Show it").font(.headline)
-                    // One way to scan: walking round it and the scan rig are the same capture.
-                    ScanTile(enabled: store.canScan && working == nil, canScan: store.canScan,
-                             scan: { Task { await scan(handheld: false) } },
-                             printRig: { openURL(CounterpartIdentifiers.scanRig) })
+                        // One way to scan: walking round it and the scan rig are the same capture.
+                        ScanTile(enabled: store.canScan && working == nil, canScan: store.canScan,
+                                 scan: { Task { await scan(handheld: false) } },
+                                 printRig: { openURL(CounterpartIdentifiers.scanRig) })
+                    }
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                         // Scan in hand is off until it's rebuilt on Apple's still-photo capture: its LiDAR session
                         // left the phone's camera black (KAN-217 P0, Davica3 2026-11-02 02:07).
-                        if HandheldCapture.offered {
+                        if seed == nil && HandheldCapture.offered {
                             SourceTile(symbol: "hand.raised.fingers.spread", title: "Scan in hand",
                                        detail: HandheldCapture.isAvailable ? "Hold it up and turn it." : "Needs an iPhone or iPad with LiDAR.",
                                        tint: .blue, enabled: HandheldCapture.isAvailable && working == nil) { Task { await scan(handheld: true) } }
                                 .accessibilityIdentifier("capture-photos")
                         }
-                        SourceTile(symbol: "camera", title: "Take photos", detail: photos.count < Self.photoLimit ? "A few angles is plenty." : "24 photos is the most.", tint: .purple,
-                                   enabled: working == nil && !photosLocked && photos.count < Self.photoLimit) { Task { await addPhotos(camera: true) } }
                         SourceTile(symbol: "photo.on.rectangle.angled", title: "From Photos", detail: photos.count < Self.photoLimit ? "Pick what you have." : "24 photos is the most.", tint: .green,
                                    enabled: working == nil && !photosLocked && photos.count < Self.photoLimit) { Task { await addPhotos(camera: false) } }
+                        SourceTile(symbol: "camera", title: "Take photos", detail: photos.count < Self.photoLimit ? "A few angles is plenty." : "24 photos is the most.", tint: .purple,
+                                   enabled: working == nil && !photosLocked && photos.count < Self.photoLimit) { Task { await addPhotos(camera: true) } }
                     }
-                    if attached == nil { existingScans }
-                    }
-
-                    // A kept scan's project is made on the Mac from that scan alone (it copies the scan, its photos and
-                    // sizes, and starts at once), so the draft's photos aren't shown as going with it: they stay with
-                    // the draft, back when the scan is removed (review of #570).
-                    if seed != nil, !photos.isEmpty {
-                        Text(photos.count == 1 ? "The photo you added won't be sent with this scan. Remove the scan to return to it, or add it to the new project's conversation."
-                             : "The \(photos.count) photos you added won't be sent with this scan. Remove the scan to return to them, or add them to the new project's conversation.")
-                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("draft-photos-kept")
-                    }
+                    if seed == nil && attached == nil { existingScans }
                     // The scan itself sits beside its question (above); Added is what else you attach.
-                    if seed == nil, !photos.isEmpty {
+                    if !photos.isEmpty {
                         Text("Added").font(.headline)
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 10) {
@@ -278,6 +269,7 @@ struct NewObjectView: View {
             .onChange(of: seed?.id, initial: true) { _, now in
                 dimensionSource = now != nil ? .scan : .lookup
                 explicitPrinterId = nil
+                seededCreated = nil
             }
             .onChange(of: describing) { _, now in
                 if now, holdsScan { withAnimation { proxy.scrollTo("describe", anchor: .center) } }
@@ -787,14 +779,30 @@ struct NewObjectView: View {
                 if let unsupported = makeFromScanPrinterProblem {
                     throw CompanionError(code: "needs-update", message: unsupported)
                 }
-                let ticket = store.startRequest()
-                let made: Project
-                do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId) }
-                catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
-                    // A Mac from before this route: the action stays offered, and says how to get it.
-                    throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")
+                let extraPhotos = photos
+                if !extraPhotos.isEmpty && !store.makeFromScanPhotos {
+                    throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to attach extra photos when making something from an existing scan.")
                 }
-                store.replace(made, ticket: ticket)
+                let ticket = store.startRequest()
+                var made: Project
+                if let existing = seededCreated {
+                    made = existing
+                } else {
+                    do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: makeFromScanDestinationId, deferStart: !extraPhotos.isEmpty) }
+                    catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
+                        // A Mac from before this route: the action stays offered, and says how to get it.
+                        throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")
+                    }
+                    store.replace(made, ticket: ticket)
+                    if !extraPhotos.isEmpty { seededCreated = made }
+                }
+                if !extraPhotos.isEmpty {
+                    try await store.mac.sendChosen(made.id, extraPhotos, forMessage: false)
+                    made = try await store.mac.start(made.id)
+                    store.replace(made, ticket: ticket)
+                }
+                seededCreated = nil
+                photos = []
                 reuseWords = ""
                 started(made)
             }

@@ -580,12 +580,12 @@ public extension ControlClient {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` with these words, seeded on
     /// this Mac with a copy of the scan, its photos and checked sizes. `objects.makeFromScan`.
     /// A fit carries `fit` (how its exact size is settled), as the iPhone's request does (`CompanionClient.makeFromScanBody`).
-    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> Project {
-        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId))
+    func makeFromScanObject(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil, photos: [String] = []) async throws -> Project {
+        let result: ObjectReply = try await call("objects.makeFromScan", Self.makeFromScanParameters(id, kind: kind, instructions: instructions, fit: fit, destinationId: destinationId, photos: photos))
         return result.object
     }
     /// `objects.makeFromScan`'s parameters: `fit` only with a fit's words, like the iPhone's body.
-    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil) -> [String: JSONValue] {
+    static func makeFromScanParameters(_ id: String, kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil, photos: [String] = []) -> [String: JSONValue] {
         var parameters: [String: JSONValue] = ["id": .string(id), "kind": .string(kind == "fit" ? "fit" : "copy")]
         let words = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !words.isEmpty { parameters["instructions"] = .string(words) }
@@ -598,6 +598,9 @@ public extension ControlClient {
         }
         if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
             parameters["destinationId"] = .string(destinationId)
+        }
+        if !photos.isEmpty {
+            parameters["photos"] = .array(photos.map { .string($0) })
         }
         return parameters
     }

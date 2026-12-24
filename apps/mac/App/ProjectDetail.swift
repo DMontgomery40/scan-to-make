@@ -595,10 +595,20 @@ struct ProjectDetail: View {
                                     .buttonStyle(.plain).font(.caption2).offset(x: 5, y: -5).accessibilityLabel("Remove photo")
                             }
                     }
-                    TextField(model.corrections.pending(object.id) != nil ? "Will send when this step finishes" : takesPhotos ? "Ask for changes. Drop photos here too…" : "Ask for changes…", text: $note)
+                    TextField(model.corrections.pending(object.id) != nil ? "Will send when this step finishes" : takesPhotos ? "Ask for changes. Add or drop photos too…" : "Ask for changes…", text: $note)
                         .textFieldStyle(.plain).focused($noteFocused)
                         .onSubmit(send)
                         .disabled(!canCorrect)
+                    if takesPhotos {
+                        Button(action: choosePhotos) {
+                            Image(systemName: "photo.badge.plus").font(.title3).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canCorrect || photos.count >= 24)
+                        .help("Add photos…")
+                        .accessibilityLabel("Add photos")
+                        .accessibilityIdentifier("attach-photos")
+                    }
                     if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty {
                         Button(action: send) { Image(systemName: "arrow.up.circle.fill").font(.title2) }
                             .buttonStyle(.plain).foregroundStyle(Color.filament).disabled(!canCorrect)
@@ -620,6 +630,14 @@ struct ProjectDetail: View {
         }
     }
 
+    private func choosePhotos() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.jpeg, .png, .heic, .webP]
+        panel.prompt = "Add"
+        if panel.runModal() == .OK { _ = drop(panel.urls) }
+    }
+
     private func drop(_ urls: [URL]) -> Bool {
         let images = urls.filter { ObjectsModel.fileKind($0) == "photos" }
         guard canCorrect, !images.isEmpty else { return false }
@@ -628,7 +646,7 @@ struct ProjectDetail: View {
             return false
         }
         dropProblem = nil
-        photos = Array((photos + images).prefix(8))
+        photos = Array((photos + images).prefix(24))
         return true
     }
 

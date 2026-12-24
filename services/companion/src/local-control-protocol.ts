@@ -108,7 +108,7 @@ export const parameters = {
     items: z.array(z.strictObject({id:z.uuid(), updatedAtMs:z.number().int().nonnegative(), filament:z.number().int().min(1).max(64)})).min(2).max(64),
   }),
   /** A new project made from this one's scan: the scan, photos, capture and checked sizes are copied into it. */
-  'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional(), destinationId: z.string().min(1).max(256).optional()}),
+  'objects.makeFromScan': z.strictObject({id: z.uuid(), kind: z.enum(['fit', 'copy']), instructions: z.string().max(8000).optional(), fit: FitSchema.optional(), destinationId: z.string().min(1).max(256).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(), deferStart: z.boolean().optional()}),
   'objects.locate': z.strictObject({id: z.uuid()}),
   'objects.passActivity': z.strictObject({id: z.uuid(), index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)}),
   'objects.start': z.strictObject({id: z.uuid()}),

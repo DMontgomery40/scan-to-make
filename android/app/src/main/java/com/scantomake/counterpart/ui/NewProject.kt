@@ -412,16 +412,31 @@ fun FitSizeChoice(sizes: FitSizes, asked: Boolean, focus: FocusRequester, enable
 /** New holding a scan the computer already has: the question first, the scan named, then the words (design §3.3). */
 @Composable
 private fun SeededNewProject(source: Project, close: () -> Unit, removable: Boolean, started: (String) -> Unit) {
+    val context = LocalContext.current
     val app = Counterpart.instance
-    val state = AppState.of(LocalContext.current)
+    val state = AppState.of(context)
     val catalog by state.catalog.collectAsState()
     val scope = rememberCoroutineScope()
     var use by remember { mutableStateOf<String?>(null) }
     var words by remember { mutableStateOf("") }
     var selectedPrinterId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var explicitPrinterPicked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var extraPhotos by remember { mutableStateOf(listOf<File>()) }
+    var pendingCamera by remember { mutableStateOf<File?>(null) }
+    var createdSeed by remember(source.id) { mutableStateOf<Project?>(null) }
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val files = withContext(Dispatchers.IO) { uris.mapNotNull { Media.keep(context, it) } }
+            extraPhotos = (extraPhotos + files).take(24)
+        }
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = pendingCamera; pendingCamera = null
+        if (ok && f != null && f.length() > 0) extraPhotos = (extraPhotos + f).take(24) else f?.delete()
+    }
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     val defaultDestinationId = remember(catalog) {
         catalog?.let { c -> c.resolved(null)?.id ?: c.destinations.firstOrNull()?.id }
@@ -430,10 +445,10 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
         if (!explicitPrinterPicked) null
         else selectedPrinterId?.let { id -> catalog?.destinations?.firstOrNull { it.id == id }?.id }
     }
-    suspend fun supportsTargetPrinterOnCreate(): Boolean {
-        if ("targetPrinterOnCreate" in state.capabilities.value) return true
+    suspend fun hasCapability(name: String): Boolean {
+        if (name in state.capabilities.value) return true
         if (!state.capabilitiesLoaded.value) state.loadCapabilities()
-        return "targetPrinterOnCreate" in state.capabilities.value
+        return name in state.capabilities.value
     }
     // A kept scan's checked sizes go with it, so a fit made from it starts on the scan's size (the companion's own
     // make-from-scan case); Look up and I measured stay a tap away, as in New after a scan.
@@ -458,13 +473,27 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             ScanUseChoice(ScanLineage.COPY_CHOICE, "Clean up the scan and print the same thing.", use == "copy", "scan-use-copy") { use = "copy" }
             ScanUseChoice(ScanLineage.FIT_CHOICE, "A holder, mount, case or adapter. The scan is what it must fit, not the print.", use == "fit", "scan-use-fit") { use = "fit" }
             Text("Your computer copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is.", color = Palette.secondary, fontSize = 13.sp)
-            // A kept scan's project starts on the computer with what it has; a caliper photo goes in its conversation after.
             if (use == "fit") GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FitSizeChoice(sizes, measureAsked, measureFocus, enabled = !working)
             } }
             Text("What do you need?", fontWeight = FontWeight.SemiBold)
             OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().testTag("describe"), minLines = 3,
                 placeholder = { Text(if (use == "copy") "Copy this. Close up the bottom." else "A belt case for it…") })
+            Text("Add photos", fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("seed-choose-photos"), enabled = !working && extraPhotos.size < 24, icon = CIcons.Photo) {
+                    pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+                SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && extraPhotos.size < 24, icon = CIcons.Camera) {
+                    val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
+                }
+            }
+            if (extraPhotos.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (extraPhotos.size == 1) "1 extra photo" else "${extraPhotos.size} extra photos", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { extraPhotos = emptyList() }, enabled = !working) { Text("Clear") }
+                }
+            }
             TargetPrinterPicker(
                 catalog = catalog,
                 selectedDestinationId = selectedPrinterId,
@@ -485,13 +514,26 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                 try {
                     val explicitDest = explicitListedDestinationId?.takeIf { (catalog?.destinations?.size ?: 0) > 1 }
                     val destinationToSend = if (explicitDest != null) {
-                        if (supportsTargetPrinterOnCreate()) explicitDest
+                        if (hasCapability("targetPrinterOnCreate")) explicitDest
                         else if (explicitDest != defaultDestinationId) {
                             throw CompanionException("needs-update", "Update Counterpart on your computer to choose a target printer when making something from an existing scan.")
                         } else null
                     } else null
-                    val made = app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend)
-                    state.show(made); started(made.id)
+                    val sendPhotos = extraPhotos
+                    if (sendPhotos.isNotEmpty() && !hasCapability("makeFromScanPhotos")) {
+                        throw CompanionException("needs-update", "Update Counterpart on your computer to attach extra photos when making something from an existing scan.")
+                    }
+                    var made = createdSeed ?: app.companion.makeFromScan(source.id, use!!, words, if (use == "fit") sizes.fit() else null, destinationId = destinationToSend, deferStart = sendPhotos.isNotEmpty()).also {
+                        state.show(it)
+                        if (sendPhotos.isNotEmpty()) createdSeed = it
+                    }
+                    if (sendPhotos.isNotEmpty()) {
+                        Media.sendPhotos(app.uploader, made.id, sendPhotos, forMessage = false)
+                        made = app.companion.start(made.id)
+                        state.show(made)
+                    }
+                    createdSeed = null
+                    started(made.id)
                 } catch (e: CompanionException) {
                     problem = if (e.code == "not-found") "Update Counterpart on your computer to make something else from a scan you already have." else e.message
                 } catch (e: Exception) { problem = CompanionException.unreachable.message }

@@ -751,7 +751,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           case 'make-from-scan': {
             const input = await json<Record<string, unknown>>(request);
             const parsed = parameters['objects.makeFromScan'].safeParse({...input, id});
-            if (!parsed.success || 'id' in input) throw new HttpFailure(400, 'invalid-request');
+            if (!parsed.success || 'id' in input || 'photos' in input) throw new HttpFailure(400, 'invalid-request');
             const {id: _source, ...made} = parsed.data;
             return send(response, 201, {object: shown(await service.makeFromScan(id, made))});
           }
