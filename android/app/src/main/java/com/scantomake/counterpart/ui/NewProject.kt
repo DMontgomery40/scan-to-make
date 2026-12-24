@@ -490,17 +490,17 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                 placeholder = { Text(if (use == "copy") "Copy this. Close up the bottom." else "A belt case for it…") })
             Text("Add photos", fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("seed-choose-photos"), enabled = !working && !pickingPhotos && extraPhotos.size < 24, icon = CIcons.Photo) {
+                SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("seed-choose-photos"), enabled = !working && !pickingPhotos && !locked && extraPhotos.size < 24, icon = CIcons.Photo) {
                     pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
-                SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && !pickingPhotos && extraPhotos.size < 24, icon = CIcons.Camera) {
+                SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && !pickingPhotos && !locked && extraPhotos.size < 24, icon = CIcons.Camera) {
                     val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
                 }
             }
             if (extraPhotos.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (extraPhotos.size == 1) "1 extra photo" else "${extraPhotos.size} extra photos", color = Palette.secondary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { extraPhotos = emptyList() }, enabled = !working) { Text("Clear") }
+                    TextButton(onClick = { extraPhotos = emptyList() }, enabled = !working && !locked) { Text("Clear") }
                 }
             }
             TargetPrinterPicker(

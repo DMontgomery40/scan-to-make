@@ -614,6 +614,7 @@ test('makeFromScan preserves same-basename inherited and attached photos, handle
 
   // Boundary: 23 explicit photos + 5 capture frames leaves exactly 1 capture slot (spreadPick(..., 1) must not divide by zero).
   const oneSlot = await service.create('One capture slot left.', 'fit');
+  await service.addScan(oneSlot.id, 'scan.usdz', Buffer.from('usdz'));
   for (let i = 1; i <= 23; i++) {
     await service.addPhoto(oneSlot.id, `p_${i}.jpg`, jpg, false);
   }
@@ -622,9 +623,56 @@ test('makeFromScan preserves same-basename inherited and attached photos, handle
     await store.addFile(oneSlot.id, 'capture', name, jpg);
   }
   await store.update(oneSlot.id, o => ({...o, capture: captureNames}));
+  const inputsBeforeOneSlot = inputs.length;
   await service.start(oneSlot.id);
   await service.settled(oneSlot.id);
+  assert.equal(inputs.length, inputsBeforeOneSlot + 1, 'worker ran on oneSlot');
   const oneSlotPhotos = inputs.at(-1).photos;
   assert.equal(oneSlotPhotos.length, 24);
   assert.ok(oneSlotPhotos.every(p => typeof p === 'string' && p.length > 0), `expected valid paths, got ${JSON.stringify(oneSlotPhotos)}`);
+  assert.ok(oneSlotPhotos.some(p => p.endsWith('/p_1.jpg')) && oneSlotPhotos.some(p => p.endsWith('/p_23.jpg')));
+  assert.ok(oneSlotPhotos.some(p => p.endsWith('/capture/0001.jpg')), `expected 1 capture frame, got ${JSON.stringify(oneSlotPhotos)}`);
+
+  // Remote HTTP collision: uploading a different side.jpg onto a deferred seeded project renames instead of overwriting inherited side.jpg.
+  const deferred = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Remote colliding upload.', deferStart: true});
+  await until(() => store.get(deferred.id), o => o.state === 'new', 'deferred scan copied');
+  const remoteBytes = Buffer.concat([jpg, Buffer.from('remote-distinct-side')]);
+  const afterCollision = await service.addPhoto(deferred.id, 'side.jpg', remoteBytes, false);
+  assert.ok(afterCollision.photos.includes('side.jpg'), 'inherited side.jpg kept');
+  assert.ok(afterCollision.photos.includes('side-2.jpg'), `distinct remote upload renamed in ${JSON.stringify(afterCollision.photos)}`);
+  assert.ok((afterCollision.requestPhotos ?? []).includes('side-2.jpg'), 'renamed upload recorded in requestPhotos');
+  // Repeating the identical bytes of the same name is idempotent.
+  const idempotent = await service.addPhoto(deferred.id, 'side-2.jpg', remoteBytes, false);
+  assert.equal(idempotent.photos.length, afterCollision.photos.length);
+});
+
+test('Try Again after an initial pass failure still protects requestPhotos over 24 inherited photos', async t => {
+  const {service, store, inputs} = await fixture(t, {replies: [
+    {status: 'done', summary: 'Source done.'},
+    {status: 'failed', reason: 'Transient error.'},
+    {status: 'done', summary: 'Retry succeeded.'},
+  ]});
+  const source = await scanned(service, store, 'Source camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  for (let i = 1; i <= 24; i++) {
+    await service.addPhoto(source.id, `inherited_${i}.jpg`, jpg, false);
+  }
+  await store.update(source.id, o => ({...o, pendingPhotos: []}));
+  const root = await tempDir('try-again-request-photos-');
+  const attached = [];
+  for (let i = 1; i <= 8; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    attached.push(p);
+  }
+  const made = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Retry case.', photos: attached});
+  const failed = await until(() => store.get(made.id), o => o.state === 'failed', 'initial pass fails');
+  assert.equal(failed.current, undefined);
+  await service.start(made.id);
+  await until(() => store.get(made.id), o => o.state === 'ready', 'retry pass succeeds');
+  const retryPhotos = inputs.at(-1).photos;
+  assert.equal(retryPhotos.length, 24);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(retryPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} preserved on Try Again`);
+  }
 });

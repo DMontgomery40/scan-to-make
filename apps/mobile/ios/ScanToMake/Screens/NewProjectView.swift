@@ -628,8 +628,8 @@ struct NewObjectView: View {
         holdsScan && scanUse == .fit && described && dimensionSource == .measured && !measuredValid
     }
 
-    /// Chosen photos stay put while something is running.
-    private var photosLocked: Bool { working != nil }
+    /// Chosen photos stay put while something is running or after a deferred seeded project has been created.
+    private var photosLocked: Bool { working != nil || seededCreated != nil }
 
     private func run(_ kind: String, _ body: () async throws -> Void) async {
         guard working == nil else { return }

@@ -2364,16 +2364,23 @@ export class ObjectService {
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
   async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
-    await this.get(id);
-    await this.#deps.store.addFile(id, 'photos', name, bytes);
+    const current = await this.get(id);
+    const existing = current.photos.find(p => p.toLowerCase() === name.toLowerCase());
+    let targetName = name;
+    if (existing) {
+      const prior = await readFile(join(this.dir(id), 'photos', existing)).catch(() => undefined);
+      if (prior && prior.equals(bytes)) return current;
+      targetName = photoName(name, current.photos);
+    }
+    await this.#deps.store.addFile(id, 'photos', targetName, bytes);
     return this.#emitChanged(await this.#deps.store.update(id, o => {
-      if (o.photos.includes(name)) return o;
+      if (o.photos.includes(targetName)) return o;
       // With no model after an initial failure, or while a seeded scan is still being brought over before pass 1,
       // non-message uploads count as initial request evidence. Preserve message ownership even after failure.
       const requestEvidence = !forMessage && (((o.state === 'new' || (o.state === 'touching-up' && !o.scan)) && o.passes.length === 0) || (o.state === 'failed' && !o.current));
-      return {...o, photos: [...o.photos, name], ...(requestEvidence
-        ? {requestPhotos: [...(o.requestPhotos ?? []), name]}
-        : {pendingPhotos: [...(o.pendingPhotos ?? []), name]})};
+      return {...o, photos: [...o.photos, targetName], ...(requestEvidence
+        ? {requestPhotos: [...(o.requestPhotos ?? []), targetName]}
+        : {pendingPhotos: [...(o.pendingPhotos ?? []), targetName]})};
     }));
   }
 
@@ -4299,7 +4306,7 @@ export class ObjectService {
     } else {
       const protectedSource = opts.photos?.length
         ? opts.photos
-        : (object.passes.length === 0 && (object.requestPhotos?.length ?? 0) < available.length ? object.requestPhotos ?? [] : []);
+        : (!object.current && (object.requestPhotos?.length ?? 0) < available.length ? object.requestPhotos ?? [] : []);
       const mustKeep = new Set(protectedSource.filter(name => available.includes(name)));
       const kept = available.filter(name => mustKeep.has(name)).slice(0, PHOTOS_PER_PASS);
       const rest = available.filter(name => !mustKeep.has(name));
