@@ -220,15 +220,18 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
 }
 
 /**
- * The material explicitly declared by a code run's `purpose` (`material_declared: true` + non-empty `material`).
- * Never inferred when `material_declared` is false or absent.
+ * The material explicitly declared by a code run's `purpose` (`material_declared: true` + non-empty `material`),
+ * or a legacy non-PLA material from a receipt written before `material_declared` existed (e.g. `tpu 90a`, `petg`).
+ * Never inferred when `material_declared` is false or for a legacy generic `pla` fallback.
  */
 export function declaredMaterial(receipt: Pick<CadReceipt, 'purpose'>): string | undefined {
   const purpose = receipt.purpose && typeof receipt.purpose === 'object' && !Array.isArray(receipt.purpose)
     ? receipt.purpose as Record<string, unknown> : undefined;
-  if (purpose?.material_declared !== true) return undefined;
-  const material = typeof purpose.material === 'string' ? purpose.material.trim() : '';
-  return material ? material.slice(0, 64) : undefined;
+  if (purpose?.material_declared === false) return undefined;
+  const material = typeof purpose?.material === 'string' ? purpose.material.trim() : '';
+  if (!material) return undefined;
+  if (purpose?.material_declared !== true && /^pla$/i.test(material)) return undefined;
+  return material.slice(0, 64);
 }
 
 /**
