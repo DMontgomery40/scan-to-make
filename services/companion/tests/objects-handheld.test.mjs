@@ -1190,3 +1190,113 @@ test("a missing Mac builder refuses without waiting for output or leaving a chec
   await assert.rejects(macReconstructRunner(join(root, "missing-helper"), root)(input), /model builder is missing/);
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith("counterpart-rebuild-")), []);
 });
+
+const partial = {allowIncompleteCapture: true};
+async function interrupted(count, config) {
+  const context = await setup(config);
+  const {service, object: {id}} = context;
+  await service.declareCapture(id, {...objectCaptureManifest(SIXTY_EIGHT), run: RUN_A}, 'phone');
+  for (const name of SIXTY_EIGHT.slice(0, count)) await service.addCapturePhoto(id, name, Buffer.from(name), 'phone');
+  return {...context, id};
+}
+
+test('only explicit consent at 20 distinct received photos seals a partial Object Capture and starts once', async () => {
+  const {id, service, builds, store} = await interrupted(19);
+  await service.addCapturePhoto(id, SIXTY_EIGHT[0], Buffer.from('retry'), 'phone');
+  await service.addPhoto(id, 'extra.jpg', Buffer.from('extra'));
+  await assert.rejects(service.start(id, undefined, 'phone', partial), /19 of 68.*at least 20 photos/i);
+  await service.addCapturePhoto(id, SIXTY_EIGHT[25], Buffer.from('out of order'), 'phone');
+  const images = [...SIXTY_EIGHT.slice(0, 19), SIXTY_EIGHT[25]];
+  for (const options of [undefined, {allowIncompleteCapture: false}, {allowIncompleteCapture: 'true'}]) {
+    await assert.rejects(service.start(id, undefined, 'phone', options), /Resume sending/);
+  }
+  await assert.rejects(service.start(id, objectCaptureManifest(images), 'phone'), /Resume sending/);
+  await assert.rejects(service.start(id, objectCaptureManifest(images), 'phone', partial), InvalidCaptureManifestError);
+  await assert.rejects(service.start(id, undefined, 'other', partial), /different scan/);
+  const expected = {received: 20, total: 68, run: RUN_A};
+  for (const changed of [{received: 19}, {total: 67}, {run: RUN_B}]) {
+    await assert.rejects(service.start(id, undefined, 'phone', {...partial, expectedCapture: {...expected, ...changed}}), /scan changed/);
+  }
+  assert.equal((await store.get(id)).captureDeclared.run, RUN_A);
+  assert.equal(builds.length, 0);
+  const start = service.start(id, undefined, 'phone', {...partial, expectedCapture: expected});
+  const late = assert.rejects(service.addCapturePhoto(id, SIXTY_EIGHT[20], Buffer.from('late'), 'phone'), InvalidStateError);
+  const started = await start;
+  await late;
+  assert.equal(started.state, 'touching-up');
+  assert.equal(started.captureDeclared, undefined);
+  assert.deepEqual(started.capture, images);
+  assert.equal(started.captureCompletion.frameCount, 20);
+  assert.equal(started.captureCompletion.source, 'object-capture');
+  assert.equal(started.captureCompletion.depthRequired, false);
+  assert.equal((await service.settled(id)).state, 'ready');
+  assert.equal(builds.length, 1);
+  assert.equal(builds[0].objectCapture, true);
+  assert.deepEqual((await readdir(builds[0].photosDir)).sort(), images);
+  await assert.rejects(service.start(id, undefined, 'phone', partial), InvalidStateError);
+  assert.equal((await service.start(id, objectCaptureManifest(images), 'phone')).state, 'ready');
+  assert.equal(builds.length, 1);
+});
+
+test('partial start refuses undeclared, complete and non-draft scans and preserves a failed preflight', async () => {
+  const {id, service, store, builds} = await interrupted(20, {deps: {requireModelAccess: true}});
+  const other = await service.create('A request');
+  await assert.rejects(service.start(other.id, undefined, undefined, partial), /Only a draft/);
+  await store.update(id, o => ({...o, state: 'needs-closeup'}));
+  await assert.rejects(service.start(id, undefined, 'phone', partial), /Only a draft/);
+  await store.update(id, o => ({...o, state: 'new', instructions: 'Smooth it'}));
+  await assert.rejects(service.start(id, undefined, 'phone', partial), /AI settings/);
+  const draft = await store.get(id);
+  assert.equal(draft.captureDeclared.run, RUN_A);
+  assert.equal(draft.captureCompletion, undefined);
+  await store.update(id, o => ({...o, captureDeclared: {...o.captureDeclared, images: o.capture}}));
+  await assert.rejects(service.start(id, undefined, 'phone', partial), /Only a draft/);
+  assert.equal(builds.length, 0);
+});
+
+test('missing, empty, foreign and untracked files cannot enter a partial reconstruction', async () => {
+  const {id, service, store, builds} = await interrupted(21);
+  const folder = join(service.dir(id), 'capture'), first = join(folder, SIXTY_EIGHT[0]);
+  const refuse = async () => {
+    await assert.rejects(service.start(id, undefined, 'phone', partial), InvalidStateError);
+    assert.equal((await store.get(id)).captureDeclared.run, RUN_A);
+    assert.equal(builds.length, 0);
+  };
+  await rm(first);
+  await refuse();
+  await writeFile(first, '');
+  await refuse();
+  await writeFile(first, 'image');
+  const reconstruction = join(service.dir(id), 'reconstruction');
+  await mkdir(reconstruction, {recursive: true});
+  const camera = join(reconstruction, 'capture-camera.json');
+  await writeFile(camera, '{}');
+  await refuse();
+  await rm(camera);
+  await writeFile(join(folder, '9999.heic'), 'orphan');
+  await refuse();
+  await store.update(id, o => ({...o, capture: [...o.capture, '9999.heic']}));
+  await refuse();
+});
+
+test('a resumed upload blocks a partial start even if it begins during preflight', async () => {
+  const {id, service, store, builds} = await interrupted(20);
+  const start = () => service.start(id, undefined, 'phone', partial);
+  await service.receive(id, async () => {
+    await assert.rejects(start(), /Wait for the upload to pause or finish/);
+  });
+  const update = store.update.bind(store);
+  store.update = (key, change) => service.receive(key, () => update(key, change));
+  try {
+    await assert.rejects(start(), /Wait for the upload to pause or finish/);
+  } finally {
+    store.update = update;
+  }
+  assert.equal(builds.length, 0);
+  const kept = await store.get(id);
+  assert.equal(kept.state, 'new');
+  assert.equal(kept.captureDeclared.run, RUN_A);
+  assert.equal(kept.captureCompletion, undefined);
+  await start();
+  assert.equal((await service.settled(id)).state, 'ready');
+});

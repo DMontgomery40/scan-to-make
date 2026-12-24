@@ -628,6 +628,31 @@ mod socket_tests {
         (reader.into_inner(), serde_json::from_str(&line).unwrap())
     }
     #[tokio::test]
+    async fn start_preserves_explicit_capture_consent_only_when_supplied() {
+        let f = Fixture::new();
+        let id = uuid::Uuid::new_v4().to_string();
+        for params in [
+            json!({"id":id}),
+            json!({"id":id,"allowIncompleteCapture":true,"expectedCapture":{"received":20,"total":24}}),
+        ] {
+            assert!(validate("objects.start", &params).is_ok());
+            let serve = async {
+                let (stream, _) = f.listener.accept().await.unwrap();
+                let (mut stream, q) = receive(stream).await;
+                assert_eq!(q["method"], "objects.start");
+                assert_eq!(q["params"], params);
+                let reply = json!({"v":1,"id":q["id"],"result":{"object":{"id":id}}});
+                stream
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+            };
+            let (result, _) =
+                tokio::join!(request(&f.path, "objects.start", params.clone()), serve);
+            assert_eq!(result.unwrap()["object"]["id"], id);
+        }
+    }
+    #[tokio::test]
     async fn reads_fragmented_replies() {
         let f = Fixture::new();
         let serve = async {

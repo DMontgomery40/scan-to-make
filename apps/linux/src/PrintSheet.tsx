@@ -44,6 +44,7 @@ interface PrintProps {
   projects?: Project[];
   createdPlate?: boolean;
   printers: Printer[];
+  reloadPrinters?: () => Promise<unknown>;
   defaultDestinationId?: string;
   /** The companion's capabilities (`status.get`): one without `defaultPrinter` refuses `expectedDestinationId`. */
   capabilities?: Record<string, unknown>;
@@ -52,6 +53,27 @@ interface PrintProps {
 }
 
 export function PrintSheet(props: PrintProps) {
+  const { reloadPrinters } = props;
+  useEffect(() => {
+    if (!reloadPrinters) return;
+    // The companion answers from its cache while it reads the printer in the background.
+    let reading = false;
+    const refresh = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        await reloadPrinters();
+      } catch {
+        // Keep the last catalog and any print refusal visible until the next refresh.
+      } finally {
+        reading = false;
+      }
+    };
+    void refresh();
+    const timer = setInterval(refresh, 10_000);
+    return () => clearInterval(timer);
+  }, [reloadPrinters]);
+
   const [made, setMade] = useState<Project>();
   const project = made ? props.projects?.find(p => p.id === made.id) ?? made : props.project;
   // A created plate has its own settings, inventory and preview.
@@ -832,6 +854,11 @@ function ProjectPrint({
               ))}
             </select>
           </label>
+          {printer?.printAdvisory && (
+            <p className="print-advisory" role="note">
+              {printer.printAdvisory.message}
+            </p>
+          )}
           {!monitoring && !offline && <>
           <div className="two-columns">
             <label className="field">

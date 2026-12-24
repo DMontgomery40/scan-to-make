@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act } from "react";
 import {
   withDesktop,
@@ -27,6 +27,7 @@ import {
   shortSpoolCaption,
   slicerSummary,
 } from "../src/domain";
+import advisoryCatalog from "../../../packages/contracts/fixtures/print-advisory.json";
 import fields from "../src/filament-fields.json";
 import type { FilamentPreset, Project } from "../src/types";
 
@@ -354,6 +355,65 @@ for (const multiple of [false, true])
       );
     },
   );
+
+test("PrintSheet refreshes printers on open and every ten seconds until closed", async () => {
+  const reloadPrinters = vi.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
+  await withDesktop(
+    () => ({ filaments: [], trays: [], spools: [] }),
+    async (_, show) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        await show(<PrintSheet project={stl} printers={[printer]} reloadPrinters={reloadPrinters}
+          apply={() => {}} onClose={() => {}} />);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reloadPrinters).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+        await show(<div />);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
+test("the selected printer’s advisory is a note and a rejected command still shows its own alert", async () => {
+  const project = { ...stl, printerDestinationId: "previous" };
+  const sha = "a".repeat(64);
+  const refusal = "printer-command-rejected: native_print result=-26";
+  await withDesktop(
+    (method) => {
+      if (method === "objects.filaments") return { filaments: [] };
+      if (method === "objects.colourMapping") return { trays: [], filaments: [] };
+      if (method === "objects.estimate")
+        return { destinationId: "current", sliceSha256: sha, preview: { sha256: sha,
+          views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] } };
+      if (method === "objects.print") throw new Error(refusal);
+      return { object: project };
+    },
+    async (page, show) => {
+      const render = (selected: Project) => show(
+        <PrintSheet project={selected} printers={advisoryCatalog.destinations} apply={() => {}} onClose={() => {}} />,
+      );
+      await render(project);
+      const note = () => page.querySelector('[role="note"]');
+      const message = advisoryCatalog.destinations[0].printAdvisory!.message;
+      expect(note()?.textContent).toBe(message);
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+      await sliceNow(page);
+      await press(page, "Print on Workshop");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(refusal);
+      expect(note()?.textContent).toBe(message);
+      await render({ ...project, printerDestinationId: "other" });
+      expect(note()).toBeNull();
+    },
+  );
+});
 
 test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and sends explicit copies = 1 on estimate and print", async () => {
   const estimates: Record<string, unknown>[] = [];
@@ -1289,4 +1349,62 @@ test("library scan prefills a new editor and cancelling a second picker preserve
     },
     { capabilities: { filamentPhotoScan: true } },
   );
+});
+
+test("partial capture needs capability, 20 photos, and a fresh confirmation", async () => {
+  const images = Array.from({ length: 24 }, (_, i) => String(i).padStart(4, "0") + ".heic");
+  const calls: unknown[] = [];
+  const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
+  await withDesktop(() => ({}), async (page, show) => {
+    const render = (count: number, supported: boolean | undefined, overrides: Partial<Project> = {}) => show(
+      <ProjectView
+        project={{ ...stl, current: undefined, state: "new", capture: images.slice(0, count),
+          captureDeclared: { source: "object-capture", images, run: "scan-1", canStartIncomplete: true }, ...overrides }}
+        printers={[]} capabilities={supported === undefined ? undefined : { allowIncompleteCapture: supported }} changes={changes}
+        apply={() => {}} onBack={() => {}} mutate={async (method, params) => { calls.push({ method, params }); return {}; }}
+      />,
+    );
+    await render(0, true);
+    expect(page.textContent).not.toContain("scan photos arrived");
+    expect(page.textContent).toContain("Start making");
+    await render(20, true, { progress: "Receiving files from your iPhone" });
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    expect(page.textContent).not.toContain("scan photos arrived");
+    expect(desktopButton(page, "Start making").disabled).toBe(true);
+    await render(20, true, { capture: Array(20).fill(images[0]) });
+    expect(page.textContent).toContain("Start making");
+    expect(page.textContent).not.toContain("scan photos arrived");
+    await render(20, undefined);
+    expect(page.textContent).toContain("20 of 24 scan photos arrived");
+    expect(page.textContent).not.toContain("update Counterpart");
+    expect(page.textContent).not.toContain("Start making");
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    await render(20, true, { captureDeclared: { source: "object-capture", images, canStartIncomplete: false } });
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    expect(page.textContent).toContain("or on your Mac");
+    await render(19, true);
+    expect(page.textContent).toContain("At least 20 photos");
+    expect(page.textContent).not.toContain("Start with 19 photos");
+    await render(20, false);
+    expect(page.textContent).toContain("update Counterpart");
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    await render(20, true, { progress: "  " });
+    expect(page.textContent).not.toContain("Start making");
+    await press(page, "Start with 20 photos");
+    expect(page.querySelector("dialog")?.textContent).toContain("20 of 24 scan photos arrived. The remaining 4 will be skipped");
+    await press(page, "Cancel");
+    await press(page, "Start with 20 photos");
+    await render(21, true);
+    expect(page.querySelector("dialog")).toBeNull();
+    expect(calls).toEqual([]);
+    await press(page, "Start with 21 photos");
+    await press(page, "Skip remaining photos and start");
+    expect(calls).toEqual([{ method: "objects.start", params: {
+      id: stl.id, allowIncompleteCapture: true, expectedCapture: { received: 21, total: 24, run: "scan-1" },
+    } }]);
+    await render(24, true);
+    expect(page.textContent).not.toContain("Start with 24 photos");
+    await render(20, true, { state: "failed" });
+    expect(page.textContent).not.toContain("Start with 20 photos");
+  });
 });

@@ -335,7 +335,7 @@ test('HTTP source-derived Serve fixture pairs a phone that then passes the authe
   assert.equal(health.status, 200);
   assert.deepEqual((await wire(server, "/v1/health", {headers: credentials(paired.body)})).body, health.body);
   // capabilities is additive; without the objects service there are no generic confirmations to answer.
-  assert.deepEqual(health.body, { status: 'ok', protocolVersion: '0.1.0', capabilities: { genericConfirmations: false, materialChoice: false, colourMapping: false, projectSettings: false, projectPreferences: false, mcpUpdates: false, mcpCopies: false, blenderAddon: false, printCopies: false, projectRename: false, makeFromScan: false, makePlate: false, filamentLibrary: false, filamentPhotoScan: false, filamentPresets: false, filamentProfiles: false, printerFilaments: false, printerSlotDeclare: false, messagePhotos: false, publishedModels: false, printLayerPauses: false, printerChoices: false, targetPrinterOnCreate: false, defaultPrinter: false, printerSettings: false, printerAdd: false, reconstructionReviewV1: false, objectCaptureImages: false, captureForget: false, captureOnAsk: false, fitFields: false } });
+  assert.deepEqual(health.body, { status: 'ok', protocolVersion: '0.1.0', capabilities: { genericConfirmations: false, materialChoice: false, colourMapping: false, projectSettings: false, projectPreferences: false, mcpUpdates: false, mcpCopies: false, blenderAddon: false, printCopies: false, projectRename: false, makeFromScan: false, makePlate: false, filamentLibrary: false, filamentPhotoScan: false, filamentPresets: false, filamentProfiles: false, printerFilaments: false, printerSlotDeclare: false, messagePhotos: false, publishedModels: false, printLayerPauses: false, printerChoices: false, targetPrinterOnCreate: false, defaultPrinter: false, printerSettings: false, printerAdd: false, reconstructionReviewV1: false, objectCaptureImages: false, allowIncompleteCapture: false, captureForget: false, captureOnAsk: false, fitFields: false } });
 });
 
 test('HTTP rejects missing, wrong and duplicated identity, browser origins, Funnel and local-mode fallback', async (t) => {
@@ -1045,4 +1045,15 @@ test('listing devices takes no lock; writes at the same moment wait for each oth
   assert.deepEqual(await readFile(join(directory, 'auth.json')), before, 'listing writes nothing');
   const invitations = await Promise.all(Array.from({ length: 3 }, () => store.createPairing('alice@example.test')));
   assert.equal(new Set(invitations.map((invitation) => invitation.code)).size, 3);
+});
+
+test('both health routes require authorization and advertise partial start only with Object Capture', async t => {
+  const {store, server} = await httpFixture(t, {objects: {objectCaptureImages: true, close: async () => {}}});
+  const headers = credentials(await exchange(store));
+  for (const path of ['/healthz', '/v1/health']) {
+    assert.notEqual((await wire(server, path)).status, 200);
+    const reply = await wire(server, path, {headers});
+    assert.equal(reply.status, 200);
+    assert.equal(reply.body.capabilities.allowIncompleteCapture, true);
+  }
 });

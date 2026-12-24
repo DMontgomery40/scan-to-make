@@ -2152,6 +2152,53 @@ class HomeLayoutTests {
         compose.onNodeWithTag("sending-counts").performScrollTo().assertTextEquals("53 of 105")
     }
 
+    @Test fun anotherPhoneSeesOnlyGuidanceForAnInterruptedCapture() {
+        val original = parseObject(kitFixture("partial-capture.json").readText())!!
+        val declaration = original.getValue("captureDeclared").jsonObject
+        val data = JsonObject(original + ("captureDeclared" to JsonObject(declaration + ("canStartIncomplete" to JsonPrimitive(false)))))
+        val draft = requireNotNull(Project.decode(data))
+        val fake = answerProject(data)
+        state.projects.value = listOf(draft)
+        state.loaded.value = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.capabilitiesLoaded.value = true
+        state.capabilities.value = setOf("allowIncompleteCapture")
+        compose.setContent { WithApp {
+            com.scantomake.counterpart.ui.ProjectScreen(draft.id, back = {}, print = {}, printing = {}, scan = {})
+        } }
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("on that phone or your Mac", substring = true)
+        compose.onNodeWithTag("start-partial-capture").assertDoesNotExist()
+        compose.onNodeWithTag("finish-sending").assertDoesNotExist()
+        assertTrue(fake.paths.none { it.endsWith("/start") })
+    }
+
+    @Test fun interruptedCaptureNeedsCapabilityAndConfirmationBeforeStarting() {
+        val data = parseObject(kitFixture("partial-capture.json").readText())!!
+        val draft = requireNotNull(Project.decode(data))
+        val fake = answerProject(data)
+        state.projects.value = listOf(draft)
+        state.loaded.value = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.capabilitiesLoaded.value = true
+        state.capabilities.value = emptySet()
+        compose.setContent { WithApp {
+            com.scantomake.counterpart.ui.ProjectScreen(draft.id, back = {}, print = {}, printing = {}, scan = {})
+        } }
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("Update Counterpart", substring = true)
+        compose.onNodeWithTag("start-partial-capture").assertDoesNotExist()
+        state.capabilities.value = setOf("allowIncompleteCapture")
+        compose.onNodeWithTag("finish-sending").performScrollTo().assertExists()
+        compose.onNodeWithTag("start-partial-capture").performScrollTo().performClick()
+        compose.onNodeWithText("The remaining 3 will be skipped", substring = true).assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(fake.paths.none { it.endsWith("/start") })
+        compose.onNodeWithTag("start-partial-capture").performScrollTo().performClick()
+        compose.onNodeWithText("Skip remaining photos and start").performClick()
+        compose.waitUntil(5000) { fake.paths.any { it.endsWith("/start") } }
+        assertEquals(1, fake.paths.count { it.endsWith("/start") })
+    }
+
     // MARK: H3C-era parity: Filament Library, Print Together, offline printers and late spool replies
 
     /** A companion whose answers may wait: a spool read that is still out while the person picks another printer. */
@@ -2463,6 +2510,25 @@ class HomeLayoutTests {
         compose.setContent { WithApp { PrintSheetScreen(T_CLIP, close = {}, printing = {}) } }
         compose.waitForIdle()
         compose.onAllNodesWithTag("print-together").assertCountEquals(0)
+    }
+
+    @Test fun printAdvisoryFollowsTheSelectedPrinterWithoutChangingReadiness() {
+        val wire = contractFixture("print-advisory.json").readText()
+        val catalog = WireJson.decodeFromString<PrinterCatalog>(wire)
+        val printer = catalog.resolved("previous")!!
+        assertTrue(printer.canPreparePrint)
+        assertEquals("Ready", printer.stateWords)
+        assertEquals("authorization-control-active", printer.printAdvisory?.code)
+        assertEquals(null, catalog.resolved("other")?.printAdvisory)
+        val transport = SuspendingTransport { json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unavailable"))) }
+        useCompanion(transport)
+        state.projects.value = listOf(stl(PROJECT, "Caliper card"))
+        state.loaded.value = true
+        state.catalog.value = catalog
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.onNodeWithTag("print-advisory").assertTextEquals(requireNotNull(printer.printAdvisory).message)
+        state.catalog.value = catalog.copy(defaultDestinationId = "other")
+        compose.onAllNodesWithTag("print-advisory").assertCountEquals(0)
     }
 
     /** A pinned offline printer stays chosen and says so; nothing is read there. Another printer is told to the computer first. */

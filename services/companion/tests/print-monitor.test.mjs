@@ -328,6 +328,20 @@ test('a print that reaches layer 1 after getting ready raises its milestones as 
   assert.equal(h.events[2].data.progress, 1);
 });
 
+test('route guidance stays out of alerts and a subsequent printer failure keeps its own reason', async () => {
+  const printAdvisory = {code: 'authorization-control-active', message: 'Authorization Control is active.'};
+  const h = harness({reports: [
+    {state: 'idle', printAdvisory}, printing(1, 1, {printAdvisory}), {state: 'idle', printAdvisory, problems: [HMS]},
+  ]});
+  await h.steps(1);
+  assert.deepEqual(h.types(), []);
+  await h.steps(2);
+  assert.deepEqual(h.types(), ['print.started', 'print.failed']);
+  assert.equal(h.events[0].data.problems, undefined);
+  assert.deepEqual(h.events[1].data.problems, [{code: HMS.code, message: HMS.message}]);
+  assert.ok(h.events.every(event => !('printAdvisory' in event.data)));
+});
+
 test('a failure takes its words from its own report: preparing with no problems, then idle with the code that stopped it', async () => {
   const {printEndFailure} = await import('../dist/events/words.js');
   const h = harness({reports: [{state: 'preparing', job: {name: JOB, stage: 'Auto bed leveling'}}, {state: 'idle', problems: [HMS]}]});

@@ -97,6 +97,16 @@ export const EventsPageSchema = z.strictObject({
 });
 export type EventsPage = z.infer<typeof EventsPageSchema>;
 
+/** Public walk-around declaration. The caller may confirm missing photos only when explicitly allowed.
+ * Older companions omit the permission. The declaring phone's id and upload lease stay on the host. */
+export const CaptureDeclarationSchema = z.strictObject({
+  source: z.literal('object-capture'),
+  images: z.array(z.string().regex(/^[0-9]{4}\.(heic|jpe?g|png)$/)).min(1).max(10000),
+  run: z.string().optional(),
+  canStartIncomplete: z.boolean().optional(),
+});
+export type CaptureDeclaration = z.infer<typeof CaptureDeclarationSchema>;
+
 // --------------------------------------------------------------------------- Project status words (state table),
 // written by the companion's events/words.ts
 
@@ -340,6 +350,8 @@ export const PrinterDestinationSchema = z.strictObject({
   /** Last known state, from the destination's session; `unknown` until a session has read it. */
   state: PrinterReadinessSchema.optional(),
   stateCheckedAt: iso.optional(),
+  /** Pre-print guidance from the latest report, independent of readiness and print problems. */
+  printAdvisory: z.strictObject({code: text(128).min(1), message: text(2000).min(1)}).optional(),
   /** Absent until the destination's MCP has connected once since the companion started. */
   capabilities: PrinterCapabilitiesSchema.optional(),
   /** (PR 6): the MCP install this printer runs; every printer on the same install shares it. */

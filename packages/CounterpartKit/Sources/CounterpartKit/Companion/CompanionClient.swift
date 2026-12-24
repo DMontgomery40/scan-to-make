@@ -373,12 +373,24 @@ public final class CompanionClient: @unchecked Sendable {
     public func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/start", json: captureManifest.map { ["captureManifest": $0] } ?? [:], as: One.self).object
     }
+    /// Separate from normal starts and upload retries. Only the confirmation button uses this path.
+    public func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
+        guard capture.enough else { throw CompanionError(code: "conflict", message: "At least 20 scan photos are needed.") }
+        guard capture.canStart else {
+            throw CompanionError(code: "conflict", message: "Start this scan on the phone that recorded it or on your Mac.")
+        }
+        var expected: [String: Any] = ["received": capture.received, "total": capture.total]
+        expected["run"] = capture.run
+        return try await request("POST", "/v1/objects/\(id)/start",
+                                 json: ["allowIncompleteCapture": true, "expectedCapture": expected], as: One.self).object
+    }
+
     /// Cancels an active or queued pass on the Mac (`POST /v1/objects/<id>/cancel-pass`).
     public func cancelPass(_ id: String) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/cancel-pass", json: [:], as: One.self).object
     }
     /// A walk-around's every image, named before any is sent (`source: "object-capture"`): the Mac then refuses to
-    /// start on part of it, from any client, and takes no frame outside the list. Needs `objectCaptureImages`.
+    /// start on part of it without explicit confirmation, and takes no frame outside the list. Needs `objectCaptureImages`.
     public func declareCapture(_ id: String, manifest: [String: Any]) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/capture-manifest", json: manifest, as: One.self).object
     }

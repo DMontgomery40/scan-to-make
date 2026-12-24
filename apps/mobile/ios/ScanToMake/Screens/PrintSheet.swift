@@ -553,6 +553,7 @@ private struct ProjectPrintSheet: View {
                                 .font(.headline)
                         }
                         printers
+                        if let advisory = printer?.printAdvisory { PrintAdvisoryBanner(advisory) }
                         if let project, let printer, store.macCapabilities.contains("makePlate"),
                            printer.offersPlateLayout, canPrepare, MobilePlatePlan.canUse(project) {
                             Button { startPlate(project, printer) } label: {
@@ -621,6 +622,11 @@ private struct ProjectPrintSheet: View {
             #if DEBUG
             if !Fixtures.pauses.isEmpty { pauses = Fixtures.pauses; Fixtures.pauses = [] }
             #endif
+            // The companion returns cached status while it reads the latest route guidance.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                await store.loadPrinters()
+            }
         }
         // Fetch any multi-part STL meshes locally so the live 3D color preview can tint each part immediately (zero slicing).
         .task(id: "\(project?.id ?? "")#\(project?.mediaVersionTag ?? "")#\(partMeshes.joined(separator: ","))") {

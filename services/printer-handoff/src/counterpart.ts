@@ -123,6 +123,10 @@ export const counterpartPrintProgressSchema = z.object({
     nameSource: z.enum(['rfid', 'manual']).optional().catch(undefined),
     color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional()})
     .transform(({name, nameSource, ...filament}) => name && nameSource ? {...filament, name, nameSource} : filament).optional(),
+  // Optional route guidance must never invalidate a report or become a print problem.
+  printAdvisory: z.object({
+    code: z.string().trim().min(1).max(128), message: z.string().trim().min(1).max(2000),
+  }).optional().catch(undefined),
   problems: z.array(z.object({
     code: z.string().max(64), severity: z.enum(['fatal', 'error', 'warning', 'info']),
     message: z.string().max(500), url: z.url().optional(),

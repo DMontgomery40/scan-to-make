@@ -32,6 +32,7 @@ public struct ControlStatus: Decodable, Sendable {
         public let nearbyPairing: Bool
         /// `objects.create` and `objects.addFile`: projects can start on this Mac.
         public let objectsCreate: Bool
+        public let allowIncompleteCapture: Bool
         /// `events.wait`: the event log.
         public let events: Bool
         /// Pause, resume and cancel a running print.
@@ -63,13 +64,14 @@ public struct ControlStatus: Decodable, Sendable {
         public let filamentPhotoScan: Bool
         /// `destinationId` on `objects.create` and `objects.makeFromScan`.
         public let targetPrinterOnCreate: Bool
-        private enum CodingKeys: String, CodingKey { case capture, cleanup, printerHandoff, nearbyPairing, objectsCreate, events, printControl, printSettings, structuredPasses, genericConfirmations, mcpUpdates, publishedModels, projectPreferences, projectSettings, projectRename, messagePhotos, messageIds, printCopies, printerSetup, defaultPrinter, targetPrinterOnCreate, filamentPhotoScan }
+        private enum CodingKeys: String, CodingKey { case capture, cleanup, printerHandoff, nearbyPairing, objectsCreate, allowIncompleteCapture, events, printControl, printSettings, structuredPasses, genericConfirmations, mcpUpdates, publishedModels, projectPreferences, projectSettings, projectRename, messagePhotos, messageIds, printCopies, printerSetup, defaultPrinter, targetPrinterOnCreate, filamentPhotoScan }
         public init(capture: Bool = true, cleanup: Bool = true, printerHandoff: Bool = true, nearbyPairing: Bool = false,
                     objectsCreate: Bool = false, events: Bool = false, printControl: Bool = false, printSettings: Bool = false,
                     structuredPasses: Bool = false, genericConfirmations: Bool = false, mcpUpdates: Bool = false, publishedModels: Bool = false,
-                    projectPreferences: Bool = false, projectSettings: Bool = false, projectRename: Bool = false, messagePhotos: Bool = false, printCopies: Bool = false, printerSetup: Bool = false, messageIds: Bool = false, defaultPrinter: Bool = false, targetPrinterOnCreate: Bool = false, filamentPhotoScan: Bool = false) {
+                    projectPreferences: Bool = false, projectSettings: Bool = false, projectRename: Bool = false, messagePhotos: Bool = false, printCopies: Bool = false, printerSetup: Bool = false, messageIds: Bool = false, defaultPrinter: Bool = false, targetPrinterOnCreate: Bool = false, filamentPhotoScan: Bool = false, allowIncompleteCapture: Bool = false) {
             self.filamentPhotoScan = filamentPhotoScan
             self.capture = capture; self.cleanup = cleanup; self.printerHandoff = printerHandoff; self.nearbyPairing = nearbyPairing
+            self.allowIncompleteCapture = allowIncompleteCapture
             self.objectsCreate = objectsCreate; self.events = events; self.printControl = printControl; self.printSettings = printSettings
             self.structuredPasses = structuredPasses; self.genericConfirmations = genericConfirmations; self.mcpUpdates = mcpUpdates
             self.publishedModels = publishedModels; self.projectPreferences = projectPreferences; self.projectSettings = projectSettings; self.projectRename = projectRename; self.messagePhotos = messagePhotos; self.printCopies = printCopies
@@ -81,6 +83,7 @@ public struct ControlStatus: Decodable, Sendable {
             cleanup = try values.decode(Bool.self, forKey: .cleanup)
             printerHandoff = try values.decode(Bool.self, forKey: .printerHandoff)
             nearbyPairing = try values.decodeIfPresent(Bool.self, forKey: .nearbyPairing) ?? false
+            allowIncompleteCapture = try values.decodeIfPresent(Bool.self, forKey: .allowIncompleteCapture) ?? false
             objectsCreate = try values.decodeIfPresent(Bool.self, forKey: .objectsCreate) ?? false
             events = try values.decodeIfPresent(Bool.self, forKey: .events) ?? false
             printControl = try values.decodeIfPresent(Bool.self, forKey: .printControl) ?? false
