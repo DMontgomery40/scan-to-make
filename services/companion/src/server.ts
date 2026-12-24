@@ -259,7 +259,7 @@ export async function startCompanionServer(
     const route = path.endsWith('/model.stl') ? 'objects.model'
       : /^\/v1\/objects\/[^/]+\/(renders|pictures|scan|original)\//.test(path) ? 'objects.media'
       : path.startsWith('/v1/objects') ? 'objects' : path === '/v1/filaments' || path.startsWith('/v1/filaments/') ? 'settings' : path.startsWith('/v1/events') ? 'events'
-      : path.startsWith('/v1/pair') ? 'pairing' : path === '/healthz' ? 'health' : 'other';
+      : path.startsWith('/v1/pair') ? 'pairing' : (path === '/healthz' || path === '/v1/health') ? 'health' : 'other';
     const header = request.headers['x-scan-device'];
     const device = typeof header === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(header) ? header.slice(-6) : 'unknown';
     let logged = false, refusal: string | undefined;

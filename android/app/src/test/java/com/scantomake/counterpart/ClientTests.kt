@@ -1079,6 +1079,16 @@ class H3cParityClientTests {
         assertNull(CompanionClient.scope("GET", "/v1/objects/plate"))
     }
 
+    @Test fun labelScanNormalizesGalleryTypesBeforeUpload() = runBlocking {
+        for ((source, expected) in listOf("image/heif" to "image/heic", "image/jpg" to "image/jpeg", "IMAGE/PNG" to "image/png")) {
+            val fake = FakeTransport { request, _ ->
+                assertEquals(expected, request.contentType)
+                HttpReply(200, kitFixture("filament-photo.json").readBytes())
+            }
+            client(fake).identifyFilament(byteArrayOf(1, 2, 3), source)
+        }
+    }
+
     @Test fun labelScanPostsPhotoAndPrefillsANewProfile() = runBlocking {
         val bytes = byteArrayOf(-1, -40, -1)
         val fake = FakeTransport { request, _ ->

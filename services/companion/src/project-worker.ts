@@ -69,6 +69,7 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
   if(access.kind==='none')throw Error('AI is off. Choose a provider in Settings.');
   const image=request.visionImage;
   if(image && !/^spool\.(jpeg|png|webp)$/.test(image))throw Error('Invalid vision input');
+  if(image && (Object.keys(request.mcpConfig.mcpServers).length || value(request.args,'--tools')!==''))throw Error('Vision requests must disable tools.');
   const inline=async()=>image?{mimeType:'image/'+extname(image).slice(1),data:(await readFile(join(request.cwd,image))).toString('base64')}:undefined;
   if(access.kind==='api'||access.kind==='endpoint'){
    const run=await runApi(request,options,controller.signal,progress,await inline());
@@ -96,23 +97,34 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
      ]}})+'\n';
     }
     const inv={command:plan.executable,args,env:plan.env,cwd:request.cwd,mcpConfig,mcpConfigPath:mcpPath};
-    const {publicText:_redact,...run}=await runClaudeWorker(inv,{streamInput,signal:controller.signal,maxToolCalls:request.maxToolCalls,timeoutMs:request.timeoutMs,inactivityMs:request.inactivityMs,onProgress});
+    // With built-ins disabled, allow a second StructuredOutput attempt on a schema error.
+    const {publicText:_redact,...run}=await runClaudeWorker(inv,{streamInput,signal:controller.signal,maxToolCalls:image?2:request.maxToolCalls,timeoutMs:request.timeoutMs,inactivityMs:request.inactivityMs,onProgress});
     return run;
    }
    const schema=JSON.parse(value(request.args,'--json-schema')??'{}');
+   const max=image ? 0 : request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS;
+   const outputSchema=join(work,'vision-schema.json');
+   if(image && plan.cli==='codex'){
+    // Codex strict output requires every key. Preserve unknown label fields as null.
+    for(const [key,field] of Object.entries(schema.properties??{})){
+     if(!schema.required?.includes(key))schema.properties[key]={anyOf:[field,{type:'null'}]};
+    }
+    schema.required=Object.keys(schema.properties??{});
+    schema.additionalProperties=false;
+    await writeFile(outputSchema,JSON.stringify(schema),{mode:0o600});
+   }
    const prompt=`${value(request.args,'--append-system-prompt')??''}\n\n${request.args.at(-1)}\n\nReturn only a JSON object matching this schema: ${JSON.stringify(schema)}`;
    if(plan.cli==='agy'){
     const {antigravitySession}=await import('./antigravity.js');
-    const max=request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS;
     const agyPrompt=`Tool environment: terminal/shell commands (run_command) and direct file writes/edits are disabled in this session and will be denied. Use only read_file, web search/fetch, and the configured printer MCP tools.\n\n${prompt}`;
     const result=await antigravitySession({executable:plan.executable,env:plan.env,cwd:request.cwd,
      model:plan.model,signal:controller.signal,prompt:image?prompt:agyPrompt,image:await inline(),servers:mcpConfig.mcpServers,
-     allowTool:(server,tool)=>!toolBlocked(request.args,server,tool),
+     allowTool:(server,tool)=>!image && !toolBlocked(request.args,server,tool),
      onActivity:activity,onTool:(name,calls)=>{
       if(calls>max){atLimit('tool-calls',max);return;}
       progress({seconds:base().seconds,toolCalls:calls,activity:[{atMs:Date.now(),kind:'tool',text:redact(name)}]});
      }});
-    const answer=image ? JSON.parse(result.message) : parseProjectJson(result.message);
+    const answer=parseProjectJson(result.message);
     const errorMessage=!result.message.trim() && result.denied>0
       ? 'Antigravity stopped after attempting a blocked tool without returning a project result.'
       : 'Antigravity did not return a valid project result. Check your login and usage limit.';
@@ -136,7 +148,7 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
    await writeFile(join(codex,'config.toml'),config,{mode:0o600});
    const last=join(work,'last.json');
    const args=image
-    ? ['exec',prompt,'--sandbox','read-only','--skip-git-repo-check','--json','-o',last,'--image',join(request.cwd,image),'-c','web_search="disabled"']
+    ? ['exec',prompt,'--sandbox','read-only','--skip-git-repo-check','--json','-o',last,'--output-schema',outputSchema,'--image',join(request.cwd,image),'-c','web_search="disabled"']
     : plan.args(last,prompt);
    // Sealed HOME and CODEX_HOME keep the user's MCPs, instructions and hooks out.
    args.push('--ephemeral','--ignore-rules','-c','features.shell_tool=false');
@@ -152,16 +164,20 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
     partial+=String(chunk);const lines=partial.split('\n');partial=lines.pop()!;
     for(const line of lines){try{
      const event=JSON.parse(line),item=event.item;activity();
+     // Stop on the first tool event, including item.started, before accepting any label.
+     if(image && event.type?.startsWith('item.') && item && !['agent_message','reasoning'].includes(item.type)){
+      calls++;atLimit('tool-calls',max);return;
+     }
      if(event.type==='item.completed'&&['mcp_tool_call','command_execution','web_search'].includes(item?.type)){
       calls++;onProgress?.({seconds:Math.round((Date.now()-started)/1000),toolCalls:calls,activity:[{atMs:Date.now(),kind:'tool',text:redact(item.tool??item.type)}]});
      }else if(event.type==='item.completed'&&item?.type==='agent_message'&&typeof item.text==='string')onProgress?.({seconds:Math.round((Date.now()-started)/1000),toolCalls:calls,activity:[{atMs:Date.now(),kind:'message',text:redact(item.text)}]});
     }catch{}}
-    if(calls>(request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS))atLimit('tool-calls',request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS);
+    if(calls>max)atLimit('tool-calls',max);
    });
    child.stderr.on('data',chunk=>tail=(tail+String(chunk)).slice(-2000));
    try {
     const code=await new Promise<number|null>((done,reject)=>{child.once('error',reject);child.once('close',done);});
-    let answer;try{answer=JSON.parse(await readFile(last,'utf8'));}catch{}
+    let answer;try{const text=await readFile(last,'utf8');answer=image?parseProjectJson(text):JSON.parse(text);}catch{}
     return {...base(),toolCalls:calls,exitCode:code,stderrTail:redact(tail),...(stopped?{stopReason:stopped}:{}),...(limit?{limit}:{}),
      worker:{model:access.model??loginModel('codex-cli').model,tools:['MCP','view_image'],plugins:[],mcpServers:Object.keys(mcpConfig.mcpServers)},
      resultEvent:answer?{structured_output:answer}:{is_error:true,result:'Codex did not return a valid project result. Check its login and model capabilities.'}};
@@ -238,8 +254,10 @@ async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,
   };
   for(;;){
    signal.throwIfAborted();
-   const body=anthropic?{model:access.model,max_tokens:8192,system,messages,tools:tools.map(t=>({name:t.name,description:t.description,input_schema:t.inputSchema}))}
-    :{model:access.model,messages,tools:tools.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}}))};
+   const body=anthropic?{model:access.model,max_tokens:8192,system,messages,tools:tools.map(t=>({name:t.name,description:t.description,input_schema:t.inputSchema})),
+     ...(attachment?{tool_choice:{type:'tool',name:'finish'}}:{})}
+    :{model:access.model,messages,tools:tools.map(t=>({type:'function',function:{name:t.name,description:t.description,parameters:t.inputSchema}})),
+     ...(attachment?{tool_choice:{type:'function',function:{name:'finish'}}}:{})};
    const response=await fetch(url,{method:'POST',signal,redirect:'error',headers:{'content-type':'application/json',...(anthropic?{'x-api-key':key!,'anthropic-version':'2023-06-01'}:key?{authorization:`Bearer ${key}`}:{})},body:JSON.stringify(body)});
    if(!response.ok){await response.body?.cancel();throw Error(`Selected model returned HTTP ${response.status}. Check the endpoint, API key and model; this job needs tool calling and image support. No other provider was used.`);}
    const result=JSON.parse((await limitedBody(response,8*1024*1024)).toString('utf8'));
@@ -247,7 +265,7 @@ async function runApi(request:Request,options:AiTweakOptions,signal:AbortSignal,
    if(!message)throw Error('Selected endpoint did not return a compatible model response. Use a model with tool calling and images.');
    messages.push(message);
    const uses=anthropic?(result.content??[]).filter((b:any)=>b.type==='tool_use').map((b:any)=>({id:b.id,name:b.name,args:b.input}))
-    :(message.tool_calls??[]).map((b:any)=>({id:b.id,name:b.function.name,args:JSON.parse(b.function.arguments)}));
+    :(message.tool_calls??[]).map((b:any)=>({id:b.id,name:b.function.name,args:attachment?parseProjectJson(b.function.arguments??''):JSON.parse(b.function.arguments)}));
    if(attachment && (uses.length!==1 || uses[0].name!=='finish'))throw Error('Invalid vision result');
    if(!uses.length)throw Error('Selected model did not use the required finish tool. Select a model with tool calling and image support.');
    const replies:any[]=[];const images:any[]=[];

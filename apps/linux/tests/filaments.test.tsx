@@ -1231,7 +1231,7 @@ test("spool photo is reviewed before save and assignment uses the new id at the 
       if (method === "filaments.presets") return { presets: [], fallbackDefaults: {} };
       if (method === "identify_filament_photo") {
         expect(params).toEqual({ destinationId: "p" });
-        return { draft, confidence: "medium", warnings: ["Check the plate."] };
+        return { draft: { ...draft, id: "untrusted" }, confidence: "medium", warnings: ["Check the plate."] };
       }
       if (method === "filaments.save") {
         writes.push(params);
@@ -1271,7 +1271,7 @@ test("library scan prefills a new editor and cancelling a second picker preserve
       if (method === "identify_filament_photo") {
         if (!first) return null;
         first = false;
-        return { draft, confidence: "high", warnings: [] };
+        return { draft: { ...draft, id: "untrusted" }, confidence: "high", warnings: [] };
       }
       writes.push([method, params]);
       return { spools: [profile] };

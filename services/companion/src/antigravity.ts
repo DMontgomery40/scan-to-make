@@ -77,6 +77,10 @@ export async function antigravitySession(input:Session) {
     let message='',calls=0,denied=0,deniedThisTurn=false;
     app.onRequest(methods.client.session.requestPermission,async ({params})=>{
       const tool=params.toolCall, args=record(tool.rawInput);
+      if(input.image){
+        if(sessionId && params.sessionId===sessionId && !signal.aborted)input.onTool?.(tool.kind??'tool',++calls);
+        return {outcome:{outcome:'cancelled'}};
+      }
       const server=args.ServerName, name=args.ToolName;
       // Never auto-approve a terminal, a new server, or a permanent grant.
       const once=params.options.find(o=>o.kind==='allow_once');

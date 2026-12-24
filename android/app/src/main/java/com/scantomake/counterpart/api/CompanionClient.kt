@@ -406,10 +406,15 @@ class CompanionClient(
     data class PhotoScan(val draft: SpareFilamentForm, val warnings: List<String>, val confidence: String)
 
     suspend fun identifyFilament(bytes: ByteArray, type: String, destinationId: String? = null): PhotoScan {
-        if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024 || type !in setOf("image/jpeg", "image/png", "image/heic", "image/webp"))
+        val mime = when (val normalized = type.trim().lowercase()) {
+            "image/heif" -> "image/heic"
+            "image/jpg" -> "image/jpeg"
+            else -> normalized
+        }
+        if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024 || mime !in setOf("image/jpeg", "image/png", "image/heic", "image/webp"))
             throw CompanionException("invalid-photo", "Choose a JPEG, PNG, HEIC or WebP up to 15 MB.")
         val path = "/v1/filaments/identify" + (destinationId?.let { "?destinationId=" + encodeURIComponent(it) } ?: "")
-        val result = decode(send("POST", path, bytes, type, timeoutMs = 130_000), path)
+        val result = decode(send("POST", path, bytes, mime, timeoutMs = 130_000), path)
         val draft = result["draft"].obj ?: throw invalid()
         // A draft uses the stored profile shape without a library identity.
         val spool = WireJson.decodeFromJsonElement<SpareFilament>(JsonObject(draft + ("id" to JsonPrimitive(""))))

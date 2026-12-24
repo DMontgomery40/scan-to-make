@@ -452,6 +452,7 @@ test('spool photo uses installed sub-materials and refuses cross-family or inven
   for (const [material,finish,expected] of [
     ['PLA','Silk',1],['PLA','Wood',2],['PLA','Carbon Fiber',4],['PLA','CF',4],['PLA-CF',undefined,4],
     ['PLA','Glass Fiber',3],['PETG','HF',6],['PETG','High Flow',6],['PETG','Translucent',7],['TPU 95A','HF',9],
+    ['Carbon Fiber PLA',undefined,4],['Glass Fibre PLA',undefined,3],
   ]) {
     for (const basePreset of ['invented',profiles[0].id,profiles[5].id]) {
       const result=normalizeFilamentReading({...label,material,finish,basePreset},profiles);
@@ -460,12 +461,42 @@ test('spool photo uses installed sub-materials and refuses cross-family or inven
       if (expected===4) assert.equal(result.draft.material,'PLA-CF');
     }
   }
+  const clear=normalizeFilamentReading({...label,material:'PETG',finish:'Clear',opacity:'clear',basePreset:profiles[5].id},profiles);
+  assert.equal(clear.draft.basePreset,profiles[7].id);
+  assert.equal(clear.draft.colour,'#00000000');
   const plain=normalizeFilamentReading({...label,finish:undefined,basePreset:profiles[2].id},profiles);
   assert.equal(plain.matchedPreset.id,profiles[0].id);
   const none=normalizeFilamentReading({...label,material:'ASA',basePreset:profiles[0].id},profiles);
   assert.equal(none.draft.basePreset,undefined);
   assert.equal(none.draft.settings.nozzleTemp,210);
   assert.ok(none.warnings.length);
+});
+
+test('label accepts omitted, blank and null optionals and folds notes without relaxing required fields',()=>{
+  const partial={material:'PLA',confidence:'medium',notes:'  1 kg\n 190°C  –\t230°C  ',vendor:' ',finish:null,
+    basePreset:null,nozzleTemp:'',nozzleTempMin:null,bedTemp:'  ',warnings:null,colour:null,opacity:null};
+  const {draft}=normalizeFilamentReading(partial,[]);
+  assert.equal(draft.notes,'1 kg 190°C – 230°C');
+  for(const key of ['name','vendor','finish','basePreset'])assert.equal(draft[key],undefined);
+  assert.deepEqual(draft.settings,{});
+  assert.ok(spareEdit.safeParse(draft).success);
+  for(const invalid of [{material:'  '},{confidence:null},{nozzleTemp:'hot'},{id:null}]){
+    assert.throws(()=>normalizeFilamentReading({...partial,...invalid},[]),/read the spool label/);
+  }
+});
+
+test('a single printed nozzle limit supersedes a conflicting preset and clamps both targets',()=>{
+  const preset={...profiles[1],settings:{nozzleTempMin:200,nozzleTempMax:220,nozzleTemp:210,nozzleTempInitial:215}};
+  for(const [nozzleTempMin,nozzleTempMax] of [[235,undefined],[undefined,185]]){
+    const {draft,warnings}=normalizeFilamentReading({...label,nozzleTempMin,nozzleTempMax},[preset]);
+    assert.equal(draft.settings.nozzleTempMin,nozzleTempMin);
+    assert.equal(draft.settings.nozzleTempMax,nozzleTempMax);
+    assert.equal(draft.settings.nozzleTemp,nozzleTempMin??nozzleTempMax);
+    assert.equal(draft.settings.nozzleTempInitial,nozzleTempMin??nozzleTempMax);
+    assert.match(warnings.join(' '),/nozzle temperature range/);
+    assert.ok(spareEdit.safeParse(draft).success);
+  }
+  assert.throws(()=>normalizeFilamentReading({...label,nozzleTempMin:235,nozzleTempMax:225},[preset]),/read the spool label/);
 });
 
 test('spool photo preserves profile settings, clamps targets and produces a saveable draft',()=>{
@@ -552,6 +583,7 @@ test('configured vision endpoint receives one image, the catalog and only the st
   const result=await service.identifyFilament({bytes,type:'image/jpeg'});
   assert.equal(result.draft.finish,'Silk');
   assert.equal(requests.length,1);
+  assert.deepEqual(requests[0].tool_choice,{type:'function',function:{name:'finish'}});
   assert.deepEqual(requests[0].tools.map(t=>t.function.name),['finish']);
   const [image,prompt]=requests[0].messages.at(-1).content;
   assert.equal(image.image_url.url,'data:image/jpeg;base64,'+bytes.toString('base64'));
@@ -588,14 +620,22 @@ const answer=${JSON.stringify(label)};
 if(args.includes('exec')){
   assert.equal(value('--sandbox'),'read-only');
   assert.ok(args.includes('features.shell_tool=false'));
+  const schema=JSON.parse(fs.readFileSync(value('--output-schema'),'utf8'));
+  assert.deepEqual(schema.required,Object.keys(schema.properties));
+  assert.equal(schema.additionalProperties,false);
+  assert.ok(schema.properties.vendor.anyOf.some(s=>s.type==='null'));
+  assert.equal(schema.properties.material.type,'string');
   assert.equal(fs.readFileSync(value('--image')).toString('base64'),'${bytes.toString('base64')}');
-  fs.writeFileSync(value('-o'),JSON.stringify(answer));
+  const fence=String.fromCharCode(96).repeat(3);
+  fs.writeFileSync(value('-o'),fence+'json\\n'+JSON.stringify(answer)+'\\n'+fence);
 }else{
   assert.equal(value('--tools'),'');
   assert.equal(value('--input-format'),'stream-json');
   const msg=JSON.parse(fs.readFileSync(0,'utf8')).message;
   assert.equal(msg.content[0].source.data,'${bytes.toString('base64')}');
   assert.match(msg.content[1].text,/Inland PETG - Copy/);
+  for(let attempt=0;attempt<2;attempt++)
+    console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',name:'StructuredOutput'}]}}));
   console.log(JSON.stringify({type:'result',structured_output:answer}));
 }`);
   await chmod(cli,0o700);
@@ -607,4 +647,48 @@ if(args.includes('exec')){
     const result=await service.identifyFilament({bytes,type:'image/jpeg'});
     assert.equal(result.draft.finish,'Silk');
   }
+});
+
+test('Codex vision refuses malformed JSON and any tool start without blaming credentials',async t=>{
+  const {runProjectModel}=await import('../dist/project-worker.js');
+  const root=await tempDir('spool-codex-');
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const auth=join(root,'auth.json'),cli=join(root,'codex');
+  await writeFile(auth,'{}');
+  let run;
+  const modelAccess={projectWorker:()=>async (inv,options)=>run=await runProjectModel({...inv,...options},{
+    access:{kind:'codex-cli'},env:{HOME:root},codexAuthSource:auth,codexPath:cli,
+  },options.signal)};
+  const {service}=await setupHarness(t,{modelAccess});
+  for(const tool of [false,true]){
+    await writeFile(cli,`#!${process.execPath}
+const args=process.argv;
+require('node:fs').writeFileSync(args[args.indexOf('-o')+1],${JSON.stringify(tool?JSON.stringify(label):'{bad')});
+if(${tool})console.log(JSON.stringify({type:'item.started',item:{type:'command_execution'}}));
+`,{mode:0o700});
+    await assert.rejects(service.identifyFilament({bytes:Buffer.from([255,216,255]),type:'image/jpeg'}),/read the spool label/);
+    if(tool)assert.deepEqual(run.limit,{kind:'tool-calls',value:0});
+    else assert.equal(run.exitCode,0);
+  }
+});
+
+test('Anthropic label requests force finish and refuse another tool without a follow-up',async t=>{
+  const {runProjectModel}=await import('../dist/project-worker.js');
+  const cwd=await tempDir('spool-api-');
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  await writeFile(join(cwd,'spool.jpeg'),Buffer.from([255,216,255]));
+  const request={cwd,visionImage:'spool.jpeg',mcpConfig:{mcpServers:{}},args:['--tools','','Read the label']};
+  const options={access:{kind:'api',provider:'anthropic',model:'fixture',keyEnv:'MODEL_SECRET'},env:{MODEL_SECRET:'fixture-key'}};
+  const seen=[];
+  t.mock.method(globalThis,'fetch',async (_url,init)=>{
+    seen.push(JSON.parse(init.body));
+    return Response.json({content:[{type:'tool_use',id:'1',name:seen.length===1?'finish':'read_file',input:label}]});
+  });
+  const result=await runProjectModel(request,options);
+  assert.equal(result.resultEvent.structured_output.finish,'Silk');
+  assert.deepEqual(seen[0].tool_choice,{type:'tool',name:'finish'});
+  assert.deepEqual(seen[0].tools.map(tool=>tool.name),['finish']);
+  assert.ok((await runProjectModel(request,options)).resultEvent.is_error);
+  assert.ok((await runProjectModel({...request,args:['Read the label']},options)).resultEvent.is_error);
+  assert.equal(seen.length,2);
 });

@@ -82,7 +82,7 @@ export function Library({
       const result = await identifyFilamentPhoto();
       if (result) {
         setWarnings(result.warnings);
-        edit(result.draft);
+        edit({ ...result.draft, id: undefined });
       }
     } catch (e) {
       setError(writeMessage(e));
@@ -665,7 +665,7 @@ export function ScanSlotPhoto({
     try {
       const result = await identifyFilamentPhoto(destinationId);
       if (result) {
-        edit(result.draft);
+        edit({ ...result.draft, id: undefined });
         setWarnings(result.warnings);
       }
     } catch (e) {

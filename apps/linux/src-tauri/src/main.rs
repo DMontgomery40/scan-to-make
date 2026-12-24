@@ -573,12 +573,12 @@ async fn identify_filament_photo(app: tauri::AppHandle, destination_id: Option<S
         params["destinationId"] = json!(id);
         protocol::validate("filaments.presets", &params)?;
     }
-    let state = app.state::<Bridge>();
-    let _permit = state.regular.try_acquire().map_err(|_| "Try again in a moment.")?;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Choose Spool Photo")
         .add_filter("Spool photo", &["jpeg", "jpg", "png", "webp", "heic"])
         .pick_file().await else { return Ok(Value::Null) };
+    let state = app.state::<Bridge>();
+    let _permit = state.regular.try_acquire().map_err(|_| "Try again in a moment.")?;
     let path = file.path();
     let meta = tokio::fs::symlink_metadata(path).await.map_err(|_| "Couldn’t read the photo.")?;
     if !meta.is_file() || !path.is_absolute() || !(1..=15 * 1024 * 1024).contains(&meta.len()) {
