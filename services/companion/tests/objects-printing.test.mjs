@@ -1838,6 +1838,24 @@ test('a Bambu Connect choice copied into printer-handoff.json no longer decides 
   assert.notEqual(settled.print.sentVia, 'bambu-connect');
 });
 
+test('switching routes clears the previous advisory and immediately allows a fresh report', async t => {
+  const printAdvisory = {code: 'authorization-control-active', message: 'Authorization Control is active.'};
+  const idle = status('IDLE', 0);
+  const advised = {...idle, printAdvisory};
+  const f = await setup(t, {route: {mode: 'lan_mqtt_ftps', type: 'lan'}, reports: [advised, advised, idle, idle, advised]});
+  const listed = () => f.service.printers().destinations[0];
+  await f.directory.refresh('current');
+  assert.deepEqual(listed().printAdvisory, printAdvisory);
+  await f.service.printRoute('current', 'cloud');
+  assert.equal(listed().printAdvisory, undefined);
+  await f.directory.refresh('current');
+  assert.equal(listed().state, 'ready');
+  assert.equal(listed().printAdvisory, undefined);
+  await f.service.printRoute('current', 'developer');
+  await f.directory.refresh('current');
+  assert.deepEqual(listed().printAdvisory, printAdvisory);
+});
+
 test('Settings -> Printers reads and changes the MCP\'s own route, and has none to show for an MCP without one', async t => {
   const f = await setup(t, {route: {mode: 'bambu_network', type: 'lan'}});
   const read = await f.service.printRoute('current');

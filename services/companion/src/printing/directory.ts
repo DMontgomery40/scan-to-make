@@ -73,6 +73,7 @@ export class PrinterDirectory {
   /** The tool list each destination's session connected with, for reading its printer info again. */
   readonly #catalogs = new Map<string, PrinterToolCatalog>();
   readonly #reports = new Map<string, {report?: PrintReport; state: Readiness; checkedAt: number}>();
+  readonly #routeVersions = new Map<string, number>();
   readonly #refreshing = new Map<string, Promise<void>>();
   readonly #now: () => number;
   #versions?: McpVersions;
@@ -231,9 +232,23 @@ export class PrinterDirectory {
     const id = this.catalog.canonical(destinationId);
     const session = id ? this.#session(id) : undefined;
     if (!id || !session) return false;
+    return readiness(await this.#readReport(id, session)) === 'busy';
+  }
+
+  /** Discard the pre-change busy check and let the next list start a read on the new route immediately. */
+  invalidateReport(destinationId: string): void {
+    const id = this.catalog.canonical(destinationId) ?? destinationId;
+    this.#routeVersions.set(id, (this.#routeVersions.get(id) ?? 0) + 1);
+    this.#reports.delete(id);
+    this.#refreshing.delete(id);
+  }
+
+  async #readReport(id: string, session: PrinterSession): Promise<PrintReport | undefined> {
+    const version = this.#routeVersions.get(id);
     const report = await readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)}).catch(() => undefined);
-    this.record(id, report, !report);
-    return readiness(report) === 'busy';
+    // A status read launched before a route change can finish after the new route has already answered.
+    if (version === this.#routeVersions.get(id)) this.record(id, report, !report);
+    return report;
   }
 
   /** Reads the destination's state in the background, at most once per READINESS_REFRESH_MS. */
@@ -251,10 +266,11 @@ export class PrinterDirectory {
       && (this.#infoReads.has(id) || this.#now() - (this.#infoCheckedAt.get(id) ?? -Infinity) >= READINESS_REFRESH_MS);
     if (!refreshReport && !retryInfo) return Promise.resolve();
     const work = Promise.all([
-      ...(refreshReport ? [readPrintReport(session, {failFast: true, signal: AbortSignal.timeout(20_000)})
-        .then(report => this.record(id, report), () => this.record(id, undefined, true))] : []),
+      ...(refreshReport ? [this.#readReport(id, session)] : []),
       ...(retryInfo ? [this.#readInfo(id, session, catalog)] : []),
-    ]).then(() => undefined).finally(() => this.#refreshing.delete(id));
+    ]).then(() => undefined).finally(() => {
+      if (this.#refreshing.get(id) === work) this.#refreshing.delete(id);
+    });
     this.#refreshing.set(id, work);
     return work;
   }

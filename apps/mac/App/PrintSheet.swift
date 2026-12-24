@@ -592,6 +592,12 @@ private struct ProjectPrintSheet: View {
         // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates.
         .latestTask(id: inventory) { await loadFilaments(inventory) }
         .task { await loadLibrary() }
+        .task {
+            while !Task.isCancelled {
+                await model.refreshPrinters()
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: SpareFilamentLibrary.settingsChangedNotification)) { _ in Task { await loadLibrary() } }
         .onChange(of: printer?.id) { profile = nil; partProfiles = [:] }
         .onChange(of: object.selectedPlate?.id) { profile = nil; partProfiles = [:] }

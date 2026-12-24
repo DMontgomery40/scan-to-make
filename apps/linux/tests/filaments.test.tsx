@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { act } from "react";
 import {
   withDesktop,
@@ -355,6 +355,32 @@ for (const multiple of [false, true])
       );
     },
   );
+
+test("PrintSheet refreshes printers on open and every ten seconds until closed", async () => {
+  const reloadPrinters = vi.fn(async () => {}).mockRejectedValueOnce(new Error("offline"));
+  await withDesktop(
+    () => ({ filaments: [], trays: [], spools: [] }),
+    async (_, show) => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        await show(<PrintSheet project={stl} printers={[printer]} reloadPrinters={reloadPrinters}
+          apply={() => {}} onClose={() => {}} />);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(reloadPrinters).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(reloadPrinters).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+        await show(<div />);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(reloadPrinters).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+});
 
 test("the selected printer’s advisory is a note and a rejected command still shows its own alert", async () => {
   const project = { ...stl, printerDestinationId: "previous" };

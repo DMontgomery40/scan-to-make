@@ -30,7 +30,9 @@ final class DefaultPrinterTests: XCTestCase {
         for words in ["Authorization Control is active", "LAN Only Mode", "Developer Mode", "Bambu Studio", "Bambu Connect"] {
             XCTAssertTrue(advisory.displayText.contains(words))
         }
-        XCTAssertEqual(PrintAdvisory(code: "future", message: "Printer guidance").displayText, "Printer guidance")
+        let future = PrintAdvisory(code: "future", message: "Printer guidance")
+        let destination = PrinterDestination(id: "new", name: "New printer", backend: "test", printAdvisory: future)
+        XCTAssertEqual(destination.printAdvisory?.displayText, "Printer guidance")
     }
 
     func testSavingSendsOnlyThePrinterAndReturnsThePrinters() async throws {

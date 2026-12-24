@@ -481,6 +481,7 @@ export function ProjectPage({
   onView: setViewing,
   project: p,
   printers,
+  reloadPrinters,
   defaultDestinationId,
   apply,
   mutate,
@@ -503,6 +504,7 @@ export function ProjectPage({
   capabilities?: Record<string, unknown>;
   project: Project;
   printers: Printer[];
+  reloadPrinters?: () => Promise<unknown>;
   defaultDestinationId?: string;
   apply: (p: Project) => void;
   mutate: Mutate;
@@ -1185,6 +1187,7 @@ export function ProjectPage({
           project={p}
           projects={projects}
           printers={printers}
+          reloadPrinters={reloadPrinters}
           defaultDestinationId={defaultDestinationId}
           capabilities={capabilities}
           apply={apply}
