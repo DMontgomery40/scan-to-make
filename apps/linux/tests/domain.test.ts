@@ -12,6 +12,7 @@ import {
   FIT_SIZE_SOURCES, fitSizeDetail, fitMissing, makeFromScanParams, newFitChoice, newProjectParams,
   pageActions,
   activeSpoolText,
+  designChecks,
   projectPage,
   codeEngineRow,
   passEnding,
@@ -1619,6 +1620,76 @@ test("project-draft.json: a draft says it isn't finished, with the engine's reas
   const sheet = (p: Project) => renderToStaticMarkup(createElement(PrintSheet, { project: p, printers: [], apply() {}, onClose() {} }));
   assert.ok(sheet(round4.project).includes(draftDoc.printNote.replaceAll("'", "&#x27;")));
   assert.ok(!sheet(draftDoc.projects.finished.project).includes(draftDoc.printNote.replaceAll("'", "&#x27;")));
+});
+
+// The shown design's own checks: collapsed with title, scope and physical testing, plain text, apart from draft and plates.
+const checksOf = (over: object = {}) => ({
+  id: "0a".repeat(32), scope: "assembly", conditions: ["Phone in the cradle"],
+  findings: [
+    { name: "Hinge clearance", status: "checked", detail: "0.4 mm all round" },
+    { name: "Cable exit", status: "issue", detail: "<b>Blocked</b> by [the clip](https://example.com)" },
+    { name: "Tape hold", status: "unresolved", detail: "Adhesive strength not measured" },
+  ],
+  limitations: ["Heat was not modelled"], ...over,
+});
+const checksHtml = (html: string) => /<details[^>]*data-testid="design-checks"[^>]*>.*?<\/details>/s.exec(html)?.[0];
+test("the shared design report keeps issues, unknowns and checks in order on its own revision", () => {
+  const raw = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-design-checks.json", import.meta.url), "utf8"));
+  const [a, b, c] = raw.project.versions;
+  assert.equal(designChecks(a.result) ?? null, null);
+  assert.equal(designChecks(b.result)?.scope, "part");
+  assert.deepEqual(designChecks(c.result), raw.project.current.designChecks);
+  const html = checksHtml(pageOf(raw.project, undefined, [raw.project]))!;
+  assert.ok(html.includes("The pin crosses the path by 0.2 mm."));
+  assert.ok(!html.includes("Tip deflection"));
+});
+
+test("the selected design's checks: collapsed with scope and testing lines showing, then its own words as plain text", () => {
+  const draft = { reasons: ["Model the desk."] };
+  const result = (over: object) => ({ model: "current/model.stl", renders: [], ...over });
+  const version = (id: string, sealedAtMs: number, over: object) => ({ id, sealedAtMs, modelSha256: "1", result: result(over) });
+  const newest = { draft, designChecks: checksOf() };
+  const p = {
+    ...project, id: "checks", kind: "fit", state: "ready", current: result(newest),
+    plates: [{ id: "1:1", fileIndex: 0, plateIndex: 1, name: "Plate 1", fileName: "mount.3mf", selected: true, sliced: false, status: "ready" }],
+    versions: [
+      version("none", 1, {}),
+      version("part", 2, { designChecks: checksOf({ id: "1b".repeat(32), scope: "part", conditions: [],
+        findings: [{ name: "Clip wall", status: "checked", detail: "3 mm thick" }], limitations: ["Only the clip"] }) }),
+      version("newest", 3, newest),
+    ],
+  } as unknown as Project;
+  const projects = [project, p];
+
+  const html = pageOf(p, undefined, projects), shown = checksHtml(html)!;
+  assert.doesNotMatch(/^<details[^>]*>/.exec(shown)![0], /\sopen/, "collapsed to begin with");
+  assert.equal(/<summary>(.*?)<\/summary>/s.exec(shown)![1]!.replace(/<[^>]*>/g, "|"), "|Design checks||Whole assembly||Physical testing needed|");
+  const lines = shown.slice(shown.indexOf("</summary>")).split(/<[^>]*>/).filter(Boolean);
+  assert.deepEqual(lines, [
+    "Conditions", "Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round",
+    "Issue · Cable exit", "&lt;b&gt;Blocked&lt;/b&gt; by [the clip](https://example.com)", "Unresolved · Tape hold",
+    "Adhesive strength not measured", "Limitations", "Heat was not modelled",
+  ]);
+  const at = (id: string) => html.indexOf(`data-testid="${id}"`);
+  assert.ok(at("draft-design") > 0 && at("draft-design") < at("design-checks") && at("design-checks") < at("plates"));
+  assert.ok(!html.slice(at("draft-design"), html.indexOf("</section>", at("draft-design"))).includes("Hinge clearance"), "not a draft reason");
+  assert.ok(!html.slice(at("plates")).includes("Hinge clearance"), "not a plate's");
+
+  const earlier = checksHtml(pageOf(p, "part", projects))!;
+  assert.equal(/<summary>(.*?)<\/summary>/s.exec(earlier)![1]!.replace(/<[^>]*>/g, "|"), "|Design checks||Part||Physical testing needed|");
+  assert.deepEqual(earlier.slice(earlier.indexOf("</summary>")).split(/<[^>]*>/).filter(Boolean), ["Checked · Clip wall", "3 mm thick", "Limitations", "Only the clip"]);
+  assert.doesNotMatch(pageOf(p, "none", projects), /Design checks|Physical testing needed/, "a design without checks never borrows the newest's");
+});
+test("a design with no checks, or checks that can't all be read, adds nothing", () => {
+  assert.deepEqual(designChecks({ designChecks: checksOf() }), checksOf());
+  const raw = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-design-checks.json", import.meta.url), "utf8"));
+  assert.ok(Array.isArray(raw.unreadable) && raw.unreadable.length >= 30);
+  for (const { name, value } of [{ name: "undefined", value: undefined }, ...raw.unreadable]) {
+    assert.equal(designChecks({ designChecks: value }), undefined, name);
+    const p = { ...project, id: "unread", state: "ready", current: { model: "current/model.stl", renders: [], designChecks: value } } as unknown as Project;
+    assert.doesNotMatch(pageOf(p, undefined, [project, p]), /Design checks|Physical testing needed/, name);
+  }
+  assert.equal(designChecks(undefined), undefined);
 });
 
 // #799, Export Diagnostics is in Settings → About on Linux, as Settings → Advanced on the Mac. The native side (not

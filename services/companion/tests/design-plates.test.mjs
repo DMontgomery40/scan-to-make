@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {existsSync} from 'node:fs';
-import {mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, readdir, rename, rm, symlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {InMemoryElicitationRelay} from '@scan-to-make/printer-handoff';
 import {ObjectStore} from '../dist/objects/store.js';
@@ -16,13 +16,13 @@ import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {designPlates} from '../dist/touchup/code-engine.js';
 import {mcpPlates} from './support/shown-print.mjs';
-import {codePasses, onPlates, platedDesign} from './support/plated-design.mjs';
+import {codePasses, onPlates, platedDesign, STL} from './support/plated-design.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const NAMES = {plateNames: ['Stand', 'Pads']};
 /** A service whose passes leave `designs`, in order, with a printer MCP that lists plates and meshes parts. */
-async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing = () => {}} = {}) {
+async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing = () => {}, beforeStoreUpdate} = {}) {
   const root = await tempDir('design-plates-');
   const meshed = [];
   const modelParts = async ({modelPath, outputDir}) => {
@@ -40,7 +40,15 @@ async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing
   const services = [];
   t.after(async () => { for (const service of services) await service.close(); await rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}); });
   const open = () => {
-    const service = new ObjectService({store: new ObjectStore(join(root, 'objects')), runTouchup: codePasses(join(root, `passes-${services.length}`), designs), stlInfo: async () => [1, 2, 3], claudePath: '/unused',
+    const store = new ObjectStore(join(root, 'objects'));
+    if (beforeStoreUpdate) {
+      const originalUpdate = store.update.bind(store);
+      store.update = async (id, fn, options) => {
+        await beforeStoreUpdate(id, fn);
+        return originalUpdate(id, fn, options);
+      };
+    }
+    const service = new ObjectService({store, runTouchup: codePasses(join(root, `passes-${services.length}`), designs), stlInfo: async () => [1, 2, 3], claudePath: '/unused',
       handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, events: {emit: async () => {}},
       print: {services: {store: undefined, relay: new InMemoryElicitationRelay({timeoutMs: 1000}), runner: {backend: 'bambu-printer-mcp', modelPlates, modelParts, runBundle: async () => { throw new Error('unused'); }}}}});
     services.push(service);
@@ -58,6 +66,199 @@ async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing
   return f;
 }
 const chosen = object => object.plates.map(plate => [plate.plateIndex, plate.name, plate.selected, plate.status]);
+
+function checked(two, {stock = 'insert-1', limit = '10 N', change} = {}) {
+  const script = '# edits to this declaration do not have to move a face', parameters = {width: 13};
+  const inputs = {insert: stock, back: 'back of the panel'};
+  const receipt = {role: 'design', lineage_id: sha256(script), parameters_sha256: sha256(JSON.stringify(parameters)),
+    input_hashes: Object.fromEntries(Object.entries(inputs).map(([alias, bytes]) => [alias, sha256(bytes)])),
+    stl_sha256: sha256(STL), ...(two.bytes ? {three_mf_sha256: sha256(two.bytes)} : {})};
+  const report = {scope: two.bytes ? 'assembly' : 'part', conditions: [limit],
+    findings: [{name: 'Side load', status: 'checked', detail: '0.4 mm at the edge.'},
+      {name: 'Clearance', status: 'unresolved', detail: 'No sleeve model.'}], limitations: ['Heat was not modelled.']};
+  const proof = ['design-checks/1', receipt.lineage_id, receipt.parameters_sha256,
+    Object.entries(receipt.input_hashes).sort(([a], [b]) => a < b ? -1 : 1), receipt.stl_sha256, receipt.three_mf_sha256 ?? null,
+    report.scope, report.conditions, report.findings.map(f => [f.name, f.status, f.detail]), report.limitations];
+  receipt.design_checks = {...report, id: sha256(JSON.stringify(proof))};
+  const pass = {...two, script, parameters, inputs, receipt};
+  change?.(pass, receipt, receipt.design_checks);
+  return pass;
+}
+
+test('a changed check or input seals its own revision even when no triangle moves', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const one = checked(two), load = checked(two, {limit:'20 N'}), stock = checked(two, {stock:'insert-2', limit:'20 N'});
+  const f = await setup(t, [one, load, stock, two]);
+  const root = f.store.dir(f.object.id);
+  const shown = await f.shown();
+  assert.deepEqual(shown.current.designChecks, one.receipt.design_checks);
+  assert.deepEqual(shown.versions[0].result.designChecks, shown.current.designChecks);
+  assert.equal(JSON.stringify(shown).includes('insert-1'), false);
+  await f.correct('Use the heavier load.');
+  const third = await f.correct('I measured the insert again.');
+  assert.deepEqual(third.versions.map(v => v.result.designChecks), [one, load, stock].map(x => x.receipt.design_checks));
+  assert.equal(new Set(third.versions.map(v => v.modelSha256)).size, 1);
+  assert.deepEqual(third.current.designChecks, stock.receipt.design_checks);
+  await f.correct('Make one without any checks.');
+  await f.reopen();
+  const last = await f.shown();
+  assert.equal(last.current.designChecks, undefined);
+  assert.equal(last.versions.length, 4);
+  assert.equal(last.versions.at(-1).result.designChecks, undefined);
+  assert.deepEqual(last.versions[0].result.designChecks, one.receipt.design_checks);
+  const kept = [];
+  for (const v of third.versions) {
+    const inputs = JSON.parse(await readFile(join(root, v.result.design.inputs), 'utf8'));
+    assert.equal(inputs.insert.startsWith(join(root, 'versions', v.id) + '/'), true, inputs.insert);
+    kept.push(await readFile(inputs.insert, 'utf8'));
+  }
+  assert.deepEqual(kept, ['insert-1', 'insert-1', 'insert-2']);
+});
+
+test('a record with a changed source, payload or verdict never accompanies the kept design', async t => {
+  for (const [why, change] of Object.entries({
+    'script': d => { d.script += ' changed'; },
+    'parameters': d => { d.parameters.width++; },
+    'scan': d => { d.inputs.insert = 'a different input'; },
+    'alias': d => { d.inputs.front = d.inputs.back; delete d.inputs.back; },
+    'missing scan': d => { delete d.inputs.insert; },
+    'mesh': (_, r) => { r.stl_sha256 = sha256('new stl'); },
+    'plates': (_, r) => { r.three_mf_sha256 = sha256('new 3mf'); },
+    'conditions': (_, r, c) => { c.conditions = ['12 N']; },
+    'status': (_, r, c) => { c.findings[1].status = 'checked'; },
+    'missing issue': (_, r, c) => { c.findings.pop(); },
+    'unsafe text': (_, r, c) => { c.findings[1].detail = 'a\u202eb'; },
+    'scope': (_, r, c) => { c.scope = 'part'; },
+    'identity': (_, r, c) => { c.id = 'a'.repeat(64); },
+  })) {
+    const f = await setup(t, [checked(platedDesign(), {change})]);
+    const saved = await f.shown();
+    assert.ok(saved.current, why);
+    assert.equal(saved.current.designChecks, undefined, why);
+    assert.equal(saved.versions.at(-1).result.designChecks, undefined, why);
+  }
+  const part = checked({}), f = await setup(t, [part]);
+  assert.deepEqual((await f.shown()).current.designChecks, part.receipt.design_checks);
+});
+
+test('a failed redesign with a malformed manifest never overwrites the kept mesh or attaches stale checks to new geometry', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const first = checked(two);
+  const newStl = 'solid replaced\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 9 0 0\nvertex 0 9 0\nendloop\nendfacet\nendsolid replaced\n';
+  const broken = {stl: newStl, inputsText: '{not-valid-json'};
+  const f = await setup(t, [first, broken]);
+  const dir = f.store.dir(f.object.id);
+  assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks);
+  const after = await f.correct('Make it much wider.');
+  assert.equal(after.state, 'failed');
+  assert.equal(await readFile(join(dir, 'current', 'model.stl'), 'utf8'), STL, 'kept mesh stays untouched when staging fails');
+  assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks, 'untouched mesh keeps its own verified checks');
+});
+
+test('tampering with a kept STL, script, or input invalidates stored checks on get and duplicate', async t => {
+  for (const [why, tamper] of Object.entries({
+    'kept STL': async dir => { await writeFile(join(dir, 'current', 'model.stl'), STL + '\n# tampered\n'); },
+    'kept script': async dir => { await writeFile(join(dir, 'current', 'design', 'touched.py'), '# tampered script'); },
+    'kept input': async dir => { await writeFile(join(dir, 'current', 'design', 'inputs', 'insert.stl'), 'tampered-insert'); },
+  })) {
+    const first = checked(platedDesign(['stand', 'pads'], NAMES));
+    const f = await setup(t, [first]);
+    const dir = f.store.dir(f.object.id);
+    // Warm the verification cache on an untampered project and verify duplicate preserves valid checks.
+    assert.deepEqual((await f.shown()).current.designChecks, first.receipt.design_checks, `${why}: initial read`);
+    const cleanCopy = await f.service.duplicate(f.object.id);
+    assert.deepEqual(cleanCopy.current.designChecks, first.receipt.design_checks, `${why}: untampered duplicate`);
+
+    await tamper(dir);
+    const readAfter = await f.service.get(f.object.id);
+    assert.equal(readAfter.current.designChecks, undefined, `${why}: get() omits tampered checks`);
+    assert.deepEqual(readAfter.versions[0].result.designChecks, first.receipt.design_checks, `${why}: sealed version remains valid`);
+    const tamperedCopy = await f.service.duplicate(f.object.id);
+    assert.equal(tamperedCopy.current.designChecks, undefined, `${why}: duplicate() omits tampered checks`);
+    assert.equal(tamperedCopy.versions[0].result.designChecks, undefined, `${why}: duplicate sealed version omits tampered checks`);
+  }
+  // Tampering with a sealed revision's script drops only that revision's checks.
+  const first = checked(platedDesign(['stand', 'pads'], NAMES));
+  const f = await setup(t, [first]);
+  const dir = f.store.dir(f.object.id);
+  const initial = await f.service.get(f.object.id);
+  const versionId = initial.versions[0].id;
+  await writeFile(join(dir, 'versions', versionId, 'design', 'touched.py'), '# tampered sealed script');
+  const after = await f.service.get(f.object.id);
+  assert.equal(after.versions[0].result.designChecks, undefined, 'tampered sealed version drops checks');
+  assert.deepEqual(after.current.designChecks, first.receipt.design_checks, 'untampered current keeps checks');
+});
+
+test('a symlinked current/design directory drops stored checks even when leaf files match hashes', async t => {
+  const first = checked(platedDesign(['stand', 'pads'], NAMES));
+  const f = await setup(t, [first]);
+  const dir = f.store.dir(f.object.id);
+  const outside = await tempDir('outside-design-dir-');
+  t.after(() => rm(outside, {recursive: true, force: true}));
+  assert.deepEqual((await f.service.get(f.object.id)).current.designChecks, first.receipt.design_checks);
+  const moved = join(outside, 'design');
+  await rename(join(dir, 'current', 'design'), moved);
+  await symlink(moved, join(dir, 'current', 'design'));
+  assert.equal((await f.service.get(f.object.id)).current.designChecks, undefined);
+});
+
+test('mutation responses (setProjectSettings, selectPlate) do not resurrect invalidated designChecks', async t => {
+  const first = checked(platedDesign(['stand', 'pads'], NAMES));
+  const f = await setup(t, [first]);
+  const dir = f.store.dir(f.object.id);
+  assert.deepEqual((await f.service.get(f.object.id)).current.designChecks, first.receipt.design_checks);
+  await writeFile(join(dir, 'current', 'model.stl'), STL + '\n# tampered\n');
+  const renamed = await f.service.setProjectSettings(f.object.id, {title: 'Renamed holder'});
+  assert.equal(renamed.current.designChecks, undefined, 'setProjectSettings omits invalidated checks');
+  const switched = await f.service.selectPlate(f.object.id, 0, 1);
+  assert.equal(switched.current.designChecks, undefined, 'selectPlate omits invalidated checks');
+});
+
+test('a mid-promotion publish failure rolls back current files and keeps original verified checks intact', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const first = checked(two);
+  const newStl = 'solid promoted\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 7 0 0\nvertex 0 7 0\nendloop\nendfacet\nendsolid promoted\n';
+  const second = {stl: newStl, script: '# second pass script', parameters: {width: 99}};
+  let failPublishOnce = false;
+  let injected = false;
+  const f = await setup(t, [first, second], {
+    beforeStoreUpdate: async (_id, fn) => {
+      if (!failPublishOnce || injected) return;
+      // Only fail the finish-pass publication update (which sets current and ends the pass as ready), not pass start or #fail.
+      const probe = fn({id: 'p', state: 'touching-up', passes: [], versions: []});
+      if (probe.state === 'ready' && probe.current) {
+        injected = true;
+        throw new Error('simulated publish failure after promotion');
+      }
+    },
+  });
+  const dir = f.store.dir(f.object.id);
+  const before = await f.service.get(f.object.id);
+  assert.deepEqual(before.current.designChecks, first.receipt.design_checks);
+  failPublishOnce = true;
+  const after = await f.correct('Make it much bigger.');
+  assert.equal(injected, true, 'publish failure was triggered after promotion');
+  assert.equal(after.state, 'failed');
+  assert.equal(await readFile(join(dir, 'current', 'model.stl'), 'utf8'), STL, 'original STL restored on rollback');
+  assert.equal(await readFile(join(dir, 'current', 'design', 'touched.py'), 'utf8'), first.script, 'original script restored on rollback');
+  assert.deepEqual((await f.service.get(f.object.id)).current.designChecks, first.receipt.design_checks, 'original verified checks stay intact');
+  assert.equal((await readdir(join(dir, 'versions'))).length, 1, 'newly sealed version removed on rollback');
+  assert.deepEqual((await readdir(dir)).filter(n => n.startsWith('.current-')), [], 'staging and backup folders cleaned up');
+});
+
+test('malformed stored design metadata fails closed without breaking get or list', async t => {
+  const first = checked(platedDesign(['stand', 'pads'], NAMES));
+  const f = await setup(t, [first]);
+  await f.store.update(f.object.id, o => ({
+    ...o,
+    current: {...o.current, design: {script: o.current.design.script, result: o.current.design.result}},
+  }));
+  const one = await f.service.get(f.object.id);
+  assert.equal(one.current.designChecks, undefined);
+  const listed = await f.service.list();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].current.designChecks, undefined);
+});
 
 test('a two-plate design is chosen through the same plate controls as a published file, on the Mac socket and over HTTP', async t => {
   const two = platedDesign(['stand', 'pads'], NAMES);

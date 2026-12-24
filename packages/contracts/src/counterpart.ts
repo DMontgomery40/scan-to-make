@@ -605,6 +605,21 @@ export const DesignPartSchema = z.object({
   mesh: relativePath,
 }).passthrough();
 export type DesignPart = z.infer<typeof DesignPartSchema>;
+/** A report about this revision only. A partial report could hide a failed check. */
+const checkText = (max = 512) => z.string().min(1).max(max).refine(value =>
+  value === value.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value));
+export const DesignChecksSchema = z.object({
+  id: z.string().regex(/^[0-9a-f]{64}$/),
+  scope: z.enum(['assembly', 'part']),
+  conditions: z.array(checkText()).max(16),
+  findings: z.array(z.object({
+    name: checkText(120),
+    status: z.enum(['checked', 'issue', 'unresolved']),
+    detail: checkText(),
+  })).min(1).max(48),
+  limitations: z.array(checkText()).max(16),
+});
+export type DesignChecks = z.infer<typeof DesignChecksSchema>;
 export const DesignVersionSchema = z.object({
   id: z.string().min(1).max(128),
   sealedAtMs: z.number().finite(),
@@ -619,6 +634,7 @@ export const DesignVersionSchema = z.object({
     mergedMesh: relativePath.optional(),
     /** #788: this design is a draft (above). */
     draft: DesignDraftSchema.optional(),
+    designChecks: DesignChecksSchema.optional().catch(undefined),
     /** #691: its parts, each its own mesh and colour, sealed with it (more than one, or none). */
     parts: z.array(DesignPartSchema).min(2).max(256).optional()}).passthrough(),
   picture: relativePath.optional(),

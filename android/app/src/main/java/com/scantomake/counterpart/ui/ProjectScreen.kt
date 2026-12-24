@@ -292,6 +292,8 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             if (version != null) ViewingEarlierDesignBar(project, version) { viewingDesign = null }
             // #788: the design on the stage is a draft: the plain line and the printer MCP's reasons as given.
             shown.current?.draft?.let { DraftDesignNote(it) }
+            // The same design's own checks, apart from the draft's reasons above and the plates below.
+            shown.current?.designChecks?.let { DesignChecksNote(it) }
             // Under What you scanned (design §3.3): make something else from this scan, on any project the computer has a
             // scan for, whatever its kind; where this one's scan came from; what else was made from it.
             val lineage = ScanLineage(project, projects)

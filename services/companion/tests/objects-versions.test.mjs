@@ -1,14 +1,89 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {objectStatus} from '../dist/events/words.js';
-import {migrateProjectVersions, printedAt} from '../dist/objects/versions.js';
+import {migrateProjectVersions, printedAt, sealVersion} from '../dist/objects/versions.js';
 import {tempDir} from './support/temp.mjs';
 
 const STL = n => `solid design${n}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex ${n} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid design${n}\n`;
+test('a damaged or redirected scan manifest cannot contaminate a sealed revision', async t => {
+  const root = await tempDir('sealed-inputs-');
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await mkdir(join(root, 'current', 'design', 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(root, 'current', 'design', 'part.py'), 'pass');
+  await writeFile(join(root, 'current', 'design', 'part.parameters.json'), '{}');
+  const manifest = 'current/design/part.inputs.json';
+  const current = {model:'current/model.stl', renders:[], engine:'code', design:{script:'current/design/part.py',
+    parameters:'current/design/part.parameters.json', inputs:manifest}};
+  await writeFile(join(root, 'other.stl'), STL(3));
+  const link = join(root, 'current', 'design', 'inputs', 'link.stl');
+  await symlink(join(root, 'other.stl'), link);
+  const broken = ['{', 'null', '[]', JSON.stringify({slot:join(root, 'other.stl')}), JSON.stringify({alias:link})];
+  for (const [i, text] of broken.entries()) {
+    await writeFile(join(root, manifest), text);
+    const version = await sealVersion({id:'project'}, root, current, {id:'r'+i, endedAtMs:i+1});
+    assert.equal(version.result.design.inputs, undefined);
+    assert.equal(await readFile(join(root, version.result.model), 'utf8'), STL(1));
+    await assert.rejects(readFile(join(root, 'versions', version.id, 'design', 'part.inputs.json')), {code:'ENOENT'});
+  }
+});
+
+test('a symlinked input manifest cannot escape or overwrite outside the project during sealing', async t => {
+  const root = await tempDir('sealed-symlink-manifest-');
+  const outside = await tempDir('sealed-outside-');
+  t.after(() => Promise.all([rm(root, {recursive:true, force:true}), rm(outside, {recursive:true, force:true})]));
+  await mkdir(join(root, 'current', 'design', 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(root, 'current', 'design', 'part.py'), 'pass');
+  await writeFile(join(root, 'current', 'design', 'part.parameters.json'), '{}');
+  await writeFile(join(root, 'current', 'design', 'inputs', 'scan.stl'), STL(2));
+  const sentinel = JSON.stringify({scan: join(root, 'current', 'design', 'inputs', 'scan.stl')});
+  const target = join(outside, 'external-manifest.json');
+  await writeFile(target, sentinel);
+  const manifest = 'current/design/part.inputs.json';
+  await symlink(target, join(root, manifest));
+  const current = {
+    model: 'current/model.stl', renders: [], engine: 'code',
+    design: {script: 'current/design/part.py', parameters: 'current/design/part.parameters.json', inputs: manifest},
+    designChecks: {id: 'a'.repeat(64), scope: 'part', conditions: [], findings: [{name: 'Fit', status: 'checked', detail: 'Clear.'}], limitations: []},
+  };
+  const version = await sealVersion({id:'project'}, root, current, {id:'sym-manifest', endedAtMs:10});
+  assert.equal(version.result.design.inputs, undefined);
+  assert.equal(version.result.designChecks, undefined);
+  assert.equal(await readFile(target, 'utf8'), sentinel, 'outside symlink target must never be overwritten');
+  await assert.rejects(readFile(join(root, 'versions', version.id, 'design', 'part.inputs.json')), {code:'ENOENT'});
+});
+
+test('a symlinked current/design directory cannot seal files outside the project', async t => {
+  const root = await tempDir('sealed-symlink-dir-');
+  const outside = await tempDir('sealed-outside-dir-');
+  t.after(() => Promise.all([rm(root, {recursive:true, force:true}), rm(outside, {recursive:true, force:true})]));
+  await mkdir(join(root, 'current'), {recursive:true});
+  await mkdir(join(outside, 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(outside, 'part.py'), 'pass');
+  await writeFile(join(outside, 'part.parameters.json'), '{}');
+  await writeFile(join(outside, 'inputs', 'scan.stl'), STL(2));
+  const sentinel = JSON.stringify({scan: join(root, 'current', 'design', 'inputs', 'scan.stl')});
+  await writeFile(join(outside, 'part.inputs.json'), sentinel);
+  await symlink(outside, join(root, 'current', 'design'));
+  const current = {
+    model: 'current/model.stl', renders: [], engine: 'code',
+    design: {script: 'current/design/part.py', parameters: 'current/design/part.parameters.json', inputs: 'current/design/part.inputs.json'},
+    designChecks: {id: 'b'.repeat(64), scope: 'part', conditions: [], findings: [{name: 'Fit', status: 'checked', detail: 'Clear.'}], limitations: []},
+  };
+  const version = await sealVersion({id:'project'}, root, current, {id:'sym-dir', endedAtMs:11});
+  assert.equal(version.result.design.script, undefined);
+  assert.equal(version.result.design.parameters, undefined);
+  assert.equal(version.result.design.inputs, undefined);
+  assert.equal(version.result.designChecks, undefined);
+  assert.equal(await readFile(join(outside, 'part.inputs.json'), 'utf8'), sentinel);
+});
+
 async function setup(t) {
   const root = await tempDir('objects-versions-'); const store = new ObjectStore(join(root, 'objects'));
   let round = 0; let question = false;

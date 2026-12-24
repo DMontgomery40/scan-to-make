@@ -30,6 +30,11 @@ import {
   DRAFT_LINE,
   DRAFT_COLLAPSE_AFTER,
   draftReasons,
+  designChecks,
+  DESIGN_CHECKS,
+  PHYSICAL_TESTING,
+  CHECK_SCOPES,
+  CHECK_STATUSES,
 } from "./domain";
 import { Picture, Stage } from "./Stage";
 import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, hasNewerVersion, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
@@ -39,7 +44,7 @@ import { ReconstructionReviewCard } from "./ReconstructionReview";
 import { Action, Modal } from "./ui";
 import { noteAttempt, type NoteAttempt } from "./queue";
 import type { useChangeQueue } from "./useChangeQueue";
-import type { Project, Printer, Ask } from "./types";
+import type { Project, Printer, Ask, DesignChecks } from "./types";
 type Mutate = (
   method: string,
   params?: object,
@@ -509,6 +514,7 @@ export function ProjectPage({
   // Mac's `blocked` does. The design rows' own It works / Needs changes, and the running print's controls, stay live.
   const earlier = earlierOnStage(p, viewing);
   const shown = earlier ? showingDesign(p, earlier.id) : p;
+  const checks = designChecks(shown.current);
   const restored = hasNewerVersion(p);
   const waitNewest = earlier ? (restored ? "Show the current design to print it, answer for it or ask for changes." : NEWEST_WAITS) : undefined;
   const waits = !!earlier;
@@ -674,6 +680,7 @@ export function ProjectPage({
             </fieldset>
           )}
           {shown.current?.draft && <DraftNote draft={shown.current.draft} line={words(shown) !== DRAFT_LINE} />}
+          {checks && <DesignChecksNote key={checks.id} checks={checks} />}
           {shown.current?.summary && (
             <p className="result-summary">{shown.current.summary}</p>
           )}
@@ -1408,5 +1415,38 @@ function DraftNote({ draft, line }: { draft: { reasons?: string[] }; line: boole
         </button>
       )}
     </section>
+  );
+}
+
+/** What was checked about the design on the stage, word for word as plain text. Collapsed, it still says to test it. */
+function DesignChecksNote({ checks }: { checks: DesignChecks }) {
+  const list = (title: string, items: string[]) => items.length > 0 && (
+    <>
+      <h4>{title}</h4>
+      <ul>
+        {items.map((item, i) => (
+          <li key={i}>{item}</li>
+        ))}
+      </ul>
+    </>
+  );
+  return (
+    <details className="design-checks" data-testid="design-checks">
+      <summary>
+        <strong>{DESIGN_CHECKS}</strong>
+        <span>{CHECK_SCOPES[checks.scope]}</span>
+        <span>{PHYSICAL_TESTING}</span>
+      </summary>
+      {list("Conditions", checks.conditions)}
+      {checks.findings.map((finding, i) => (
+        <div className="design-check" key={i}>
+          <h4>
+            {`${CHECK_STATUSES[finding.status]} · ${finding.name}`}
+          </h4>
+          {finding.detail && <p>{finding.detail}</p>}
+        </div>
+      ))}
+      {list("Limitations", checks.limitations)}
+    </details>
   );
 }

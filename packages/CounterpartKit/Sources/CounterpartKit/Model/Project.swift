@@ -531,15 +531,18 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         /// #691: each printable part of a multi-part 3MF as its own mesh, from the printer MCP's `counterpart_part_meshes`
         /// (packages/contracts/fixtures/project-parts.json). Absent from an MCP without the tool: the merged mesh, neutral.
         public var parts: [ResultPart]?
+        /// What was checked about this design, and what wasn't, as the companion sent it. Absent: the page adds nothing.
+        public var designChecks: DesignChecks?
         /// The plates of this `model`, for a design laid out on more than one (docs/protocols/objects-api.md).
         public var plateFile: PlateFile?
         public init(model: String, renders: [String], sizeMm: [Double]? = nil, summary: String? = nil, changes: [Change]? = nil, ownSettings: Bool? = nil,
                     filaments: [DeclaredFilament]? = nil, seats: [Seat]? = nil, mergedMesh: String? = nil, draft: DesignDraft? = nil, parts: [ResultPart]? = nil, plateFile: PlateFile? = nil,
-                    designId: String? = nil) {
+                    designId: String? = nil, designChecks: DesignChecks? = nil) {
             self.designId = designId; self.model = model; self.renders = renders; self.sizeMm = sizeMm; self.summary = summary; self.changes = changes; self.ownSettings = ownSettings
             self.filaments = filaments; self.seats = seats; self.mergedMesh = mergedMesh; self.draft = draft; self.parts = parts; self.plateFile = plateFile
+            self.designChecks = designChecks
         }
-        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile }
+        private enum CodingKeys: String, CodingKey { case designId, model, renders, sizeMm, summary, changes, engine, ownSettings, filaments, seats, mergedMesh, draft, parts, plateFile, designChecks }
         /// A malformed optional (say, `changes`) is left out; the model and renders still show.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -566,6 +569,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             } else {
                 parts = nil
             }
+            designChecks = (try? c.decodeIfPresent(DesignChecks.self, forKey: .designChecks)) ?? nil
         }
     }
 
@@ -634,6 +638,72 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         private struct LenientString: Decodable {
             let value: String?
             init(from decoder: Decoder) throws { value = try? decoder.singleValueContainer().decode(String.self) }
+        }
+    }
+
+    /// The checks run on one design, in the companion's words. All or nothing: a report this build can't read in full is
+    /// left out, because one missing issue would make the design look better than it is.
+    public struct DesignChecks: Codable, Equatable, Sendable {
+        /// 64 lowercase hex characters.
+        public var id: String
+        public var scope: Scope
+        public var conditions: [String]
+        public var findings: [Finding]
+        public var limitations: [String]
+        /// What the report covers, whichever plate is selected.
+        public enum Scope: String, Codable, Sendable {
+            case assembly, part
+            public var label: String { switch self { case .assembly: "Whole assembly"; case .part: "Part" } }
+        }
+        public struct Finding: Codable, Equatable, Sendable {
+            public var name: String
+            public var status: Status
+            public var detail: String
+            public enum Status: String, Codable, Sendable {
+                case checked, issue, unresolved
+                public var label: String { switch self { case .checked: "Checked"; case .issue: "Issue"; case .unresolved: "Unresolved" } }
+            }
+            public init(name: String, status: Status, detail: String) { self.name = name; self.status = status; self.detail = detail }
+        }
+        public static let title = "Design checks"
+        /// Always shown, collapsed too: no check here replaces trying the printed part.
+        public static let physicalTesting = "Physical testing needed"
+        public static let conditionsTitle = "Conditions"
+        public static let limitationsTitle = "Limitations"
+        public init(id: String, scope: Scope, conditions: [String] = [], findings: [Finding] = [], limitations: [String] = []) {
+            self.id = id; self.scope = scope; self.conditions = conditions; self.findings = findings; self.limitations = limitations
+        }
+        private enum CodingKeys: String, CodingKey { case id, scope, conditions, findings, limitations }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            guard id.utf8.count == 64, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "not 64 lowercase hex characters")
+            }
+            scope = try c.decode(Scope.self, forKey: .scope)
+            conditions = try c.decode([String].self, forKey: .conditions)
+            guard conditions.count <= 16, conditions.allSatisfy({ Self.isValidText($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .conditions, in: c, debugDescription: "invalid conditions")
+            }
+            findings = try c.decode([Finding].self, forKey: .findings)
+            guard (1...48).contains(findings.count),
+                  findings.allSatisfy({ Self.isValidText($0.name, maxLength: 120) && Self.isValidText($0.detail) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .findings, in: c, debugDescription: "invalid findings")
+            }
+            limitations = try c.decode([String].self, forKey: .limitations)
+            guard limitations.count <= 16, limitations.allSatisfy({ Self.isValidText($0) }) else {
+                throw DecodingError.dataCorruptedError(forKey: .limitations, in: c, debugDescription: "invalid limitations")
+            }
+        }
+        private static func isValidText(_ value: String, maxLength: Int = 512) -> Bool {
+            guard !value.isEmpty, value.utf16.count <= maxLength else { return false }
+            guard value.trimmingCharacters(in: .whitespacesAndNewlines) == value else { return false }
+            return !value.unicodeScalars.contains { scalar in
+                switch scalar.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator: return true
+                default: return false
+                }
+            }
         }
     }
 

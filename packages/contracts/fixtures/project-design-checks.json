@@ -1,0 +1,1051 @@
+{
+  "project": {
+    "id": "c00df1d8-fcfa-4ae4-b06e-fb90c57e8ae3",
+    "kind": "fit",
+    "title": "Desk arm",
+    "instructions": "Make a desk arm.",
+    "state": "ready",
+    "createdAtMs": 1,
+    "updatedAtMs": 8,
+    "photos": [],
+    "passes": [],
+    "current": {
+      "model": "current/model.stl",
+      "renders": [],
+      "designChecks": {
+        "id": "3535353535353535353535353535353535353535353535353535353535353535",
+        "scope": "assembly",
+        "conditions": [
+          "Under 12 N, pushing down."
+        ],
+        "findings": [
+          {
+            "name": "Cable path",
+            "status": "issue",
+            "detail": "The pin crosses the path by 0.2 mm."
+          },
+          {
+            "name": "Clamp retention",
+            "status": "unresolved",
+            "detail": "The grip force is unknown."
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm clearance."
+          }
+        ],
+        "limitations": [
+          "Heat was not modelled."
+        ]
+      },
+      "draft": {
+        "reasons": [
+          "Move the pin clear of the cable."
+        ]
+      }
+    },
+    "versions": [
+      {
+        "id": "first",
+        "sealedAtMs": 2,
+        "modelSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "result": {
+          "model": "versions/first/model.stl",
+          "renders": []
+        }
+      },
+      {
+        "id": "second",
+        "sealedAtMs": 3,
+        "modelSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "result": {
+          "designChecks": {
+            "id": "1919191919191919191919191919191919191919191919191919191919191919",
+            "scope": "part",
+            "conditions": [
+              "Under 8 N, pushing down."
+            ],
+            "findings": [
+              {
+                "name": "Tip deflection",
+                "status": "checked",
+                "detail": "0.3 mm under the stated load."
+              }
+            ],
+            "limitations": [
+              "Layer bonding was not tested."
+            ]
+          },
+          "model": "versions/second/model.stl",
+          "renders": []
+        }
+      },
+      {
+        "id": "third",
+        "sealedAtMs": 4,
+        "modelSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "result": {
+          "designChecks": {
+            "id": "3535353535353535353535353535353535353535353535353535353535353535",
+            "scope": "assembly",
+            "conditions": [
+              "Under 12 N, pushing down."
+            ],
+            "findings": [
+              {
+                "name": "Cable path",
+                "status": "issue",
+                "detail": "The pin crosses the path by 0.2 mm."
+              },
+              {
+                "name": "Clamp retention",
+                "status": "unresolved",
+                "detail": "The grip force is unknown."
+              },
+              {
+                "name": "Hinge",
+                "status": "checked",
+                "detail": "0.4 mm clearance."
+              }
+            ],
+            "limitations": [
+              "Heat was not modelled."
+            ]
+          },
+          "draft": {
+            "reasons": [
+              "Move the pin clear of the cable."
+            ]
+          },
+          "model": "versions/third/model.stl",
+          "renders": []
+        }
+      }
+    ]
+  },
+  "unreadable": [
+    {
+      "name": "null",
+      "value": null
+    },
+    {
+      "name": "string",
+      "value": "checked"
+    },
+    {
+      "name": "array",
+      "value": []
+    },
+    {
+      "name": "empty object",
+      "value": {}
+    },
+    {
+      "name": "uppercase id",
+      "value": {
+        "id": "0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A0A",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "short id",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "full-width id",
+      "value": {
+        "id": "００００００００００００００００００００００００００００００００００００００００００００００００００００００００００００００００",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "non-hex id",
+      "value": {
+        "id": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "unknown scope",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "plate",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "prototype scope",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "toString",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing id",
+      "value": {
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing scope",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing conditions",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing findings",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing limitations",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ]
+      }
+    },
+    {
+      "name": "null conditions",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": null,
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "non-string condition",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Dry.",
+          3
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "string limitations",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": "none"
+      }
+    },
+    {
+      "name": "object findings",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": {},
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "empty findings",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "too many findings",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "too many conditions",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry.",
+          "Dry."
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "too many limitations",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat.",
+          "No heat."
+        ]
+      }
+    },
+    {
+      "name": "null finding",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          null
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "unknown finding status",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          },
+          {
+            "name": "Clip",
+            "status": "passed",
+            "detail": "Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing finding name",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "status": "issue",
+            "detail": "Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "missing finding detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "issue"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "non-string finding detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "issue",
+            "detail": 4
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "empty finding name",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "",
+            "status": "checked",
+            "detail": "Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "empty finding detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "checked",
+            "detail": ""
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "untrimmed finding name",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": " Clip",
+            "status": "checked",
+            "detail": "Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "untrimmed finding detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "checked",
+            "detail": " Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "oversized finding name",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "status": "checked",
+            "detail": "Clear."
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "oversized finding detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "checked",
+            "detail": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "control char in detail",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Clip",
+            "status": "checked",
+            "detail": "line1\nline2"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "del char in condition",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "badchar"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "No heat"
+        ]
+      }
+    },
+    {
+      "name": "bidi format char in limitation",
+      "value": {
+        "id": "0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a",
+        "scope": "assembly",
+        "conditions": [
+          "Phone in"
+        ],
+        "findings": [
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm"
+          }
+        ],
+        "limitations": [
+          "a‮b"
+        ]
+      }
+    }
+  ]
+}

@@ -3,6 +3,24 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {ProjectDesignsSchema} from '../dist/counterpart.js';
 
+test('each design has its own optional checks, including a draft and a revision from an older companion', async () => {
+  const text = await readFile(new URL('../fixtures/project-design-checks.json', import.meta.url), 'utf8');
+  const doc = JSON.parse(text);
+  const {project, unreadable} = doc;
+  const {versions} = ProjectDesignsSchema.parse(project);
+  assert.deepEqual(versions.map(v => v.result.designChecks?.scope), [undefined, 'part', 'assembly']);
+  assert.deepEqual(versions[2].result.designChecks, project.current.designChecks);
+  assert.deepEqual(JSON.parse(await readFile(new URL('../../CounterpartKit/Tests/CounterpartKitTests/Fixtures/project-design-checks.json', import.meta.url), 'utf8')), doc);
+  assert.ok(Array.isArray(unreadable) && unreadable.length >= 30);
+  for (const {name, value} of unreadable) {
+    const mutated = structuredClone(project);
+    mutated.current.designChecks = value;
+    mutated.versions[2].result.designChecks = value;
+    const parsed = ProjectDesignsSchema.parse(mutated);
+    assert.equal(parsed.versions[2].result.designChecks, undefined, name);
+  }
+});
+
 // #616: the one fixture every client derives its design history and list line from.
 test('the shared design-history fixture is a valid wire project, and the Swift copy is the same file', async () => {
   const text = await readFile(new URL('../fixtures/project-versions.json', import.meta.url), 'utf8');

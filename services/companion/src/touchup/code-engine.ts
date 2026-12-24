@@ -71,17 +71,25 @@ async function isFile(path: string): Promise<boolean> { return stat(path).then(i
  * inputs list (alias → file, as the MCP writes it beside the script) to point at the copies. The source is never
  * written to. Returns the copy.
  */
-export async function copyDesign(from: CodeDesign, toDir: string): Promise<CodeDesign> {
+export async function copyDesign(from: CodeDesign, toDir: string, recordedDir = toDir): Promise<CodeDesign> {
   await mkdir(toDir, {recursive: true});
   // The saved files keep the extensions the MCP gave them; only their stem is Counterpart's.
-  const script = join(toDir, `touched${extname(from.script)}`), parameters = join(toDir, 'touched.parameters.json');
-  await copyFile(from.script, script);
-  await copyFile(from.parameters, parameters);
-  const copy: CodeDesign = {script, parameters};
-  if (from.step && await isFile(from.step)) { copy.step = join(toDir, `touched${extname(from.step)}`); await copyFile(from.step, copy.step); }
-  if (from.result && await isFile(from.result)) { copy.result = join(toDir, 'touched.result.json'); await copyFile(from.result, copy.result); }
+  const scriptName = `touched${extname(from.script)}`;
+  await copyFile(from.script, join(toDir, scriptName));
+  await copyFile(from.parameters, join(toDir, 'touched.parameters.json'));
+  const copy: CodeDesign = {script: join(recordedDir, scriptName), parameters: join(recordedDir, 'touched.parameters.json')};
+  if (from.step && await isFile(from.step)) {
+    const stepName = `touched${extname(from.step)}`;
+    await copyFile(from.step, join(toDir, stepName));
+    copy.step = join(recordedDir, stepName);
+  }
+  if (from.result && await isFile(from.result)) {
+    await copyFile(from.result, join(toDir, 'touched.result.json'));
+    copy.result = join(recordedDir, 'touched.result.json');
+  }
   if (from.inputs && await isFile(from.inputs)) {
-    const listed = JSON.parse(await readFile(from.inputs, 'utf8')) as Record<string, unknown>;
+    const listed: unknown = JSON.parse(await readFile(from.inputs, 'utf8'));
+    if (!listed || typeof listed !== 'object' || Array.isArray(listed)) throw new Error('The design input manifest is invalid.');
     const manifest: Record<string, string> = {};
     await mkdir(join(toDir, 'inputs'), {recursive: true});
     for (const [alias, path] of Object.entries(listed)) {
@@ -90,10 +98,10 @@ export async function copyDesign(from: CodeDesign, toDir: string): Promise<CodeD
       const source = await isFile(path) ? path : join(dirname(from.inputs), 'inputs', basename(path));
       const target = join(toDir, 'inputs', basename(path));
       if (resolve(source) !== resolve(target)) await copyFile(source, target);
-      manifest[alias] = target;
+      manifest[alias] = join(recordedDir, 'inputs', basename(path));
     }
-    copy.inputs = join(toDir, 'touched.inputs.json');
-    await writeFile(copy.inputs, JSON.stringify(manifest, null, 2));
+    await writeFile(join(toDir, 'touched.inputs.json'), JSON.stringify(manifest, null, 2));
+    copy.inputs = join(recordedDir, 'touched.inputs.json');
   }
   return copy;
 }

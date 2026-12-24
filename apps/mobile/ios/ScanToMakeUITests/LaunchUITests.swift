@@ -793,6 +793,81 @@ final class LayoutParityUITests: XCTestCase {
         let failed = XCTAttachment(screenshot: app.screenshot()); failed.name = "788 no valid run (as before)"; failed.lifetime = .keepAlways; add(failed)
     }
 
+    private func designChecks(_ app: XCUIApplication, _ text: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "design-checks").firstMatch
+            .descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    private func scrollToDesignChecks(_ app: XCUIApplication, until element: XCUIElement) {
+        let page = app.scrollViews.containing(.any, identifier: "project-title").firstMatch
+        for _ in 0..<14 where !element.isHittable {
+            page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+                .press(forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
+    }
+
+    /// Design checks: closed, the card says what it covers and that physical testing is needed; it still covers the whole
+    /// assembly after another plate is selected; and an earlier design shows its own checks, or no card at all.
+    func testDesignChecksCoverTheAssemblyOnAnyPlateAndFollowTheDesignShown() {
+        let app = launch(set: "design-checks", screen: "ready")
+        let card = app.descendants(matching: .any).matching(identifier: "design-checks").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), app.debugDescription)
+        let findings = app.descendants(matching: .any).matching(identifier: "design-checks-finding")
+        for words in ["Design checks", "Whole assembly", "Physical testing needed"] { XCTAssertTrue(designChecks(app, words).exists, words) }
+        XCTAssertEqual(findings.count, 0, "closed until opened")
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "draft-design-line").firstMatch.exists, "a finished design has checks too")
+
+        let second = app.buttons["select-plate-0-1"]
+        scrollToDesignChecks(app, until: second)
+        second.tap()
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "selected"), object: second)
+        XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: 5), .completed)
+        XCTAssertTrue(designChecks(app, "Whole assembly").exists, "one plate selected, the whole assembly checked")
+
+        designChecks(app, "Design checks").tap()
+        XCTAssertTrue(findings.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(findings.count, 3)
+        for (index, words) in [["Arm clearance", "Checked"], ["Hinge pin", "Issue", "The pin overlaps its bore by 0.1 mm."], ["Clamp grip", "Unresolved"]].enumerated() {
+            for word in words { XCTAssertTrue(findings.element(boundBy: index).label.contains(word), findings.element(boundBy: index).label) }
+        }
+        XCTAssertTrue(designChecks(app, "Conditions").exists && designChecks(app, "Limitations").exists)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Design checks, open"; shot.lifetime = .keepAlways; add(shot)
+
+        let earlier = app.buttons["design-60000000-0000-4000-8000-000000000002"]
+        scrollToDesignChecks(app, until: earlier)
+        earlier.tap()
+        XCTAssertTrue(designChecks(app, "Part").waitForExistence(timeout: 5), "the earlier design's own checks")
+        XCTAssertFalse(designChecks(app, "Whole assembly").exists)
+        XCTAssertEqual(findings.count, 0, "another design's report starts closed")
+
+        let first = app.buttons["design-60000000-0000-4000-8000-000000000001"]
+        scrollToDesignChecks(app, until: first)
+        first.tap()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "a design without checks adds nothing")
+    }
+
+    /// At the largest text size every line of an open report can be scrolled to and stays inside the screen.
+    func testDesignChecksCanBeReadToTheEndAtTheLargestTextSize() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "design-checks",
+                               "-CounterpartScreen", "ready", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        let card = app.descendants(matching: .any).matching(identifier: "design-checks").firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 20), app.debugDescription)
+        let title = designChecks(app, "Design checks")
+        scrollToDesignChecks(app, until: title)
+        title.tap()
+        let last = app.descendants(matching: .any).matching(identifier: "design-checks-limitation").element(boundBy: 1)
+        XCTAssertTrue(last.waitForExistence(timeout: 5), app.debugDescription)
+        scrollToDesignChecks(app, until: last)
+        XCTAssertTrue(last.isHittable, "the last limitation can be reached")
+        XCTAssertEqual(last.label, "Wear over time wasn't modelled.")
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThanOrEqual(card.frame.minX, window.minX)
+        XCTAssertLessThanOrEqual(card.frame.maxX, window.maxX)
+        let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Design checks, largest text"; shot.lifetime = .keepAlways; add(shot)
+    }
+
     /// A copy whose scan is really the thing a case must fit: the page offers Make something else from this scan
     /// without scrolling, New opens holding
     /// that scan and asks first what it becomes, and Send lands on a new fit project made from the same scan. The
