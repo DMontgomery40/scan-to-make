@@ -1303,6 +1303,42 @@ private actor HeldDownload {
         }
     }
 
+    func testModelStageColorSwapReusesParsedMeshEvenAfterDiskFileRotates() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "swap-\(UUID().uuidString).stl")
+        try Self.boxSTL().write(to: file)
+        defer {
+            ModelStage.releaseCachedModels()
+            try? FileManager.default.removeItem(at: file)
+        }
+        ModelStage.releaseCachedModels()
+
+        let firstEntity = await ModelStage.load(file, tint: .red, twoTone: false)
+        let first = try XCTUnwrap(firstEntity as? ModelEntity)
+        // Simulate disk cache rotation removing the old STL file while PrintSheet stays open.
+        try FileManager.default.removeItem(at: file)
+
+        let secondEntity = await ModelStage.load(file, tint: .blue, twoTone: false)
+        let thirdEntity = await ModelStage.load(file, tint: .green, twoTone: false)
+        let second = try XCTUnwrap(secondEntity as? ModelEntity)
+        let third = try XCTUnwrap(thirdEntity as? ModelEntity)
+
+        func tintRGB(_ entity: ModelEntity) -> (CGFloat, CGFloat, CGFloat) {
+            let color = (entity.model?.materials.first as? PhysicallyBasedMaterial)?.baseColor.tint ?? .clear
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return (r, g, b)
+        }
+        let c1 = tintRGB(first), c2 = tintRGB(second), c3 = tintRGB(third)
+        XCTAssertGreaterThan(c1.0, c1.2, "first tint is red")
+        XCTAssertGreaterThan(c2.2, c2.0, "second tint is blue")
+        XCTAssertGreaterThan(c3.1, c3.0, "third tint is green")
+
+        // Clearing caches drops the parsed mesh fallback too.
+        ModelStage.releaseCachedModels()
+        let afterRelease = await ModelStage.load(file, tint: .yellow, twoTone: false)
+        XCTAssertNil(afterRelease)
+    }
+
     /// #691 (#866 at 08415f69): parts arrive after the project is ready, in a `project.updated`. The same page then wants
     /// the part meshes (so they download and the stage redraws without leaving it); before, the stage wanted only the
     /// merged mesh and never asked for them. A one-part 3MF records no parts and keeps its merged mesh.

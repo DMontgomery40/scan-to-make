@@ -456,6 +456,14 @@ private func project(_ item: [String: Any]) throws -> Project {
 
         XCTAssertEqual(PrintPreviewPresentation.copiesDisplay(nil), "1")
         XCTAssertFalse(PrintPreviewPresentation.copiesDisplay(nil).localizedCaseInsensitiveContains("profile"))
+        let explicitCopies = PrintPreviewPresentation.resolvedCopies(
+            slicedOriginal: false,
+            offersCopies: true,
+            copies: 1,
+            hasSavedDefaultCopies: false
+        )
+        XCTAssertEqual(explicitCopies, 1)
+        XCTAssertEqual(PrintSettings(copies: explicitCopies).params["copies"], .number(1))
 
         let blueTint = PrintPreviewPresentation.singleTint(chosenColour: dock.colour, chosenOpacity: dock.resolvedOpacity)
         let yellowTint = PrintPreviewPresentation.singleTint(chosenColour: "#FAC71AFF", chosenOpacity: .opaque)

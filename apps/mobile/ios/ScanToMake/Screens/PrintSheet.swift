@@ -624,11 +624,12 @@ private struct ProjectPrintSheet: View {
         .task(id: "\(project?.id ?? "")#\(project?.mediaVersionTag ?? "")#\(partMeshes.joined(separator: ","))") {
             guard let project else { return }
             for mesh in partMeshes { store.models.want(project, mesh) }
-            if !published, let own = project.partMesh { store.models.want(project, own) }
+            if !published, project.current != nil { store.models.want(project, project.partMesh ?? "model.stl") }
         }
-        // Changing spools, quality, strength, copies, pauses or printer invalidates any prior slice immediately
-        // without starting a background slice: the live 3D color preview updates in <1ms and the user decides when to slice.
-        .onChange(of: estimateKey) { _, _ in
+        // Changing spools, quality, strength, copies, pauses, printer, or a completed spool read invalidates any prior
+        // slice immediately without starting a background slice: the live 3D color preview updates in <1ms and the user
+        // decides when to slice.
+        .onChange(of: estimateLoadKey) { _, _ in
             sliceTask?.cancel()
             sliceTask = nil
             slice.forget()
@@ -818,9 +819,14 @@ private struct ProjectPrintSheet: View {
     }
 
     private var liveStageModelURL: URL? {
-        if let modelURL { return modelURL }
-        guard let project else { return nil }
-        return ProjectGalleryView.stageModel(store: store, project: project)
+        if let project, let live = ProjectGalleryView.stageModel(store: store, project: project),
+           FileManager.default.fileExists(atPath: live.path) {
+            return live
+        }
+        if let modelURL, FileManager.default.fileExists(atPath: modelURL.path) {
+            return modelURL
+        }
+        return nil
     }
 
     private var liveStageParts: [StagePart] {
@@ -828,7 +834,8 @@ private struct ProjectPrintSheet: View {
         let parts = activeResultParts
         let tints = livePartTints
         let resolved: [StagePart] = parts.enumerated().compactMap { index, part in
-            guard let file = store.models.file(project, part.mesh) else { return nil }
+            guard let file = store.models.file(project, part.mesh),
+                  FileManager.default.fileExists(atPath: file.path) else { return nil }
             let tint = index < tints.count ? tints[index].map(Self.uiColor) : nil
             return StagePart(url: file, tint: tint)
         }
@@ -911,7 +918,7 @@ private struct ProjectPrintSheet: View {
     @ViewBuilder private var liveColorPreview: some View {
         let stageParts = liveStageParts
         let stageURL = stageParts.first?.url ?? liveStageModelURL
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             if let stageURL {
                 ModelStage(
                     url: stageURL,
@@ -932,7 +939,9 @@ private struct ProjectPrintSheet: View {
                 }
             }
             liveColorOverlayBadge
-                .padding(10)
+                .padding(.top, 14)
+                .padding(.leading, 12)
+                .padding(.trailing, 152)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 220)
@@ -1612,10 +1621,19 @@ private struct ProjectPrintSheet: View {
         }
     }
 
+    private var resolvedCopies: Int? {
+        PrintPreviewPresentation.resolvedCopies(
+            slicedOriginal: slicedOriginal,
+            offersCopies: offersCopies,
+            copies: copies,
+            hasSavedDefaultCopies: project?.settings?.printDefaults?.copies != nil
+        )
+    }
+
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown. The design too:
     /// another one can be the very same plate of the same file. The chosen spools are part of it, so changing one drops the
     /// old estimate and slices again.
-    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")#\(profileKey)" }
+    private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(design ?? "")#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(resolvedCopies.map(String.init) ?? "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")#\(profileKey)" }
     private var estimateLoadKey: String { "\(estimateKey)|\(settled)|\(completedReads)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
@@ -1644,10 +1662,11 @@ private struct ProjectPrintSheet: View {
     }
 
     private func refreshEstimate(for request: String) async {
-        guard !Task.isCancelled, request == estimateLoadKey else { return }
+        guard !Task.isCancelled, request == estimateLoadKey else { slice.cancelPending(for: request); return }
         guard previewWait == nil else { slice.forget(); return }
         let key = estimateKey
-        slice.start(key)
+        slice.start(key, request: request)
+        defer { slice.cancelPending(for: request) }
         guard !Task.isCancelled, request == estimateLoadKey, previewWait == nil else { return }
         do {
             let next = if chosenProfile != nil || libraryIds != nil {
@@ -1655,7 +1674,7 @@ private struct ProjectPrintSheet: View {
             } else { try await store.mac.client.estimate(projectId, destinationId: destinationId,
                                                            quality: !slicedOriginal && printer?.offersQuality == true ? quality : .standard,
                                                            strength: !slicedOriginal && printer?.offersStrength == true ? strength : .standard,
-                                                           copies: slicedOriginal ? 1 : offersCopies ? copies : (project?.settings?.printDefaults?.copies != nil ? 1 : nil), overrideDefaults: true,
+                                                           copies: resolvedCopies, overrideDefaults: true,
                                                            filaments: published ? chosenSpoolPerColour ?? [] : [],
                                                            filamentsModelVersion: published ? mapping?.modelVersion : nil,
                                                            colour: published ? nil : printColour, pauseBeforeLayers: offersPauses ? pauses : [])
@@ -1698,7 +1717,7 @@ private struct ProjectPrintSheet: View {
         return PrintChoice(colour: published ? nil : printColour,
                            quality: !slicedOriginal && printer?.offersQuality == true ? quality : .standard,
                            strength: !slicedOriginal && printer?.offersStrength == true ? strength : .standard,
-                           checked: checked, copies: slicedOriginal ? 1 : offersCopies ? copies : (project?.settings?.printDefaults?.copies != nil ? 1 : nil),
+                           checked: checked, copies: resolvedCopies,
                            pauseBeforeLayers: offersPauses ? pauses : [],
                            filaments: perColour ?? [],
                            filamentsModelVersion: perColour != nil ? mapping?.modelVersion : nil,
@@ -1964,18 +1983,27 @@ struct FlowRow: Layout {
 struct EstimateState: Equatable {
     enum Shown: Equatable { case idle, pending, failed(String), ready(seconds: Double?, grams: Double?, layers: Int?) }
     private(set) var key = ""
+    /// The specific load key (`estimateLoadKey`, including `settled` and `completedReads`) for the current attempt.
+    private(set) var request = ""
     private(set) var result: SliceEstimate?
     private(set) var failure: String?
     private(set) var older = false
 
-    mutating func start(_ key: String) {
-        if key != self.key { result = nil; failure = nil }
+    mutating func start(_ key: String, request: String? = nil) {
+        let nextRequest = request ?? key
+        if key != self.key || nextRequest != self.request { result = nil; failure = nil }
         self.key = key
+        self.request = nextRequest
     }
     mutating func finish(_ key: String, _ estimate: SliceEstimate) { guard key == self.key else { return }; result = estimate; failure = nil }
     mutating func fail(_ key: String, _ message: String) { guard key == self.key else { return }; result = nil; failure = message }
     mutating func unsupported(_ key: String) { guard key == self.key else { return }; older = true }
-    mutating func forget() { key = ""; result = nil; failure = nil }
+    /// Clears a pending wait started for an obsolete or cancelled request without disturbing a newer attempt or a settled result.
+    mutating func cancelPending(for request: String) {
+        guard self.request == request, result == nil, failure == nil, !older else { return }
+        forget()
+    }
+    mutating func forget() { key = ""; request = ""; result = nil; failure = nil }
 
     func estimate(for key: String) -> SliceEstimate? { key == self.key ? result : nil }
 

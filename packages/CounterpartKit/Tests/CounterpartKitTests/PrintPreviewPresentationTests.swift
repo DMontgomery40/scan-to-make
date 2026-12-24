@@ -103,4 +103,85 @@ final class PrintPreviewPresentationTests: XCTestCase {
         XCTAssertEqual(fallback.title, "Spool 3")
         XCTAssertNil(fallback.spool)
     }
+
+    func testResolvedCopiesAlwaysSendsExplicitOneWhenDisplayedOnEstimateAndPrint() {
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: true, copies: nil, hasSavedDefaultCopies: false),
+            1,
+            "untouched Copies displaying 1 must explicitly send 1, never nil"
+        )
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: true, copies: 0, hasSavedDefaultCopies: false),
+            1
+        )
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: true, copies: 1, hasSavedDefaultCopies: false),
+            1
+        )
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: true, copies: 4, hasSavedDefaultCopies: false),
+            4
+        )
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: true, offersCopies: true, copies: 3, hasSavedDefaultCopies: true),
+            1,
+            "sliced originals always send 1"
+        )
+        XCTAssertEqual(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: false, copies: nil, hasSavedDefaultCopies: true),
+            1,
+            "saved defaults must still be overridden with explicit 1"
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: false, copies: nil, hasSavedDefaultCopies: false),
+            "printers without copies capability and without saved defaults omit copies"
+        )
+
+        let explicit = PrintPreviewPresentation.resolvedCopies(slicedOriginal: false, offersCopies: true, copies: nil, hasSavedDefaultCopies: false)
+        let choice = PrintChoice(colour: nil, copies: explicit)
+        XCTAssertEqual(choice.copies, 1)
+        XCTAssertEqual(choice.body["copies"] as? Int, 1)
+    }
+
+    func testMultipartPartTintsMatchExplicitFilamentIndexWhenOriginalColorsAreIdentical() throws {
+        let json = """
+        [
+            {"id":"p1","name":"Left","colour":"#FFFFFF","filament":1,"mesh":"parts/p1.stl"},
+            {"id":"p2","name":"Right","colour":"#FFFFFF","filament":2,"mesh":"parts/p2.stl"}
+        ]
+        """
+        let parts = try JSONDecoder().decode([Project.ResultPart].self, from: Data(json.utf8))
+        XCTAssertEqual(parts.map(\.filament), [1, 2])
+
+        let filaments = [
+            ModelColourFilament(index: 1, name: "Part 1", colour: "#FFFFFF", material: "PLA"),
+            ModelColourFilament(index: 2, name: "Part 2", colour: "#FFFFFF", material: "PLA"),
+        ]
+        let tints = PrintPreviewPresentation.partTints(
+            parts: parts,
+            filaments: filaments,
+            chosenByFilamentIndex: [1: ("#FF0000", .opaque), 2: ("#00FF00", .opaque)]
+        )
+        XCTAssertEqual(tints.count, 2)
+        XCTAssertEqual(tints[0]?.hex, "#FF0000")
+        XCTAssertEqual(tints[1]?.hex, "#00FF00")
+
+        // If only filament 1 is mapped, filament 2 must keep its own colour instead of stealing filament 1's spool.
+        let partial = PrintPreviewPresentation.partTints(
+            parts: parts,
+            filaments: filaments,
+            chosenByFilamentIndex: [1: ("#FF0000", .opaque)]
+        )
+        XCTAssertEqual(partial[0]?.hex, "#FF0000")
+        XCTAssertEqual(partial[1]?.hex, "#FFFFFF")
+
+        // Direct filament index matching works even before a filament list is supplied.
+        let direct = PrintPreviewPresentation.partTints(
+            parts: parts,
+            filaments: [],
+            chosenByFilamentIndex: [1: ("#FF0000", .opaque), 2: ("#00FF00", .opaque)]
+        )
+        XCTAssertEqual(direct[0]?.hex, "#FF0000")
+        XCTAssertEqual(direct[1]?.hex, "#00FF00")
+    }
 }

@@ -315,6 +315,53 @@ import CounterpartKit
         XCTAssertEqual(state.shown(for: "spool-3", fallback: nil), .idle)
     }
 
+    func testEstimateStateClearsStalePendingRequestWhenSpoolReadFinishesWithIdenticalSpools() throws {
+        var state = EstimateState()
+        let key = "plate#1#design#h3c#true#standard#standard#1"
+        let firstLoadKey = "\(key)|true|1"
+        let secondLoadKey = "\(key)|true|2"
+
+        state.start(key, request: firstLoadKey)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .pending)
+
+        // Spool read finishes with identical spools: estimateLoadKey advances while estimateKey stays the same.
+        // When the obsolete slice exits early, cancelPending clears the stuck pending state back to idle.
+        state.cancelPending(for: firstLoadKey)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .idle, "obsolete request must clear pending so Slicing… never sticks")
+
+        // Cancelling an older request must never clobber a newer pending slice or a finished estimate.
+        state.start(key, request: secondLoadKey)
+        state.cancelPending(for: firstLoadKey)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .pending)
+
+        let estimate = try JSONDecoder().decode(SliceEstimate.self, from: Data(#"{"destinationId":"h3c","quality":"standard","strength":"standard","seconds":1800,"grams":12,"layers":90,"sliceSha256":"def"}"#.utf8))
+        state.finish(key, estimate)
+        state.cancelPending(for: secondLoadKey)
+        XCTAssertEqual(state.shown(for: key, fallback: nil), .ready(seconds: 1800, grams: 12, layers: 90))
+    }
+
+    func testExplicitOneCopyIsSentOnBothEstimateAndPrintWhenPrinterOffersCopies() async throws {
+        let copies = PrintPreviewPresentation.resolvedCopies(
+            slicedOriginal: false,
+            offersCopies: true,
+            copies: nil,
+            hasSavedDefaultCopies: false
+        )
+        XCTAssertEqual(copies, 1)
+
+        let projectId = "11111111-1111-4111-8111-111111111111"
+        let transport = RecordingCopiesTransport()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: transport)
+        let client = CompanionClient(pairing: pairing, transport: transport)
+        _ = try await client.estimate(projectId, destinationId: "h3c", quality: .standard, strength: .standard, copies: copies, overrideDefaults: true)
+        _ = try await client.print(projectId, choice: PrintChoice(colour: nil, copies: copies), overrideDefaults: true)
+
+        let bodies = await transport.bodies
+        XCTAssertEqual(bodies.count, 2)
+        XCTAssertEqual(bodies[0]["copies"] as? Int, 1, "estimate must explicitly send copies == 1")
+        XCTAssertEqual(bodies[1]["copies"] as? Int, 1, "print must explicitly send copies == 1")
+    }
+
     func testCopiesAndSpoolChipFormattingAreReadable() {
         XCTAssertEqual(PrintPreviewPresentation.copiesDisplay(nil), "1")
         XCTAssertFalse(PrintPreviewPresentation.copiesDisplay(nil).contains("profile"))
@@ -384,5 +431,25 @@ private actor SpoolMac: HTTPTransport {
             return try json(["ok": true, "spools": spools("Rose Glass")])
         }
         return try json(["error": ["code": "not-found", "message": "Not found"]], 404)
+    }
+}
+
+private actor RecordingCopiesTransport: HTTPTransport {
+    private(set) var bodies: [[String: Any]] = []
+
+    func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+        let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        bodies.append(body)
+        let path = request.url?.path ?? ""
+        if path.hasSuffix("/estimate") {
+            let reply = try JSONSerialization.data(withJSONObject: [
+                "destinationId": "h3c", "quality": "standard", "strength": "standard", "seconds": 600, "grams": 10, "layers": 40
+            ])
+            return HTTPReply(status: 200, body: reply)
+        }
+        let reply = try JSONSerialization.data(withJSONObject: [
+            "object": ["id": "11111111-1111-4111-8111-111111111111", "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "photos": [], "passes": []]
+        ])
+        return HTTPReply(status: 200, body: reply)
     }
 }

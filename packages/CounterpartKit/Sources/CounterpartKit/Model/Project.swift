@@ -583,16 +583,18 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     }
 
     /// One part of a multi-part design (#691): `id` the MCP's key (never parsed), `mesh` a project path to its STL in the
-    /// 3MF's build frame (millimetres; the parts line up drawn together), `colour` `#RRGGBB` or none, `plate` 0-based.
+    /// 3MF's build frame (millimetres; the parts line up drawn together), `colour` `#RRGGBB` or none, `plate` 0-based,
+    /// `filament` 1-based filament index when provided by the companion/MCP.
     public struct ResultPart: Codable, Equatable, Sendable {
         public var id: String
         public var name: String?
         public var colour: String?
         public var plate: Int?
         public var painted: Bool?
+        public var filament: Int?
         public var mesh: String
-        public init(id: String, name: String? = nil, colour: String? = nil, plate: Int? = nil, painted: Bool? = nil, mesh: String) {
-            self.id = id; self.name = name; self.colour = colour; self.plate = plate; self.painted = painted; self.mesh = mesh
+        public init(id: String, name: String? = nil, colour: String? = nil, plate: Int? = nil, painted: Bool? = nil, filament: Int? = nil, mesh: String) {
+            self.id = id; self.name = name; self.colour = colour; self.plate = plate; self.painted = painted; self.filament = filament; self.mesh = mesh
         }
     }
 

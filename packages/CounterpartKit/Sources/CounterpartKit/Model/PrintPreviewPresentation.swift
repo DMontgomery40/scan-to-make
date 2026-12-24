@@ -155,6 +155,9 @@ public enum PrintPreviewPresentation {
                                  filaments: [ModelColourFilament],
                                  chosenByFilamentIndex: [Int: (colour: String, opacity: FilamentOpacity)]) -> [StageTint?] {
         parts.enumerated().map { index, part in
+            if let filamentIndex = part.filament, let chosen = chosenByFilamentIndex[filamentIndex] {
+                return stageTint(colour: chosen.colour, opacity: chosen.opacity)
+            }
             let matched = matchFilament(for: part, at: index, in: filaments)
             if let matched, let chosen = chosenByFilamentIndex[matched.index] {
                 return stageTint(colour: chosen.colour, opacity: chosen.opacity)
@@ -168,13 +171,17 @@ public enum PrintPreviewPresentation {
 
     private static func matchFilament(for part: Project.ResultPart, at index: Int, in filaments: [ModelColourFilament]) -> ModelColourFilament? {
         guard !filaments.isEmpty else { return nil }
-        if let partHex = normalizedSixHex(part.colour),
-           let byColour = filaments.first(where: { normalizedSixHex($0.colour) == partHex }) {
-            return byColour
+        if let filamentIndex = part.filament,
+           let byIndex = filaments.first(where: { $0.index == filamentIndex }) {
+            return byIndex
         }
         if let partName = part.name?.trimmingCharacters(in: .whitespacesAndNewlines), !partName.isEmpty,
            let byName = filaments.first(where: { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(partName) == .orderedSame }) {
             return byName
+        }
+        if let partHex = normalizedSixHex(part.colour),
+           let byColour = filaments.first(where: { normalizedSixHex($0.colour) == partHex }) {
+            return byColour
         }
         return filaments[min(index, filaments.count - 1)]
     }
@@ -190,6 +197,19 @@ public enum PrintPreviewPresentation {
     /// Always renders a numeric count ("1", "2", ...), never "From printer profile".
     public static func copiesDisplay(_ copies: Int?) -> String {
         "\(max(1, copies ?? 1))"
+    }
+
+    /// Explicit numeric copy count sent on both `estimate` and `print`.
+    /// When the sheet offers Copies (displaying a numeric count >= 1), or for a pre-sliced file, or when saved
+    /// project defaults specify a copy count, always send an explicit numeric count so saved defaults or printer
+    /// profile repetitions can never silently print more copies than shown on screen.
+    public static func resolvedCopies(slicedOriginal: Bool,
+                                      offersCopies: Bool,
+                                      copies: Int?,
+                                      hasSavedDefaultCopies: Bool) -> Int? {
+        if slicedOriginal { return 1 }
+        if offersCopies { return max(1, copies ?? 1) }
+        return hasSavedDefaultCopies ? 1 : nil
     }
 
     /// Human-readable Print Together spool label backed by the printer's actual loaded spools when known.

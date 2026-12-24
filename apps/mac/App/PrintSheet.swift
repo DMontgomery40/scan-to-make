@@ -481,8 +481,14 @@ private struct ProjectPrintSheet: View {
     }
 
     private var previewRequest: PrintPreviewRequest {
+        let resolvedCopies = PrintPreviewPresentation.resolvedCopies(
+            slicedOriginal: slicedOriginal,
+            offersCopies: offersCopies,
+            copies: copiesPicked ? copies : 1,
+            hasSavedDefaultCopies: object.settings?.printDefaults?.copies != nil
+        )
         let settings = PrintSettings(quality: offersQuality ? quality : .standard, strength: offersStrength ? strength : .standard, colour: colour,
-                                     copies: slicedOriginal ? 1 : offersCopies && copiesPicked ? copies : (object.settings?.printDefaults?.copies != nil ? 1 : nil),
+                                     copies: resolvedCopies,
                                      pauseBeforeLayers: offersPauses ? Array(Set(pauses)).sorted() : [],
                                      libraryFilamentId: chosenProfile?.id,
                                      libraryFilamentIds: libraryIds)
@@ -1044,6 +1050,8 @@ private struct ProjectPrintSheet: View {
     }
 
     private var liveSingleModelURL: URL? {
+        if let own = object.partMesh, own != "model.stl",
+           let url = object.projectFile(own), FileManager.default.fileExists(atPath: url.path) { return url }
         if let url = object.modelURL, url.pathExtension.lowercased() == "stl",
            FileManager.default.fileExists(atPath: url.path) { return url }
         if let merged = object.current?.mergedMesh, let url = object.projectFile(merged),
@@ -1093,7 +1101,7 @@ private struct ProjectPrintSheet: View {
 
     @ViewBuilder private var liveColorPreview: some View {
         let stageParts = liveStageParts
-        ZStack(alignment: .bottomLeading) {
+        ZStack(alignment: .topLeading) {
             if let first = stageParts.first {
                 PrintModelStage(
                     url: first.url,
@@ -1119,7 +1127,9 @@ private struct ProjectPrintSheet: View {
                 }
             }
             liveColorOverlayBadge
-                .padding(8)
+                .padding(.top, 8)
+                .padding(.leading, 8)
+                .padding(.trailing, 72)
         }
         .frame(maxWidth: .infinity)
         .frame(height: 240)
