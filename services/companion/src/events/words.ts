@@ -272,6 +272,8 @@ export function objectStatus(object: StatusSource, updatedAtMs?: number): Object
     const earlier = !shown || printed(shown) === undefined ? others.map(printed).filter((n): n is number => n !== undefined).sort((a,b) => b-a)[0] : undefined;
     if (earlier !== undefined) {
       const when = formatDate(new Date(earlier).toISOString());
+      if (shown && shown !== object.versions?.at(-1))
+        return {phase: 'ready', text: `Ready · another design printed ${when}`, detail: `Another design printed ${when}`, symbol: 'checkmark.seal', tint: 'accent'};
       return {phase: 'ready', text: `New one ready · printed ${when}`, detail: `New design · the one printed ${when} is unchanged`, symbol: 'checkmark.seal', tint: 'accent'};
     }
   }

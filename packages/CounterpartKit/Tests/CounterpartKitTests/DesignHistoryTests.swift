@@ -36,6 +36,10 @@ final class DesignHistoryTests: XCTestCase {
         project.current?.designId = ids[1]
         var history = DesignHistory(project)
         XCTAssertEqual(history.shown?.id, ids[1])
+        XCTAssertEqual(history.returnTitle, "Show current design")
+        XCTAssertEqual(history.otherDesignsTitle, "Other designs")
+        XCTAssertTrue(history.viewingLine(project.versions![2]).hasPrefix("Saved design · "))
+        XCTAssertTrue(history.line?.hasPrefix("Ready · another design printed ") == true)
         XCTAssertEqual(history.have.map(\.id), [ids[0]])
         XCTAssertEqual(history.earlier.map(\.id), [ids[2]], "the newest is listed; the one on the page is not")
         XCTAssertEqual(history.twoTruths, history.printedAt(project.versions![0]))

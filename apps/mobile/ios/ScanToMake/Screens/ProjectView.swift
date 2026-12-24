@@ -416,11 +416,11 @@ struct ProjectView: View {
                 if let viewingDesign, let version = object.versions?.first(where: { $0.id == viewingDesign }) {
                     HStack {
                         VStack(alignment: .leading) {
-                            Text("Earlier design · \(DesignHistory(object).printedLine(version))").font(.caption).foregroundStyle(.secondary)
+                            Text(DesignHistory(object).viewingLine(version)).font(.caption).foregroundStyle(.secondary)
                             Text(version.label).font(.callout)
                         }
                         Spacer()
-                        Button("Show the newest") { chosenDesign = nil; arFile = nil }
+                        Button(DesignHistory(object).returnTitle) { chosenDesign = nil; arFile = nil }
                     }.padding(.horizontal, 20).accessibilityElement(children: .contain).accessibilityIdentifier("viewing-earlier-design")
                 }
                 DesignHistoryView(project: object, select: { chosenDesign = object.otherDesign($0); arFile = nil }, answer: { versionId, status in

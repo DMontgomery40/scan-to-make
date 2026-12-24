@@ -9,6 +9,17 @@ public struct DesignHistory: Equatable, Sendable {
         guard let id = project.current?.designId else { return project.versions?.last }
         return project.versions?.first { $0.id == id }
     }
+    /// A stopped pass can return to a saved version even when a later version exists.
+    public var hasNewerVersion: Bool {
+        guard let shown else { return false }
+        return shown.id != project.versions?.last?.id
+    }
+    public var returnTitle: String { hasNewerVersion ? "Show current design" : "Show the newest" }
+    public var otherDesignsTitle: String { hasNewerVersion ? "Other designs" : "Earlier designs" }
+    public func viewingLine(_ version: Project.DesignVersion) -> String {
+        let label = hasNewerVersion ? "Saved design" : "Earlier design"
+        return "\(label) · \(printedLine(version))"
+    }
     /// Every kept design but the one on the page, oldest first.
     private var others: [Project.DesignVersion] {
         let page = shown?.id
@@ -62,7 +73,9 @@ public struct DesignHistory: Equatable, Sendable {
         return others.compactMap { printedAt($0) }.max()
     }
     public var phase: ProjectPhase? { twoTruths == nil ? nil : .ready }
-    public var line: String? { twoTruths.map { "New one ready · printed \(Self.date($0))" } }
+    public var line: String? {
+        twoTruths.map { hasNewerVersion ? "Ready · another design printed \(Self.date($0))" : "New one ready · printed \(Self.date($0))" }
+    }
     /// Activity's mark on the pass that sealed a design: "This became the Nov 4 design".
     public func sealedLine(passStartedAtMs: Double) -> String? {
         guard showsSections, let version = project.versions?.first(where: { $0.passStartedAtMs == passStartedAtMs }) else { return nil }
