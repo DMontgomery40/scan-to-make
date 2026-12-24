@@ -183,7 +183,8 @@ struct NewProjectPane: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(seedPhotos, id: \.self) { url in
-                                DroppedChip(url: url) { files.removeAll { $0 == url } }
+                                DroppedChip(url: url) { if !starting { files.removeAll { $0 == url } } }
+                                    .disabled(starting)
                             }
                         }
                     }
@@ -197,6 +198,7 @@ struct NewProjectPane: View {
     private var seedPhotos: [URL] { files.filter { ObjectsModel.fileKind($0) == "photos" } }
 
     @discardableResult private func addSeedPhotos(_ urls: [URL]) -> Bool {
+        guard !starting else { return false }
         let images = urls.filter { ObjectsModel.fileKind($0) == "photos" }
         let usable = images.filter { !files.contains($0) }
         guard !usable.isEmpty else { return false }
@@ -206,6 +208,7 @@ struct NewProjectPane: View {
     }
 
     private func chooseSeedPhotos() {
+        guard !starting else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [.jpeg, .png, .heic]

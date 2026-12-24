@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   call,
   host,
@@ -575,6 +575,11 @@ function NewProject({
   const [seededDraft, setSeededDraft] = useState<Project>();
   const [seedSubmitting, setSeedSubmitting] = useState(false);
   const [seedPicking, setSeedPicking] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [inputs, setInputs] = useState<PickedInput[]>([]);
   const [error, setError] = useState("");
   const defaultListedId =
@@ -610,9 +615,9 @@ function NewProject({
     const fitWithoutWords = scanUse === "fit" && !instructions.trim();
     const sizeMissing = scanUse === "fit" ? fitMissing(fitChoice) : undefined;
     const seedPhotos = inputs.filter((i) => i.kind === "photos");
-    const locked = !!seededDraft || seedSubmitting;
+    const locked = !!seededDraft || seedSubmitting || seedPicking;
     const closeSeed = () => {
-      if (seedSubmitting) return;
+      if (seedSubmitting || seedPicking) return;
       if (inputs.length) void releaseInputs(inputs.map((i) => i.token));
       onClose();
     };
@@ -668,13 +673,17 @@ function NewProject({
               setSeedPicking(true);
               try {
                 const picked = await pickInputs("photos");
+                if (!mountedRef.current) {
+                  if (picked.length) void releaseInputs(picked.map((i) => i.token));
+                  return;
+                }
                 const room = Math.max(0, 24 - seedPhotos.length);
                 const keep = picked.slice(0, room);
                 const overflow = picked.slice(room);
                 if (overflow.length) void releaseInputs(overflow.map((i) => i.token));
                 if (keep.length) setInputs((all) => [...all, ...keep]);
               } finally {
-                setSeedPicking(false);
+                if (mountedRef.current) setSeedPicking(false);
               }
             }}
           >
@@ -707,7 +716,7 @@ function NewProject({
         </p>
         {error && <p className="error">{error}</p>}
         <div className="dialog-actions">
-          <button disabled={seedSubmitting} onClick={closeSeed}>Cancel</button>
+          <button disabled={seedSubmitting || seedPicking} onClick={closeSeed}>Cancel</button>
           <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing || seedPicking} onError={setError}
             run={async () => {
               setSeedSubmitting(true);
