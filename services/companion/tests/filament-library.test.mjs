@@ -97,6 +97,7 @@ async function setupHarness(t, opts = {}) {
     },
     filamentPresets: async input => {
       calls.presets.push(input);
+      if (opts.filamentPresets) return opts.filamentPresets(input);
       return {
         contract: 'counterpart/1',
         slicer: 'bambustudio',
@@ -440,55 +441,85 @@ test('estimate with libraryFilamentId sends real customFilaments to the slicer a
 const label = {name:'Inland Silk Pink PLA', material:'PLA', finish:'Silk', vendor:'Inland',
   colour:'#fe4a99', confidence:'high', diameterMm:1.75, notes:'1 kg', nozzleTempMin:190, nozzleTempMax:230,
   bedTempMin:45, bedTempMax:60};
-const profiles = [
-  ['PLA','Bambu PLA Basic'], ['PLA','Generic PLA Silk'], ['PLA','Bambu PLA Wood'],
-  ['PLA-GF','PLA-GF'], ['PLA-CF','Generic PLA-CF'], ['PETG','Generic PETG'],
-  ['PETG','Bambu PETG HF'], ['PETG','Bambu PETG Translucent'], ['TPU','TPU 90A HF'], ['TPU','TPU 95A HF'],
-].map(([material,displayName])=>({material,displayName,id:displayName+' @BBL H3C',source:'system',vendor:'Generic',
+const profile = {
+  id:'Installed profile 42', displayName:'Workshop profile', source:'system', vendor:'Generic',
+  material:'PLA', defaultOpacity:'opaque', filamentId:'GFA01',
   settings:{flowRatio:0.95, wipe:true, nozzleTemp:245, nozzleTempInitial:180, bedTempSmooth:42,bedTempTextured:55,
-    bedTempEng:90,bedTempTexturedInitial:68,requiredNozzleHrc:40,dryingHours:5}}));
+    bedTempEng:90,bedTempTexturedInitial:68,requiredNozzleHrc:40,dryingHours:5},
+};
+const photo={bytes:Buffer.from([255,216,255]),type:'image/jpeg'};
+const modelReading=reading=>({projectWorker:()=>async ()=>({exitCode:0,resultEvent:{structured_output:reading}})});
 
-test('spool photo uses installed sub-materials and refuses cross-family or invented ids',()=>{
-  for (const [material,finish,expected] of [
-    ['PLA','Silk',1],['PLA','Wood',2],['PLA','Carbon Fiber',4],['PLA','CF',4],['PLA-CF',undefined,4],
-    ['PLA','Glass Fiber',3],['PETG','HF',6],['PETG','High Flow',6],['PETG','Translucent',7],['TPU 95A','HF',9],
-    ['Carbon Fiber PLA',undefined,4],['Glass Fibre PLA',undefined,3],
-  ]) {
-    for (const basePreset of ['invented',profiles[0].id,profiles[5].id]) {
-      const result=normalizeFilamentReading({...label,material,finish,basePreset},profiles);
-      assert.equal(result.matchedPreset.id,profiles[expected].id);
-      assert.equal(result.draft.basePreset,profiles[expected].id);
-      if (expected===4) assert.equal(result.draft.material,'PLA-CF');
-    }
-  }
-  const clear=normalizeFilamentReading({...label,material:'PETG',finish:'Clear',opacity:'clear',basePreset:profiles[5].id},profiles);
-  assert.equal(clear.draft.basePreset,profiles[7].id);
-  assert.equal(clear.draft.colour,'#00000000');
-  const plain=normalizeFilamentReading({...label,finish:undefined,basePreset:profiles[2].id},profiles);
-  assert.equal(plain.matchedPreset.id,profiles[0].id);
-  const none=normalizeFilamentReading({...label,material:'ASA',basePreset:profiles[0].id},profiles);
-  assert.equal(none.draft.basePreset,undefined);
-  assert.equal(none.draft.settings.nozzleTemp,210);
-  assert.ok(none.warnings.length);
+test('spool photo sends only validated label evidence and accepts the MCP material and preset over the suggested ID',async t=>{
+  const suggested={...profile,id:'Suggested profile'};
+  const selected={...profile,material:'PLA-CF'};
+  const catalog={contract:'counterpart/1',slicer:'studio',presets:[suggested,selected]};
+  const match={material:'Carbon Fiber PLA',finish:'Carbon Fiber',vendor:'Inland',opacity:'opaque',basePreset:suggested.id};
+  const {service,calls}=await setupHarness(t,{
+    modelAccess:modelReading({...label,...match}),
+    filamentPresets:input=>input.match?{...catalog,matchedMaterial:'PLA-CF',matchedPreset:selected}:catalog,
+  });
+  const result=await service.identifyFilament(photo,'h3c-1');
+  assert.deepEqual(calls.presets,[{},{match}]);
+  assert.deepEqual(result.matchedPreset,selected);
+  assert.equal(result.draft.material,'PLA-CF');
+  assert.equal(result.draft.basePreset,selected.id);
+  assert.equal(result.draft.filamentId,selected.filamentId);
+  assert.equal(result.draft.settings.flowRatio,0.95);
+  assert.equal(result.draft.settings.nozzleTemp,230);
+  assert.equal(result.draft.settings.diameterMm,1.75);
 });
 
-test('label accepts omitted, blank and null optionals and folds notes without relaxing required fields',()=>{
+test('an MCP can decline the proposed ID with or without a canonical material',async t=>{
+  for(const matchedMaterial of ['PLA-CF',undefined]){
+    const {service}=await setupHarness(t,{
+      modelAccess:modelReading({...label,basePreset:profile.id}),
+      filamentPresets:({match})=>({contract:'counterpart/1',slicer:'studio',presets:[profile],
+        ...(match?{matchSupported:true,matchedMaterial}:{})}),
+    });
+    const {draft,warnings}=await service.identifyFilament(photo);
+    assert.equal(draft.material,matchedMaterial??label.material);
+    assert.equal(draft.basePreset,undefined);
+    assert.equal(draft.settings.flowRatio,undefined);
+    assert.equal(draft.settings.nozzleTemp,210);
+    assert.ok(warnings.some(w=>w.includes('No matching slicer preset')));
+  }
+});
+
+test('legacy catalogs accept only an exact installed ID and never infer a material or rank by name',async t=>{
+  const legacy={...profile,id:'Generic PLA Silk @BBL H3C',displayName:'Generic PLA Silk'};
+  for(const basePreset of [legacy.id,legacy.displayName,legacy.id.toLowerCase(),'invented',undefined]){
+    const {service}=await setupHarness(t,{
+      modelAccess:modelReading({...label,basePreset}),
+      filamentPresets:()=>({contract:'counterpart/1',slicer:'studio',presets:[legacy]}),
+    });
+    const result=await service.identifyFilament(photo);
+    assert.equal(result.draft.material,label.material);
+    assert.equal(result.draft.basePreset,basePreset===legacy.id?legacy.id:undefined);
+    assert.equal(result.draft.settings.flowRatio,basePreset===legacy.id?0.95:undefined);
+  }
+});
+
+test('label accepts omitted, blank and null optionals and folds notes without relaxing required fields',async()=>{
   const partial={material:'PLA',confidence:'medium',notes:'  1 kg\n 190°C  –\t230°C  ',vendor:' ',finish:null,
     basePreset:null,nozzleTemp:'',nozzleTempMin:null,bedTemp:'  ',warnings:null,colour:null,opacity:null};
-  const {draft}=normalizeFilamentReading(partial,[]);
+  const {draft}=await normalizeFilamentReading(partial,async match=>{
+    assert.deepEqual(match,{material:'PLA'});
+    return undefined;
+  });
   assert.equal(draft.notes,'1 kg 190°C – 230°C');
   for(const key of ['name','vendor','finish','basePreset'])assert.equal(draft[key],undefined);
   assert.deepEqual(draft.settings,{});
   assert.ok(spareEdit.safeParse(draft).success);
   for(const invalid of [{material:'  '},{confidence:null},{nozzleTemp:'hot'},{id:null}]){
-    assert.throws(()=>normalizeFilamentReading({...partial,...invalid},[]),/read the spool label/);
+    await assert.rejects(normalizeFilamentReading({...partial,...invalid},async()=>assert.fail('invalid input reached MCP')),/read the spool label/);
   }
 });
 
-test('a single printed nozzle limit supersedes a conflicting preset and clamps both targets',()=>{
-  const preset={...profiles[1],settings:{nozzleTempMin:200,nozzleTempMax:220,nozzleTemp:210,nozzleTempInitial:215}};
+test('a single printed nozzle limit supersedes a conflicting preset and clamps both targets',async()=>{
+  const preset={...profile,settings:{nozzleTempMin:200,nozzleTempMax:220,nozzleTemp:210,nozzleTempInitial:215}};
   for(const [nozzleTempMin,nozzleTempMax] of [[235,undefined],[undefined,185]]){
-    const {draft,warnings}=normalizeFilamentReading({...label,nozzleTempMin,nozzleTempMax},[preset]);
+    const {draft,warnings}=await normalizeFilamentReading({...label,nozzleTempMin,nozzleTempMax},async()=>({matchedPreset:preset}));
     assert.equal(draft.settings.nozzleTempMin,nozzleTempMin);
     assert.equal(draft.settings.nozzleTempMax,nozzleTempMax);
     assert.equal(draft.settings.nozzleTemp,nozzleTempMin??nozzleTempMax);
@@ -496,19 +527,20 @@ test('a single printed nozzle limit supersedes a conflicting preset and clamps b
     assert.match(warnings.join(' '),/nozzle temperature range/);
     assert.ok(spareEdit.safeParse(draft).success);
   }
-  assert.throws(()=>normalizeFilamentReading({...label,nozzleTempMin:235,nozzleTempMax:225},[preset]),/read the spool label/);
+  await assert.rejects(normalizeFilamentReading({...label,nozzleTempMin:235,nozzleTempMax:225},async()=>({matchedPreset:preset})),/read the spool label/);
 });
 
-test('spool photo preserves profile settings, clamps targets and produces a saveable draft',()=>{
-  const {draft}=normalizeFilamentReading(label,profiles);
+test('spool photo preserves profile settings, clamps targets and produces a saveable draft',async()=>{
+  const resolve=async()=>({matchedPreset:profile});
+  const {draft}=await normalizeFilamentReading(label,resolve);
   assert.equal(draft.colour,'#FE4A99');
   assert.equal(draft.id,undefined);
-  assert.deepEqual(draft.settings,{...profiles[1].settings,nozzleTempMin:190,nozzleTempMax:230,
+  assert.deepEqual(draft.settings,{...profile.settings,nozzleTempMin:190,nozzleTempMax:230,
     nozzleTemp:230,nozzleTempInitial:190,diameterMm:1.75,bedTempSmooth:45,bedTempEng:60,
     bedTempTexturedInitial:60,bedTempSmoothInitial:53,bedTempEngInitial:53});
   assert.ok(spareEdit.safeParse(draft).success);
-  const other=normalizeFilamentReading({...label,opacity:'clear',bedTemp:200,nozzleTemp:-5,diameterMm:99,
-    nozzleTempInitial:214,bedTempMin:undefined},profiles);
+  const other=await normalizeFilamentReading({...label,opacity:'clear',bedTemp:200,nozzleTemp:-5,diameterMm:99,
+    nozzleTempInitial:214,bedTempMin:undefined},resolve);
   assert.equal(other.draft.colour,'#00000000');
   assert.equal(other.draft.settings.nozzleTempInitial,214);
   assert.equal(other.draft.settings.bedTempEng,60);
@@ -516,7 +548,7 @@ test('spool photo preserves profile settings, clamps targets and produces a save
   assert.ok(other.warnings.length);
   for (const bad of [null,'not JSON',{}, {...label,material:'unknown'}, {...label,colour:'blue'},
     {...label,settings:{flowRatio:1.4}}, {...label,nozzleTempMin:242}, {...label,bedTempMax:41}])
-    assert.throws(()=>normalizeFilamentReading(bad,profiles),/read the spool label/);
+    await assert.rejects(normalizeFilamentReading(bad,resolve),/read the spool label/);
 });
 
 test('photo HTTP and local control share a private snapshot, grounded worker and cleanup on all exits',async t=>{
@@ -531,7 +563,7 @@ test('photo HTTP and local control share a private snapshot, grounded worker and
     assert.deepEqual(await readFile(filename),photo);
     assert.equal((await stat(filename)).mode & 0o077,0);
     if(mode==='throw')throw Error('private diagnostic');
-    return {exitCode:0,resultEvent:{structured_output:mode==='ok'?{...label,material:'PETG',finish:'Translucent'}:{}}};
+    return {exitCode:0,resultEvent:{structured_output:mode==='ok'?{...label,material:'PETG',finish:'Translucent',basePreset:'Bambu PETG Translucent @BBL H3C'}:{}}};
   }};
   const {root,baseUrl,dispatch,settings}=await setupHarness(t,{modelAccess,authorize:async scope=>scopes.push(scope)});
   const post=(body=photo,type='image/jpeg')=>fetch(baseUrl+'/v1/filaments/identify?destinationId=h3c-1',

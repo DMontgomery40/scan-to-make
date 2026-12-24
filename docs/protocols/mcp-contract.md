@@ -97,6 +97,10 @@ for the print sheet. Only `problems` carries printer faults.
 
 ### Spool decisions
 
+For a spool photo, Companion reads the installed catalog from `counterpart_filament_presets` and gives the vision provider its preset IDs and materials. If the tool advertises `match` in its input schema, a second read sends that object with a required `material` string and optional `finish`, `vendor`, `opacity` (`opaque`, `translucent` or `clear`) and `basePreset` ID. The printer MCP receives only these label fields. It chooses the canonical material and the best installed preset.
+
+The `counterpart/1` catalog can return `matchedMaterial` (a material code) and `matchedPreset` (a full preset in the same shape as a `presets` entry) independently. Companion keeps the label material if the code is absent and applies validated label overrides to the returned settings. If the MCP supports matching but omits `matchedPreset`, the draft has no preset. For an older tool, Companion omits `match` and accepts only an exact `basePreset` ID in the returned catalog.
+
 In `counterpart_print_progress`, `activeFilament.slot` is the machine address and `label` is its display location.
 `name` comes with `nameSource` of `rfid` or `manual`. Without that pair, the client shows the reported material.
 `color` is a six-digit display swatch, independent of the spool name.

@@ -232,6 +232,25 @@ test('diagnostics asks for configuration only when the MCP advertises it (#815)'
   }
 });
 
+test('preset matching sends label evidence only to a tool advertising match and preserves ordinary catalog reads', async () => {
+  const name = 'counterpart_filament_presets';
+  const match = {material:'PLA', finish:'Silk', vendor:'Inland', opacity:'opaque', basePreset:'installed-id'};
+  const response = {contract:'counterpart/1', slicer:'studio', presets:[]};
+  for (const supported of [true, false]) {
+    const properties = {bambu_model:{}, material:{}, query:{}, ...(supported ? {match:{type:'object'}} : {})};
+    const {session, calls} = sessionWith([tool(name, properties)], {[name]:json(response)});
+    try {
+      const runner = new PrinterHandoffRunner(bambu, {session});
+      assert.deepEqual(await runner.filamentPresets({material:'PLA', query:'silk'}), response);
+      assert.deepEqual(await runner.filamentPresets({match}), {...response, matchSupported:supported});
+      assert.deepEqual(calls, [
+        {name, args:{bambu_model:'p1s', material:'PLA', query:'silk'}},
+        {name, args:{bambu_model:'p1s', ...(supported ? {match} : {})}},
+      ]);
+    } finally { await session.close(); }
+  }
+});
+
 test('filament inventory and proposal use the same configured printer route as dispatch', async () => {
   const calls = [], properties = {type:{}, host:{}, port:{}, filaments:{}, single:{}, nozzle_diameter:{}};
   const config = {...generic, selection: {printerType:'klipper', host:'second.local', port:'7125', nozzleDiameterMm:0.6}};

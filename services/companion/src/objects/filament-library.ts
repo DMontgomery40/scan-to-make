@@ -74,6 +74,9 @@ export const FilamentPresetsResponseSchema = z.object({
   model: z.string().max(64).optional(),
   nozzleDiameter: z.string().max(16).optional(),
   presets: z.array(FilamentPresetSchema).max(2000),
+  matchedMaterial: z.string().trim().min(1).max(48).optional(),
+  matchedPreset: FilamentPresetSchema.optional(),
+  matchSupported: z.boolean().optional(), // Local handoff metadata, never sent to the MCP or clients.
 });
 export type FilamentPresetsResponse = z.infer<typeof FilamentPresetsResponseSchema>;
 

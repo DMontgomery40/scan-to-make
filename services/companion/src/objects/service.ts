@@ -12,7 +12,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {basename, dirname, extname, isAbsolute, join, relative} from 'node:path';
 import {type PrintAsk, DispatchedPrintError, PrinterMcpError, STATUS_ONLY_MESSAGE, inspectModelFile, type McpModelPlates, readModelFile, type ModelFileInfo, type ModelFilament, packageLabel, readPrintReport, readPrintRoute, routeArgs, setPrintRoute, timeoutsFor, type PrintRoute,
-  type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput} from '@scan-to-make/printer-handoff';
+  type PrintProgress, type PendingElicitation, type PrinterHandoffConfig, type PrinterSelection, type PrinterSlicer, type PrintReport, type PrinterSession, type FilamentProposalInput, type FilamentPresetMatch} from '@scan-to-make/printer-handoff';
 import type {PrintEstimate, PrintSettings, ProjectStatus, ProjectSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PrintMonitorRunner, matchJob, milestonesFor, type EventDraft, type MonitorClock, type MonitorEnd, type MonitorTarget} from '../printing/monitor.js';
 import {checkPrintFrame, claudeVisionJudge} from '../printing/camera-check.js';
@@ -881,13 +881,16 @@ export class ObjectService {
   }
 
   identifyFilament(photo:SpoolPhoto, destinationId?:string) {
-    return identifySpool(photo,this.#deps.modelAccess,async () =>
-      (await this.filamentPresets(destinationId ? {destinationId} : {})).presets);
+    const target = destinationId ? {destinationId} : {};
+    return identifySpool(photo, this.#deps.modelAccess,
+      async () => (await this.filamentPresets(target)).presets,
+      match => this.filamentPresets({...target, match}));
   }
 
   /** Read installed slicer system and user filament presets with pre-filled defaults from the printer MCP. */
-  async filamentPresets(options: {destinationId?: string; material?: string; query?: string} = {}): Promise<{
+  async filamentPresets(options: {destinationId?: string; material?: string; query?: string; match?: FilamentPresetMatch} = {}): Promise<{
     slicer?: string; model?: string; nozzleDiameter?: string; presets: FilamentPreset[]; fallbackDefaults: Record<string, FilamentPreset['settings']>;
+    matchedMaterial?: string; matchedPreset?: FilamentPreset;
   }> {
     const catalog = this.#deps.printerCatalog;
     const candidates = [
@@ -902,15 +905,22 @@ export class ObjectService {
         const raw = await services.runner.filamentPresets({
           ...(options.material ? {material: options.material} : {}),
           ...(options.query ? {query: options.query} : {}),
+          ...(options.match ? {match: options.match} : {}),
         });
         const parsed = FilamentPresetsResponseSchema.safeParse(raw);
         if (parsed.success) {
+          const {matchedMaterial, matchSupported, presets} = parsed.data;
+          // A current MCP can decline a proposed ID. Only a legacy catalog needs an exact lookup.
+          const matchedPreset = parsed.data.matchedPreset ?? (!matchSupported && !matchedMaterial && options.match?.basePreset
+            ? presets.find(p => p.id === options.match?.basePreset) : undefined);
           return {
             slicer: parsed.data.slicer,
             ...(parsed.data.model ? {model: parsed.data.model} : {}),
             ...(parsed.data.nozzleDiameter ? {nozzleDiameter: parsed.data.nozzleDiameter} : {}),
-            presets: parsed.data.presets,
-            fallbackDefaults: defaultsFromPresets(parsed.data.presets),
+            presets,
+            ...(matchedMaterial ? {matchedMaterial} : {}),
+            ...(matchedPreset ? {matchedPreset} : {}),
+            fallbackDefaults: defaultsFromPresets(presets),
           };
         }
       } catch (error) {
