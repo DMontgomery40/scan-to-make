@@ -189,8 +189,8 @@
         </ul>
         <dl class="readout-metrics">
           <div>
-            <dt>Engagement &amp; grip</dt>
-            <dd><strong>~14 N</strong><span>snap-in · ~11 N thumb unclip · ~18 N slip grip (μ = 0.25)</span></dd>
+            <dt>Calculated latch forces</dt>
+            <dd><strong>~14 N</strong><span>snap-in · ~11 N thumb unclip · positive catch lip</span></dd>
           </div>
           <div>
             <dt>Working flexural strain</dt>
@@ -201,16 +201,16 @@
             <dd><strong>0.00 mm³</strong><span>interference · ±0.10 mm rail · 0.25 mm pocket</span></dd>
           </div>
           <div>
-            <dt>Thermal ceiling</dt>
-            <dd><strong>PETG OK</strong><span>flags PLA softening above 55 °C (T<sub>g</sub> / HDT)</span></dd>
+            <dt>Thermal duty (indoor)</dt>
+            <dd><strong>PETG OK</strong><span>unloaded rest · flags PLA &gt; 55 °C (T<sub>g</sub> / HDT)</span></dd>
           </div>
         </dl>
         <ul class="readout-points">
-          <li><b>Clip-in, retention &amp; release forces:</b> Sized for ~14 N snap-in engagement, ~11 N one-handed thumb release at the textured release tab, and ~18 N slip-resistance grip at assumed dry static friction <code>μ = 0.25</code>.</li>
-          <li><b>Per-interface tolerances &amp; volumetric clearance:</b> <code>±0.10 mm</code> slip-fit clearance on the locating rail, <code>0.25 mm</code> per-side clearance on the drop-in pocket, and <code>0.00 mm³</code> volumetric interference verified against the scan envelope.</li>
-          <li><b>Compliant flexure &amp; fiber routing:</b> <code>1.8%</code> peak working flexural strain carried by continuous in-plane wall loops — well below PETG’s ~3.4% daily-cycle band — with a solid <code>2.9%</code> hard stop and <code>0%</code> rest strain so the clip never creeps loose.</li>
-          <li><b>Thermal ceiling &amp; multi-material interlocks:</b> Built from your Filament Library’s PETG and Shore 90A TPU using trapped mechanical dovetail interlocks (since dissimilar polymers don’t thermally fuse — while multi-shore TPU pairings fuse across <code>≥ 1.8 mm</code> stepped laps), and flags PLA softening above 55 °C for warm dashboards or enclosures.</li>
-          <li><b>Printer-tailored manufacturing plan:</b> Oriented flat in the X–Y plane so bending follows continuous extrusion paths instead of Z-axis layer lines, with zero internal supports and overhang layer-step overlap plus bridge anchorage verified at <code>0.20 mm</code> layers.</li>
+          <li><b>Calculated snap-in, retention &amp; release forces:</b> Sized for ~14 N snap-in deflection over the ramp and ~11 N one-handed thumb release at the textured tab, while a positive mechanical retention shoulder carries vertical pullout load with a high-friction Shore 90A TPU pad preventing rattle (rather than relying on sustained clamp friction alone).</li>
+          <li><b>Per-interface tolerances &amp; verified volumetric clearance:</b> <code>±0.10 mm</code> slip-fit clearance on the locating rail, <code>0.25 mm</code> per-side clearance on the drop-in pocket, and <code>0.00 mm³</code> volumetric interference verified against the scan envelope before slicing.</li>
+          <li><b>Compliant flexure &amp; fiber routing:</b> <code>1.8%</code> calculated peak working flexural strain in continuous in-plane wall loops — well inside PETG’s ~3.4% daily-cycle planning band — with a solid <code>2.9%</code> hard stop and <code>0%</code> rest strain once latched to minimize long-term creep.</li>
+          <li><b>Thermal duty &amp; multi-material interlocks:</b> Selected from your Filament Library’s PETG and Shore 90A TPU for shaded / room-temperature indoor duty using trapped mechanical dovetail interlocks (since dissimilar polymers don’t thermally fuse — while multi-shore TPU pairings fuse across <code>≥ 1.8 mm</code> stepped laps). Flags PLA softening above ~55 °C and warns when a sun-baked 70 °C car dashboard requires a higher-temperature polymer.</li>
+          <li><b>Printer-tailored manufacturing plan:</b> Oriented flat in the X–Y plane so bending follows continuous extrusion paths instead of Z-axis layer lines, with zero internal supports and overhang layer-step overlap plus bridge anchorage verified on the real <code>0.20 mm</code> slice.</li>
         </ul>
       </article>
 
