@@ -348,6 +348,20 @@ test('filaments.presets, filaments.import, printers.filaments, and printers.setS
   assert.equal(calls.setAmsSlot[0].nozzle_temp_min, 230);
   assert.equal(calls.setAmsSlot[0].nozzle_temp_max, 265);
   assert.ok(slotReply.spools);
+
+  // A custom PA-CF spool with no basePreset, no filamentId, and no matching MCP preset fails closed
+  // instead of inventing PLA 200-240C fallback temperatures or Bambu-specific SKU IDs.
+  const pacfSpools = await dispatch('filaments.save', {
+    material: 'PA-CF',
+    colour: '#222222',
+    name: 'Mystery PA-CF',
+  });
+  const pacf = pacfSpools.spools.find(s => s.name === 'Mystery PA-CF');
+  await assert.rejects(
+    dispatch('printers.setSlot', {destinationId: 'h3c-1', amsId: 32, trayId: 2, libraryFilamentId: pacf.id}),
+    /no slicer preset or filament ID/i,
+  );
+  assert.equal(calls.setAmsSlot.length, 1, 'unconfigured PA-CF must not send PLA fallback limits to MCP');
 });
 
 test('estimate with libraryFilamentId sends real customFilaments to the slicer and refuses mismatched polymers', async t => {

@@ -28,70 +28,31 @@ export function normalizeLibraryColour(colour: string, opacity?: FilamentOpacity
   return {colour: `#${rgb}`, opacity: 'opaque'};
 }
 
-/** Realistic slicer defaults per material family when no installed slicer preset is available. */
-export const FALLBACK_MATERIAL_DEFAULTS: Record<string, FilamentSlicerSettings> = {
-  PLA: {
-    nozzleTempInitial: 220, nozzleTemp: 220, nozzleTempMin: 190, nozzleTempMax: 240,
-    bedTempTexturedInitial: 55, bedTempTextured: 55, bedTempSmoothInitial: 55, bedTempSmooth: 55,
-    bedTempCoolInitial: 35, bedTempCool: 35, bedTempSuperTackInitial: 45, bedTempSuperTack: 45,
-    chamberTemp: 0, softeningTemp: 55, flowRatio: 0.98, maxVolumetricSpeed: 21, diameterMm: 1.75, density: 1.24,
-    fanMinSpeed: 60, fanMaxSpeed: 100, noCoolingFirstLayers: 1, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 20, overhangFanSpeed: 100, auxFanSpeed: 70, exhaustFanSpeed: 0, dryingTemp: 55, dryingHours: 8,
-  },
-  PETG: {
-    nozzleTempInitial: 255, nozzleTemp: 255, nozzleTempMin: 230, nozzleTempMax: 270,
-    bedTempTexturedInitial: 70, bedTempTextured: 70, bedTempSmoothInitial: 70, bedTempSmooth: 70,
-    bedTempEngInitial: 70, bedTempEng: 70,
-    chamberTemp: 0, softeningTemp: 70, flowRatio: 0.95, maxVolumetricSpeed: 12, diameterMm: 1.75, density: 1.27,
-    fanMinSpeed: 10, fanMaxSpeed: 40, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 20, overhangFanSpeed: 80, auxFanSpeed: 20, exhaustFanSpeed: 0, dryingTemp: 65, dryingHours: 8,
-  },
-  'PETG TRANSLUCENT': {
-    nozzleTempInitial: 245, nozzleTemp: 245, nozzleTempMin: 230, nozzleTempMax: 265,
-    bedTempTexturedInitial: 70, bedTempTextured: 70, bedTempSmoothInitial: 70, bedTempSmooth: 70,
-    bedTempEngInitial: 70, bedTempEng: 70,
-    chamberTemp: 0, softeningTemp: 70, flowRatio: 0.95, maxVolumetricSpeed: 6, diameterMm: 1.75, density: 1.27,
-    fanMinSpeed: 10, fanMaxSpeed: 40, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 20, overhangFanSpeed: 80, auxFanSpeed: 0, exhaustFanSpeed: 0, dryingTemp: 65, dryingHours: 8,
-  },
-  TPU: {
-    nozzleTempInitial: 230, nozzleTemp: 230, nozzleTempMin: 200, nozzleTempMax: 250,
-    bedTempTexturedInitial: 35, bedTempTextured: 35, bedTempSmoothInitial: 35, bedTempSmooth: 35,
-    chamberTemp: 0, softeningTemp: 60, flowRatio: 1.0, maxVolumetricSpeed: 3.5, diameterMm: 1.75, density: 1.22,
-    fanMinSpeed: 60, fanMaxSpeed: 100, noCoolingFirstLayers: 1, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 15, overhangFanSpeed: 100, auxFanSpeed: 50, exhaustFanSpeed: 0, dryingTemp: 70, dryingHours: 8,
-  },
-  ABS: {
-    nozzleTempInitial: 270, nozzleTemp: 270, nozzleTempMin: 240, nozzleTempMax: 280,
-    bedTempTexturedInitial: 90, bedTempTextured: 90, bedTempSmoothInitial: 90, bedTempSmooth: 90,
-    bedTempEngInitial: 90, bedTempEng: 90,
-    chamberTemp: 50, softeningTemp: 95, flowRatio: 0.95, maxVolumetricSpeed: 16, diameterMm: 1.75, density: 1.05,
-    fanMinSpeed: 10, fanMaxSpeed: 40, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 6,
-    slowDownMinSpeed: 20, overhangFanSpeed: 80, auxFanSpeed: 0, exhaustFanSpeed: 0, dryingTemp: 80, dryingHours: 8,
-  },
-  ASA: {
-    nozzleTempInitial: 260, nozzleTemp: 260, nozzleTempMin: 240, nozzleTempMax: 280,
-    bedTempTexturedInitial: 100, bedTempTextured: 100, bedTempSmoothInitial: 100, bedTempSmooth: 100,
-    bedTempEngInitial: 100, bedTempEng: 100,
-    chamberTemp: 55, softeningTemp: 100, flowRatio: 0.95, maxVolumetricSpeed: 16, diameterMm: 1.75, density: 1.07,
-    fanMinSpeed: 10, fanMaxSpeed: 30, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 6,
-    slowDownMinSpeed: 20, overhangFanSpeed: 60, auxFanSpeed: 0, exhaustFanSpeed: 0, dryingTemp: 80, dryingHours: 8,
-  },
-  PA: {
-    nozzleTempInitial: 280, nozzleTemp: 280, nozzleTempMin: 260, nozzleTempMax: 300,
-    bedTempTexturedInitial: 100, bedTempTextured: 100, bedTempEngInitial: 100, bedTempEng: 100,
-    chamberTemp: 60, softeningTemp: 120, flowRatio: 0.96, maxVolumetricSpeed: 10, diameterMm: 1.75, density: 1.15,
-    fanMinSpeed: 0, fanMaxSpeed: 20, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 20, overhangFanSpeed: 40, auxFanSpeed: 0, exhaustFanSpeed: 0, dryingTemp: 80, dryingHours: 12,
-  },
-  PC: {
-    nozzleTempInitial: 270, nozzleTemp: 270, nozzleTempMin: 250, nozzleTempMax: 290,
-    bedTempTexturedInitial: 100, bedTempTextured: 100, bedTempEngInitial: 100, bedTempEng: 100,
-    chamberTemp: 60, softeningTemp: 115, flowRatio: 0.96, maxVolumetricSpeed: 12, diameterMm: 1.75, density: 1.2,
-    fanMinSpeed: 0, fanMaxSpeed: 20, noCoolingFirstLayers: 3, fullFanSpeedLayer: 0, slowDownLayerTime: 8,
-    slowDownMinSpeed: 20, overhangFanSpeed: 50, auxFanSpeed: 0, exhaustFanSpeed: 0, dryingTemp: 80, dryingHours: 8,
-  },
-};
+/** Derive per-material typical defaults strictly from the printer MCP's returned slicer presets. */
+export function defaultsFromPresets(presets: readonly FilamentPreset[]): Record<string, FilamentSlicerSettings> {
+  const out: Record<string, FilamentSlicerSettings> = {};
+  const ordered = [...presets].sort((a, b) => Number(a.source !== 'system') - Number(b.source !== 'system'));
+  for (const preset of ordered) {
+    if (!preset.settings || !Object.keys(preset.settings).length) continue;
+    const family = polymerFamily(preset.material);
+    if (!out[family]) out[family] = preset.settings;
+    if (preset.defaultOpacity === 'translucent') {
+      const translucentKey = `${family} TRANSLUCENT`;
+      if (!out[translucentKey]) out[translucentKey] = preset.settings;
+    }
+  }
+  return out;
+}
+
+/** Pick the best matching slicer preset from the printer MCP for a given material family. */
+export function matchPresetForMaterial(presets: readonly FilamentPreset[], material: string): FilamentPreset | undefined {
+  const family = polymerFamily(material);
+  const matching = presets.filter(p => polymerFamily(p.material) === family);
+  if (!matching.length) return undefined;
+  return matching.find(p => p.source === 'system' && /\bgeneric\b/i.test(p.displayName))
+    ?? matching.find(p => p.source === 'system')
+    ?? matching[0];
+}
 
 export const FilamentPresetSchema = z.object({
   id: z.string().min(1).max(200),
@@ -175,11 +136,14 @@ export function libraryFilamentFingerprint(spool: SpareFilament): string {
   return createHash('sha256').update(JSON.stringify(canonical(spec))).digest('hex');
 }
 
-/** Build a `set_ams_slot` MCP argument object for declaring a non-RFID AMS or external slot from a library spool. */
+/** Build a `set_ams_slot` MCP argument object for declaring a non-RFID AMS or external slot from a library spool.
+ * Delegates filament ID and temperature-range defaults to the printer MCP via `filament_profile` whenever a slicer
+ * preset is known, and fails closed instead of synthesizing printer-specific IDs or unrelated polymer defaults. */
 export function buildSetAmsSlotArgs(
   target: {amsId?: number; trayId?: number; external?: boolean; nozzle?: 'main' | 'deputy'},
   spool?: SpareFilament,
   clear = false,
+  matchedPreset?: FilamentPreset,
 ): Record<string, unknown> {
   const slotArgs: Record<string, unknown> = target.external
     ? {slot: 'external', ...(target.nozzle ? {nozzle: target.nozzle} : {})}
@@ -187,11 +151,28 @@ export function buildSetAmsSlotArgs(
   if (clear) return {...slotArgs, clear: true};
   if (!spool) throw new InvalidStateError('Choose a filament from your Filament Library to assign to this slot.');
   const {colour} = normalizeLibraryColour(spool.colour, spool.opacity);
-  const fallback = FALLBACK_MATERIAL_DEFAULTS[polymerFamily(spool.material)] ?? FALLBACK_MATERIAL_DEFAULTS.PLA!;
-  const tempMin = spool.settings?.nozzleTempMin ?? Math.max(170, (spool.settings?.nozzleTemp ?? fallback.nozzleTemp ?? 220) - 20);
-  const tempMax = spool.settings?.nozzleTempMax ?? Math.min(300, (spool.settings?.nozzleTemp ?? fallback.nozzleTemp ?? 220) + 20);
-  const clampedMin = Math.max(1, Math.min(300, Math.round(tempMin)));
-  const clampedMax = Math.max(clampedMin, Math.min(300, Math.round(tempMax)));
+  const filamentProfile = spool.basePreset?.trim() || matchedPreset?.id;
+  const filamentId = spool.filamentId?.trim();
+  if (!filamentProfile && !filamentId) {
+    throw new InvalidStateError(
+      `“${spool.name ?? spool.material}” has no slicer preset or filament ID. Pick a base preset in Filament Library before assigning it to a printer slot.`,
+    );
+  }
+  const hasExplicitTemp = spool.settings?.nozzleTempMin !== undefined
+    || spool.settings?.nozzleTempMax !== undefined
+    || spool.settings?.nozzleTemp !== undefined;
+  let tempRange: {nozzle_temp_min: number; nozzle_temp_max: number} | undefined;
+  if (hasExplicitTemp) {
+    const tempMin = spool.settings?.nozzleTempMin ?? Math.max(1, (spool.settings?.nozzleTemp ?? spool.settings!.nozzleTempMax!) - 20);
+    const tempMax = spool.settings?.nozzleTempMax ?? Math.min(300, (spool.settings?.nozzleTemp ?? tempMin) + 20);
+    const clampedMin = Math.max(1, Math.min(300, Math.round(tempMin)));
+    const clampedMax = Math.max(clampedMin, Math.min(300, Math.round(tempMax)));
+    tempRange = {nozzle_temp_min: clampedMin, nozzle_temp_max: clampedMax};
+  } else if (!filamentProfile) {
+    throw new InvalidStateError(
+      `“${spool.name ?? spool.material}” has no nozzle temperature range or slicer preset. Set its temperatures or base preset in Filament Library before assigning it to a slot.`,
+    );
+  }
   const trimmedName = spool.name?.trim();
   const trimmedVendor = spool.vendor?.trim();
   const spoolName = trimmedName
@@ -199,28 +180,11 @@ export function buildSetAmsSlotArgs(
     : trimmedVendor;
   return {
     ...slotArgs,
-    ...(spool.basePreset ? {filament_profile: spool.basePreset} : {}),
-    ...(spool.filamentId ? {tray_info_idx: spool.filamentId} : !spool.basePreset ? {tray_info_idx: genericFilamentIdFor(spool.material)} : {}),
+    ...(filamentProfile ? {filament_profile: filamentProfile} : {}),
+    ...(filamentId ? {tray_info_idx: filamentId} : {}),
     tray_type: spool.material,
     color: colour,
     ...(spoolName ? {spool_name: spoolName.slice(0, 120)} : {}),
-    nozzle_temp_min: clampedMin,
-    nozzle_temp_max: clampedMax,
+    ...(tempRange ?? {}),
   };
-}
-
-function genericFilamentIdFor(material: string): string {
-  switch (polymerFamily(material)) {
-    case 'PLA': return 'GFL99';
-    case 'PLA-CF': return 'GFL98';
-    case 'PETG': return 'GFG99';
-    case 'PETG-CF': return 'GFG98';
-    case 'TPU': return 'GFU99';
-    case 'ABS': return 'GFB99';
-    case 'ASA': return 'GFB98';
-    case 'PA': case 'PA-CF': return 'GFN99';
-    case 'PC': return 'GFC99';
-    case 'PVA': return 'GFS99';
-    default: return 'GFL99';
-  }
 }

@@ -25,9 +25,10 @@ import type {CompanionSettingsStore, SpareChange, SpareFilament} from '../settin
 import {
   assertLibraryCompatibleWithLoaded,
   buildSetAmsSlotArgs,
-  FALLBACK_MATERIAL_DEFAULTS,
+  defaultsFromPresets,
   FilamentPresetsResponseSchema,
   libraryFilamentFingerprint,
+  matchPresetForMaterial,
   toCustomFilamentSpec,
   type FilamentPreset,
 } from './filament-library.js';
@@ -925,7 +926,7 @@ export class ObjectService {
 
   /** Read installed slicer system and user filament presets with pre-filled defaults from the printer MCP. */
   async filamentPresets(options: {destinationId?: string; material?: string; query?: string} = {}): Promise<{
-    slicer?: string; model?: string; nozzleDiameter?: string; presets: FilamentPreset[]; fallbackDefaults: typeof FALLBACK_MATERIAL_DEFAULTS;
+    slicer?: string; model?: string; nozzleDiameter?: string; presets: FilamentPreset[]; fallbackDefaults: Record<string, FilamentPreset['settings']>;
   }> {
     const catalog = this.#deps.printerCatalog;
     const candidates = [
@@ -948,15 +949,15 @@ export class ObjectService {
             ...(parsed.data.model ? {model: parsed.data.model} : {}),
             ...(parsed.data.nozzleDiameter ? {nozzleDiameter: parsed.data.nozzleDiameter} : {}),
             presets: parsed.data.presets,
-            fallbackDefaults: FALLBACK_MATERIAL_DEFAULTS,
+            fallbackDefaults: defaultsFromPresets(parsed.data.presets),
           };
         }
       } catch (error) {
         if (error instanceof PrinterMcpError && error.code === 'filament-presets-unavailable') continue;
-        // Try next printer MCP before returning built-in defaults.
+        // Try next printer MCP before returning empty defaults.
       }
     }
-    return {presets: [], fallbackDefaults: FALLBACK_MATERIAL_DEFAULTS};
+    return {presets: [], fallbackDefaults: {}};
   }
 
   /** Import user filament presets from the installed slicer into the shared Filament Library. */
@@ -1031,7 +1032,12 @@ export class ObjectService {
       spoolEntry = library.find(s => s.id === input.libraryFilamentId);
       if (!spoolEntry) throw new InvalidStateError('That filament is no longer in your Filament Library.');
     }
-    const args = buildSetAmsSlotArgs(input, spoolEntry, input.clear === true);
+    let matchedPreset: FilamentPreset | undefined;
+    if (!input.clear && spoolEntry && !spoolEntry.basePreset && !spoolEntry.filamentId) {
+      const catalogPresets = await this.filamentPresets({destinationId: canonical, material: spoolEntry.material}).catch(() => ({presets: []}));
+      matchedPreset = matchPresetForMaterial(catalogPresets.presets, spoolEntry.material);
+    }
+    const args = buildSetAmsSlotArgs(input, spoolEntry, input.clear === true, matchedPreset);
     let result: unknown;
     try { result = await services.runner.setAmsSlot(args); }
     catch (error) {
