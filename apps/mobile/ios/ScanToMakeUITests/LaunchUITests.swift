@@ -2403,11 +2403,8 @@ final class LayoutParityUITests: XCTestCase {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
         let row = app.buttons["filament-library-row"]
-        for _ in 0..<12 {
-            if row.exists && row.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(row.exists && row.isHittable, "Filament Library row is reachable in Settings")
+        // A full swipe can leave the row under the navigation bar on a landscape iPad.
+        XCTAssertTrue(scroll(app, to: row), "Filament Library row is reachable in Settings")
         row.tap()
         let walnut = app.staticTexts["Walnut"]
         XCTAssertTrue(walnut.waitForExistence(timeout: 10))
