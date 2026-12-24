@@ -322,6 +322,11 @@ private struct ProjectPrintSheet: View {
     private var chosen: PrinterFilament? { filaments.first { $0.slot == spool } }
 
     var body: some View {
+        // A task queued before start() finished can run after the printer became available, before
+        // SwiftUI redraws. Keep the request that scheduled it so it can't start a second read.
+        let feed = feedLoadKey
+        let mappingRequest = mappingLoadKey
+        let previewRequest = estimateLoadKey
         NavigationStack {
             ScrollViewReader { scroll in
                 ScrollView {
@@ -422,7 +427,7 @@ private struct ProjectPrintSheet: View {
             #endif
         }
         // `settled` too: this starts again once the spools and mapping have answered.
-        .latestTask(id: "\(estimateKey)|\(settled)") { await refreshEstimate() }
+        .latestTask(id: previewRequest) { await refreshEstimate(for: previewRequest) }
         // The printer's MCP can say while the sheet is open that this file prints with its own settings (Nov 5).
         .onChange(of: project?.printsWithOwnSettings == true) { _, own in
             if own && !qualityPicked { quality = .standard }
@@ -430,8 +435,8 @@ private struct ProjectPrintSheet: View {
         }
         // The spool rows belong to this printer, plate and model version; any of them changing reloads them,
         // so a mapping made for another printer, plate or model is never reused.
-        .latestTask(id: mappingLoadKey) { await loadMapping() }
-        .latestTask(id: feedLoadKey) { await loadFilaments() }
+        .latestTask(id: mappingRequest) { await loadMapping(for: mappingRequest) }
+        .latestTask(id: feed) { await loadFilaments(for: feed) }
         // "I checked" was about the plate it was ticked for.
         .onChange(of: project?.selectedPlate?.id) { checked = false }
     }
@@ -1063,14 +1068,13 @@ private struct ProjectPrintSheet: View {
         return matches.count == 1 ? matches.first?.slot : nil
     }
 
-    private func loadFilaments() async {
-        guard !Task.isCancelled else { return }
+    private func loadFilaments(for key: String) async {
+        guard !Task.isCancelled, key == feedLoadKey else { return }
         // Another printer or plate starts over; Read Again keeps the spools on screen until the answer.
         if feedFrom != feedSource { loaded = .init(); spool = nil; feedFrom = "" }
         feedState = .loading
         guard project != nil, !published, !destinationId.isEmpty, canPrepare else { return }
         let id = destinationId
-        let key = feedLoadKey
         do {
             let reported = try await store.mac.filaments(projectId)
             guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
@@ -1102,11 +1106,11 @@ private struct ProjectPrintSheet: View {
 
     /// The spool per colour for a multi-part model; the suggestions arrive chosen. A reply for another
     /// printer, plate or model version (a change while it ran) is dropped, never shown or sent.
-    private func loadMapping() async {
+    private func loadMapping(for key: String) async {
+        guard !Task.isCancelled, key == mappingLoadKey else { return }
         guard project != nil, canPrepare else { mapping = nil; mappingSlots = [:]; return }
         guard published, !destinationId.isEmpty else { return }
         let id = destinationId
-        let key = mappingLoadKey
         // Another printer, plate or model starts over; Read Again keeps the choices whose spools are still available.
         if mappingFrom != mappingSource { mapping = nil; mappingSlots = [:]; mappingFrom = "" }
         mappingState = .loading
@@ -1136,6 +1140,7 @@ private struct ProjectPrintSheet: View {
     /// The model, printer and settings an estimate is for. Only an estimate for exactly these is shown.
     /// The chosen spools are part of it, so changing one drops the old estimate and slices again.
     private var estimateKey: String { "\(project?.selectedPlate?.id ?? "")#\(project?.mediaVersion ?? 0)#\(destinationId)#\(canPrepare)#\(quality)#\(strength)#\(offersCopies ? copies.map(String.init) ?? "profile" : "profile")#\(published ? mappingSignature : "")#\(published ? mapping?.modelVersion ?? "" : "")#\(published ? "" : String(describing: printColour))#\(offersPauses ? pauses.map(String.init).joined(separator: ",") : "")" }
+    private var estimateLoadKey: String { "\(estimateKey)|\(settled)" }
     /// The slice estimate on screen: always for these settings, or pending.
     private var estimate: SliceEstimate? { slice.estimate(for: estimateKey) }
 
@@ -1155,13 +1160,14 @@ private struct ProjectPrintSheet: View {
         return nil
     }
 
-    private func refreshEstimate() async {
+    private func refreshEstimate(for request: String) async {
+        guard !Task.isCancelled, request == estimateLoadKey else { return }
         guard previewWait == nil else { slice.forget(); return }
         let key = estimateKey
         slice.start(key)
         // Coalesce quick changes before asking the companion to slice.
         try? await Task.sleep(for: .milliseconds(600))
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, request == estimateLoadKey, previewWait == nil else { return }
         do {
             let next = try await store.mac.client.estimate(projectId, destinationId: destinationId,
                                                            quality: !slicedOriginal && printer?.offersQuality == true ? quality : .standard,
@@ -1170,18 +1176,18 @@ private struct ProjectPrintSheet: View {
                                                            filaments: published ? chosenSpoolPerColour ?? [] : [],
                                                            filamentsModelVersion: published ? mapping?.modelVersion : nil,
                                                            colour: published ? nil : printColour, pauseBeforeLayers: offersPauses ? pauses : [])
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, request == estimateLoadKey else { return }
             guard isForThisPrinter(next) else {
                 slice.fail(key, "The preview was for another printer. Check the selected printer and try again.")
                 return
             }
             slice.finish(key, next)
         } catch let failure as CompanionError {
-            guard !Task.isCancelled, failure.code != "cancelled" else { return }
+            guard !Task.isCancelled, request == estimateLoadKey, failure.code != "cancelled" else { return }
             if failure.isUnsupported { slice.unsupported(key) } else { slice.fail(key, failure.message) }
         } catch {
             // Any other failure still ends the wait: the sheet never stays on "Slicing…" forever.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, request == estimateLoadKey else { return }
             slice.fail(key, CompanionError.unreachable.message)
         }
     }
