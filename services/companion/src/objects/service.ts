@@ -328,6 +328,8 @@ export interface ObjectServiceDeps {
 export interface PrintOptions extends PrintSettings {expectedDestinationId?: string; expectedPlate?: string; checked?: boolean; filament?: FilamentChoice;
   /** The print sheet's estimate (`sliceSha256`): Print sends exactly that sliced file, the one its preview showed. */
   sliceSha256?: string;
+  /** Echoed from the displayed estimate, including for a single spool on a single plate. */
+  designId?: string;
   /** A multi-part 3MF: the spool chosen for each of the model's filaments, in filament order. */
   filaments?: FilamentChoice[];
   /** The model version those choices were made against (`colourMapping`'s), so a redesign can't inherit them. */
@@ -1127,7 +1129,7 @@ export class ObjectService {
     const named = object.versions?.find(v => v.id === versionId);
     if (versionId && !named) throw new InvalidStateError('That design is no longer available.');
     // The project's own answer is about the design on the page, not always the newest one kept.
-    const page = object.versions?.length ? await this.#pageDesign(object) : undefined, onPage = !versionId || versionId === page?.id;
+    const page = object.versions?.length || recordedDesign(object) ? await this.#pageDesign(object) : undefined, onPage = !versionId || versionId === page?.id;
     if (onPage && (object.state === 'touching-up' || object.state === 'printing')) throw new InvalidStateError('Wait until the current step finishes.');
     let target = named ?? page?.version;
     if (onPage && page && object.current && status !== 'archived') {
@@ -2461,9 +2463,11 @@ export class ObjectService {
     if (object.kind === 'published' || !object.current) return undefined;
     const modelSha256 = createHash('sha256').update(bytes).digest('hex'), recorded = recordedDesign(object);
     const saved = object.versions?.find(v => v.id === recorded);
+    // A capped pass chose this id before the sheet opened. Regaining a connection
+    // to a printer can fill in part names but cannot change which design is shown.
+    if (recorded && !saved) return {id: recorded};
     const version = saved?.modelSha256 === modelSha256 ? saved : await this.#keptDesign(object, bytes);
     if (version) return {id: version.id, version};
-    if (recorded && !saved) return {id: recorded};
     // Saved before the page's design was recorded, or put here without a pass: the same id each time it is asked.
     for (let n = 0; ; n++) {
       const id = designId(object.id, n ? `current ${n}` : 'current', modelSha256);
@@ -2573,6 +2577,8 @@ export class ObjectService {
     // What prints is what the sheet showed (Nov 5): the estimate's own sliced file, never a fresh slice nobody saw.
     // The shown file for this model and these settings: a correction or a changed setting since the sheet finds none.
     const stl = await this.#modelBytes(object), page = await this.#revision(object, stl);
+    if (options.designId !== undefined && page?.id !== options.designId)
+      throw new InvalidStateError('The model or its print settings changed since the preview. Open Print again to see what will print.');
     const shown = options.sliceSha256 ? await this.#shownSlice(id, options.sliceSha256, recipeKey(route + '/' + identity, recipe, createHash('sha256').update(stl).digest('hex'), page?.id)) : undefined;
     if (!shown) throw new InvalidStateError(options.sliceSha256 && await this.#shownSlice(id, options.sliceSha256)
       ? 'The model or its print settings changed since the preview. Open Print again to see what will print.'
@@ -3658,7 +3664,8 @@ export class ObjectService {
       throw new InvalidStateError(settingsUnsupported(services.runner.backend, {quality, strength, ...(copies ? {copies} : {}), ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})}));
     const model = await this.#modelBytes(object);
     const modelHash = createHash('sha256').update(model).digest('hex');
-    const recipeId = recipeKey(route + '/' + identity, recipe, modelHash, (await this.#revision(object, model))?.id);
+    const design = await this.#revision(object, model);
+    const recipeId = recipeKey(route + '/' + identity, recipe, modelHash, design?.id);
     // The installed MCP's version too: an update can change what it slices and whether it draws previews.
     const server = destinationId ? this.#deps.printers?.capabilities(destinationId)?.server?.version ?? null : null;
     const key = JSON.stringify([id, modelHash, recipeId, server]);
@@ -3704,6 +3711,7 @@ export class ObjectService {
             ...(settings.infillPercent !== undefined ? {infillPercent: settings.infillPercent} : {}), ...(settings.wallLoops !== undefined ? {wallLoops: settings.wallLoops} : {}),
             // Bambu Studio's own warning on this slice, word for word (KAN-223). Print asks "Print anyway" with the same words.
             ...(slicerWarning ? {slicerWarning} : {}),
+            ...(design ? {designId: design.id} : {}),
             ...(slicedFile ? {sliceSha256: await this.#gate(id, () => this.#keepShownSlice(id, slicedFile,
               {recipe: recipeId, destinationId: route, previewed: !!preview, previewSupported: previewSupported !== false},
               identity, recipeKey(route, recipe, modelHash)))} : {}),

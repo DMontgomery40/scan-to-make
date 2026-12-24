@@ -1,5 +1,5 @@
 import {CadSetupRefused} from '../cad-settings.js';
-import {galleryParts, keptFile, projectPlates, sealedParts, type ProjectPlate} from './plates.js';
+import {galleryParts, keptFile, projectPlates, recordedDesign, sealedParts, type ProjectPlate} from './plates.js';
 import {once} from 'node:events';
 import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
@@ -136,7 +136,7 @@ async function json<T>(request: IncomingMessage, limit = MAX_JSON): Promise<T> {
   try { return JSON.parse(bytes.toString('utf8')) as T; } catch { throw new HttpFailure(400, 'invalid-request'); }
 }
 
-export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass'> & {plates?: ProjectPlate[]; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
+export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current'> & {current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
 
 // Earlier generic failures asserted a capture mistake without evidence. Correct the displayed
 // advice for those retained attempts too, leaving their original stored records intact.
@@ -182,7 +182,8 @@ export function publicObject(stored: StmObject): PublicObject {
     shown.captureDeclared = declared;
   }
   const plates = keptFile(object) || severalPlates(object.current) ? projectPlates(object) : undefined;
-  if (shown.current) shown.current = withoutLonePlate(shown.current);
+  const designId = recordedDesign(object);
+  if (shown.current) shown.current = {...withoutLonePlate(shown.current), ...(designId ? {designId} : {})};
   if (shown.versions) shown.versions = shown.versions.map(version => ({...version, result: withoutLonePlate(version.result)}));
   if (plates && shown.current) {
     const parts = galleryParts(object, plates);

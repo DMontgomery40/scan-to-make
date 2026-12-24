@@ -646,6 +646,19 @@ test('a duplicate’s first declared colours are another design, and the designe
   assert.deepEqual(statuses(await f.shown()), ['not-printed', 'not-printed']);
 });
 
+test('an answer to the very first capped pass keeps its design even after the colours change', async t => {
+  const a = {...platedDesign(['stand', 'pads'], NAMES), receipt: run()};
+  const f = await setup(t, [{...a, limit: LIMIT}, {...a, colours: RED}]);
+  assert.equal(f.object.versions?.length ?? 0, 0);
+  const stopped = await f.shown();
+  assert.ok(stopped.current.designId);
+  assert.equal('pageDesign' in stopped, false);
+  await f.service.setStatus(f.object.id, 'works');
+  const changed = await f.correct('Change the colours');
+  assert.deepEqual(changed.versions.map(v => [v.id, v.outcome]), [[stopped.current.designId, 'works'], [changed.pageDesign.id, undefined]]);
+  assert.notEqual((await f.shown()).current.designId, stopped.current.designId);
+});
+
 test('what is said of a design a stopped pass left is kept with that design, never the one before it', async t => {
   const plain = {...platedDesign(['stand', 'pads'], NAMES), receipt: run()};
   for (const status of ['works', 'printed', 'needs-changes']) {

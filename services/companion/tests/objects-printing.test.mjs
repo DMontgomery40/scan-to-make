@@ -2606,22 +2606,29 @@ for (const kind of ['plated', 'one-piece']) {
         const sheet = await f.service.colourMapping(id);
         return {filaments: [sheet.trays.find(tray => tray.slot === 1)], filamentsModelVersion: sheet.modelVersion, expectedPlate: (await f.shown()).plates[0].id};
       };
-      const estimate = async ({expectedPlate: _plate, ...choices}) => (await f.service.estimate(id, choices)).sliceSha256;
-      const old = await choose(), sliceSha256 = await estimate(old);
+      const preview = ({expectedPlate: _plate, ...choices}) => f.service.estimate(id, choices);
+      const estimate = async choices => (await preview(choices)).sliceSha256;
+      const old = await choose(), {sliceSha256, designId} = await preview(old);
+      assert.equal(designId, (await f.shown()).current.designId);
+      assert.ok(designId);
       const [first] = (await f.service.get(id)).versions;
       await rm(join(f.store.dir(id), first.result.design.result));
       const refused = await f.correct();
       assert.deepEqual([refused.versions.length, refused.current.draft], [2, {reasons: [refusal]}]);
       // The new draft's own sheet can show the very same sliced file.
       if (previewed) assert.equal(await estimate(await choose()), sliceSha256);
-      // One spool and one plate say nothing of the design: only its own preview does, until both have the same one.
+      assert.notEqual(designId, (await f.shown()).current.designId);
+      await assert.rejects(f.service.printUnshown(id, {...old, designId, sliceSha256}), /The model (or its print settings )?changed since/);
+      // Older clients echo only a file hash. When only one sheet has previewed, the recipe still distinguishes it.
       if (kind === 'plated' || !previewed) await assert.rejects(f.service.printUnshown(id, {...old, sliceSha256}), /The model (or its print settings )?changed since/);
       if (!previewed) await assert.rejects(f.service.printUnshown(id, {...await choose(), sliceSha256}), /changed since the preview/, 'choosing the spools again is not seeing it');
       assert.deepEqual([f.runs.length, (await f.service.get(id)).prints ?? []], [0, []], 'nothing is sent, or credited to the draft');
       const now = await choose();
-      assert.equal(await estimate(now), sliceSha256);
+      const fresh = await preview(now);
+      assert.equal(fresh.designId, refused.versions[1].id);
+      assert.equal(fresh.sliceSha256, sliceSha256);
       f.queue.splice(0, f.queue.length, status('RUNNING', 10));
-      await f.service.printUnshown(id, {...now, sliceSha256}); await f.approve(); await f.service.settled(id);
+      await f.service.printUnshown(id, {...now, sliceSha256, designId:fresh.designId}); await f.approve(); await f.service.settled(id);
       assert.equal((await f.service.get(id)).print.versionId, refused.versions[1].id);
     }
   });

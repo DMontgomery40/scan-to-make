@@ -226,6 +226,8 @@ export const PrintEstimateSchema = z.strictObject({
   /** The installed printer MCP can't say whether this 3MF prints with its own settings: update it, in its own words. */
   ownSettingsUpdate: text(500).optional(),
   slicedAt: iso,
+  /** The design shown by this estimate. A previous design can have the very same slice. */
+  designId: z.string().min(1).max(128).optional(),
   /** The SHA-256 of this estimate's sliced file. Print sends it as `sliceSha256` and prints exactly that file. */
   sliceSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   /**
