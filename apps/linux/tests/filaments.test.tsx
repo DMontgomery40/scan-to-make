@@ -927,17 +927,57 @@ test("New Project hides Target printer for 0 or 1 printers, omits destinationId 
   });
 
   // Older companion without targetPrinterOnCreate: create omits destinationId then calls selectPrinter;
-  // makeFromScan shows update notice without sending unsupported destinationId.
+  // if selectPrinter fails once, retrying reuses the retained draft instead of creating a duplicate.
+  const beforeCreates = createdCalls.length;
   const beforeSelects = selectCalls.length;
-  await runCase([p1s, h3c], {}, async (page) => {
-    await press(page, "+ New project");
-    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
-    await setTextarea(page, "Legacy companion part");
-    await press(page, "Make it");
-    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
-    expect(selectCalls.length).toBe(beforeSelects + 1);
-    expect(selectCalls.at(-1)).toEqual({ id: "created-1", destinationId: "h3c" });
-  });
+  let failSelectOnce = true;
+  await withDesktop(
+    (method, params) => {
+      if (method === "objects.list") return { objects: [scannedProject] };
+      if (method === "objects.printers")
+        return { defaultDestinationId: p1s.id, destinations: [p1s, h3c] };
+      if (method === "printers.mcps") return { packages: [] };
+      if (method === "objects.create") {
+        createdCalls.push(params);
+        return {
+          object: { ...stl, id: "created-retry-1", state: "new", printerDestinationId: "p1s" },
+        };
+      }
+      if (method === "objects.selectPrinter") {
+        selectCalls.push(params);
+        if (failSelectOnce) {
+          failSelectOnce = false;
+          throw new Error("Temporary printer busy");
+        }
+        return {
+          object: { ...stl, id: params.id, state: "new", printerDestinationId: params.destinationId },
+        };
+      }
+      if (method === "objects.start") {
+        return { object: { ...stl, id: params.id, state: "touching-up", printerDestinationId: "h3c" } };
+      }
+      return { items: [] };
+    },
+    async (page, show) => {
+      await show(<App />);
+      await press(page, "+ New project");
+      await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+      await setTextarea(page, "Legacy companion part");
+      await press(page, "Make it");
+      // First attempt created once and failed selectPrinter; draft is retained.
+      expect(createdCalls.length).toBe(beforeCreates + 1);
+      expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+      expect(selectCalls.length).toBe(beforeSelects + 1);
+      expect(page.querySelector("dialog .error")?.textContent).toContain("Temporary printer busy");
+
+      // Retry reuses created-retry-1 and retries selectPrinter without creating a duplicate draft.
+      await press(page, "Make it");
+      expect(createdCalls.length).toBe(beforeCreates + 1);
+      expect(selectCalls.length).toBe(beforeSelects + 2);
+      expect(selectCalls.at(-1)).toEqual({ id: "created-retry-1", destinationId: "h3c" });
+    },
+    { capabilities: {} },
+  );
 
   const beforeScanCalls = makeFromScanCalls.length;
   await runCase([p1s, h3c], {}, async (page) => {
@@ -1119,8 +1159,39 @@ test("PrintSheet clears prior automatic selection on redesign to material-not-lo
       await act(async () => {
         firstChip.click();
       });
-      expect(page.querySelector('[data-testid="selected-spool-header"]')).not.toBeNull();
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
       expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Refreshing when slot 0 still holds the exact same White PLA Basic keeps the manual override.
+      await press(page, "Read Again");
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Refreshing when slot 0 was swapped from White PLA Basic to Green PETG clears the manual selection!
+      menuReply = {
+        filaments: [
+          {
+            destinationId: "p",
+            slot: 0,
+            label: "A1",
+            name: "Green PETG HF",
+            filamentId: "GFG05",
+            material: "PETG",
+            colour: "#22AA44",
+            feed: "ams",
+          },
+          plaPetg[1],
+        ],
+        notice: noticeText,
+      };
+      await press(page, "Read Again");
+      expect(page.querySelector('[data-testid="spool-notice"]')?.textContent).toContain(noticeText);
+      expect(page.querySelector('[data-testid="selected-spool-header"]')).toBeNull();
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(true);
 
       // Refreshing after loading TPU clears the notice and auto-selects the matching TPU spool.
       menuReply = {

@@ -208,12 +208,14 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
             if ("publishedModels" !in state.capabilities.value) throw CompanionException("published-models-unavailable", "Update Counterpart on your computer to get the designer’s file.")
             app.companion.create(text, "published", link, destinationId = createDestinationId)
         } else { val fit = fitChoice(); requireFitFields(fit); app.companion.create(text.trim(), kind(), fit = fit, destinationId = createDestinationId) }
-        if (selectAfterCreate) {
-            created = app.companion.selectPrinter(created.id, explicitDest!!)
-        }
+        // Retain the draft immediately so a failed or timed-out selectPrinter retries on this same draft.
         draftId = created.id
         prefs.edit().putString("CounterpartNewDraftId", created.id).apply()
         state.show(created)
+        if (selectAfterCreate) {
+            created = app.companion.selectPrinter(created.id, explicitDest!!)
+            state.show(created)
+        }
         return created
     }
 

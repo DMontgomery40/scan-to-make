@@ -119,6 +119,17 @@ function spoolOptions(trays: Filament[], limits?: SpoolLimits) {
   });
 }
 
+function sameSpoolIdentity(a: Filament, b: Filament): boolean {
+  return (
+    a.slot === b.slot &&
+    a.material === b.material &&
+    a.colour === b.colour &&
+    a.name === b.name &&
+    a.filamentId === b.filamentId &&
+    (a.feed === "external") === (b.feed === "external")
+  );
+}
+
 export function compatibleProfiles(library: SpareFilament[], feed: unknown, spool?: Filament) {
   if (feed !== "ams") return library;
   return spool ? library.filter((s) => polymerFamily(s.material) === polymerFamily(spool.material)) : [];
@@ -199,7 +210,8 @@ function ProjectPrint({
   const [profiles, setProfiles] = useState<Record<number, string>>({});
   const [libraryError, setLibraryError] = useState("");
   const [slot, setSlot] = useState("");
-  const userPickedSlotRef = useRef(false);
+  const pickedSpoolRef = useRef<Filament | undefined>(undefined);
+  const hadNoticeRef = useRef(false);
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateKey, setEstimateKey] = useState<string>();
@@ -284,7 +296,8 @@ function ProjectPrint({
     // The plate too: each plate of a 3MF has its own colours.
   }, [source, mappingAttempt]);
   useLayoutEffect(() => {
-    userPickedSlotRef.current = false;
+    pickedSpoolRef.current = undefined;
+    hadNoticeRef.current = false;
     setSlot("");
   }, [source]);
   useLayoutEffect(() => {
@@ -316,14 +329,22 @@ function ProjectPrint({
             setLoadedFor(source);
             const suggested = matching.filter((f) => f.suggested);
             const autoSlot = suggested.length === 1 ? String(suggested[0].slot) : "";
-            if (r.notice && !autoSlot) {
-              setSlot((prev) =>
-                userPickedSlotRef.current && matching.some((f) => String(f.slot) === prev) ? prev : "",
-              );
+            const resolvedFromNotice = hadNoticeRef.current && !r.notice && !!autoSlot;
+            hadNoticeRef.current = !!r.notice;
+            if (resolvedFromNotice) {
+              pickedSpoolRef.current = undefined;
+              setSlot(autoSlot);
             } else {
-              setSlot((prev) =>
-                userPickedSlotRef.current && matching.some((f) => String(f.slot) === prev) ? prev : autoSlot,
-              );
+              const priorPicked = pickedSpoolRef.current;
+              const keptPicked = priorPicked
+                ? matching.find((f) => sameSpoolIdentity(f, priorPicked))
+                : undefined;
+              if (!keptPicked) pickedSpoolRef.current = undefined;
+              if (r.notice && !autoSlot) {
+                setSlot(keptPicked ? String(keptPicked.slot) : "");
+              } else {
+                setSlot(keptPicked ? String(keptPicked.slot) : autoSlot);
+              }
             }
           }
         },
@@ -900,10 +921,7 @@ function ProjectPrint({
               <p>{feedLimits.notice}</p>
               <button
                 type="button"
-                onClick={() => {
-                  userPickedSlotRef.current = false;
-                  setFeedAttempt((n) => n + 1);
-                }}
+                onClick={() => setFeedAttempt((n) => n + 1)}
               >
                 Read Again
               </button>
@@ -924,7 +942,7 @@ function ProjectPrint({
             unavailable={feedLimits?.unavailable}
             selectedSlot={selectedSpool?.slot}
             onSelect={(f) => {
-              userPickedSlotRef.current = true;
+              pickedSpoolRef.current = f;
               setSlot(String(f.slot));
               setProfiles({});
             }}
@@ -934,8 +952,9 @@ function ProjectPrint({
             <select
               value={slot}
               onChange={(e) => {
-                userPickedSlotRef.current = e.target.value !== "";
-                setSlot(e.target.value);
+                const next = e.target.value;
+                pickedSpoolRef.current = filaments.find((f) => String(f.slot) === next);
+                setSlot(next);
                 setProfiles({});
               }}
             >
