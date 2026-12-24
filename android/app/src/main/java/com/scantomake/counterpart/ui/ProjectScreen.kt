@@ -214,7 +214,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                         }
                         if (project.canMakeFromScan) DropdownMenuItem({ Text(ScanLineage.ACTION) }, enabled = !away && viewingDesign == null, onClick = { menu = false; makeFromScan() })
                         if (project.current != null) DropdownMenuItem({ Text("Duplicate") }, enabled = !away && viewingDesign == null, onClick = { menu = false; run("dup") { state.show(app.companion.duplicate(id)) } })
-                        DropdownMenuItem({ Text("Delete Project", color = Palette.failed) }, enabled = !away && viewingDesign == null, onClick = { menu = false; confirmDelete = true })
+                        DropdownMenuItem({ Text("Delete Project", color = Palette.failed) }, enabled = !away && viewingDesign == null && project.state != Project.State.Printing && project.print?.uncertain != true, onClick = { menu = false; confirmDelete = true })
                     }
                 }
             }
@@ -354,6 +354,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                 Text(listOfNotNull(pass?.currentStage?.words, pass?.estimate?.let { Format.about(maxOf(60.0, it.endsAtMs / 1000 - (if (away) heard[id] ?: System.currentTimeMillis() else System.currentTimeMillis()) / 1000.0)) }).joinToString(" · ")
                     .ifEmpty { ProjectWords.PUT_DOWN }, color = Palette.secondary, fontSize = 13.sp)
                 if (stages.isNotEmpty()) Text("Step ${stages.indexOfLast { it.endedAtMs == null }.let { if (it < 0) stages.size else it + 1 }} of ${maxOf(stages.size, if (project.capture.isNullOrEmpty()) 3 else 4)}", color = Palette.secondary, fontSize = 12.sp)
+                SecondaryButton(if (working == "cancel-pass") "Cancelling…" else "Cancel Pass", Modifier.fillMaxWidth().testTag("cancel-pass"), enabled = acts, color = Palette.failed) {
+                    run("cancel-pass") { state.show(app.companion.cancelPass(id)) }
+                }
+            } else if (version == null) {
+                project.passes.lastOrNull()?.takeIf { it.endedAtMs != null && it.status == "cancelled" }?.let { cancelled ->
+                    Text("Last pass: ${cancelled.endingWords ?: "Cancelled"}", Modifier.testTag("pass-cancelled"), color = Palette.secondary, fontSize = 13.sp)
+                }
             }
             failures[id]?.let { f ->
                 GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -537,7 +544,8 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         }
     }
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
-        title = { Text("Delete this project?") }, text = { Text("Its model and files are deleted from your computer too.") },
+        title = { Text("Delete this project?") },
+        text = { Text(if (project?.state == Project.State.TouchingUp) "This stops the active pass and deletes the project's model and files from your computer." else "Its model and files are deleted from your computer too.") },
         confirmButton = { TextButton({ confirmDelete = false; run("delete") { app.companion.delete(id); state.remove(id); back() } }) { Text("Delete", color = Palette.failed) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } })
 }

@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +60,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -158,11 +162,19 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var feedAttempt by remember { mutableStateOf(0) }
     var feedProblem by remember { mutableStateOf<String?>(null) }
     var received by remember { mutableStateOf<SliceEstimate?>(null) }
+    // Retained preview for the same printer, plate and design: tapping spools updates live colors immediately
+    // without blanking the preview, while Print stays strictly bound to `received` for the latest choices.
+    var lastPreview by remember(id, destinationId, project.selectedPlate?.id, project.current?.model, project.mediaVersion) {
+        mutableStateOf<SliceEstimate?>(null)
+    }
+    var estimateJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // Another design can be the same plate of the same model file: its preview, its parts' spools and "I checked" start
     // over. The loaded spools, quality, strength, copies and pauses aren't about a design, and stay as chosen.
     val designs = remember { PrintDesign() }
     val designChanges = designs.changes(project.current?.designId, project.current?.model)
+    LaunchedEffect(designChanges) { lastPreview = null }
     val estimate = received?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
+    val retainedPreview = lastPreview?.takeUnless { designs.known != null && it.designId != null && it.designId != designs.known }
     val wrongDesign = received != null && estimate == null
     var estimating by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
@@ -292,7 +304,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             // A published file has no other spool choice: the computer's word that nothing suits it holds Print too.
             if (loaded.filaments.isNotEmpty() || (published && !loaded.problem.isNullOrBlank())) {
                 // Chosen for this very version of the model: they stand over the proposal, also where the spool was replaced.
-                val chosenFor = listOf(destinationId, plateId, designChanges, loaded.modelVersion ?: project.mediaVersion)
+                // An explicit Read Again (mappingAttempt) starts fresh from the printer's proposal.
+                val chosenFor = listOf(destinationId, plateId, designChanges, loaded.modelVersion ?: project.mediaVersion, mappingAttempt)
                 partChoices = loaded.proposedSpools + if (partChoicesFor == chosenFor) partChoices else emptyMap()
                 partChoicesFor = chosenFor
                 mapping = loaded
@@ -302,25 +315,47 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         catch (e: CompanionException) { if (mappingReads.isCurrent(read)) mappingProblem = e.message }
         catch (_: Exception) { if (mappingReads.isCurrent(read)) mappingProblem = "Couldn’t read this model’s colors. Check the connection, then try again." }
     }
+    // Never auto-slice on open or when tapping spools/settings: changing any choice invalidates the current slice
+    // (keeping `lastPreview` visible with live colors) until the user explicitly taps "Slice to Print".
     LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), selectedProfiles, spoolLabels, readyToSlice, project.mediaVersion, plateId, designChanges) {
+        estimateJob?.cancel()
+        estimateJob = null
+        estimateReads.cancel()
+        received = null
+        sliceRefusal = null
+        estimating = false
+    }
+
+    fun sliceNow() {
+        if (!readyToSlice || estimating || working || printAway || choosingPlate || !canPrepare || plateChanged || pauseLayers == null) return
         val read = estimateReads.start(destinationId, plateId, project.mediaVersion)
-        received = null; sliceRefusal = null; estimating = readyToSlice
-        if (!readyToSlice) { estimateReads.cancel(); return@LaunchedEffect }
-        try {
-            delay(600) // typing pause layers slices once, after the last keystroke
-            val answer = app.companion.estimate(id, destinationId, estimateChoice)
-            // Sliced from a design this sheet hasn't heard of: read the project first, so what it says about the design
-            // is about this one too. If that is another design here as well, this read ends and the next one slices it.
-            // The page may still be stale after a reload. Only show a matching preview.
-            val design = designs.known
-            if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
-            if (estimateReads.isCurrent(read)) received = answer
+        estimateJob?.cancel()
+        received = null; sliceRefusal = null; estimating = true
+        val choice = estimateChoice
+        val dest = destinationId
+        estimateJob = scope.launch {
+            try {
+                val answer = app.companion.estimate(id, dest, choice)
+                // Sliced from a design this sheet hasn't heard of: read the project first, so what it says about the design
+                // is about this one too. If that is another design here as well, this read ends and the next one slices it.
+                val design = designs.known
+                if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
+                if (estimateReads.isCurrent(read)) {
+                    received = answer
+                    if (answer.shownSlice != null && (design == null || answer.designId == null || answer.designId == design)) {
+                        lastPreview = answer
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CompanionException) {
+                if (estimateReads.isCurrent(read)) sliceRefusal = e.message
+            } catch (_: Exception) {
+                if (estimateReads.isCurrent(read)) sliceRefusal = CompanionException.unreachable.message
+            } finally {
+                if (estimateReads.isCurrent(read)) estimating = false
+            }
         }
-        catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        // HTTPS exposes slicer refusals as invalid-state; retain the companion's own words.
-        catch (e: CompanionException) { if (estimateReads.isCurrent(read)) sliceRefusal = e.message }
-        catch (_: Exception) { if (estimateReads.isCurrent(read)) sliceRefusal = CompanionException.unreachable.message }
-        finally { if (estimateReads.isCurrent(read)) estimating = false }
     }
 
     together?.let { plan ->
@@ -332,7 +367,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = close) { Icon(CIcons.Close, "Close") }
             Text("Print ${ProjectWords.title(project)}", Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 17.sp, maxLines = 1)
-            if (offersTogether && destination != null) TextButton(onClick = {
+            if (offersTogether) TextButton(onClick = {
                 together = PlatePlan.start(project, destination, state.projects.value, busy = sending)
             }, Modifier.testTag("print-together"), enabled = !working && id !in sending) { Text("Print Together…") }
         }
@@ -395,10 +430,9 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 SectionTitle("Copies")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { copies--; copiesPicked = true }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
-                    Text(if (copiesPicked) "$copies" else "Printer setting", modifier = Modifier.weight(1f))
+                    Text("$copies", modifier = Modifier.weight(1f).testTag("copies-value"))
                     TextButton(onClick = { copies++; copiesPicked = true }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
                 }
-                if (!copiesPicked) TextButton(onClick = { copies = 1; copiesPicked = true }, enabled = !working) { Text("Use one copy") }
             }
             if (offersPauses) {
                 SectionTitle("Pause")
@@ -487,19 +521,18 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             }
 
             if (!published && parts == null) {
-                SpoolSections(list.orEmpty(), unavailable) { f ->
-                    val selected = tray?.slot == f.slot
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !working) { chosenSpool = f }
-                        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FilamentSwatch(f.colour, 36, f.resolvedOpacity, selected)
-                        Column(Modifier.weight(1f)) {
-                            Text(f.slotLabel, fontSize = 14.sp)
-                            Text(if (f.label != null) f.name else f.material, fontSize = 13.sp, color = Palette.secondary)
+                tray?.let { selected ->
+                    GlassCard(Modifier.fillMaxWidth().testTag("selected-spool-header").semantics(mergeDescendants = true) {}, padding = 10.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FilamentSwatch(selected.colour, 28, selected.resolvedOpacity, selected = true)
+                            Column(Modifier.weight(1f)) {
+                                Text(selected.slotLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                Text(if (selected.label != null) selected.name else selected.material, fontSize = 13.sp, color = Palette.secondary)
+                            }
                         }
-                        if (selected) Text("✓", color = Palette.filament)
                     }
                 }
+                SpoolChipGrid(list.orEmpty(), unavailable, selectedSlot = tray?.slot, enabled = !working) { chosenSpool = it }
                 if (offersProfiles && (!liveAms || tray != null)) {
                     ProfilePicker(library, singleProfile, tray?.material.takeIf { liveAms }, !working) { profile = it }
                 }
@@ -518,8 +551,28 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 Text(it, color = Palette.needsYou)
                 TextButton({ libraryAttempt++ }) { Text("Reload Library") }
             }
+            val liveColours = remember(mapping, mappingSlots, tray, singleProfile, profiles, library) {
+                if (mapping != null) {
+                    mapping!!.filaments.mapNotNull { part ->
+                        val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                        val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
+                        when {
+                            override != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", override.colour, override.resolvedOpacity)
+                            chosen != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", chosen.colour, chosen.resolvedOpacity)
+                            else -> null
+                        }
+                    }
+                } else {
+                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
+                    when {
+                        override != null -> listOf(LivePreviewSwatch(override.title, override.colour, override.resolvedOpacity))
+                        tray != null -> listOf(LivePreviewSwatch(tray.title, tray.colour, tray.resolvedOpacity))
+                        else -> emptyList()
+                    }
+                }
+            }
             SectionTitle("What will print")
-            WhatWillPrint(estimate, estimating, destination?.backend)
+            WhatWillPrint(estimate, retainedPreview, estimating, liveColours, destination?.backend)
             GlassCard(Modifier.fillMaxWidth()) {
                 if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Slicing to show you…", color = Palette.secondary) }
                 else estimate?.let { e ->
@@ -550,39 +603,116 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 Text(spool.manualFeedNote.orEmpty(), color = Palette.needsYou, fontSize = 14.sp)
             }
         }
-        PrimaryButton(if (working) "Sending to the printer…" else "Print", Modifier.fillMaxWidth().padding(16.dp),
-            enabled = readyToSlice && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
-                pauseLayers != null && sliceRefusal == null && sliced != null && (!uncertain || checked), icon = CIcons.Printer) {
-            working = true; problem = null
-            // Everything as it is on screen at this press, the checked send too: what the project says later never replaces it.
-            val confirmed = uncertain && checked
-            val choice = estimateChoice.copy(checked = confirmed,
-                pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = sliced?.shownSlice,
-                designId = sliced?.designId, printCheckId = project.printCheckId.takeIf { confirmed })
-            val plate = expectedPlate
-            // The printer this preview was sliced for, as the computer named it: if the default moved since, it refuses.
-            val printer = sliced?.destinationId?.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }
-            scope.launch {
-                try {
-                    state.show(app.companion.print(id, choice, plate, expectedDestinationId = printer))
-                    printing()
-                } catch (e: CompanionException) {
-                    problem = e.message
-                    // Refused because the default moved: show the printer the computer uses now, and preview it there.
-                    if ("defaultPrinter" in capabilities) state.scope.launch { state.loadPrinters() }
-                } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
+        if (sliced != null) {
+            PrimaryButton(
+                if (working) "Sending to the printer…" else "Print on ${destination?.name ?: "printer"}",
+                Modifier.fillMaxWidth().padding(16.dp).testTag("print-submit"),
+                enabled = readyToSlice && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
+                    pauseLayers != null && sliceRefusal == null && (!uncertain || checked),
+                icon = CIcons.Printer,
+            ) {
+                working = true; problem = null
+                // Everything as it is on screen at this press, the checked send too: what the project says later never replaces it.
+                val confirmed = uncertain && checked
+                val choice = estimateChoice.copy(checked = confirmed,
+                    pauseBeforeLayers = pauseLayers ?: emptyList(), sliceSha256 = sliced.shownSlice,
+                    designId = sliced.designId, printCheckId = project.printCheckId.takeIf { confirmed })
+                val plate = expectedPlate
+                // The printer this preview was sliced for, as the computer named it: if the default moved since, it refuses.
+                val printer = sliced.destinationId.takeIf { it.isNotBlank() && "defaultPrinter" in capabilities }
+                scope.launch {
+                    try {
+                        state.show(app.companion.print(id, choice, plate, expectedDestinationId = printer))
+                        printing()
+                    } catch (e: CompanionException) {
+                        problem = e.message
+                        // Refused because the default moved: show the printer the computer uses now, and preview it there.
+                        if ("defaultPrinter" in capabilities) state.scope.launch { state.loadPrinters() }
+                    } catch (e: Exception) { problem = CompanionException.unreachable.message } finally { working = false }
+                }
+            }
+        } else {
+            PrimaryButton(
+                if (estimating) "Slicing…" else "Slice to Print",
+                Modifier.fillMaxWidth().padding(16.dp).testTag("slice-to-print"),
+                enabled = readyToSlice && !estimating && !working && !printAway && !choosingPlate && canPrepare && !plateChanged &&
+                    pauseLayers != null && !wrongDesign,
+                icon = CIcons.Printer,
+            ) { sliceNow() }
+        }
+    }
+}
+
+private data class LivePreviewSwatch(val label: String, val colour: String, val opacity: FilamentOpacity)
+
+/** Compact circle chips with concise short slot + material captions (e.g. "1 · PLA", "7 · PETG"), never truncating
+ *  long H3C nozzle labels; full details stay in the wide header above. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpoolChipGrid(
+    trays: List<PrinterFilament>,
+    blocked: List<UnavailableSpool>,
+    selectedSlot: Int?,
+    enabled: Boolean,
+    select: (PrinterFilament) -> Unit,
+) {
+    for (external in listOf(false, true)) {
+        val available = trays.filter { it.isExternal == external }
+        val unavailable = blocked.filter { it.isExternal == external }
+        if (external && (available.isNotEmpty() || unavailable.isNotEmpty())) SectionTitle("External spool")
+        if (available.isNotEmpty()) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                available.forEach { f ->
+                    val selected = selectedSlot == f.slot
+                    Column(
+                        Modifier.width(78.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) Palette.card else Color.Transparent)
+                            .border(1.dp, if (selected) Palette.filament else Color.Transparent, RoundedCornerShape(12.dp))
+                            .clickable(enabled = enabled, role = Role.Button) { select(f) }
+                            .semantics { contentDescription = f.title }
+                            .testTag("spool-chip-${f.slot}")
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilamentSwatch(f.colour, 36, f.resolvedOpacity, selected)
+                        Text(
+                            f.shortChipCaption,
+                            fontSize = 11.sp,
+                            color = if (selected) Color.White else Palette.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
             }
         }
+        unavailable.forEach { UnavailableSpoolRow(it, dot = true) }
     }
 }
 
 /**
  * The printer MCP's pictures of the exact sliced file Print sends (Nov 5), never a design render or a thumbnail the
- * file carried along. While it slices, or when the installed MCP can't draw them, the reason.
+ * file carried along. While tapping spools, keeps showing the last preview with the newly chosen color(s) and opacity
+ * applied immediately instead of blanking out.
  */
 @Composable
-private fun WhatWillPrint(estimate: SliceEstimate?, estimating: Boolean, mcp: String?) {
-    val preview = estimate?.preview?.takeIf { estimate.shownSlice != null && !estimating }
+private fun WhatWillPrint(
+    estimate: SliceEstimate?,
+    retainedPreview: SliceEstimate?,
+    estimating: Boolean,
+    liveColours: List<LivePreviewSwatch>,
+    mcp: String?,
+) {
+    val active = estimate?.takeIf { it.shownSlice != null }
+    val shown = active ?: retainedPreview?.takeIf { it.shownSlice != null }
+    val preview = shown?.preview
+    val pendingTint = active == null && liveColours.isNotEmpty()
     val pictures = remember(preview?.sha256) {
         preview?.views?.map { view ->
             view to runCatching { android.util.Base64.decode(view.png, android.util.Base64.DEFAULT) }.getOrNull()
@@ -590,21 +720,67 @@ private fun WhatWillPrint(estimate: SliceEstimate?, estimating: Boolean, mcp: St
         }.orEmpty()
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (liveColours.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().testTag("live-preview-colours").semantics(mergeDescendants = true) {},
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                liveColours.forEach { swatch ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilamentSwatch(swatch.colour, 16, swatch.opacity)
+                        Text(
+                            if (swatch.opacity == FilamentOpacity.OPAQUE) swatch.label else "${swatch.label} (${swatch.opacity.wire})",
+                            color = Palette.secondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
         when {
             preview != null -> {
+                val primary = liveColours.firstOrNull()
+                val previewAlpha = when {
+                    !pendingTint || primary == null -> 1f
+                    primary.opacity == FilamentOpacity.CLEAR -> 0.45f
+                    primary.opacity == FilamentOpacity.TRANSLUCENT -> 0.72f
+                    else -> 1f
+                }
                 pictures.forEach { (view, image) ->
                     image?.let {
-                        Image(it, view.label, Modifier.fillMaxWidth().aspectRatio(view.width.toFloat() / view.height.coerceAtLeast(1))
-                            .clip(RoundedCornerShape(14.dp)).background(Color.White), contentScale = ContentScale.Fit)
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(view.width.toFloat() / view.height.coerceAtLeast(1))
+                                .clip(RoundedCornerShape(14.dp)).background(Color.White).testTag("print-preview-image")
+                        ) {
+                            Image(it, view.label, Modifier.fillMaxSize().alpha(previewAlpha), contentScale = ContentScale.Fit)
+                            if (pendingTint && primary != null) {
+                                Box(
+                                    Modifier.fillMaxSize()
+                                        .background(hexColor(primary.colour).copy(alpha = if (primary.opacity == FilamentOpacity.CLEAR) 0.08f else 0.16f))
+                                        .testTag("live-preview-tint")
+                                )
+                            }
+                        }
                     }
                     Text(view.label, color = Palette.secondary, fontSize = 12.sp)
                 }
-                Text("Drawn from the sliced file Print sends.", color = Palette.secondary, fontSize = 11.sp)
+                Text(
+                    when {
+                        estimating -> "Slicing it to show you…"
+                        active == null -> "Tap Slice to Print to update the slice for your new choices."
+                        else -> "Drawn from the sliced file Print sends."
+                    },
+                    color = Palette.secondary,
+                    fontSize = 11.sp,
+                )
             }
             estimating -> Text("Slicing it to show you…", color = Palette.secondary)
             estimate != null -> Text("Update ${mcp?.takeIf { it.isNotBlank() } ?: "your printer service"} in Settings → Printers so Counterpart can show you what will print.",
                 color = Palette.needsYou)
-            else -> Text("Nothing to show yet.", color = Palette.secondary)
+            else -> Text("Choose your filament and settings, then tap Slice to Print.", color = Palette.secondary)
         }
     }
 }

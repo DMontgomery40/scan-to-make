@@ -1228,10 +1228,35 @@ fieldset.waits:disabled { opacity: 0.6; }
 }
 .library-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px 4px;
   border-bottom: 1px solid #dde4d7;
+}
+.copy-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none !important;
+}
+.copy-controls button {
+  padding: 2px 8px;
+  min-width: 28px;
+}
+.copy-colors {
+  flex: 1 0 100% !important;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 24px;
+}
+.copy-colors > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
 }
 .library-row > div, .library-row > label {
   flex: 1;
@@ -1354,15 +1379,70 @@ fieldset.waits:disabled { opacity: 0.6; }
   grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
   gap: 8px;
 }
-.spool-rack > div {
+.spool-rack > div,
+.spool-rack > button.spool-chip {
   display: grid;
   align-content: start;
+  justify-items: center;
+  text-align: center;
   gap: 6px;
   border-radius: 10px;
-  padding: 10px;
+  padding: 10px 8px;
   background: #eaf0e5;
+  border: 2px solid transparent;
   overflow-wrap: anywhere;
   font-size: 12px;
+}
+.spool-rack > button.spool-chip.selected {
+  border-color: #4b8050;
+  background: #dde8d5;
+}
+.spool-chip-caption {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.selected-spool-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eaf0e5;
+  margin-bottom: 10px;
+}
+.selected-spool-header > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.selected-spool-header small {
+  color: #5d6b57;
+  font-size: 12px;
+}
+.live-preview-colours {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #5d6b57;
+}
+.live-preview-colours > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.preview-frame {
+  position: relative;
+}
+.live-preview-tint {
+  position: absolute;
+  inset: 0;
+  border-radius: 14px;
+  pointer-events: none;
 }
 .spool-rack .swatch {
   width: 24px;

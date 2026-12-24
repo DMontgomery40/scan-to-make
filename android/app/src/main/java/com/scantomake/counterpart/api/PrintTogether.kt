@@ -10,29 +10,34 @@ data class PlateLayoutItem(val id: String, val updatedAtMs: Long, val filament: 
 }
 
 /**
- * Print Together's choices (port of the Mac's `PlatePlan`): the project it opened on, the other finished STL
- * projects it can join, which are picked, and which pick shares a spool with which. Colours are numbered in the order
- * projects are picked, so joining or leaving a colour never renumbers the rest out of sequence. Immutable: every
- * change returns the next plan.
+ * Print Together's choices (port of the Mac's `PlatePlan`): the project it opened on, the other finished STL or 3MF
+ * projects it can join, which copies are picked (including repeated copies of the same project), and which copy shares
+ * a spool with which. Colours are numbered in pick order, so joining or leaving a colour never renumbers the rest out
+ * of sequence. Immutable: every change returns the next plan.
  */
 data class PlatePlan(
     val id: String,
     val printer: PrinterDestination,
     val projects: List<Project>,
-    val selected: List<String>,
-    private val groups: Map<String, Int>,
+    val entries: List<Entry>,
     val shared: Boolean = false,
+    private val nextKey: Int = 1,
     private val nextGroup: Int = 1,
 ) {
+    /** One placed copy of a project on the plate: [key] distinguishes repeated copies so each can have its own spool. */
+    data class Entry(val key: Int, val projectId: String, val group: Int)
+
     companion object {
         const val LIMIT = 64
         private val STATES = setOf(Project.State.Ready, Project.State.Printed, Project.State.Confirmed, Project.State.Sent, Project.State.Failed)
 
-        /** A finished, checked design saved as an STL, with no print whose result is unknown (the companion's own rule). */
+        /** A finished, checked design saved as an STL or 3MF, with no print whose result is unknown (the companion's own rule). */
         fun canUse(project: Project): Boolean {
             val model = project.current?.model ?: return false
+            val lower = model.lowercase()
             return project.state in STATES && project.current.draft == null && !project.printNeedsCheck &&
-                model.lowercase().endsWith(".stl") && !model.startsWith("/") && model.split("/").none { it.isEmpty() || it == "." || it == ".." }
+                (lower.endsWith(".stl") || lower.endsWith(".3mf")) &&
+                !model.startsWith("/") && model.split("/").none { it.isEmpty() || it == "." || it == ".." }
         }
 
         /** Home has no anchor project. Prefer the default only if it can prepare this plate now. */
@@ -42,45 +47,100 @@ data class PlatePlan(
             val printer = catalog.resolved(null)?.takeIf { it.offersPlateLayout }
                 ?: printers.firstOrNull { it.offersPlateLayout } ?: printers.firstOrNull() ?: return null
             val eligible = projects.filter { it.id !in busy && !it.isArchived && canUse(it) }
-            return if (eligible.size < 2) null else PlatePlan("", printer, eligible, emptyList(), emptyMap())
+            return if (eligible.isEmpty()) null else PlatePlan("", printer, eligible, emptyList())
         }
 
-        /** The plan Print Together opens with: [starting] picked, every other usable project not [busy] offered. */
+        /** The plan Print Together opens with: one copy of [starting] picked, every other usable project not [busy] offered. */
         fun start(starting: Project, printer: PrinterDestination, library: List<Project>, busy: Set<String> = emptySet()) = PlatePlan(
             id = starting.id, printer = printer,
             projects = listOf(starting) + library.filter { it.id != starting.id && it.id !in busy && canUse(it) },
-            selected = listOf(starting.id), groups = mapOf(starting.id to 0), nextGroup = 1,
+            entries = listOf(Entry(0, starting.id, 0)), nextKey = 1, nextGroup = 1,
         )
     }
 
-    fun isSelected(projectId: String) = projectId in groups
+    /** Picked project IDs in pick order (may contain repeated IDs for multiple copies). */
+    val selected: List<String> get() = entries.map { it.projectId }
 
-    /** Picks or unpicks a project; the project it opened on always stays, and at most [LIMIT] are picked. */
+    fun isSelected(projectId: String) = entries.any { it.projectId == projectId }
+
+    fun countOf(projectId: String): Int = entries.count { it.projectId == projectId }
+
+    fun entriesOf(projectId: String): List<Entry> = entries.filter { it.projectId == projectId }
+
+    /** Picks or unpicks a project; the project it opened on always keeps at least one copy, and at most [LIMIT] copies are picked. */
     fun toggle(projectId: String): PlatePlan = when {
         projectId == id -> this
-        projectId in groups -> copy(selected = selected - projectId, groups = groups - projectId)
-        selected.size >= LIMIT || projects.none { it.id == projectId } -> this
-        else -> copy(selected = selected + projectId, groups = groups + (projectId to nextGroup), nextGroup = nextGroup + 1)
+        isSelected(projectId) -> copy(entries = entries.filterNot { it.projectId == projectId })
+        entries.size >= LIMIT || projects.none { it.id == projectId } -> this
+        else -> copy(entries = entries + Entry(nextKey, projectId, nextGroup), nextKey = nextKey + 1, nextGroup = nextGroup + 1)
     }
 
-    /** Shares [other]'s spool, or (null) gives the project its own. */
+    /** Adds another copy of [projectId] with its own spool group, up to [LIMIT] total models on the plate. */
+    fun addCopy(projectId: String): PlatePlan {
+        if (entries.size >= LIMIT || projects.none { it.id == projectId }) return this
+        return copy(entries = entries + Entry(nextKey, projectId, nextGroup), nextKey = nextKey + 1, nextGroup = nextGroup + 1)
+    }
+
+    /** Removes the last copy of [projectId]; the project Print Together opened on always keeps at least one copy. */
+    fun removeCopy(projectId: String): PlatePlan {
+        val last = entries.lastOrNull { it.projectId == projectId } ?: return this
+        if (projectId == id && countOf(projectId) <= 1) return this
+        return copy(entries = entries.filterNot { it.key == last.key })
+    }
+
+    /** Removes a specific copy by [entryKey]; the anchored project always keeps at least one copy. */
+    fun removeEntry(entryKey: Int): PlatePlan {
+        val entry = entries.firstOrNull { it.key == entryKey } ?: return this
+        if (entry.projectId == id && countOf(entry.projectId) <= 1) return this
+        return copy(entries = entries.filterNot { it.key == entryKey })
+    }
+
+    /** Shares [other]'s first copy's spool with [projectId]'s first copy, or (null) gives it its own. */
     fun useColour(projectId: String, other: String?): PlatePlan {
-        if (projectId !in groups) return this
-        val group = other?.let { groups[it] }
-        return if (group != null) copy(groups = groups + (projectId to group))
-        else copy(groups = groups + (projectId to nextGroup), nextGroup = nextGroup + 1)
+        val entry = entries.firstOrNull { it.projectId == projectId } ?: return this
+        val target = other?.let { oid -> entries.firstOrNull { it.projectId == oid }?.key }
+        return useEntryColour(entry.key, target)
+    }
+
+    /** Shares [otherEntryKey]'s spool with [entryKey], or (null) gives [entryKey] its own spool group. */
+    fun useEntryColour(entryKey: Int, otherEntryKey: Int?): PlatePlan {
+        if (entries.none { it.key == entryKey }) return this
+        val group = otherEntryKey?.let { key -> entries.firstOrNull { it.key == key }?.group }
+        return if (group != null) copy(entries = entries.map { if (it.key == entryKey) it.copy(group = group) else it })
+        else copy(entries = entries.map { if (it.key == entryKey) it.copy(group = nextGroup) else it }, nextGroup = nextGroup + 1)
     }
 
     fun sharing(value: Boolean) = copy(shared = value)
 
-    /** Each picked project with its colour number, in pick order; one colour for all with a shared spool. */
+    /** Distinct display label for [entryKey], numbering repeated copies as the companion does ("Clip", "Clip (2)"). */
+    fun labelFor(entryKey: Int): String {
+        val entry = entries.firstOrNull { it.key == entryKey } ?: return ""
+        val project = projects.firstOrNull { it.id == entry.projectId } ?: return ""
+        val base = ProjectWords.title(project)
+        val same = entriesOf(entry.projectId)
+        val index = same.indexOfFirst { it.key == entryKey }
+        return if (same.size <= 1 || index <= 0) base else "$base (${index + 1})"
+    }
+
+    /** The colour number (1…N) assigned to [entryKey], or null if not picked. */
+    fun colourFor(entryKey: Int): Int? {
+        if (entries.none { it.key == entryKey }) return null
+        if (shared) return 1
+        val numbers = LinkedHashMap<Int, Int>()
+        for (entry in entries) {
+            val number = numbers.getOrPut(entry.group) { numbers.size + 1 }
+            if (entry.key == entryKey) return number
+        }
+        return null
+    }
+
+    /** Each picked copy with its colour number, in pick order; one colour for all with a shared spool. */
     val items: List<PlateLayoutItem> get() {
         val numbers = LinkedHashMap<Int, Int>()
-        return selected.mapNotNull { pid ->
-            val project = projects.firstOrNull { it.id == pid } ?: return@mapNotNull null
-            val group = groups[pid] ?: return@mapNotNull null
-            val number = numbers.getOrPut(group) { numbers.size + 1 }
-            PlateLayoutItem(pid, project.updatedAtMs.toLong(), if (shared) 1 else number)
+        return entries.mapNotNull { entry ->
+            val project = projects.firstOrNull { it.id == entry.projectId } ?: return@mapNotNull null
+            val number = numbers.getOrPut(entry.group) { numbers.size + 1 }
+            PlateLayoutItem(entry.projectId, project.updatedAtMs.toLong(), if (shared) 1 else number)
         }
     }
 
@@ -89,12 +149,12 @@ data class PlatePlan(
     /** The printer's spool limit for one plate, when these picks use more spools than it allows. */
     val exceededSpoolLimit: Int? get() {
         val limit = printer.capabilities?.plateFilamentLimit ?: return null
-        return if (!shared && groups.values.toSet().size > limit) limit else null
+        return if (!shared && entries.map { it.group }.toSet().size > limit) limit else null
     }
 
     val canCreate: Boolean get() = printer.offersPlateLayout && items.size >= 2 && exceededSpoolLimit == null
 
-    /** The request body: the printer and every picked project with its colour group. */
+    /** The request body: the printer and every picked copy with its colour group. */
     fun body(): JsonObject = JsonObject(mapOf("destinationId" to JsonPrimitive(printer.id), "items" to JsonArray(items.map { it.toJson() })))
 }
 
@@ -122,7 +182,7 @@ class PrintDesign {
     /** The person chose a plate of [model] in this sheet. Another file than the known design's has a design of its own, perhaps not named yet. */
     fun chose(model: String?) { chosenFile = model }
 
-    fun changes(designId: String?, model: String?): Int {
+    fun changes(designId: String?, model: String? = null): Int {
         if (designId != null) {
             if (designId != known) { if (known != null) changes++; known = designId }
             file = model

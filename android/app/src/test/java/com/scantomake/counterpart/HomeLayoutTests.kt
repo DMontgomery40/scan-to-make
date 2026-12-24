@@ -1585,8 +1585,11 @@ class HomeLayoutTests {
                 else -> json(503, mapOf("error" to "unexpected request"))
             } }.also { transport = it }
         }
+        compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/colour-mapping") } }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", transport.paths.none { it.endsWith("/estimate") })
+        tapSlice()
         compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
-        assertTrue(transport.paths.any { it.endsWith("/colour-mapping") })
         assertTrue(transport.paths.none { it.endsWith("/filaments") })
         compose.onAllNodes(hasText("Filament")).assertCountEquals(0)
         val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
@@ -1607,10 +1610,17 @@ class HomeLayoutTests {
         fun estimates() = transport.calls.filter { it.request.url.endsWith("/estimate") }.map {
             WireJson.parseToJsonElement(String(it.request.body!!)).jsonObject["filament"]?.jsonObject?.get("filamentId")?.jsonPrimitive?.content
         }
-        compose.waitUntil(10_000) { estimates().isNotEmpty() }
-        assertEquals("GFA00", estimates().last())
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-chip-2").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", estimates().isEmpty())
         compose.onNodeWithText("Black PLA is feeding the printer now.", substring = true).assertExists()
-        compose.onNodeWithText("Teal PETG").performScrollTo().performClick()
+        tapSlice()
+        compose.waitUntil(10_000) { estimates().size == 1 }
+        assertEquals("GFA00", estimates().last())
+        compose.onNodeWithTag("spool-chip-2").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("0 auto-slices on spool tap", 1, estimates().size)
+        tapSlice()
         compose.waitUntil(10_000) { estimates().lastOrNull() == "GFG01" }
         compose.onNodeWithText("The preview uses the selected spool.").assertExists()
         compose.onAllNodes(hasText("Black PLA is feeding the printer now.", substring = true)).assertCountEquals(0)
@@ -1636,6 +1646,9 @@ class HomeLayoutTests {
         compose.onNodeWithText("Read Again").performScrollTo().assertExists()
         assertEquals(0, estimates.get())
         compose.onNodeWithText("Read Again").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, estimates.get())
+        compose.onNodeWithTag("slice-to-print").performClick()
         compose.waitUntil(10_000) { estimates.get() == 1 }
         compose.onNodeWithText("Check the loaded spool against the preset.").assertExists()
     }
@@ -1663,6 +1676,12 @@ class HomeLayoutTests {
         compose.waitForIdle()
         assertTrue(fake.paths.none { it.contains("/v1/objects/$PROJECT/") })
         compose.onNodeWithText("Office").performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            fake.paths.any { it.endsWith("/filaments") } && fake.paths.any { it.endsWith("/colour-mapping") }
+        }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices when switching printers", fake.paths.none { it.endsWith("/estimate") })
+        tapSlice()
         compose.waitUntil(10_000) { fake.paths.any { it.endsWith("/estimate") } }
         val operations = fake.paths.filter { it.contains("/v1/objects/$PROJECT/") }.map { it.substringAfterLast('/') }
         assertEquals("printer", operations.first())
@@ -1688,18 +1707,21 @@ class HomeLayoutTests {
             else -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "not here")))
         } }.also { transport = it } }
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Letters and inscription")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", transport.paths.none { it.endsWith("/estimate") })
+        tapSlice()
         compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
         val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
         org.junit.Assert.assertTrue(WireJson.parseToJsonElement(String(preview.body!!)).jsonObject.containsKey("filaments"))
         compose.onNodeWithText("Colors").assertExists()
-        compose.onNodeWithText("body").assertExists()
+        compose.onAllNodesWithText("body").onFirst().assertExists()
         compose.onNodeWithText("A1 · Black PLA Basic").assertExists()
         compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
         compose.onNodeWithContentDescription("Spool for Letters and inscription, A2 · Sunflower Yellow PLA Basic").assertExists()
         // Accessibility retains the full name even when maxLines clips the visible label.
         for (text in listOf("Letters and inscription", "A2 · Sunflower Yellow PLA Basic")) {
             val layout = mutableListOf<TextLayoutResult>()
-            compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+            compose.onAllNodesWithText(text, useUnmergedTree = true).onFirst().performScrollTo().assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
             org.junit.Assert.assertFalse("$text was clipped", layout.single().hasVisualOverflow)
         }
@@ -1712,7 +1734,7 @@ class HomeLayoutTests {
     }
 
     private val mixedFeeds by lazy { parseObject(contractFixture("mixed-feeds.json").readText())!! }
-    private val FEED_REFUSAL = "One print feeds from one source: put every colour on AMS spools, or every colour on the external spool."
+    private val FEED_REFUSAL = "One print feeds from one source: put every color on AMS spools, or every color on the external spool."
     private val prints = java.util.Collections.synchronizedList(mutableListOf<JsonObject>())
     /** Print on a printer whose external spool is loaded by hand; the slices' bodies, as they are asked for, and [prints]. */
     private fun mixedFeedSheet(spools: JsonObject? = null, colours: JsonObject? = null): List<JsonObject> {
@@ -1730,28 +1752,36 @@ class HomeLayoutTests {
     }
     /** Presses Print and gives back what the shown slice was asked with, and what was printed. */
     private fun sliceAndPrint(slices: List<JsonObject>): List<JsonObject> {
+        if (compose.onAllNodesWithTag("slice-to-print").fetchSemanticsNodes().isNotEmpty()) tapSlice()
         compose.waitUntil(10_000) { runCatching { printButton().assertIsEnabled() }.isSuccess }
         printButton().performClick()
         compose.waitUntil(10_000) { prints.isNotEmpty() }
         return listOf(slices.last(), prints.single())
     }
     private val HAND_NOTE = JsonPrimitive("Load this spool by hand before you print.")
-    private fun printButton() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction())
-    /** On screen without scrolling, just above Print. */
+    private fun printButton() = compose.onNodeWithTag("print-submit")
+    private fun sliceButton() = compose.onNodeWithTag("slice-to-print")
+    private fun primaryAction() = if (compose.onAllNodesWithTag("print-submit").fetchSemanticsNodes().isNotEmpty()) printButton() else sliceButton()
+    /** On screen without scrolling, just above the primary action button. */
     private fun loadingNoteIsBesidePrint() {
         compose.onNodeWithTag("spool-loading-254").assertIsDisplayed().assertTextEquals("External · Red PLA Basic", "Load this spool by hand before you print.")
-        assertTrue(compose.onNodeWithTag("spool-loading-254").fetchSemanticsNode().boundsInRoot.bottom <= printButton().fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(compose.onNodeWithTag("spool-loading-254").fetchSemanticsNode().boundsInRoot.bottom <= primaryAction().fetchSemanticsNode().boundsInRoot.top)
     }
 
     /** The computer says one print here can use both feeds: the sheet doesn't refuse it, and says how to load the external spool. */
     @Test fun spoolsFromTwoFeedsPrintTogetherWhenTheComputerSaysSo() {
         val slices = mixedFeedSheet(colours = mixedFeeds.getValue("colours").jsonObject)
-        compose.waitUntil(10_000) { slices.isNotEmpty() }
-        assertEquals(listOf(0, 254), slices.last().getValue("filaments").jsonArray.map { it.jsonObject.slot })
-        compose.waitUntil(10_000) { runCatching { printButton().assertIsEnabled() }.isSuccess }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-loading-254").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", slices.isEmpty())
         compose.onNodeWithText(FEED_REFUSAL).assertDoesNotExist()
         loadingNoteIsBesidePrint()
         compose.onNodeWithText("#FF0000 isn’t loaded. Closest loaded: External Red PLA Basic.").assertExists()
+        tapSlice()
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        assertEquals(listOf(0, 254), slices.last().getValue("filaments").jsonArray.map { it.jsonObject.slot })
+        compose.waitUntil(10_000) { runCatching { printButton().assertIsEnabled() }.isSuccess }
+        loadingNoteIsBesidePrint()
         for (body in sliceAndPrint(slices)) {
             val (black, external) = body.getValue("filaments").jsonArray.map { it.jsonObject }
             assertEquals(listOf(0, 254), listOf(black.slot, external.slot))
@@ -1765,11 +1795,14 @@ class HomeLayoutTests {
         val slices = mixedFeedSheet(colours = JsonObject(mixedFeeds.getValue("colours").jsonObject - "mixedFeeds"))
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(FEED_REFUSAL)).fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
-        printButton().assertIsNotEnabled()
+        sliceButton().assertIsNotEnabled()
         assertTrue(slices.isEmpty())
         loadingNoteIsBesidePrint()
         compose.onNodeWithContentDescription("Spool for Letters, External · Red PLA Basic").performScrollTo().performClick()
         compose.onNodeWithText("A2 · White PLA Basic").performClick()
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on spool change", slices.isEmpty())
+        tapSlice()
         compose.waitUntil(10_000) { slices.isNotEmpty() }
         assertEquals(listOf(0, 1), slices.last().getValue("filaments").jsonArray.map { it.jsonObject.slot })
         compose.onNodeWithText(FEED_REFUSAL).assertDoesNotExist()
@@ -1779,15 +1812,21 @@ class HomeLayoutTests {
     /** One spool for the whole model: its loading note comes and goes with the choice. */
     @Test fun theChosenSpoolSaysHowToLoadItBesidePrint() {
         val slices = mixedFeedSheet(spools = mixedFeeds.getValue("spools").jsonObject)
-        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-chip-254").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", slices.isEmpty())
         compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
-        compose.onNodeWithText("Red PLA Basic").performScrollTo().performClick()
+        compose.onNodeWithTag("spool-chip-254").performScrollTo().performClick()
         loadingNoteIsBesidePrint()
-        compose.waitUntil(10_000) { slices.last().getValue("filament").jsonObject.slot == 254 }
+        assertTrue("0 auto-slices on spool tap", slices.isEmpty())
+        tapSlice()
+        compose.waitUntil(10_000) { slices.lastOrNull()?.get("filament")?.jsonObject?.slot == 254 }
         assertEquals(HAND_NOTE, slices.last().getValue("filament").jsonObject["manualFeedNote"])
-        compose.onNodeWithText("Black PLA Basic").performScrollTo().performClick()
+        compose.onNodeWithTag("spool-chip-0").performScrollTo().performClick()
         compose.onNodeWithTag("spool-loading-254").assertDoesNotExist()
-        compose.waitUntil(10_000) { slices.last().getValue("filament").jsonObject.slot == 0 }
+        assertEquals("still 1 slice after switching back", 1, slices.size)
+        tapSlice()
+        compose.waitUntil(10_000) { slices.lastOrNull()?.get("filament")?.jsonObject?.slot == 0 }
         for (body in sliceAndPrint(slices)) assertTrue("manualFeedNote" !in body.getValue("filament").jsonObject)
     }
 
@@ -1795,8 +1834,12 @@ class HomeLayoutTests {
     @Test fun theOneProposedSpoolGoesBackWithItsLoadingNote() {
         val external = mixedFeeds.getValue("spools").jsonObject.getValue("filaments").jsonArray.last().jsonObject
         val slices = mixedFeedSheet(spools = parseObject("""{"filaments":[${JsonObject(external + ("suggested" to JsonPrimitive(true)))}]}""")!!)
-        compose.waitUntil(10_000) { slices.isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-loading-254").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        assertTrue("0 auto-slices on open", slices.isEmpty())
         loadingNoteIsBesidePrint()
+        tapSlice()
+        compose.waitUntil(10_000) { slices.isNotEmpty() }
         for (body in sliceAndPrint(slices)) assertEquals(HAND_NOTE, body.getValue("filament").jsonObject["manualFeedNote"])
     }
 
@@ -2263,10 +2306,16 @@ class HomeLayoutTests {
         state.catalog.value = PrinterCatalog(listOf(PrinterDestination("live", "Desk", state = "ready",
             capabilities = PrinterDestination.Capabilities(filaments = "ams", customFilaments = true))), "live")
         compose.setContent { WithApp { PrintSheetScreen(T_CLIP, close = {}, printing = {}) } }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, estimates.size)
+        compose.onNodeWithTag("slice-to-print").performClick()
         compose.waitUntil(10_000) { estimates.size == 1 }
         compose.onNodeWithText("Printer default").performScrollTo().performClick()
         compose.onAllNodesWithText("Silk · PLA").assertCountEquals(0)
         compose.onNodeWithText("Teal · PETG").performClick()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, estimates.size)
+        compose.onNodeWithTag("slice-to-print").performClick()
         compose.waitUntil(10_000) { estimates.size == 2 }
         assertEquals(T_HOOK, estimates.last().getValue("libraryFilamentId").jsonPrimitive.content)
     }
@@ -2306,9 +2355,9 @@ class HomeLayoutTests {
             HttpReply(201, """{"object":{"id":"$T_PLATE","title":"Cable clip + Wall hook + Caliper card","state":"ready","createdAtMs":5,"updatedAtMs":6,
                 "printerDestinationId":"h3c","current":{"model":"current/plate.3mf","renders":[],"arrangedPlate":true}}}""".toByteArray())
         }
-        compose.onNodeWithText("Give each model its own spot on one plate for H3C. The original projects stay unchanged.").assertExists()
-        // Only finished STL projects are offered: not the designer's 3MF.
-        compose.onAllNodesWithTag("plate-project-e0000000-0000-4000-8000-000000000005").assertCountEquals(0)
+        compose.onNodeWithText("Arrange 2–64 finished STL or 3MF models on one plate for H3C, including repeated copies. The original projects stay unchanged.").assertExists()
+        // Both finished STL and 3MF projects are offered.
+        compose.onAllNodesWithTag("plate-project-e0000000-0000-4000-8000-000000000005").assertCountEquals(1)
         compose.onNodeWithTag("plate-summary").assertTextEquals("1 selected · 1 color")
         compose.onNodeWithTag("create-plate").assertIsNotEnabled()
         // Find a project by its title.
@@ -2387,16 +2436,19 @@ class HomeLayoutTests {
         compose.onNodeWithTag("print-printer-offline").assertTextEquals("P1S is offline. Choose another printer or wait for it to reconnect.")
         compose.waitForIdle()
         assertTrue(transport.paths.toString(), transport.paths.none { it.contains("/v1/objects/$PROJECT/") })
-        compose.onNodeWithText("Print").assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         // An offline card can't be chosen; the live H3C can.
         compose.onNodeWithTag("print-destination-p1s").assertIsNotEnabled()
         compose.onNodeWithTag("print-destination-h3c").performScrollTo().performClick()
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Dock 2 · 0.2 mm High Flow")).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-chip-1").fetchSemanticsNodes().isNotEmpty() }
         val operations = transport.paths.filter { it.contains("/v1/objects/$PROJECT/") }
         assertEquals("POST /v1/objects/$PROJECT/printer", operations.first())
         compose.onAllNodesWithTag("print-printer-offline").assertCountEquals(0)
-        // Each dock's full label (nozzle diameter and flow) is how a person tells the spools apart.
-        compose.onNodeWithText("Dock 6 · 0.6 mm Standard").assertExists()
+        // Each dock's full label (nozzle diameter and flow) is shown in the wide header when selected while chips stay concise.
+        compose.onNodeWithTag("spool-chip-1").performScrollTo().performClick()
+        compose.onNodeWithTag("selected-spool-header").performScrollTo().assertTextContains("Dock 2 · 0.2 mm High Flow", substring = true)
+        compose.onNodeWithTag("spool-chip-5").performScrollTo().performClick()
+        compose.onNodeWithTag("selected-spool-header").performScrollTo().assertTextContains("Dock 6 · 0.6 mm Standard", substring = true)
     }
 
     /** An unpinned project whose default printer is offline shows that printer offline: never another printer the computer wouldn't use. */
@@ -2445,8 +2497,10 @@ class HomeLayoutTests {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText("Dock 2 · 0.2 mm High Flow")).fetchSemanticsNodes().isNotEmpty() }
         p1sRead.complete(Unit)
         compose.waitForIdle()
+        assertTrue("0 auto-slices before user taps Slice to Print", transport.paths.none { it.endsWith("/estimate") })
+        tapSlice()
         compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
-        compose.onNodeWithText("Dock 2 · 0.2 mm High Flow").assertExists()
+        compose.onNodeWithTag("selected-spool-header").assertTextContains("Dock 2 · 0.2 mm High Flow", substring = true)
         compose.onAllNodes(hasText("The printer isn't answering right now.", substring = true)).assertCountEquals(0)
         compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
     }
@@ -2653,11 +2707,16 @@ class HomeLayoutTests {
         compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
     }
 
-    private fun waitForPreview(computer: DefaultPrinterComputer, count: Int = 1) {
-        compose.waitUntil(10_000) { computer.transport.paths.count { it.endsWith("/estimate") } >= count }
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Print") and isEnabled() and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+    private fun tapSlice() {
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("slice-to-print").performClick()
     }
-    private fun pressPrint() = compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).performClick()
+    private fun waitForPreview(computer: DefaultPrinterComputer, count: Int = 1) {
+        tapSlice()
+        compose.waitUntil(10_000) { computer.transport.paths.count { it.endsWith("/estimate") } >= count }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("print-submit") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    }
+    private fun pressPrint() = compose.onNodeWithTag("print-submit").performClick()
     private fun DefaultPrinterComputer.pins() = transport.paths.filter { it == "POST /v1/objects/$PROJECT/printer" }
     private fun DefaultPrinterComputer.printed(): JsonObject {
         compose.waitUntil(5_000) { transport.paths.any { it.endsWith("/$PROJECT/print") } }
@@ -2670,7 +2729,7 @@ class HomeLayoutTests {
         val computer = DefaultPrinterComputer()
         printing(computer)
         waitForPreview(computer)
-        compose.onNodeWithText("Black on $P1S", substring = true).assertExists()
+        compose.onNodeWithTag("selected-spool-header").assertTextContains("Black on $P1S", substring = true)
         pressPrint()
         assertEquals("sliced-on-$P1S", computer.printed()["expectedDestinationId"]!!.jsonPrimitive.content)
         assertEquals(emptyList<String>(), computer.pins())
@@ -2777,14 +2836,14 @@ class HomeLayoutTests {
         it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.TestTag) { "" }.startsWith("unavailable-spool-") })
     private fun printIsHeld(docks: NineDocks) {
         compose.waitForIdle()
-        compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         assertEquals("nothing is sliced without a spool", 0, docks.sliced())
     }
-    /** The spools scroll sideways inside the page: bring their line on screen first. */
+    /** Compact spool chips show short slot + material captions; contentDescription retains the full title. */
     private fun pressDock(dock: Int) {
         compose.onNodeWithText("Choose a spool to see the preview.").performScrollTo()
         compose.onNodeWithText("Filament").performScrollTo()
-        compose.onNodeWithText("AMS-3H $dock").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("AMS-3H $dock · ", substring = true).performScrollTo().performClick()
     }
     /** Each blocked spool says what the computer sent, no more, and pressing it chooses nothing. Dock 5's spool has no name, material, colour or id. */
     private fun allAreBlocked(rows: List<JsonObject>, dots: Boolean = true) {
@@ -2808,9 +2867,11 @@ class HomeLayoutTests {
             "colour" to JsonPrimitive("#00000000")))
         val docks = NineDocks(JsonObject(rack + ("filaments" to JsonArray(listOf(external) + rack.rows("filaments"))))).openPrint()
         waitForText("Choose a spool to see the preview.")
-        for (dock in 1..9) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        for (dock in 1..9) compose.onNodeWithContentDescription("AMS-3H $dock · ", substring = true).assertExists()
         compose.onNodeWithText("External spool").performScrollTo().assertExists()
-        compose.onNodeWithText("8-Ext").performScrollTo().performClick()
+        compose.onNodeWithTag("spool-chip-248").performScrollTo().performClick()
+        assertEquals(0, docks.sliced())
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         assertEquals(248, docks.estimates.last().getValue("filament").jsonObject.slot)
     }
@@ -2819,11 +2880,13 @@ class HomeLayoutTests {
     @Test fun allNineLoadedSpoolsCanBeChosenWithProjectsPresent() {
         val docks = NineDocks(JsonObject(printerSelection("spools", "recovered").unsuggested() - "unavailable")).openPrint()
         waitForText("Choose a spool to see the preview.")
-        for (dock in 1..9) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        for (dock in 1..9) compose.onNodeWithContentDescription("AMS-3H $dock · ", substring = true).assertExists()
         blockedRows().assertCountEquals(0)
         compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
         printIsHeld(docks)
         pressDock(9)
+        assertEquals(0, docks.sliced())
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         assertEquals(36, docks.estimates.last()["filament"]!!.jsonObject.slot)
     }
@@ -2832,11 +2895,13 @@ class HomeLayoutTests {
     @Test fun fourUsableAndFiveBlockedSpoolsAllShowWithProjectsPresent() {
         val docks = NineDocks(printerSelection("spools", "mixed").unsuggested()).openPrint()
         waitForText("Choose a spool to see the preview.")
-        for (dock in listOf(1, 4, 6, 8)) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        for (dock in listOf(1, 4, 6, 8)) compose.onNodeWithContentDescription("AMS-3H $dock · ", substring = true).assertExists()
         assertEquals(5, docks.answer.rows("unavailable").size)
         allAreBlocked(docks.answer.rows("unavailable"))
         printIsHeld(docks)
         pressDock(4)
+        assertEquals(0, docks.sliced())
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         assertEquals(31, docks.estimates.last()["filament"]!!.jsonObject.slot)
         blockedRows().assertCountEquals(5)
@@ -2860,6 +2925,7 @@ class HomeLayoutTests {
 
         docks.answer = printerSelection("spools", "recovered")
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         assertEquals("the suggested one", 28, docks.estimates.last()["filament"]!!.jsonObject.slot)
         blockedRows().assertCountEquals(0)
@@ -2872,25 +2938,27 @@ class HomeLayoutTests {
         val docks = NineDocks(mixed).openPrint()
         waitForText("Choose a spool to see the preview.")
         pressDock(4)
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText("Print") and isEnabled() and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        tapSlice()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("print-submit") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         docks.answer = JsonObject(mapOf("filaments" to JsonArray(mixed.rows("filaments").filter { it.slot != 31 }),
             "unavailable" to JsonArray(mixed.rows("unavailable") + printerSelection("spools", "blocked").rows("unavailable").single { it.slot == 31 })))
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
         compose.waitUntil(10_000) { blockedRows().fetchSemanticsNodes().size == 6 }
         compose.onNodeWithText("Choose a spool to see the preview.").assertExists()
-        compose.onNode(hasText("Print") and androidx.compose.ui.test.hasClickAction()).assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         assertEquals(1, docks.sliced())
         // A read that fails keeps nothing from the one before.
         docks.answers = false
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
         waitForText("The H3C did not answer.")
         blockedRows().assertCountEquals(0)
-        compose.onAllNodes(hasText("AMS-3H 1")).assertCountEquals(0)
+        compose.onAllNodes(hasContentDescription("AMS-3H 1", substring = true)).assertCountEquals(0)
         docks.answers = true
 
         compose.onNodeWithTag("print-destination-$P1S").performScrollTo().performClick()
-        waitForText("A1")
+        compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription("A1", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         blockedRows().assertCountEquals(0)
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 2 }
         assertEquals(P1S, docks.estimates.last()["filament"]!!.jsonObject["destinationId"]!!.jsonPrimitive.content)
     }
@@ -2898,6 +2966,7 @@ class HomeLayoutTests {
     /** A multi-colour model's spool list holds all nine too: the five blocked ones are in it, disabled, with their reasons. */
     @Test fun aPartsSpoolListHoldsTheBlockedSpoolsWithProjectsPresent() {
         val docks = NineDocks(printerSelection("colours", "mixed"), parts = true).openPrint()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         blockedRows().assertCountEquals(0)
         compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").performScrollTo().performClick()
@@ -2905,6 +2974,7 @@ class HomeLayoutTests {
         compose.waitForIdle()
         compose.onNodeWithContentDescription("Spool for body, AMS-3H 1 · Spool 1").assertExists()
         compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 2 }
         assertEquals(listOf(31, 33), docks.estimates.last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
     }
@@ -2924,6 +2994,7 @@ class HomeLayoutTests {
         printIsHeld(docks)
         docks.answer = printerSelection("colours", "recovered")
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         compose.onNodeWithContentDescription("Spool for letters, AMS-3H 5 · Spool 5").assertExists()
         blockedRows().assertCountEquals(0)
@@ -2957,6 +3028,7 @@ class HomeLayoutTests {
         printIsHeld(docks)
         compose.onNodeWithContentDescription("Spool for letters, Choose a spool").performScrollTo().performClick()
         compose.onNodeWithText("AMS-3H 4 · Spool 4").performScrollTo().performClick()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         assertEquals(listOf(28, 31), docks.estimates.last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
     }
@@ -2968,13 +3040,14 @@ class HomeLayoutTests {
         val docks = NineDocks(JsonObject(mixed + ("problem" to problem))).openPrint()
         waitForRefusal(problem.jsonPrimitive.content)
         compose.onNodeWithText("Filament").performScrollTo()
-        compose.onNodeWithText("AMS-3H 4").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("AMS-3H 4 · ", substring = true).performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(2_000)
         waitForRefusal(problem.jsonPrimitive.content)
         compose.onAllNodes(hasText("Choose a spool to see the preview.")).assertCountEquals(0)
         printIsHeld(docks)
         docks.answer = mixed
         compose.onNodeWithText("Read Again").performScrollTo().performClick()
+        tapSlice()
         compose.waitUntil(10_000) { docks.sliced() == 1 }
         compose.onAllNodesWithTag("spool-problem").assertCountEquals(0)
     }
@@ -3015,13 +3088,13 @@ class HomeLayoutTests {
         fun sent(what: String): List<JsonObject> = synchronized(transport.calls) { transport.calls.filter { it.url.endsWith("/$PROJECT/$what") } }
             .map { WireJson.parseToJsonElement(String(it.body!!)).jsonObject }
         fun waitForPreview(count: Int) {
+            tapSlice()
             compose.waitUntil(10_000) { asked("estimate") == count }
             compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         }
-        /** The spools scroll sideways inside the page: bring their line on screen first. */
         fun chooseDock5() {
             compose.onNodeWithText("What will print").performScrollTo()
-            compose.onNodeWithText("AMS-3H 5").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("AMS-3H 5 · ", substring = true).performScrollTo().performClick()
         }
         fun print(): JsonObject {
             compose.onNode(printButton).performClick()
@@ -3029,7 +3102,7 @@ class HomeLayoutTests {
             return sent("print").single()
         }
     }
-    private val printButton = hasText("Print") and androidx.compose.ui.test.hasClickAction()
+    private val printButton = hasTestTag("print-submit")
 
     @Test fun anotherDesignOfTheSamePlateIsPreviewedAgainAndTheChosenSpoolStaysWithProjectsPresent() {
         val computer = DesignComputer("one").openPrint()
@@ -3039,11 +3112,11 @@ class HomeLayoutTests {
         val held = kotlinx.coroutines.CompletableDeferred<Unit>()
         computer.beforeSlicing = { held.await() }
         computer.become("two")
-        compose.onNode(printButton).assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsEnabled().performClick()
         compose.waitUntil(10_000) { computer.asked("estimate") == 3 }
-        compose.onNode(printButton).assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         held.complete(Unit)
-        computer.waitForPreview(3)
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         assertEquals("the loaded spools aren't about a design", 1, computer.asked("filaments"))
         assertEquals(32, computer.sent("estimate").last()["filament"]!!.jsonObject.slot)
         assertTrue(computer.sent("estimate").none { "designId" in it })
@@ -3059,8 +3132,9 @@ class HomeLayoutTests {
         computer.waitForPreview(1)
         assertEquals("spools-for-one", computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content)
         computer.become("two")
-        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "spools-for-two" }
-        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { computer.asked("colour-mapping") == 2 }
+        computer.waitForPreview(2)
+        assertEquals("spools-for-two", computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content)
         val print = computer.print()
         assertEquals("spools-for-two", print["filamentsModelVersion"]!!.jsonPrimitive.content)
         assertEquals("two", print["designId"]!!.jsonPrimitive.content)
@@ -3079,17 +3153,21 @@ class HomeLayoutTests {
         computer.extra += ",\"passes\":[{\"startedAtMs\":3,\"endedAtMs\":4,\"status\":\"unchanged\"}]"
         computer.become("one")
         compose.waitUntil(10_000) { computer.asked("colour-mapping") == 2 }
-        compose.waitUntil(10_000) { computer.asked("estimate") >= 3 }
+        computer.waitForPreview(3)
         assertEquals(picked, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
         // The same design from a file written again: its parts may not be the ones these were picked for.
         computer.version = "written-again"
         computer.extra = computer.extra.replace("\"endedAtMs\":4", "\"endedAtMs\":5")
         computer.become("one")
-        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "written-again" }
+        compose.waitUntil(10_000) { computer.asked("colour-mapping") == 3 }
+        computer.waitForPreview(4)
+        assertEquals("written-again", computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content)
         assertEquals(proposed, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
         computer.version = null
         computer.become("two")
-        compose.waitUntil(10_000) { computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content == "spools-for-two" }
+        compose.waitUntil(10_000) { computer.asked("colour-mapping") == 4 }
+        computer.waitForPreview(5)
+        assertEquals("spools-for-two", computer.sent("estimate").last()["filamentsModelVersion"]!!.jsonPrimitive.content)
         assertEquals(proposed, computer.sent("estimate").last()["filaments"]!!.jsonArray.map { it.jsonObject.slot })
     }
 
@@ -3113,6 +3191,8 @@ class HomeLayoutTests {
         val computer = DesignComputer("one").openPrint()
         computer.design = "two"
         computer.slicedAs = "two"
+        tapSlice()
+        compose.waitUntil(10_000) { state.projects.value.first { it.id == PROJECT }.current?.designId == "two" }
         computer.waitForPreview(2)
         assertEquals("two", state.projects.value.first { it.id == PROJECT }.current?.designId)
         assertEquals("two", computer.print()["designId"]!!.jsonPrimitive.content)
@@ -3120,10 +3200,11 @@ class HomeLayoutTests {
 
     @Test fun aMismatchedDesignStaysBlockedAfterOneReloadWithProjectsPresent() {
         val computer = DesignComputer("one", slicedAs = "from-the-slice").openPrint()
+        tapSlice()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("The model changed. Reopen Print and review it.").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(printButton).assertIsNotEnabled()
+        compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
         assertEquals(0, computer.asked("print"))
         assertEquals("read once, not over and over", 1, computer.transport.paths.count { it == "GET /v1/objects/$PROJECT" })
     }
@@ -3138,15 +3219,160 @@ class HomeLayoutTests {
     @Test fun iCheckedStartsOverForAnotherDesignOfTheSamePlateWithProjectsPresent() {
         val computer = DesignComputer("one", extra = ",\"print\":{\"bundleId\":\"b\",\"uncertain\":true}").openPrint()
         val box = androidx.compose.ui.test.isToggleable()
+        tapSlice()
         compose.waitUntil(10_000) { computer.asked("estimate") == 1 }
+        compose.onNode(printButton).assertIsNotEnabled()
         compose.onNode(box).performScrollTo().performClick()
-        computer.waitForPreview(1)
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         computer.become("two")
         compose.onNode(box).performScrollTo().assertIsOff()
+        tapSlice()
         compose.waitUntil(10_000) { computer.asked("estimate") == 2 }
         compose.onNode(printButton).assertIsNotEnabled()
         compose.onNode(box).performScrollTo().performClick()
-        computer.waitForPreview(2)
+        compose.waitUntil(10_000) { compose.onAllNodes(printButton and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         assertEquals("two", computer.print()["designId"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun printSheetNeverAutoSlicesShowsConciseChipsFullHeaderCopiesDefaultAndRetainsPreviewOnColorSwap() {
+        val estimates = mutableListOf<JsonObject>()
+        val h3cSpools = listOf(
+            mapOf("slot" to 28, "colour" to "#111111", "material" to "PLA", "name" to "Black PLA Basic", "filamentId" to "GFA00",
+                "destinationId" to H3C, "label" to "AMS-3H 1 · 0.4 mm Standard", "feed" to "ams", "suggested" to true),
+            mapOf("slot" to 34, "colour" to "#FF88CC80", "material" to "PETG", "name" to "Translucent Pink PETG", "filamentId" to "GFG02",
+                "destinationId" to H3C, "label" to "AMS-3H 7 · 0.4 mm High Flow", "feed" to "ams", "opacity" to "translucent"),
+            mapOf("slot" to 248, "colour" to "#00000000", "material" to "PETG", "name" to "Clear PETG", "filamentId" to "GFG00",
+                "destinationId" to H3C, "label" to "8-Ext", "feed" to "external", "opacity" to "clear"),
+        )
+        val transport = SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/objects/$PROJECT/filaments" -> json(200, mapOf("filaments" to h3cSpools))
+                "/v1/objects/$PROJECT/colour-mapping" -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                "/v1/objects/$PROJECT/estimate" -> {
+                    synchronized(estimates) { estimates.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject) }
+                    json(200, printerSelection("print", "estimate") + ("destinationId" to H3C))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.capabilities.value = setOf("printCopies")
+        state.projects.value = listOf(stl(PROJECT, "Bracket", ",\"printerDestinationId\":\"$H3C\""))
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination(H3C, "H3C", backend = "bambu-printer-mcp", state = "ready",
+            capabilities = PrinterDestination.Capabilities(filaments = "ams", quality = true, strength = true, copies = true))), H3C)
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-chip-28").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        assertEquals("0 auto-slices on open", 0, synchronized(estimates) { estimates.size })
+
+        // Copies defaults to 1, never "Printer setting" or "From printer profile".
+        compose.onNodeWithTag("copies-value").performScrollTo().assertTextEquals("1")
+        compose.onAllNodesWithText("Printer setting").assertCountEquals(0)
+        compose.onAllNodesWithText("From printer profile").assertCountEquals(0)
+
+        // Concise chip captions under circles ("1 · PLA", "7 · PETG", "8-Ext · PETG"), full nozzle label in wide header.
+        compose.onNodeWithTag("selected-spool-header").performScrollTo().assertTextContains("AMS-3H 1 · 0.4 mm Standard", substring = true)
+        compose.onNodeWithText("1 · PLA").assertExists()
+        compose.onNodeWithText("7 · PETG").assertExists()
+        compose.onNodeWithText("8-Ext · PETG").assertExists()
+
+        // Tapping through spools triggers 0 estimates while updating header and live preview colours immediately.
+        compose.onNodeWithTag("spool-chip-34").performScrollTo().performClick()
+        compose.onNodeWithTag("selected-spool-header").performScrollTo().assertTextContains("AMS-3H 7 · 0.4 mm High Flow", substring = true)
+        compose.onNodeWithTag("spool-chip-248").performScrollTo().performClick()
+        compose.onNodeWithTag("live-preview-colours").performScrollTo().assertTextContains("clear", substring = true)
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        assertEquals("0 auto-slices after tapping colors", 0, synchronized(estimates) { estimates.size })
+
+        // Explicit Slice to Print runs 1 estimate and switches primary action to Print on H3C.
+        tapSlice()
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("print-submit") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, synchronized(estimates) { estimates.size })
+        compose.onNodeWithTag("print-submit").assertTextContains("Print on H3C", substring = true)
+
+        // Tapping another spool afterwards retains the preview with live tint and switches back to Slice to Print with 0 auto-slices.
+        compose.onNodeWithTag("spool-chip-34").performScrollTo().performClick()
+        compose.onNodeWithTag("slice-to-print").assertIsEnabled()
+        compose.onAllNodesWithTag("live-preview-tint").onFirst().assertExists()
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        assertEquals("still 1 estimate until Slice to Print is tapped again", 1, synchronized(estimates) { estimates.size })
+    }
+
+    @Test fun activePassShowsCancelPassDisplaysCancelledStatusAndAllowsDeleting() {
+        val pid = "a1b2c3d4-0000-4000-8000-000000000010"
+        val runningJson = """{"id":"$pid","title":"Clip","instructions":"A clip","state":"touching-up","createdAtMs":1,"updatedAtMs":2,
+            "current":{"model":"current/part.stl","renders":[]},
+            "passes":[{"startedAtMs":1,"stages":[{"id":"working","words":"Designing it","startedAtMs":1}]}]}"""
+        val cancelledJson = """{"id":"$pid","title":"Clip","instructions":"A clip","state":"ready","createdAtMs":1,"updatedAtMs":3,
+            "current":{"model":"current/part.stl","renders":[]},
+            "passes":[{"startedAtMs":1,"endedAtMs":2,"status":"cancelled","words":"Cancelled"}]}"""
+        val seen = mutableListOf<String>()
+        val transport = FakeTransport { req, _ ->
+            val path = req.url.substringAfter(":9077")
+            seen += "${req.method} $path"
+            when {
+                req.method == "POST" && path == "/v1/objects/$pid/cancel-pass" -> HttpReply(200, """{"object":$cancelledJson}""".toByteArray())
+                req.method == "DELETE" && path == "/v1/objects/$pid" -> HttpReply(200, """{"deleted":true}""".toByteArray())
+                req.method == "GET" && path == "/v1/objects/$pid" -> HttpReply(200, """{"object":$runningJson}""".toByteArray())
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        useCompanion(transport)
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        val running = requireNotNull(Project.decode(WireJson.parseToJsonElement(runningJson).jsonObject))
+        state.projects.value = listOf(running)
+        var wentBack = false
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.ProjectScreen(pid, back = { wentBack = true }, print = {}, printing = {}, scan = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("cancel-pass").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("cancel-pass").performScrollTo().assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("pass-cancelled").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("pass-cancelled").assertTextContains("Cancelled", substring = true)
+        assertTrue("POST /v1/objects/$pid/cancel-pass" in seen)
+
+        // Put back into active touching-up state and verify Delete Project works without being blocked.
+        state.projects.value = listOf(running)
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("cancel-pass").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Delete Project").assertIsEnabled().performClick()
+        compose.onNodeWithText("This stops the active pass", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitUntil(5_000) { wentBack }
+        assertTrue("DELETE /v1/objects/$pid" in seen)
+    }
+
+    @Test fun printTogetherScreenAllowsThreeMfAndRepeatedCopies() {
+        val threeMfId = "e0000000-0000-4000-8000-000000000055"
+        val plateId = "f0000000-0000-4000-8000-000000000066"
+        val threeMf = requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"$threeMfId","title":"Bracket","state":"ready","createdAtMs":1,"updatedAtMs":9,
+               "current":{"model":"current/bracket.3mf","renders":[]}}"""
+        ).jsonObject))
+        val h3c = PrinterDestination("h3c", "H3C", state = "ready", capabilities = PrinterDestination.Capabilities(plateLayout = true, plateFilamentLimit = 4))
+        var sentBody: String? = null
+        val transport = FakeTransport { req, _ ->
+            sentBody = req.body?.decodeToString()
+            HttpReply(201, """{"object":{"id":"$plateId","title":"Bracket plate","state":"ready","createdAtMs":10,"updatedAtMs":10,
+                "current":{"model":"current/plate.3mf","renders":[]}}}""".toByteArray())
+        }
+        useCompanion(transport)
+        state.catalog.value = PrinterCatalog(listOf(h3c), h3c.id)
+        state.projects.value = listOf(threeMf)
+        var created: Project? = null
+        val start = com.scantomake.counterpart.api.PlatePlan.start(threeMf, h3c, listOf(threeMf))
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.PrintTogetherScreen(start) { created = it } } }
+        compose.onNodeWithTag("create-plate").assertIsNotEnabled()
+        compose.onNodeWithTag("plate-inc-$threeMfId").performScrollTo().performClick()
+        compose.onNodeWithTag("plate-count-$threeMfId", useUnmergedTree = true).assertTextEquals("2×")
+        compose.onNodeWithTag("plate-summary").assertTextEquals("2 selected · 2 colors")
+        compose.onNodeWithTag("create-plate").assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { created != null }
+        assertEquals(plateId, created?.id)
+        assertEquals(
+            """{"destinationId":"h3c","items":[{"id":"$threeMfId","updatedAtMs":9,"filament":1},{"id":"$threeMfId","updatedAtMs":9,"filament":2}]}""",
+            sentBody,
+        )
     }
 }

@@ -6,6 +6,7 @@ import {
   press,
   fillInput,
   chooseOption,
+  sliceNow,
   waitForSlice,
 } from "./desktop";
 import { App } from "../src/App";
@@ -19,6 +20,7 @@ import {
   spareProblem,
   tintedColour,
   opacityFor,
+  shortSpoolCaption,
   slicerSummary,
 } from "../src/domain";
 import fields from "../src/filament-fields.json";
@@ -324,14 +326,17 @@ for (const multiple of [false, true])
               onClose={() => {}}
             />,
           );
-          await waitForSlice();
+          expect(calls).toHaveLength(0);
+          await sliceNow(page);
+          expect(calls).toHaveLength(1);
           const picker = multiple
             ? '[aria-label="Profile for Lid"]'
             : '[aria-label="Filament Library profile"]';
           expect(page.querySelectorAll(picker + " option")).toHaveLength(2);
           await chooseOption(page, picker, profile.id);
-          expect(desktopButton(page, "Print on H3C").disabled).toBe(true);
-          await waitForSlice();
+          expect(calls).toHaveLength(1);
+          expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+          await sliceNow(page);
           await press(page, "Print on H3C");
           expect(calls).toHaveLength(3);
           const key = multiple ? "libraryFilamentIds" : "libraryFilamentId";
@@ -345,6 +350,92 @@ for (const multiple of [false, true])
       );
     },
   );
+
+test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and defaults copies to 1", async () => {
+  const estimates: Record<string, unknown>[] = [];
+  const sha1 = "a".repeat(64);
+  const sha2 = "b".repeat(64);
+  const printerWithChoices = {
+    ...printer,
+    capabilities: {
+      ...printer.capabilities,
+      quality: true,
+      strength: true,
+      copies: true,
+    },
+  };
+  await withDesktop(
+    (method, params) => {
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "objects.filaments") return loaded;
+      if (method === "objects.colourMapping") return { trays: [], filaments: [] };
+      if (method === "objects.estimate") {
+        estimates.push(params);
+        const sha = estimates.length === 1 ? sha1 : sha2;
+        return {
+          destinationId: "p",
+          seconds: 900,
+          grams: 18.5,
+          layers: 90,
+          sliceSha256: sha,
+          preview: {
+            sha256: sha,
+            views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }],
+          },
+        };
+      }
+      return { object: stl };
+    },
+    async (page, show) => {
+      await show(
+        <PrintSheet
+          project={stl}
+          printers={[printerWithChoices]}
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      await waitForSlice();
+      expect(estimates).toHaveLength(0);
+      // Copies displays 1 by default, never "From printer profile".
+      const copiesInput = page.querySelector<HTMLInputElement>('input[type="number"]')!;
+      expect(copiesInput.value).toBe("1");
+      expect(page.textContent).not.toContain("From printer profile");
+
+      // Compact spool chips show concise "1 · PETG" / "8-Ext · PETG" captions; wide header shows full nozzle details.
+      const captions = [...page.querySelectorAll(".spool-chip-caption")].map((e) => e.textContent);
+      expect(captions).toContain("1 · PETG");
+      expect(captions).toContain("9 · PETG");
+      expect(captions).toContain("8-Ext · PETG");
+      expect(captions.every((c) => !c!.includes("0.4 mm"))).toBe(true);
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain("AMS-3H 1 · 0.4 mm Standard");
+      expect(shortSpoolCaption({ label: "AMS-3H 7 · 0.4 mm High Flow", material: "PETG" })).toBe("7 · PETG");
+
+      // Tapping through multiple spool chips and settings triggers 0 estimates while updating live preview immediately.
+      const chips = [...page.querySelectorAll<HTMLButtonElement>("button.spool-chip")];
+      await act(async () => { chips[2]!.click(); });
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain("AMS-3H 3 · 0.4 mm Standard");
+      await act(async () => { chips[chips.length - 1]!.click(); });
+      expect(page.querySelector('[data-testid="live-preview-colours"]')?.getAttribute("data-preview-opacities")).toBe("clear");
+      await waitForSlice();
+      expect(estimates).toHaveLength(0);
+
+      // Explicit Slice to Print triggers exactly 1 estimate and switches primary button to Print on H3C.
+      await press(page, "Slice to Print");
+      expect(estimates).toHaveLength(1);
+      expect(page.querySelector('img[alt="Top"]')).toBeTruthy();
+      expect(desktopButton(page, "Print on H3C").disabled).toBe(false);
+
+      // Tapping another spool afterwards keeps the preview visible (never blanks out), applies live tint, and does NOT auto-slice.
+      await act(async () => { chips[0]!.click(); });
+      expect(estimates).toHaveLength(1);
+      expect(page.querySelector('img[alt="Top"]')).toBeTruthy();
+      expect(page.querySelector('[data-testid="live-preview-tint"]')).toBeTruthy();
+      expect(page.querySelector('[data-testid="live-preview-colours"]')?.getAttribute("data-preview-opacities")).toBe("translucent");
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+    },
+  );
+});
 
 test("sidebar Print Together bypasses an offline default and allows another target", async () => {
   const printers = [
@@ -361,7 +452,8 @@ test("sidebar Print Together bypasses an offline default and allows another targ
     current: { model: "plate.3mf", renders: [] },
   };
   let sent: unknown;
-  expect(topLevelPlan(printers, [stl])).toBeUndefined();
+  expect(topLevelPlan(printers, [stl])?.projects).toEqual([stl]);
+  expect(topLevelPlan(printers, [])).toBeUndefined();
   expect(topLevelPlan([], projects)).toBeUndefined();
   await withDesktop(
     (method, params) => {

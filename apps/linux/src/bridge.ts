@@ -75,6 +75,8 @@ export const saveFilament = (draft: SpareFilamentDraft) => call<Library>("filame
 export const removeFilament = (id: string) => call<Library>("filaments.remove", { id });
 export const makePlate = (destinationId: string, items: PlateLayoutItem[]) =>
   call<{ object: Project }>("objects.makePlate", { destinationId, items });
+export const cancelPass = (id: string) =>
+  call<{ object: Project }>("objects.cancelPass", { id });
 
 // Only a definite refusal from the bridge permits another submission.
 export function uncertainWrite(error: unknown) {

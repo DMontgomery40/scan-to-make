@@ -129,9 +129,36 @@ data class Project(
     @Serializable data class Change(val tag: String, val text: String, val toleranceMm: Double? = null)
     @Serializable data class Pass(
         val startedAtMs: Double, val endedAtMs: Double? = null, val note: String? = null, val status: String? = null,
-        val summary: String? = null, val activityCount: Int? = null, val trigger: String? = null, val stages: List<Stage>? = null,
-        val estimate: Estimate? = null, val engine: String? = null,
-    ) { val currentStage: Stage? get() = stages?.lastOrNull { it.endedAtMs == null } }
+        val words: String? = null, val summary: String? = null, val activityCount: Int? = null, val trigger: String? = null,
+        val stages: List<Stage>? = null, val estimate: Estimate? = null, val engine: String? = null,
+    ) {
+        enum class Ending { Finished, Asked, Stopped }
+
+        val currentStage: Stage? get() = stages?.lastOrNull { it.endedAtMs == null }
+
+        /** How an ended pass is worded, matching CounterpartKit `Pass.endingWords`; null while still running. */
+        val endingWords: String? get() {
+            if (endedAtMs == null) return null
+            words?.takeIf { it.isNotBlank() }?.let { return it }
+            return when (status) {
+                "needs_closeup" -> "Asked you a question"
+                "interrupted" -> "Stopped when Counterpart restarted"
+                "cancelled" -> "Cancelled"
+                "done", null -> "Finished"
+                else -> status.replace('_', ' ').replaceFirstChar { it.uppercase() }
+            }
+        }
+
+        /** How an ended pass left things, matching CounterpartKit `Pass.ending`; null while still running. */
+        val ending: Ending? get() {
+            if (endedAtMs == null) return null
+            return when (status) {
+                "needs_closeup", "needs_file" -> Ending.Asked
+                "capped", "failed", "interrupted", "cancelled" -> Ending.Stopped
+                else -> Ending.Finished
+            }
+        }
+    }
     @Serializable data class Result(val model: String, val renders: List<String> = emptyList(), val sizeMm: List<Double>? = null,
                                     /** The design on the page: one of `versions`, not always the newest, or one not kept there yet (a pass
                                      *  stopped at its limit). Two designs can be the very same file. Absent from an older companion,
@@ -448,6 +475,9 @@ data class PrinterFilament(val slot: Int, val colour: String, val material: Stri
     /** The very spool [other] was when it was chosen, in its place: not only the same slot. What is said about it (a suggestion, how to load it) can change. */
     fun isSameSpool(other: PrinterFilament): Boolean = identity == other.identity
     private val identity: PrinterFilament get() = copy(suggested = null, suggestion = null, manualFeedNote = null)
+    /** Concise slot + material caption for compact spool chips (e.g. "1 · PLA", "7 · PETG", "8-Ext · PETG"),
+     *  never truncating long H3C nozzle labels like "AMS-3H 1 · 0.4 mm Standard". */
+    val shortChipCaption: String get() = compactSpoolCaption(label, material, name)
     /** The printer MCP's label for the spool; its material from an older Mac that doesn't send one. */
     val slotLabel: String get() = label ?: material
     /** The spool as a person reads it: the printer MCP's name ("Sunflower Yellow PLA Basic") once it sends a label. */
@@ -484,6 +514,18 @@ data class UnavailableSpool(val slot: Int, val label: String, val feed: String, 
     val resolvedOpacity get() = opacity ?: FilamentOpacity.infer(colour, "$name $material")
     /** "Dock 5 · Black PLA Basic", as a choosable spool reads; "Dock 5" when that is all the printer knows. */
     val title: String get() = listOfNotNull(label, listOf(name, material).firstOrNull { !it.isNullOrBlank() }).joinToString(" · ")
+    /** Concise caption for compact spool chips (e.g. "5 · PLA", "5", "8-Ext · PETG"). */
+    val shortChipCaption: String get() = compactSpoolCaption(label, material, name)
+}
+
+/** Short slot + material/name caption under compact spool circles, keeping full nozzle details for wide headers. */
+internal fun compactSpoolCaption(label: String?, material: String?, name: String?): String {
+    val head = label?.substringBefore("·")?.trim().orEmpty()
+    val shortSlot = Regex("""^(?:AMS(?:-[A-Za-z0-9]+)?|Dock)\s+([A-Za-z0-9-]+)$""", RegexOption.IGNORE_CASE)
+        .matchEntire(head)?.groupValues?.get(1)
+        ?: if (head.startsWith("External", ignoreCase = true)) "Ext" else head
+    val body = material?.trim()?.takeIf { it.isNotEmpty() } ?: name?.trim().orEmpty()
+    return listOf(shortSlot, body).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
 /** `GET /v1/objects/<id>/filaments`: the spools to choose from, the loaded ones that can't be used, and why none suits. */

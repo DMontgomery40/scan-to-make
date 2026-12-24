@@ -1177,10 +1177,13 @@ class H3cParityClientTests {
         val plan = requireNotNull(PlatePlan.fromHome(caps, catalog, library, emptySet()))
         assertEquals(ready, plan.printer)
         assertTrue(plan.selected.isEmpty())
+        assertEquals(listOf(id, spool, "other"), plan.projects.map { it.id })
         assertTrue(plan.toggle(spool).toggle(id).canCreate)
+        assertTrue(plan.addCopy("other").addCopy("other").canCreate)
         assertFalse(plan.toggle(spool).toggle(id).copy(printer = offline).canCreate)
         assertNull(PlatePlan.fromHome(emptySet(), catalog, library, emptySet()))
-        assertNull(PlatePlan.fromHome(caps, catalog, library, setOf(id)))
+        requireNotNull(PlatePlan.fromHome(caps, catalog, listOf(project(id)), emptySet()))
+        assertNull(PlatePlan.fromHome(caps, catalog, library, setOf(id, spool, "other")))
         assertNull(PlatePlan.fromHome(caps, PrinterCatalog(), library, emptySet()))
     }
 
@@ -1331,8 +1334,8 @@ class H3cParityClientTests {
             project("92000000-0000-4000-8000-000000000009", model = "../escape.stl"),
             project("93000000-0000-4000-8000-00000000000a", model = null))
         var plan = com.scantomake.counterpart.api.PlatePlan.start(library[0], printer, library, busy = setOf(d))
-        // Only finished, checked STL projects with no unknown print, not busy.
-        assertEquals(listOf(a, b, c), plan.projects.map { it.id })
+        // Finished, checked STL and 3MF projects with no unknown print, not busy.
+        assertEquals(listOf(a, b, c, "e0000000-0000-4000-8000-000000000005"), plan.projects.map { it.id })
         assertEquals(listOf(a), plan.selected)
         assertFalse(plan.canCreate)
         assertEquals(plan, plan.toggle(a))
@@ -1376,7 +1379,94 @@ class H3cParityClientTests {
     @Test fun onlyAnotherDesignMovesThePrintSheetOn() {
         val design = com.scantomake.counterpart.api.PrintDesign()
         // An older computer names none; named later, or left out of one read, it is the one already here.
-        assertEquals(listOf(0, 0, 0, 0, 0, 1, 1, 2), listOf(null, null, "one", null, "one", "two", "two", "one").map(design::changes))
+        assertEquals(listOf(0, 0, 0, 0, 0, 1, 1, 2), listOf(null, null, "one", null, "one", "two", "two", "one").map { design.changes(it, null) })
+    }
+
+    @Test fun cancelPassPostsToCancelPassAndHandlesOlderCompanions() = runBlocking {
+        val fake = FakeTransport { _, _ ->
+            HttpReply(200, """{"object":{"id":"$id","state":"ready","createdAtMs":1,"updatedAtMs":3,
+                "current":{"model":"current/part.stl","renders":[]},
+                "passes":[{"startedAtMs":1,"endedAtMs":2,"status":"cancelled","words":"Cancelled"}]}}""".toByteArray())
+        }
+        val cancelled = client(fake).cancelPass(id)
+        val req = fake.calls.single().request
+        assertEquals("POST", req.method)
+        assertEquals("https://192.168.68.123:9077/v1/objects/$id/cancel-pass", req.url)
+        assertEquals("{}", String(req.body!!))
+        assertEquals(Project.State.Ready, cancelled.state)
+        assertEquals("cancelled", cancelled.passes.single().status)
+        assertEquals("Cancelled", cancelled.passes.single().endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, cancelled.passes.single().ending)
+
+        val old = client(FakeTransport { _, _ -> json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "Not found"))) })
+        try { old.cancelPass(id); fail() } catch (e: CompanionException) { assertTrue(e.isUnsupported) }
+    }
+
+    @Test fun passEndingWordsAndEndingHandleCancelledAndOtherStatuses() {
+        assertNull(Project.Pass(startedAtMs = 1.0, status = "cancelled").endingWords)
+        assertNull(Project.Pass(startedAtMs = 1.0, status = "cancelled").ending)
+        val cancelled = Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "cancelled")
+        assertEquals("Cancelled", cancelled.endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, cancelled.ending)
+        assertEquals("Custom words", cancelled.copy(words = "Custom words").endingWords)
+        assertEquals("Asked you a question", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "needs_closeup").endingWords)
+        assertEquals(Project.Pass.Ending.Asked, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "needs_closeup").ending)
+        assertEquals("Stopped when Counterpart restarted", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "interrupted").endingWords)
+        assertEquals(Project.Pass.Ending.Stopped, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "interrupted").ending)
+        assertEquals("Finished", Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "done").endingWords)
+        assertEquals(Project.Pass.Ending.Finished, Project.Pass(startedAtMs = 1.0, endedAtMs = 2.0, status = "done").ending)
+    }
+
+    @Test fun printTogetherAllowsThreeMfAndRepeatedCopiesWithIndependentSpools() {
+        val threeMfId = "e0000000-0000-4000-8000-000000000005"
+        val threeMf = project(threeMfId, model = "current/Part.3MF", extra = ",\"title\":\"Clip\"")
+        assertTrue(PlatePlan.canUse(threeMf))
+        assertFalse(PlatePlan.canUse(project(threeMfId, model = "../escape.3mf")))
+        assertFalse(PlatePlan.canUse(project(threeMfId, model = "current/mesh.obj")))
+
+        val printer = PrinterDestination("h3c", "H3C", state = "ready", capabilities = PrinterDestination.Capabilities(plateLayout = true, plateFilamentLimit = 2))
+        var plan = PlatePlan.start(threeMf, printer, listOf(threeMf))
+        assertFalse(plan.canCreate)
+        assertEquals(1, plan.countOf(threeMfId))
+        // Cannot remove the anchored project's last copy.
+        assertEquals(plan, plan.removeCopy(threeMfId))
+        // Add a second copy of the same 3MF project: distinct spool groups by default.
+        plan = plan.addCopy(threeMfId)
+        assertTrue(plan.canCreate)
+        assertEquals(2, plan.countOf(threeMfId))
+        assertEquals(listOf(threeMfId, threeMfId), plan.items.map { it.id })
+        assertEquals(listOf(1, 2), plan.items.map { it.filament })
+        assertEquals(listOf("Clip", "Clip (2)"), plan.entries.map { plan.labelFor(it.key) })
+
+        // Add a third copy -> exceeds 2-spool limit until two copies share a spool.
+        plan = plan.addCopy(threeMfId)
+        assertEquals(2, plan.exceededSpoolLimit)
+        assertFalse(plan.canCreate)
+        val firstKey = plan.entries[0].key
+        val thirdKey = plan.entries[2].key
+        plan = plan.useEntryColour(thirdKey, firstKey)
+        assertNull(plan.exceededSpoolLimit)
+        assertTrue(plan.canCreate)
+        assertEquals(listOf(1, 2, 1), plan.items.map { it.filament })
+
+        // Removing a copy drops the last one cleanly while preserving earlier copies.
+        plan = plan.removeCopy(threeMfId)
+        assertEquals(2, plan.countOf(threeMfId))
+        assertEquals(listOf(1, 2), plan.items.map { it.filament })
+
+        // Repeating copies respects PlatePlan.LIMIT (64).
+        repeat(70) { plan = plan.addCopy(threeMfId) }
+        assertEquals(PlatePlan.LIMIT, plan.items.size)
+    }
+
+    @Test fun shortChipCaptionFormatsH3cAndExternalSpoolsConcisely() {
+        assertEquals("1 · PLA", PrinterFilament(28, "#000000", "PLA", "Black PLA Basic", "GFA00", "h3c", label = "AMS-3H 1 · 0.4 mm Standard").shortChipCaption)
+        assertEquals("7 · PETG", PrinterFilament(34, "#FF88CC", "PETG", "Pink PETG", "GFG02", "h3c", label = "AMS-3H 7 · 0.4 mm High Flow").shortChipCaption)
+        assertEquals("2 · PLA", PrinterFilament(1, "#F4B400", "PLA", "Yellow PLA", "GFA01", "h3c", label = "Dock 2 · 0.2 mm High Flow").shortChipCaption)
+        assertEquals("8-Ext · PETG", PrinterFilament(248, "#00000000", "PETG", "Clear PETG", "GFG00", "h3c", label = "8-Ext", feed = "external").shortChipCaption)
+        assertEquals("Ext · ABS", PrinterFilament(254, "#FFFFFF", "ABS", "White ABS", "GFA10", "p1s", label = "External · 0.4 mm", feed = "external").shortChipCaption)
+        assertEquals("A2 · PLA", PrinterFilament(1, "#F4B400", "PLA", "Yellow", "GFA01", "p1s", label = "A2").shortChipCaption)
+        assertEquals("5", com.scantomake.counterpart.api.UnavailableSpool(32, "AMS-3H 5 · 0.4 mm Standard", "ams", "h3c", "Unknown").shortChipCaption)
     }
 
     @Test fun aLateReplyForAnotherPrinterNeverCounts() {

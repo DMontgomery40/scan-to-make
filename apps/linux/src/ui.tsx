@@ -1,6 +1,7 @@
 import {
   opacityFor,
   tintedColour,
+  shortSpoolCaption,
   spoolTitle,
   unavailableTitle,
 } from "./domain";
@@ -208,10 +209,14 @@ export function SpoolRack({
   filaments,
   unavailable,
   showReasons = true,
+  selectedSlot,
+  onSelect,
 }: {
   filaments: Filament[];
   unavailable?: UnavailableFilament[];
   showReasons?: boolean;
+  selectedSlot?: number;
+  onSelect?: (filament: Filament) => void;
 }) {
   return (
     <>
@@ -219,17 +224,36 @@ export function SpoolRack({
         <section key={label} className="spool-group" aria-label={label}>
           <h4>{label}</h4>
           <div className="spool-rack">
-            {rows.map((f) => (
-              <div key={f.slot}>
-                {f.colour && <Swatch colour={f.colour} opacity={f.opacity} />}
-                <span>
-                  {"reason" in f ? unavailableTitle(f) : spoolTitle(f)}
-                </span>
-                {"reason" in f && (
-                  <small>{showReasons ? f.reason : "Unavailable"}</small>
-                )}
-              </div>
-            ))}
+            {rows.map((f) => {
+              const fullTitle = "reason" in f ? unavailableTitle(f) : spoolTitle(f);
+              const caption = shortSpoolCaption(f) || fullTitle;
+              if (!("reason" in f) && onSelect) {
+                const selected = selectedSlot === f.slot;
+                return (
+                  <button
+                    key={f.slot}
+                    type="button"
+                    className={selected ? "spool-chip selected" : "spool-chip"}
+                    aria-pressed={selected}
+                    aria-label={fullTitle}
+                    title={fullTitle}
+                    onClick={() => onSelect(f)}
+                  >
+                    {f.colour && <Swatch colour={f.colour} opacity={f.opacity} />}
+                    <span className="spool-chip-caption">{caption}</span>
+                  </button>
+                );
+              }
+              return (
+                <div key={f.slot} title={fullTitle}>
+                  {f.colour && <Swatch colour={f.colour} opacity={f.opacity} />}
+                  <span className="spool-chip-caption">{caption}</span>
+                  {"reason" in f && (
+                    <small>{showReasons ? f.reason : "Unavailable"}</small>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
       ))}

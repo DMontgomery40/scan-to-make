@@ -25,6 +25,7 @@ pub fn allowed(method: &str) -> bool {
             | "objects.create"
             | "objects.addStarter"
             | "objects.start"
+            | "objects.cancelPass"
             | "objects.correct"
             | "objects.delete"
             | "objects.duplicate"
