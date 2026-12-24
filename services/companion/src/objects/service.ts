@@ -767,8 +767,10 @@ export class ObjectService {
   readonly #expiredConfirmations = new Set<string>();
   /** One action at a time per object, so a double tap can't start the same work twice. */
   readonly #gates = new Map<string, Promise<unknown>>();
-  /** In-flight `#bringScan` copy promises per seeded project so concurrent `addPhoto` calls wait before inspecting/writing `photos/`. */
+  /** In-flight `#bringScan` copy promises per seeded project so concurrent HTTP `addPhoto` calls wait before inspecting/writing `photos/`. */
   readonly #bringing = new Map<string, Promise<unknown>>();
+  /** In-flight photo filenames reserved synchronously per project so concurrent distinct uploads never pick the same target name. */
+  readonly #reservedPhotoNames = new Map<string, Set<string>>();
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
@@ -2367,37 +2369,62 @@ export class ObjectService {
   }
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
-  async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
-    await this.#bringing.get(id)?.catch(() => undefined);
+  addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+    return this.addPhotoReceipt(id, name, bytes, forMessage).then(receipt => receipt.object);
+  }
+  /** Like `addPhoto`, also returning the allocated filename (which may be renamed if distinct bytes collide with an existing photo). */
+  addPhotoReceipt(id: string, name: string, bytes: Buffer, forMessage = false): Promise<{object: StmObject; photoName: string}> {
+    return this.#addPhotoReceipt(id, name, bytes, forMessage, true);
+  }
+  async #addPhotoReceipt(id: string, name: string, bytes: Buffer, forMessage: boolean, waitForBring: boolean): Promise<{object: StmObject; photoName: string}> {
+    if (waitForBring) await this.#bringing.get(id)?.catch(() => undefined);
     const current = await this.get(id);
-    const ext = extname(name).toLowerCase();
-    const baseStem = basename(name, extname(name)).toLowerCase();
-    // Check both the exact name and any collision-renamed siblings (`stem-N.ext`) so replaying the original
-    // upload request with identical bytes stays idempotent instead of creating duplicates (`side-3.jpg`, …).
+    const normalized = photoName(name, []);
+    const ext = extname(normalized).toLowerCase();
+    const baseStem = basename(normalized, extname(normalized)).toLowerCase();
+    const rawExt = extname(name).toLowerCase();
+    const rawStem = basename(name, extname(name)).toLowerCase();
+    // Check both exact name and collision-renamed siblings (`stem-N.ext`, normalized and raw) so replaying the
+    // original upload request with identical bytes stays idempotent instead of creating duplicates (`side-3.jpg`, …).
     const sameNameOrSibling = current.photos.filter(p => {
       const pLower = p.toLowerCase();
-      if (pLower === name.toLowerCase()) return true;
-      if (extname(pLower) !== ext) return false;
-      const pStem = basename(pLower, ext);
-      return pStem.startsWith(`${baseStem}-`) && /^[0-9]+$/.test(pStem.slice(baseStem.length + 1));
+      if (pLower === name.toLowerCase() || pLower === normalized.toLowerCase()) return true;
+      const pExt = extname(pLower);
+      const pStem = basename(pLower, pExt);
+      return (pExt === ext && pStem.startsWith(`${baseStem}-`) && /^[0-9]+$/.test(pStem.slice(baseStem.length + 1)))
+        || (pExt === rawExt && pStem.startsWith(`${rawStem}-`) && /^[0-9]+$/.test(pStem.slice(rawStem.length + 1)));
     });
     for (const candidate of sameNameOrSibling) {
       const prior = await readFile(join(this.dir(id), 'photos', candidate)).catch(() => undefined);
-      if (prior && prior.equals(bytes)) return current;
+      if (prior && prior.equals(bytes)) return {object: current, photoName: candidate};
     }
-    const targetName = current.photos.some(p => p.toLowerCase() === name.toLowerCase())
-      ? photoName(name, current.photos)
+    // Synchronously reserve the target filename across concurrent uploads on this project (re-reading fresh
+    // photo names after the async byte comparison above) so two distinct uploads can never pick the same name.
+    const latest = await this.get(id);
+    let reserved = this.#reservedPhotoNames.get(id);
+    if (!reserved) { reserved = new Set(); this.#reservedPhotoNames.set(id, reserved); }
+    const taken = [...latest.photos, ...reserved];
+    const targetName = taken.some(p => p.toLowerCase() === name.toLowerCase())
+      ? photoName(name, taken)
       : name;
-    await this.#deps.store.addFile(id, 'photos', targetName, bytes);
-    return this.#emitChanged(await this.#deps.store.update(id, o => {
-      if (o.photos.includes(targetName)) return o;
-      // With no model after an initial failure, or while a seeded scan is still being brought over before pass 1,
-      // non-message uploads count as initial request evidence. Preserve message ownership even after failure.
-      const requestEvidence = !forMessage && (((o.state === 'new' || (o.state === 'touching-up' && !o.scan)) && o.passes.length === 0) || (o.state === 'failed' && !o.current));
-      return {...o, photos: [...o.photos, targetName], ...(requestEvidence
-        ? {requestPhotos: [...(o.requestPhotos ?? []), targetName]}
-        : {pendingPhotos: [...(o.pendingPhotos ?? []), targetName]})};
-    }));
+    const reservedKey = targetName.toLowerCase();
+    reserved.add(reservedKey);
+    try {
+      await this.#deps.store.addFile(id, 'photos', targetName, bytes);
+      const updated = await this.#emitChanged(await this.#deps.store.update(id, o => {
+        if (o.photos.includes(targetName)) return o;
+        // With no model after an initial failure, or while a seeded scan is still being brought over before pass 1,
+        // non-message uploads count as initial request evidence. Preserve message ownership even after failure.
+        const requestEvidence = !forMessage && (((o.state === 'new' || (o.state === 'touching-up' && !o.scan)) && o.passes.length === 0) || (o.state === 'failed' && !o.current));
+        return {...o, photos: [...o.photos, targetName], ...(requestEvidence
+          ? {requestPhotos: [...(o.requestPhotos ?? []), targetName]}
+          : {pendingPhotos: [...(o.pendingPhotos ?? []), targetName]})};
+      }));
+      return {object: updated, photoName: targetName};
+    } finally {
+      reserved.delete(reservedKey);
+      if (reserved.size === 0 && this.#reservedPhotoNames.get(id) === reserved) this.#reservedPhotoNames.delete(id);
+    }
   }
 
   /**
@@ -2430,7 +2457,7 @@ export class ObjectService {
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
     if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
     const name = photoName(path, (await this.get(id)).photos);
-    return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
+    return this.#addPhotoReceipt(id, name, bytes, forMessage, false);
   }
 
   /** The inputs are complete: start the touch-up. Starting again while it runs changes nothing. */

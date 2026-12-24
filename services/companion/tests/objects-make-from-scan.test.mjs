@@ -571,7 +571,7 @@ test('explicitly attached photos are prioritized ahead of scan capture frames wh
 });
 
 test('makeFromScan preserves same-basename inherited and attached photos, handles 1 remaining capture slot, and prioritizes requestPhotos over 24+ inherited photos', async t => {
-  const {service, store, inputs} = await fixture(t);
+  const {service, store, inputs, base} = await fixture(t);
   const source = await scanned(service, store, 'Original camera.', 'fit');
   const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
   const root = await tempDir('seeded-edge-cases-');
@@ -634,18 +634,43 @@ test('makeFromScan preserves same-basename inherited and attached photos, handle
   assert.ok(oneSlotPhotos.some(p => p.endsWith('/capture/0001.jpg')), `expected 1 capture frame, got ${JSON.stringify(oneSlotPhotos)}`);
 
   // Remote HTTP collision: uploading a different side.jpg onto a deferred seeded project immediately (while copy is
-  // in flight) waits for the copy barrier and renames instead of overwriting inherited side.jpg.
+  // in flight) waits for the copy barrier, renames instead of overwriting inherited side.jpg, and returns photoName.
   const deferred = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Remote colliding upload.', deferStart: true});
   const remoteBytes = Buffer.concat([jpg, Buffer.from('remote-distinct-side')]);
-  const afterCollision = await service.addPhoto(deferred.id, 'side.jpg', remoteBytes, false);
+  const httpUp = await fetch(`${base}/v1/objects/${deferred.id}/photos?name=side.jpg&forMessage=false`, {
+    method: 'POST', headers: {'content-type': 'image/jpeg'}, body: remoteBytes,
+  });
+  assert.equal(httpUp.status, 200);
+  const httpBody = await httpUp.json();
+  assert.equal(httpBody.photoName, 'side-2.jpg');
+  const afterCollision = await store.get(deferred.id);
   assert.equal(afterCollision.state, 'new', 'upload waited for scan copy to finish');
   assert.ok(afterCollision.photos.includes('side.jpg'), 'inherited side.jpg kept');
   assert.ok(afterCollision.photos.includes('side-2.jpg'), `distinct remote upload renamed in ${JSON.stringify(afterCollision.photos)}`);
   assert.ok((afterCollision.requestPhotos ?? []).includes('side-2.jpg'), 'renamed upload recorded in requestPhotos');
-  // Replaying the original request (`side.jpg` with identical bytes) is idempotent and does not create `side-3.jpg`.
-  const idempotent = await service.addPhoto(deferred.id, 'side.jpg', remoteBytes, false);
-  assert.equal(idempotent.photos.length, afterCollision.photos.length);
-  assert.ok(!idempotent.photos.includes('side-3.jpg'));
+  // Replaying the original request (`side.jpg` with identical bytes) is idempotent and returns the allocated `side-2.jpg`.
+  const idempotent = await service.addPhotoReceipt(deferred.id, 'side.jpg', remoteBytes, false);
+  assert.equal(idempotent.photoName, 'side-2.jpg');
+  assert.equal(idempotent.object.photos.length, afterCollision.photos.length);
+  assert.ok(!idempotent.object.photos.includes('side-3.jpg'));
+
+  // Concurrent distinct uploads with the same colliding filename get distinct allocated names without overwriting each other.
+  const [c1, c2] = await Promise.all([
+    service.addPhotoReceipt(deferred.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('concurrent-a')]), false),
+    service.addPhotoReceipt(deferred.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('concurrent-b')]), false),
+  ]);
+  assert.notEqual(c1.photoName, c2.photoName);
+  const afterConcurrent = await store.get(deferred.id);
+  assert.ok(afterConcurrent.photos.includes(c1.photoName) && afterConcurrent.photos.includes(c2.photoName));
+
+  // Long (101-char) stem collision + replay stays idempotent against its 100-char truncated sibling.
+  const longName = `${'a'.repeat(101)}.jpg`;
+  const longBytes1 = Buffer.concat([jpg, Buffer.from('long-1')]);
+  const longBytes2 = Buffer.concat([jpg, Buffer.from('long-2')]);
+  await service.addPhotoReceipt(deferred.id, longName, longBytes1, false);
+  const longRenamed = await service.addPhotoReceipt(deferred.id, longName, longBytes2, false);
+  const longReplay = await service.addPhotoReceipt(deferred.id, longName, longBytes2, false);
+  assert.equal(longReplay.photoName, longRenamed.photoName);
 });
 
 test('Try Again after an initial pass failure still protects requestPhotos over 24 inherited photos', async t => {
