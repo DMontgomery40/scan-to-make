@@ -1,6 +1,6 @@
 # Live Activity relay
 
-A Cloudflare Worker at `https://counterpart.dtmont.com/relay/v1` that lets Counterpart for Mac update the iPhone's print Live Activity through APNs ([PRD §8.8](../../docs/design/overhaul/PRD.md#88-delivery-mac-cloudkit-and-the-live-activity-relay), §9.4).
+A Cloudflare Worker at `https://counterpart.dtmont.com/relay/v1` that lets Counterpart for Mac update the iPhone's print Live Activity through APNs.
 
 - **Why it exists.** A Live Activity updates from APNs only with a push signed by the team's APNs key, and Apple says that key "must remain private". So the key lives here, as a Worker secret, and not in the Mac app.
 - **What it does.** It takes one request, `POST /relay/v1/live-activity`, from the Mac's `EventRelay`. It validates the request strictly against the `PrintAttributes` and content-state schema, applies the rate limits and the deny list, and sends one `liveactivity` push to `api.push.apple.com`. It is not a general push relay.

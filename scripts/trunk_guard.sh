@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# One trunk: nothing installs from a non-main SHA (David, 2026-11-04: "we need to make sure
-# regressions and overwrites dont happen again").
+# One trunk: release/install builds require a clean checkout on origin/main.
 #
 #   scripts/trunk_guard.sh "<what is being built>"
 #

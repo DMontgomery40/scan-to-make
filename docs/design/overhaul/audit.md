@@ -1,6 +1,6 @@
 # Counterpart: where the iPhone and Mac apps stand (2026-11-01)
 
-This audit covers the builds actually installed: the iPhone app on the owner's phone and the Mac app running in `/Applications`. Both come from the `feat/counterpart-project-workspace` branch, which is ahead of `main` and still being worked on. The redesign answers it in [PRD.md](PRD.md).
+This audit covers the builds installed on 2026-11-01: the iPhone app and the Mac app running in `/Applications` from the historical `feat/counterpart-project-workspace` branch.
 
 The evidence is in [`audit/`](audit/).
 

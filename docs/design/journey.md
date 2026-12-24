@@ -1,6 +1,6 @@
 # Scan to Make: the consumer journey
 
-> **Superseded in part (2026-11-01).** [overhaul/PRD.md](overhaul/PRD.md) replaces the screen specs in §5–§9. The decisions in §3 (pairing, the companion, model sign-in) still stand unless the PRD changes them.
+> **Historical design notes (2026-10-31).** Early consumer-journey design document; current behavior lives in code, tests, and protocol specs under `docs/protocols/`.
 
 From "open the app" to "part on the print bed", on iPhone, iPhone Duo, iPad and the Mac.
 

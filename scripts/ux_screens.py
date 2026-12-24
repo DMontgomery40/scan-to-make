@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Screenshots of every iPhone/iPad screen, on every Apple layout, filled with a copy of real projects.
 
-David, Nov 9: "is there no reviewing thing that actually looks at what was just made and says 'huh... is this
-logical and human readable and intuitive and visible and the best ux experience possible?'" This makes the
-pictures; a reviewer (or David) reads them. See docs/operations.md, "Looking at the app".
+Generates stable before/after screenshots across layouts so UI changes can be reviewed visually.
 
     python3 scripts/ux_screens.py <out folder> [--work <folder>] [--devices iphone,ipad,duo-folded,duo-open]
                                               [--screens <substring>,...] [--prepare-only]
@@ -66,7 +64,7 @@ MARK = b'Library/Application Support/Scan to Make'
 # printers/, live-activity-tokens.json, diagnostics, logs, releases) stays where it is.
 COPY = ['capture/objects', 'capture/starters', 'events.ndjson', 'events.meta.json', 'settings.json', 'pass-timings.json']
 TEXT = {'.json', '.ndjson', '.jsonl', '.txt', '.log', '.md', '.py', '.csv', '.yaml', '.yml'}
-# Projects never copied, nor their events. David, Nov 10, through the lead: leave the unicorn projects out entirely.
+# Projects excluded from fixture copies along with their events.
 EXCLUDE = {'176821af-8d48-4485-b4b4-7718a5ac3305'}
 EXCLUDE_WORDS = (b'unicorn', b'Unicorn')
 NAMESPACE = uuid.UUID('6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a00')
@@ -181,7 +179,7 @@ def prepare(source: Path, data: Path) -> dict:
     ids = {}
     for name, prefix, _ in PROJECTS:
         if prefix.startswith('synth:'): continue
-        # A named project the person has since deleted is skipped, not an error (Nov 10: the bike-oil scan was gone).
+        # A named project that was deleted from local state is skipped rather than treated as an error.
         if any(p.name.startswith(prefix) for p in objects.iterdir()): ids[name] = resolve_id(objects, prefix)
         else: log(f'{name} ({prefix}) is no longer in the projects; its screens are skipped')
     if 'wall-holder' in ids: ids['wall-holder-question'] = synth_question(objects, ids['wall-holder'])
@@ -340,8 +338,7 @@ def screens(ids: dict, record: str, offline_record: str, fixtures: Path, offline
 
 # The Duo status bar belongs along the side on the cover and in landscape inside (#821).
 # Check the panel in points. Cropping the side would lose app controls too.
-# The lit panel's size in points for each Duo pose. Open was recorded as 669 x 951 (Nov 11) and as 951 x 669 (train
-# 2026-11-14); either way round it is the open panel, never the closed one.
+# The lit panel's size in points for each Duo pose (open can be portrait or landscape).
 PANEL_POINTS = {'closed': {(466, 678)}, 'open': {(669, 951), (951, 669)}}
 # agent-device sends a fold, then reads the hinge back. With Xcode 27.2's devicectl the read fails in one of two ways,
 # although the fold lands: no sample at all, or a sample it could not confirm.
@@ -481,8 +478,7 @@ class Device:
         return f'the app\'s tree was not readable {limit:.0f} s after it was opened'
 
     def shoot(self, item: dict) -> None:
-        # The screen's settings go into the app's defaults domain (what its launch arguments would set), fresh for each
-        # screen: agent-device's --launch-args did not reach the app (Nov 10), and defaults reach UserDefaults the same way.
+        # Write screen launch flags into UserDefaults because agent-device's --launch-args does not reach the app.
         simctl('terminate', self.udid, BUNDLE, check=False)
         simctl('spawn', self.udid, 'defaults', 'delete', BUNDLE, check=False)
         pairs = item['args']
@@ -683,8 +679,8 @@ def run_devices(keys: list[str], items: list[dict], app: Path, out: Path, record
             if pose:  # a Duo's fold, or an iPad's orientation, set once with the app open
                 try: device.ad('open', BUNDLE, '--relaunch', timeout=120); device.ad('orientation' if pose.startswith('landscape') else 'fold', pose, timeout=120)
                 except Exception as failure:
-                    # agent-device sends the fold, then reads the hinge back; when that read fails (Nov 11 and Nov 14, on
-                    # this Mac) the pose was still sent. Its help says to check from a capture: the lit panel's points.
+                    # agent-device sends the fold, then reads the hinge back; when that hinge read fails,
+                    # check the settled panel size in points from the capture to verify the pose landed.
                     why = fold_failure(str(failure), pose, device.panel_points)
                     if why: record('failures', {'device': key, 'name': f'fold {pose}', 'why': why})
             for item in todo:

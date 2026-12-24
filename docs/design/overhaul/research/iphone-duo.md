@@ -1,6 +1,6 @@
 # Counterpart on iPhone Duo
 
-[Issue #897](https://github.com/DMontgomery40/scan-to-make/issues/897) · 12 December 2026 · [PRD §6](../PRD.md#6-ipad-and-iphone-duo)
+[Issue #897](https://github.com/DMontgomery40/scan-to-make/issues/897) · 12 December 2026
 
 ## What belongs where
 

@@ -1,11 +1,12 @@
-# Counterpart 2 overhaul
+# Counterpart 2 overhaul (historical archive)
 
-- [audit.md](audit.md): where the iPhone and Mac apps stand today, with evidence.
-- [PRD.md](PRD.md): the requirements for iOS 27.2, iPadOS and macOS 27. They cover the screens, the back end and how it connects to bambu-printer-mcp and mcp-3D-printer-server, notifications and Live Activities, in-hand scanning, and the build plan.
-- [research/](research/): Apple's 2026 design awards and iOS 27/macOS 27 changes, and the in-hand capture research. Every claim cites its source.
-- [mockup-app/](mockup-app/): the SwiftUI source for the mockups below, with the `-screen` name for each. It's a throwaway target and not product code.
+Historical v2 redesign artifacts (the original PRD was retired; current product behavior lives in code and tests):
 
-The mockups are real SwiftUI with real Liquid Glass, rendered on iOS 27.2 simulators and on macOS 27. They're the visual contract: the product apps port these views and match them.
+- [audit.md](audit.md): historical Nov 2026 screenshot audit of early iPhone and Mac builds.
+- [research/](research/): Apple design notes, iPhone Duo layout notes, and in-hand capture research.
+- [mockup-app/](mockup-app/): throwaway SwiftUI mockup target used to render the reference screenshots below (not product code).
+
+The mockups below were rendered in SwiftUI on iOS 27.2 simulators and macOS 27 as early design references.
 
 Some are approximations, because the system draws them itself or the simulator has no camera:
 - the Lock Screen (`phone-lock`, `phone-notifications`, `phone-widgets-lock`) and the Home Screen (`phone-widgets`);
@@ -40,7 +41,7 @@ What's inside them (the words, frames, widget and Live Activity layouts) is the 
 |---|---|---|---|
 | ![](screens/phone-rig.jpg) | ![](screens/phone-settings.jpg) | ![](screens/phone-settings-notifications.jpg) | ![](screens/phone-about.jpg) |
 
-The scan rig is ["Fully 3D-printed 360° photography turntable" by Kass 3D](https://makerworld.com/en/models/1531561) on MakerWorld. Counterpart links to it and doesn't redistribute it; see PRD §15.
+The scan rig is ["Fully 3D-printed 360° photography turntable" by Kass 3D](https://makerworld.com/en/models/1531561) on MakerWorld. Counterpart links to it and doesn't redistribute it.
 
 ### First run
 

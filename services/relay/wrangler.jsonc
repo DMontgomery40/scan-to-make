@@ -1,4 +1,4 @@
-// Counterpart Live Activity relay (docs/design/overhaul/PRD.md §8.8).
+// Counterpart Live Activity relay.
 // The Mac app posts one Live Activity push; this Worker validates it, rate-limits it in a
 // SQLite-backed Durable Object, and forwards it to APNs with the team's key.
 //
