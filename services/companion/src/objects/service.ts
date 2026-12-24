@@ -1501,7 +1501,7 @@ export class ObjectService {
       // A starter waiting only for Downloads access goes on by itself once macOS allows it (Codex on #372). A starter
       // project made before its kit rule gets the designer's kit when the starter is added again: cache, then
       // Downloads, then one worker pass.
-      if (existing && this.#staleKit(existing, starter)) return this.#refetchStarter(existing.id, starter);
+      if (existing && await this.#staleKit(existing, starter)) return this.#refetchStarter(existing.id, starter);
       if (existing) return await this.#resumeDownloads(existing) ?? this.get(existing.id);
       const store = this.#deps.store;
       const created = await this.#newProject(starter.instructions, 'published');
@@ -4794,21 +4794,28 @@ export class ObjectService {
     return this.#starterDownloads(starter, [...kept, ...pinned, ...extra]);
   }
   #starter(id: string) { return (this.#deps.starter ?? bundledStarter)(id); }
-  /** Whether a starter project's kept files aren't its kit: a file that isn't a 3MF, too few files, too few plates, or an obsolete partial pin match. */
-  #staleKit(object: StmObject, starter: StarterProject): boolean {
+  /** Whether a starter project's kept files aren't its current kit: non-3MF, too few files/plates, partial pin match, or an obsolete republished kit. */
+  async #staleKit(object: StmObject, starter: StarterProject): Promise<boolean> {
     const receipts = object.files?.receipts;
     if (!receipts?.length || !['ready', 'failed', 'printed', 'confirmed'].includes(object.state) || object.print?.uncertain) return false;
     const plates = receipts.reduce((sum, receipt) => sum + receipt.plates.length, 0);
     // Plates the printer MCP hasn't listed yet are unknown, not missing (Codex on #372): only listed plates are counted.
     const unlisted = receipts.some(receipt => receipt.platesListed === false);
-    const pins = starter.sha256 ?? [];
-    const obsoletePartialPins = pins.length > 0
-      && receipts.some(receipt => pins.includes(receipt.sha256))
-      && !pins.every(sha256 => receipts.some(receipt => receipt.sha256 === sha256));
-    return receipts.some(receipt => extname(receipt.name).toLowerCase() !== '.3mf')
+    if (receipts.some(receipt => extname(receipt.name).toLowerCase() !== '.3mf')
       || receipts.length < starter.files
-      || (!unlisted && plates < (starter.plates ?? 0))
-      || obsoletePartialPins;
+      || (!unlisted && plates < (starter.plates ?? 0))) return true;
+    const pins = starter.sha256 ?? [];
+    if (!pins.length) return false;
+    if (pins.every(sha256 => receipts.some(receipt => receipt.sha256 === sha256))) return false;
+    if (receipts.some(receipt => pins.includes(receipt.sha256))) return true;
+    // Zero matching pins: valid only if recorded in kit.json as a republished kit for the current catalog pins.
+    const root = this.#starterCacheDir(starter);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}, () => undefined);
+    if (kit?.republished !== true || !Array.isArray(kit.catalog) || !Array.isArray(kit.sha256)) return true;
+    const recordedCatalog = kit.catalog.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
+    const recordedKit = kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
+    if ([...recordedCatalog].sort().join() !== [...pins].sort().join()) return true;
+    return !recordedKit.length || !recordedKit.every(sha256 => receipts.some(receipt => receipt.sha256 === sha256));
   }
   /** The designer's kit replaces a starter project's wrong files; the project, its id and messages stay. */
   #refetchStarter(id: string, starter: StarterProject): Promise<StmObject> {
@@ -4816,13 +4823,20 @@ export class ObjectService {
     // the tap is never overwritten (Codex on #372).
     return this.#gate(id, async () => {
       const before = await this.#deps.store.get(id);
-      if (this.#running.has(id) || !this.#staleKit(before, starter)) return this.get(id);
+      if (this.#running.has(id) || !(await this.#staleKit(before, starter))) return this.get(id);
       console.error(`starter ${before.starterId}: project ${id} holds ${(before.files?.receipts ?? []).map(receipt => `${receipt.name} (${receipt.plates.length} plates)`).join(', ')}, not the designer’s kit; getting the kit`);
       const credit = {url: starter.url, designer: starter.designer, site: starter.site, title: starter.title, licence: starter.licence};
       await this.#deps.store.update(id, o => ({...o, state: 'new', title: starter.title, instructions: starter.instructions, credit,
         current: undefined, pageDesign: undefined, files: undefined, publishedSelection: undefined, ask: undefined, question: undefined,
         failure: undefined, progress: undefined, print: undefined, printConfirmation: undefined}));
-      return this.#start(id);
+      try { return await this.#start(id); }
+      catch (error) {
+        console.error(`starter ${starter.id}: no download pass for project ${id}: ${this.#publicText(error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 400)}`);
+        const ask = {id: randomUUID(), type: 'file' as const, kind: 'file' as const, question: starterFileQuestion(starter),
+          url: starter.url, modelName: starter.title, site: starter.site, accepts: ['3mf' as const],
+          answers: ['file' as const], status: 'open' as const, askedAtMs: Date.now()};
+        return this.#emitChanged(await this.#deps.store.update(id, o => ({...o, state: 'needs-closeup', ask})));
+      }
     });
   }
   #downloads() { return this.#deps.downloads ?? join(homedir(), 'Downloads'); }

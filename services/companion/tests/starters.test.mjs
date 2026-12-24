@@ -545,4 +545,20 @@ test('updating a starter’s pinned sha256 invalidates stale caches, refreshes o
  assert.equal(republished.state,'ready');assert.equal(repService.asked.length,1,'legacy republished kit.json without catalog was invalidated');
  assert.equal(republished.files.receipts.length,2,'obsolete cache files excluded from newly republished kit');
  assert.deepEqual(republished.files.receipts.map(r=>r.sha256).sort(),[sha(REP_150),sha(REP_220)].sort());
+
+ // Tapping again while the current republished project exists reopens it without refetching; if the catalog later
+ // changes pins again, even a zero-matching-pin republished project migrates cleanly (and falls back to a file Ask if AI is off).
+ const reopened=await repService.service.addStarter('long-vernier-caliper');
+ assert.equal(reopened.id,republished.id);assert.equal(repService.asked.length,1,'current republished project stays valid');
+ const offCatalog=id=>id==='long-vernier-caliper'?{...base,sha256:['e'.repeat(64),'f'.repeat(64)]}:pinnedCatalog(id);
+ const migratedOff=new ObjectService({store:repService.store,stlInfo:async()=>[1,2,3],claudePath:'/unused',handoff:{backend:'bambu-printer-mcp',process:{command:'/unused'}},
+  printGate:{updating:()=>false,hold:()=>()=>{}},runPublished:async()=>{throw Error('worker should not run when AI is off');},runTouchup:async()=>{throw Error('unused');},titleFor:async()=>'Generated',
+  downloads:join(root,'Downloads'),starterCache:join(root,'starters'),starter:offCatalog,
+  modelAccess:{projectWorker:()=>{throw new Error('AI is off. Choose a provider in AI Settings.');}},
+  print:{services:{runner:{backend:'bambu-printer-mcp',modelPlates:mcpPlates,runBundle:async()=>{throw Error('unused');}}}}});
+ t.after(()=>migratedOff.close());
+ const {value:manual}=await logged(()=>migratedOff.addStarter('long-vernier-caliper'));
+ assert.equal(manual.id,republished.id,'migrates zero-matching-pin republished project in place');
+ assert.equal(manual.state,'needs-closeup','AI-off refresh falls back to manual file Ask instead of sticking in new');
+ assert.equal(manual.ask?.type,'file');assert.deepEqual(manual.ask?.accepts,['3mf']);
 });
