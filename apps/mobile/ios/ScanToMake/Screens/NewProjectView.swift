@@ -29,6 +29,7 @@ struct NewObjectView: View {
     @State private var created: Project?
     @State private var attached: Attached?
     @State private var scanUse: ScanUse?
+    @State private var selectedPrinterId: String?
     @State private var dimensionSource: DimensionSource = .lookup
     @State private var measuredLongest = ""
     @State private var measuredMiddle = ""
@@ -82,6 +83,20 @@ struct NewObjectView: View {
 
     /// The kept scan this sheet holds: the page's, or one picked here.
     private var seed: Project? { picked ?? reusing }
+    private var configuredPrinters: [PrinterDestination] { store.catalog?.destinations ?? [] }
+    private var showsPrinterPicker: Bool { configuredPrinters.count > 1 }
+    private var effectivePrinterId: String? {
+        if let selected = selectedPrinterId?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty {
+            return store.catalog?.resolved(selected)?.id ?? selected
+        }
+        if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
+            return store.catalog?.resolved(seedPrinter)?.id ?? seedPrinter
+        }
+        if let defaultId = store.catalog?.defaultDestinationId, !defaultId.isEmpty {
+            return store.catalog?.resolved(defaultId)?.id ?? defaultId
+        }
+        return configuredPrinters.first?.id
+    }
     /// A scan is attached: one taken for this draft, or one the Mac already has.
     private var holdsScan: Bool { attached != nil || seed != nil }
     /// What the person is typing: a kept scan's own words, else the draft's.
@@ -189,6 +204,7 @@ struct NewObjectView: View {
                         Label(publishedLink.host ?? "Published model", systemImage: "link").font(.headline)
                         Text("Your Mac will get the designer’s file and keep its credit.").font(.footnote).foregroundStyle(.secondary)
                     }
+                    targetPrinterSection
                     // A kept scan is the whole of what's shown: the Mac has it, its photos and its checked sizes.
                     if seed == nil {
                     Text("Show it").font(.headline)
@@ -255,7 +271,12 @@ struct NewObjectView: View {
             }
             // A kept scan is the very thing a fit made from it must fit: its size starts from the scan (review of #570).
             // A scan taken for this draft starts on Look up, as before.
-            .onChange(of: seed?.id, initial: true) { _, now in dimensionSource = now != nil ? .scan : .lookup }
+            .onChange(of: seed?.id, initial: true) { _, now in
+                dimensionSource = now != nil ? .scan : .lookup
+                if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
+                    selectedPrinterId = store.catalog?.resolved(seedPrinter)?.id ?? seedPrinter
+                }
+            }
             .onChange(of: describing) { _, now in
                 if now, holdsScan { withAnimation { proxy.scrollTo("describe", anchor: .center) } }
             }
@@ -314,11 +335,15 @@ struct NewObjectView: View {
             }
         }
         .task {
+            if store.catalog == nil { await store.loadPrinters() }
+            if selectedPrinterId == nil { selectedPrinterId = effectivePrinterId }
             // A scan the Mac already has: no draft, no scan on this phone (design §3.3).
             if reusing != nil { store.refreshStoppedScans(); return }
             // A draft from an earlier sheet keeps its project and its finished scan.
             useJobDefault()
-            _ = try? await savedDraft()
+            if let saved = try? await savedDraft(), let savedPrinter = saved.printerDestinationId, !savedPrinter.isEmpty {
+                selectedPrinterId = store.catalog?.resolved(savedPrinter)?.id ?? savedPrinter
+            }
             if let created, attached == nil {
                 attached = await savedCapture(created.id)
                 // Reopened with a stopped scan attached: it's declared here too, not only when the capture returns.
@@ -339,6 +364,57 @@ struct NewObjectView: View {
             }
             #endif
             store.refreshStoppedScans()
+        }
+    }
+
+    // MARK: Target Printer
+
+    /// Shown only when more than one printer is configured; a single printer is silently assumed by default.
+    @ViewBuilder private var targetPrinterSection: some View {
+        if showsPrinterPicker {
+            let selectedPrinter = store.catalog?.resolved(effectivePrinterId) ?? configuredPrinters.first
+            Menu {
+                ForEach(configuredPrinters) { destination in
+                    Button {
+                        selectedPrinterId = destination.id
+                    } label: {
+                        let label = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
+                        if destination.id == selectedPrinter?.id {
+                            Label(label, systemImage: "checkmark")
+                        } else {
+                            Text(label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "printer.fill")
+                        .foregroundStyle(Color.filament)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Target Printer")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(selectedPrinter.map { PrintPreviewPresentation.targetPrinterLabel(name: $0.name, model: $0.model) } ?? "Default printer")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 18))
+            .disabled(working != nil)
+            .accessibilityIdentifier("new-project-target-printer")
+            .accessibilityLabel("Target printer")
+            .accessibilityValue(selectedPrinter?.name ?? "Default printer")
         }
     }
 
@@ -634,13 +710,16 @@ struct NewObjectView: View {
                 if let chosenKind, updated.kind != chosenKind {
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac so a scan can become a fit instead of a copy.")
                 }
+                if let targetPrinter = effectivePrinterId, updated.printerDestinationId != targetPrinter {
+                    return try await store.mac.selectPrinter(created.id, destinationId: targetPrinter)
+                }
                 return updated
             } catch {
                 if let current = try? await store.mac.get(created.id), current.state != .new { return current }
                 throw error
             }
         }
-        let object = try await store.mac.create(typedInstructions, kind: kind(scanning: scanning), fit: fitChoice)
+        let object = try await store.mac.create(typedInstructions, kind: kind(scanning: scanning), fit: fitChoice, destinationId: effectivePrinterId)
         created = object
         draftId = object.id
         return object
@@ -661,7 +740,7 @@ struct NewObjectView: View {
             await run("make") {
                 let ticket = store.startRequest()
                 let made: Project
-                do { made = try await store.mac.client.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice) }
+                do { made = try await store.mac.makeFromScan(seed.id, kind: scanUse.rawValue, instructions: typedInstructions, fit: fitChoice, destinationId: effectivePrinterId) }
                 catch let failure as CompanionError where failure.code == "not-found" || failure.code == "method-not-allowed" {
                     // A Mac from before this route: the action stays offered, and says how to get it.
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac to make something else from a scan you already have.")

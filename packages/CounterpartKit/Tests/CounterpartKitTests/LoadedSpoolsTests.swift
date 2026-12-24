@@ -385,4 +385,27 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertGreaterThan(height([nine[0]]), height([quiet]) - 1)
     }
     #endif
+
+    func testFilamentMenuDecodesOptionalNoticeAndPreservesItAcrossChecked() async throws {
+        let notice = "Camera case needs TPU 90A, which isn't loaded."
+        let withNotice = try await client(["filaments": [spool(0)], "notice": notice]).0.filaments(id)
+        XCTAssertEqual(withNotice.notice, notice)
+        XCTAssertFalse(withNotice.isEmpty)
+        let checked = try withNotice.checked(for: "h3c")
+        XCTAssertEqual(checked.notice, notice)
+
+        let blankNotice = try await client(["filaments": [spool(0)], "notice": "   "]).0.filaments(id)
+        XCTAssertNil(blankNotice.notice)
+
+        let withoutNotice = try await client(["filaments": [spool(0)]]).0.filaments(id)
+        XCTAssertNil(withoutNotice.notice)
+
+        let mapped = try await client([
+            "filaments": [["index": 1, "name": "body", "slot": 0]],
+            "trays": [spool(0)],
+            "notice": notice,
+        ]).0.colourMapping(id)
+        XCTAssertEqual(mapped.notice, notice)
+        XCTAssertEqual(mapped.report.notice, notice)
+    }
 }

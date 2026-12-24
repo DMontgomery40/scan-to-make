@@ -304,16 +304,19 @@ public final class CompanionClient: @unchecked Sendable {
     public func addStarter(_ starter: StarterProject) async throws -> Project {
         try await request("POST", "/v1/objects", json: ["starterId": starter.id], as: One.self).object
     }
-    public func create(_ instructions: String, kind: String? = nil, url: URL? = nil, fit: ProjectFit? = nil) async throws -> Project {
-        try await request("POST", "/v1/objects", json: Self.createBody(instructions, kind: kind, url: url, fit: fit), as: One.self).object
+    public func create(_ instructions: String, kind: String? = nil, url: URL? = nil, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> Project {
+        try await request("POST", "/v1/objects", json: Self.createBody(instructions, kind: kind, url: url, fit: fit, destinationId: destinationId), as: One.self).object
     }
     /// `instructions` is what the person typed; how a fit's size is settled goes beside it as `fit`, never inside it.
-    static func createBody(_ instructions: String, kind: String?, url: URL?, fit: ProjectFit?) -> [String: Any] {
+    static func createBody(_ instructions: String, kind: String?, url: URL?, fit: ProjectFit?, destinationId: String? = nil) -> [String: Any] {
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         var json: [String: Any] = text.isEmpty ? [:] : ["instructions": text]
         if let kind, ["fit", "copy", "published"].contains(kind) { json["kind"] = kind }
         if let url { json["url"] = url.absoluteString }
         if let fit, kind == "fit", !text.isEmpty { json["fit"] = fit.json }
+        if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
+            json["destinationId"] = destinationId
+        }
         return json
     }
     /// A draft's fit choice is sent every time: the fields, or null when the draft is no longer a fit.
@@ -414,14 +417,17 @@ public final class CompanionClient: @unchecked Sendable {
     /// Make something else from this project's scan (design §3.3): a new project of `kind` (`fit` or `copy`) with the
     /// person's words, seeded on the Mac with a copy of this one's scan, photos and checked sizes. Nothing is sent from
     /// this phone. `POST /v1/objects/<id>/make-from-scan`.
-    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil) async throws -> Project {
-        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit), as: One.self).object
+    public func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit? = nil, destinationId: String? = nil) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/make-from-scan", json: Self.makeFromScanBody(kind: kind, instructions: instructions, fit: fit, destinationId: destinationId), as: One.self).object
     }
-    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?) -> [String: Any] {
+    static func makeFromScanBody(kind: String, instructions: String, fit: ProjectFit?, destinationId: String? = nil) -> [String: Any] {
         let text = instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         var json: [String: Any] = ["kind": kind == "fit" ? "fit" : "copy"]
         if !text.isEmpty { json["instructions"] = text }
         if let fit, kind == "fit", !text.isEmpty { json["fit"] = fit.json }
+        if let destinationId = destinationId?.trimmingCharacters(in: .whitespacesAndNewlines), !destinationId.isEmpty {
+            json["destinationId"] = destinationId
+        }
         return json
     }
     public func duplicate(_ id: String) async throws -> Project {

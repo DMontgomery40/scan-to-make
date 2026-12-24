@@ -749,7 +749,12 @@ private struct ProjectPrintSheet: View {
                 .clipShape(.rect(cornerRadius: 24))
             HStack(spacing: 8) {
                 switch slice.shown(for: estimateKey, fallback: project?.print?.estimate) {
-                case _ where previewWait != nil: EmptyView()
+                case _ where previewWait != nil:
+                    if !published && settled && filamentKind == "ams" && chosen == nil && loaded.stuck == nil {
+                        Text("Choose a spool")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("print-slice-hint")
+                    }
                 case .idle:
                     Text("Tap Slice to Print for time, weight and sliced preview.")
                         .font(.caption).foregroundStyle(.secondary)
@@ -1022,12 +1027,43 @@ private struct ProjectPrintSheet: View {
         }
     }
 
+    @ViewBuilder private func materialNoticeBanner(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1) }
+        .accessibilityIdentifier("filament-material-notice")
+    }
+
     @ViewBuilder private var colourSection: some View {
         let name = printer?.name ?? "the printer"
         switch filamentKind {
         case "ams" where !filaments.isEmpty || loaded.hasBlocked:
             VStack(alignment: .leading, spacing: 12) {
-                HStack { Text("Color").font(.headline); Spacer(); if let count = loaded.slotCount { Text(count).font(.caption).foregroundStyle(.secondary) } }
+                HStack(spacing: 8) {
+                    Text("Color").font(.headline)
+                    if feedState != .loading {
+                        Button { feedRetry += 1 } label: { Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold)) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .disabled(busy != nil)
+                            .accessibilityLabel("Refresh spools")
+                            .accessibilityIdentifier("refresh-filaments")
+                    }
+                    Spacer()
+                    if let count = loaded.slotCount { Text(count).font(.caption).foregroundStyle(.secondary) }
+                }
+                if let notice = loaded.notice {
+                    materialNoticeBanner(notice)
+                }
                 if let chosen {
                     HStack(spacing: 12) {
                         SpoolDot(chosen, size: 34)
@@ -1038,6 +1074,10 @@ private struct ProjectPrintSheet: View {
                         }
                         Spacer()
                     }
+                } else if !filaments.isEmpty {
+                    Text("Choose a spool")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("choose-a-spool-hint")
                 }
                 if !filaments.isEmpty { SpoolPickerRow(filaments: filaments, selected: $spool).disabled(busy != nil) }
                 if let chosen { profileRow(chosenProfile, part: nil, material: chosen.material) }
@@ -1046,6 +1086,7 @@ private struct ProjectPrintSheet: View {
         case "ams":
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text("Color").font(.headline); Spacer(); Text("AMS").font(.caption).foregroundStyle(.secondary) }
+                if let notice = loaded.notice { materialNoticeBanner(notice) }
                 Text(feedState == .loading ? "Reading \(name)'s spools…" : "Couldn't read \(name)'s spools, so there's nothing to choose yet.")
                     .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if feedState != .loading { Button("Read Again") { feedRetry += 1 }.buttonStyle(.glass) }
@@ -1053,6 +1094,7 @@ private struct ProjectPrintSheet: View {
         case "single":
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text("Filament").font(.headline); Spacer(); Text("No AMS").font(.caption).foregroundStyle(.secondary) }
+                if let notice = loaded.notice { materialNoticeBanner(notice) }
                 if let loaded = filaments.first {
                     HStack(spacing: 12) {
                         SpoolDot(loaded, size: 34)
@@ -1072,6 +1114,7 @@ private struct ProjectPrintSheet: View {
         default:
             VStack(alignment: .leading, spacing: 12) {
                 HStack { Text("What's loaded?").font(.headline); Spacer(); if let g = Format.grams(estimate?.grams) { Text(g).font(.caption).foregroundStyle(.secondary) } }
+                if let notice = loaded.notice { materialNoticeBanner(notice) }
                 // The Mac can't switch a printer that doesn't report its filament to another material yet, so it
                 // prints with the profile's own; saying so beats offering choices it would refuse.
                 Text(chosenProfile.map { "Prints with \(FilamentWords.title($0))’s settings. Load it before printing." } ?? project?.settings?.printDefaults?.colour?.object?["material"]?.string.map { "Uses \($0), saved in Project Settings. Load it before printing." } ?? "\(name) doesn't say which filament it has, so your Mac prints with its profile's material. Load that before you print.")
@@ -1210,6 +1253,9 @@ private struct ProjectPrintSheet: View {
                 Text(text).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Try Again") { mappingRetry += 1 }.buttonStyle(.glass)
             case .done:
+                if let notice = mapping?.notice {
+                    materialNoticeBanner(notice)
+                }
                 if let mapping, !mapping.filaments.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(mapping.filaments) { filament in
@@ -1558,8 +1604,8 @@ private struct ProjectPrintSheet: View {
             let reported = try await store.mac.filaments(projectId)
             guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             let latest = try reported.checked(for: id)
-            // The chosen spool stays only while it is still there and available.
-            spool = LoadedSpools.slot(keeping: chosen, in: latest.filaments, suggested: Self.suggestedSlot(latest.filaments, for: id))
+            // Keep an explicit override while still loaded; otherwise pick the suggested spool, and never fall back when a notice warns about missing material.
+            spool = PrintPreviewPresentation.initialSingleSpoolSlot(menu: latest, for: id, keeping: chosen)
             loaded = latest
             spools[id] = latest
             feedFrom = feedSource

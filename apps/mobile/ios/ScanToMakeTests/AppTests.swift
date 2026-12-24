@@ -2710,4 +2710,45 @@ extension AppTests {
         plan.shared = true
         XCTAssertEqual(plan.items.map(\.filament), [1, 1, 1])
     }
+
+    func testMacConnectionForwardsTargetPrinterOnCreateAndMakeFromScan() async throws {
+        final class TargetPrinterMac: HTTPTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            var bodies: [[String: Any]] = []
+            func send(_ request: URLRequest, trust: TrustPolicy, limit: Int, resourceTimeout: TimeInterval) async throws -> HTTPReply {
+                if request.url?.path == "/healthz" {
+                    return HTTPReply(status: 200, body: try JSONSerialization.data(withJSONObject: ["status": "ok", "protocolVersion": "0.1.0", "capabilities": ["fitFields": true, "publishedModels": true]]))
+                }
+                if let body = request.httpBody, let json = try JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                    lock.withLock { bodies.append(json) }
+                }
+                let objectJSON: [String: Any] = [
+                    "id": "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01",
+                    "createdAtMs": 1, "updatedAtMs": 2, "state": "new",
+                    "photos": [], "passes": [], "printerDestinationId": "h3c",
+                ]
+                return HTTPReply(status: 200, body: try JSONSerialization.data(withJSONObject: ["object": objectJSON]))
+            }
+        }
+        let transport = TargetPrinterMac()
+        let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: transport)
+        let mac = MacConnection(client: CompanionClient(pairing: pairing, transport: transport))
+
+        _ = try await mac.create("Camera case", kind: "fit", destinationId: "h3c")
+        _ = try await mac.create("Bracket", kind: "fit", destinationId: "  ")
+        _ = try await mac.makeFromScan("6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01", kind: "fit", instructions: "Lens cap", destinationId: "p1s")
+
+        XCTAssertEqual(transport.bodies.count, 3)
+        XCTAssertEqual(transport.bodies[0]["destinationId"] as? String, "h3c")
+        XCTAssertNil(transport.bodies[1]["destinationId"])
+        XCTAssertEqual(transport.bodies[2]["destinationId"] as? String, "p1s")
+    }
+
+    func testFilamentNoticePreventsAutoSelectingIncompatibleSpoolOnPrintSheet() {
+        let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                  filamentId: "GFA00", destinationId: "h3c", label: "AMS-3H 1", feed: "ams")
+        let menu = FilamentMenu(filaments: [pla], notice: "Camera case requires TPU 90A, which isn't loaded.")
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: menu, for: "h3c", keeping: nil))
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: menu, for: "h3c", keeping: pla), 0)
+    }
 }
