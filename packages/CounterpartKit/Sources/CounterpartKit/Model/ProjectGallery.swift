@@ -1,9 +1,9 @@
 import Foundation
 
-/// The pictures at the top of a project's page (PRD §5.4 "Pictures"), derived from the project's data, in order: each
-/// thing that will print, the result with the scanned object in place ("Together") when the pass recorded where it
-/// sits, and each scan. One entry shows no control; several show a row of labels. Mirrored on Android
-/// (`ProjectGallery.kt`) and Linux (`gallery.ts`), all three checked against `packages/contracts/fixtures/project-gallery.json`.
+/// The pictures at the top of a project's page, derived from the project's data, in order: each thing that will
+/// print, the result with the scanned object in place ("Together") when the pass recorded where it sits, and each
+/// scan. One entry shows no control; several show a row of labels. Mirrored on Android (`ProjectGallery.kt`) and
+/// Linux (`gallery.ts`), all three checked against `packages/contracts/fixtures/project-gallery.json`.
 public struct ProjectGallery: Equatable, Sendable {
     public var entries: [Entry]
 
@@ -14,7 +14,7 @@ public struct ProjectGallery: Equatable, Sendable {
         /// What a person calls it: "Your part", "Screws", "Together", "What you scanned".
         public var label: String
         public var drawing: Drawing
-        /// What wears which colour (PRD §5.4): a part its spool, a scan its own photos.
+        /// What wears which colour: a part its spool, a scan its own photos.
         public var colour: Colour
         /// The size chip's word for what it measures: "Part", "Scan", "Together".
         public var measures: String
@@ -22,19 +22,18 @@ public struct ProjectGallery: Equatable, Sendable {
         public var sizeMm: [Double]?
         /// For a scan: its photos (project paths), one tap further.
         public var photos: [String]
-        /// What the stage's AR opens for this entry, as a project path, or nil for none: the one rule for whether AR is
-        /// offered and what it opens, from the project's own state, read by every client and layout (#840, David, Nov 15:
-        /// "how we manage state and attach properties to projects so wildly inconsistently"; the shared cases carry it as
-        /// each entry's `ar`). Set by `ProjectGallery`:
-        /// - a part that turns in 3D: the STL its stage turns (`Project.partMesh`): a one-colour design's `model.stl`, an
-        ///   earlier design's own file, a multi-part design's merged mesh. The phone writes it as a USDZ on tap (`PartUSDZ`);
-        /// - a scan: the USDZ this device may fetch (`Project.scanModel(limit:)`): the phone's own preview beside a large Mac
-        ///   rebuild, else the scan itself, and none when every file is over the limit (review R2 on #843: the chip had made
-        ///   that choice itself). A scan still only on this phone opens its own file. A handheld STL scan has none;
-        /// - none for Together, a plate, or a part shown as a picture (a designer's published 3MF, a 3MF whose merged mesh
-        ///   isn't listed): no mesh comes with it.
-        /// Mac, Android and Linux show no AR control (PRD §6.1). Android and Linux derive the same value from the shared
-        /// cases; they read no `scanFiles` (no size limit there), so those cases carry none.
+        /// What the stage's AR opens for this entry, as a project path, or nil for none: the one rule for whether AR
+        /// is offered and what it opens, from the project's own state, read by every client and layout (the shared
+        /// cases carry it as each entry's `ar`). Set by `ProjectGallery`: - a part that turns in 3D: the STL its
+        /// stage turns (`Project.partMesh`): a one-colour design's `model.stl`, an earlier design's own file, a
+        /// multi-part design's merged mesh. The phone writes it as a USDZ on tap (`PartUSDZ`); - a scan: the USDZ
+        /// this device may fetch (`Project.scanModel(limit:)`): the phone's own preview beside a large Mac rebuild,
+        /// else the scan itself, and none when every file is over the limit (review R2 on #843: the chip had made
+        /// that choice itself). A scan still only on this phone opens its own file. A handheld STL scan has none; -
+        /// none for Together, a plate, or a part shown as a picture (a designer's published 3MF, a 3MF whose merged
+        /// mesh isn't listed): no mesh comes with it. Mac, Android and Linux show no AR control. Android and Linux
+        /// derive the same value from the shared cases; they read no `scanFiles` (no size limit there), so those
+        /// cases carry none.
         public var ar: String? = nil
     }
 
@@ -174,10 +173,10 @@ extension Project {
         let drawn = drawnParts(plate: kind == "published" ? publishedSelection?.plateIndex : nil)
         if !drawn.isEmpty { return [PrintablePart(id: "result", label: label, drawing: .parts(drawn), colour: .own, sizeMm: current.sizeMm)] }
         guard let mesh = partMesh else {
-            // A designer's 3MF: its parts and colours are in the file, which only the printer MCP reads, and no merged mesh
-            // is written beside it. A picture stands for it, the Mac's drawing of all its objects first (Nov 10: a 3MF with
-            // four objects had none and couldn't be told apart). Always an entry (review B2 on #539): with no picture yet
-            // ("") the stage says it is coming or that it can't be had.
+            // A designer's 3MF: its parts and colours are in the file, which only the printer MCP reads, and no
+            // merged mesh is written beside it. A picture stands for it, the Mac's drawing of all its objects first.
+            // Always an entry (review B2 on #539): with no picture yet ("") the stage says it is coming or that it
+            // can't be had.
             let render = pictures?["part"] ?? current.renders.first.map(Self.renderPath) ?? plates?.first?.thumbnail ?? ""
             return [PrintablePart(id: "result", label: label, drawing: .picture(render), colour: .own, sizeMm: current.sizeMm)]
         }
@@ -227,8 +226,9 @@ extension Project {
         return nil
     }
 
-    /// The one spool the result prints in (PRD §5.4): the spool its last print was sent with, as the printer MCP reported
-    /// it, else the colour the printer reported while printing it. Nil (neutral) until then, and for a print in several spools.
+    /// The one spool the result prints in: the spool its last print was sent with, as the printer MCP reported it,
+    /// else the colour the printer reported while printing it. Nil (neutral) until then, and for a print in several
+    /// spools.
     public var spoolColour: String? {
         if let spools = print?.spools, !spools.isEmpty {
             let colours = Set(spools.map { Self.hex($0.colour) ?? $0.colour })
@@ -268,10 +268,10 @@ extension Project {
 }
 
 extension Project {
-    /// The project's picture everywhere it appears (Projects, sidebar rows, Home cards, search, notifications, the Live
-    /// Activity, widgets): the gallery's first entry drawn as the object alone on the stage, by the Mac (`picture`).
-    /// Until the Mac has drawn it, a designer's plate or a design's render, which are the object alone too; never a
-    /// photo with its room (David, Nov 10). Nil: the neutral placeholder.
+    /// The project's picture everywhere it appears (Projects, sidebar rows, Home cards, search, notifications, the
+    /// Live Activity, widgets): the gallery's first entry drawn as the object alone on the stage, by the Mac
+    /// (`picture`). Until the Mac has drawn it, a designer's plate or a design's render, which are the object alone
+    /// too; never a photo with its room. Nil: the neutral placeholder.
     public var picturePath: String? {
         if let picture { return picture }
         if let thumbnail = selectedPlate?.thumbnail ?? plates?.first?.thumbnail { return thumbnail }
@@ -279,15 +279,14 @@ extension Project {
         return nil
     }
 
-    /// See it together (PRD §5.4): a part made to fit a scanned object, made before passes said where the object sits;
-    /// the Mac can find it, changing nothing. Only for a USDZ scan, the one frame Together is drawn in today (§6.1).
+    /// See it together: a part made to fit a scanned object, made before passes said where the object sits; the Mac
+    /// can find it, changing nothing. Only for a USDZ scan, the one frame Together is drawn in today (§6.1).
     public var canLocate: Bool {
         kind == "fit" && (scan?.lowercased().hasSuffix(".usdz") ?? false) && current != nil && !preservesPublishedFilaments
             && (current?.seats ?? []).isEmpty && state != .printing && state != .touchingUp
     }
 
-    /// What a stage fetches to draw a scan (PRD §5.4). Nov 10: every "What you scanned" on David's phone was blank; one
-    /// rebuild was 192 MB, the Mac refused it, and the stage had nothing else to draw.
+    /// What a stage fetches to draw a scan: falls back to a preview when the full rebuild exceeds the transfer limit.
     public enum ScanModel: Equatable, Sendable {
         /// A file this device may fetch: `scan/<name>`.
         case file(String)
@@ -328,9 +327,9 @@ extension Project {
         return path?.isEmpty == false ? path : nil
     }
 
-    /// What the stage shows for an entry while it has no model drawn (PRD §5.4; docs/operations.md "Waiting, failed and
-    /// empty are screens too"): its picture, or that one is coming, or that none can be had. Every layout uses this, so
-    /// no stage is ever a bare backdrop. A picture of something else never stands in for this one.
+    /// What the stage shows for an entry while it has no model drawn: its picture, or that one is coming, or that
+    /// none can be had. Every layout uses this, so no stage is ever a bare backdrop. A picture of something else
+    /// never stands in for this one.
     public enum Still: Equatable, Sendable {
         /// This entry's picture, a project path.
         case picture(String)
@@ -365,12 +364,11 @@ extension ProjectGallery.Entry {
     }
 }
 
-/// How a part stays readable on the stage (PRD §5.4). The stage is the dark stage, always (David, Nov 11, on the
-/// stage switching to light grey for a dark part: "we just entered light mode without a flashbang alert" — the app
-/// never changes mode). A dark spool is kept readable in the material instead: its drawn colour keeps its hue but
-/// is lifted to a minimum brightness that separates it from the stage, the same floor the Mac's still pictures use
-/// (`mac-reconstruct picture`, `plasticRGB`'s `floorLum` for the dark stage), so a still and the live model match.
-/// Only the stage's drawn material is floored; the spool's real colour still shows in swatches and names.
+/// How a part stays readable on the stage. The stage is the dark stage, always. A dark spool is kept readable in the
+/// material instead: its drawn colour keeps its hue but is lifted to a minimum brightness that separates it from the
+/// stage, the same floor the Mac's still pictures use (`mac-reconstruct picture`, `plasticRGB`'s `floorLum` for the
+/// dark stage), so a still and the live model match. Only the stage's drawn material is floored; the spool's real
+/// colour still shows in swatches and names.
 public enum StageMaterial {
     /// The dark stage's middle, `#RRGGBB`: the only stage.
     public static let stage = "#22242B"

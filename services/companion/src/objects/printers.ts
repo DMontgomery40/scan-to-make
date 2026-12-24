@@ -170,9 +170,9 @@ async function metadata(config: PrinterHandoffConfig, setups: Map<string, McpSet
   const serial = usesSerial ? (bambu ? text(env.BAMBU_PRINTER_SERIAL) : undefined) ?? text(env.BAMBU_SERIAL) : undefined;
   const model = config.selection?.model ?? (usesSerial ? (bambu ? text(env.BAMBU_PRINTER_MODEL) : undefined) ?? text(env.BAMBU_MODEL) : undefined);
   const bambuKind = bambu || serial !== undefined || (printerType.success && printerType.data === 'bambu');
-  // One printer, one destination (PRD §8.2): the Bambu serial when known, else
-  // the lowercased host:port. A Bambu printer's address is its host (its ports are fixed);
-  // different generic API ports can represent distinct printers on one host.
+  // One printer, one destination: the Bambu serial when known, else the lowercased host:port. A Bambu printer's
+  // address is its host (its ports are fixed); different generic API ports can represent distinct printers on one
+  // host.
   const port = config.selection?.port ?? text(env.PRINTER_PORT) ?? '';
   const hostKey = address?.toLowerCase();
   const web = bambuKind ? undefined : webEndpointKey(kind, host, port);
@@ -243,11 +243,9 @@ async function readDocument(path: string): Promise<RecordValue | undefined> {
 }
 
 /**
- * Picks the destination for each printer (PRD §8.2 routing rule): a Bambu
- * printer uses bambu-printer-mcp, and mcp-3D-printer-server only when no
- * bambu-printer-mcp profile reaches it; every other printer uses
- * mcp-3D-printer-server. Within one MCP, the Mac app's own config wins, then
- * the first source found.
+ * Picks the destination for each printer (routing rule): a Bambu printer uses bambu-printer-mcp, and
+ * mcp-3D-printer-server only when no bambu-printer-mcp profile reaches it; every other printer uses
+ * mcp-3D-printer-server. Within one MCP, the Mac app's own config wins, then the first source found.
  */
 /** The printer's own hardware in the Mac app's selection, the same whichever MCP reaches it. */
 const HARDWARE = ['nozzleType', 'nozzleDiameterMm', 'bedType'] as const;

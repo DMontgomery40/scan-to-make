@@ -18,7 +18,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     public var stateCheckedAt: String?
     /// What its installed MCP can do. Absent until the MCP has connected once since the Mac started (PR 1).
     public var capabilities: Capabilities?
-    /// The MCP install that serves it, for `POST /v1/printers/mcp/<mcpId>/update` (PRD §8.10).
+    /// The MCP install that serves it, for `POST /v1/printers/mcp/<mcpId>/update`.
     public var mcpId: String?
     /// The same printer reached through both MCPs, the one in use first (`PUT …/printers/<id>/mcp`). Absent on older Macs.
     public var mcps: [McpChoice]?
@@ -39,7 +39,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
         public struct Server: Codable, Equatable, Hashable, Sendable { public var name: String; public var version: String }
         public struct Update: Codable, Equatable, Hashable, Sendable {
             public var message: String; public var package: String?; public var command: [String]?
-            /// The newest published version, when the Mac knows it (PRD §8.10).
+            /// The newest published version, when the Mac knows it.
             public var latestVersion: String?
         }
         public var server: Server?
@@ -684,8 +684,8 @@ public struct ColourMapping: Decodable, Equatable, Sendable, SpoolMapping {
     }
 }
 
-/// The print sheet's choices (PRD §5.5), sent as chosen: the printer MCP turns them into its slicer's settings
-/// (PRD §8.0). The sheet shows the numbers only from the slice the MCP reports.
+/// The print sheet's choices, sent as chosen: the printer MCP turns them into its slicer's settings. The sheet shows
+/// the numbers only from the slice the MCP reports.
 public enum PrintQuality: String, CaseIterable, Codable, Sendable {
     case draft, standard, fine
     public var title: String { rawValue.capitalized }
@@ -696,7 +696,7 @@ public enum PrintStrength: String, CaseIterable, Codable, Sendable {
     public var title: String { rawValue.capitalized }
 }
 
-/// Which filament a print uses (`colour` in `POST …/print`, PRD §5.5).
+/// Which filament a print uses (`colour` in `POST …/print`).
 public enum PrintColour: Equatable, Sendable {
     /// A tray the printer reported, sent as the full tray identity every companion accepts.
     case tray(PrinterFilament)

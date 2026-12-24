@@ -248,9 +248,9 @@ final class PhoneDiagnosticsTests: XCTestCase {
         }
     }
 
-    /// The lead's three regressions (Nov 14), each seen in a sibling redactor: a key=value rule taking "Bearer" as the value
-    /// before the scheme rule; a plural-stripping step that turned "access" into "acces"; a harmless `https:` match that
-    /// swallowed the rest of the URL, query and all.
+    /// The lead's three regressions, each seen in a sibling redactor: a key=value rule taking "Bearer" as the value
+    /// before the scheme rule; a plural-stripping step that turned "access" into "acces"; a harmless `https:` match
+    /// that swallowed the rest of the URL, query and all.
     func testTheThreeSiblingRegressionsAreCaught() {
         let r = { DiagnosticsRedaction.redact($0, home: nil) }
         for header in ["Authorization: Bearer s3cr3tBearerValue99", "authorization: bearer s3cr3tBearerValue99",

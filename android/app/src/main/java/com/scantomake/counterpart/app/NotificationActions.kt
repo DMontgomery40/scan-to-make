@@ -17,10 +17,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * The buttons on Counterpart's notifications (PRD §9.1), as the iPhone has them (CounterpartKit `NotificationActions`):
- * one set per moment, chosen from the event type, so a cancelled print never offers It Works and a failure never offers
+ * The buttons on Counterpart's notifications, as the iPhone has them (CounterpartKit `NotificationActions`): one set
+ * per moment, chosen from the event type, so a cancelled print never offers It Works and a failure never offers
  * Resume. Background buttons make the same companion call as the app's own buttons. Android reaches the Mac over the
- * LAN only (no CloudKit, PRD §16), so away from home a button says the Mac didn't answer.
+ * LAN only (no CloudKit), so away from home a button says the Mac didn't answer.
  */
 object NotificationActions {
     enum class Action(val id: String, val title: String, val background: Boolean) {

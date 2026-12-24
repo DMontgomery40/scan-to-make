@@ -1,10 +1,10 @@
 import Foundation
 import CounterpartKit
 
-// The printer MCP's own confirmation, answered on the Mac exactly as asked (PRD §5.5 "Answer on your Mac"). The form
-// can use any primitive MCP elicitation allows (boolean, string or a choice, number, integer), each with its title and
-// description. The schema, its checks and the answer are CounterpartKit's (`Project.PrintConfirmation`), shared with
-// the phone; this file only holds what the person is typing.
+// The printer MCP's own confirmation, answered on the Mac exactly as asked. The form can use any primitive MCP
+// elicitation allows (boolean, string or a choice, number, integer), each with its title and description. The schema,
+// its checks and the answer are CounterpartKit's (`Project.PrintConfirmation`), shared with the phone; this file only
+// holds what the person is typing.
 
 /// The answer sent with `objects.answerPrintConfirmation`: `{action, content}`, a string, number or bool per field.
 public typealias PrintConfirmationAnswer = PrintConfirmationResponse.Answer

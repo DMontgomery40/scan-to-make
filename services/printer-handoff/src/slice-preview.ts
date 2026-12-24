@@ -1,7 +1,7 @@
 /**
- * The printer MCP's picture of a sliced file (inspect_print_file `include_preview`), checked before the
- * app shows it: drawn from the exact G-code of the file with `sha256`, as PNGs. Counterpart only shows
- * it; drawing G-code is the MCP's job (PRD §8.0).
+ * The printer MCP's picture of a sliced file (inspect_print_file `include_preview`), checked before the app shows
+ * it: drawn from the exact G-code of the file with `sha256`, as PNGs. Counterpart only shows it; drawing G-code is
+ * the MCP's job.
  */
 export interface SlicePreviewView {name: 'top' | 'bed_side'; label: string; png: string; width: number; height: number}
 export interface SlicePreview {

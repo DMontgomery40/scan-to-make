@@ -43,7 +43,7 @@ const absoluteDesign = (dir: string, design: CodeDesign): CodeDesign => ({script
   ...(design.inputs ? {inputs: join(dir, design.inputs)} : {}), ...(design.step ? {step: join(dir, design.step)} : {}), ...(design.result ? {result: join(dir, design.result)} : {})});
 const relativeDesign = (dir: string, design: CodeDesign): CodeDesign => ({script: relative(dir, design.script), parameters: relative(dir, design.parameters),
   ...(design.inputs ? {inputs: relative(dir, design.inputs)} : {}), ...(design.step ? {step: relative(dir, design.step)} : {}), ...(design.result ? {result: relative(dir, design.result)} : {})});
-/** The saved design a change starts from (PRD §8.9), as absolute paths: a Fusion design's archive, or a code design's script. */
+/** The saved design a change starts from, as absolute paths: a Fusion design's archive, or a code design's script. */
 function designInput(dir: string, engine: DesignEngine | undefined, design: SavedDesign): {design?: DesignSource} {
   if (engine === 'fusion' && !isCodeDesign(design)) return {design: {f3d: join(dir, design.f3d), ...(design.parameters ? {parameters: join(dir, design.parameters)} : {})}};
   if (engine === 'code' && isCodeDesign(design)) return {design: absoluteDesign(dir, design)};
@@ -159,7 +159,7 @@ export class InvalidFileError extends Error {
 const FILE_KINDS = {
   photos: {extensions: ['.jpg', '.jpeg', '.png', '.heic'], limit: 25 * 1024 * 1024, words: 'a JPEG, PNG or HEIC photo'},
   scan: {extensions: ['.stl', '.3mf', '.usdz'], limit: 64 * 1024 * 1024, words: 'an STL, 3MF or USDZ file'},
-  /** PRD §8.11: a published model's own file, shared for a file Ask. */
+  /** A published model's own file, shared for a file Ask. */
   model: {extensions: ['.stl', '.3mf'], limit: 64 * 1024 * 1024, words: 'a 3MF or STL model'},
 } as const;
 /** The first bytes must agree with the extension. */
@@ -281,7 +281,7 @@ export interface ObjectServiceDeps {
   requireModelAccess?:boolean;
   /** The Mac's own printer profile; none on a computer with no printer yet (#827), where printing says to add one. */
   handoff?: PrinterHandoffConfig;
-  /** The handoff profile as the companion runs it now: after an MCP update (PRD §8.10) it carries that update's command. */
+  /** The handoff profile as the companion runs it now: after an MCP update it carries that update's command. */
   runningHandoff?: () => PrinterHandoffConfig | undefined;
   printerCatalog?: PrinterCatalog;
   /** Live destination state and capabilities, from each destination's long-lived session. */
@@ -291,13 +291,13 @@ export interface ObjectServiceDeps {
   reconstruct?: Reconstruct;
   /**
    * Turns a scan into the project's printable STL without a touch-up (`mac-reconstruct stl`). With it, a scan sent
-   * without a request becomes the project's model and waits for the person (PRD §5.3); without it (no tool on this
-   * computer) such a scan is touched up as before.
+   * without a request becomes the project's model and waits for the person; without it (no tool on this computer)
+   * such a scan is touched up as before.
    */
   scanToStl?: ScanToStl;
   /**
-   * Draws a project's pictures, the object alone on the stage (PRD §5.1; `mac-reconstruct picture` on a Mac). Without
-   * it the clients show a project's render, or a neutral placeholder, and never a photo of the room.
+   * Draws a project's pictures, the object alone on the stage (`mac-reconstruct picture` on a Mac). Without it the
+   * clients show a project's render, or a neutral placeholder, and never a photo of the room.
    */
   drawPicture?: DrawPicture;
   /** The scan's box in the seat frame (docs/protocols/seats.md), for the seats' nonsense check; the capture converter by default. */
@@ -312,13 +312,13 @@ export interface ObjectServiceDeps {
   /** Companion settings: which milestones the print monitor announces. */
   settings?: CompanionSettingsStore;
   runtimeSettings?: RuntimeSettings;
-  /** Settings → the code design engine (PRD §8.9): the printer MCP's cad_status and Set Up. */
+  /** Settings → the code design engine: the printer MCP's cad_status and Set Up. */
   cadSettings?: import('../cad-settings.js').CadSettings;
-  /** Where print and pass events go (the event log, PRD §8.7). */
+  /** Where print and pass events go (the event log). */
   events?: {emit(draft: EventDraft): Promise<void>};
-  /** PRD §8.10: prints and MCP updates on a printer exclude each other. */
+  /** Prints and MCP updates on a printer exclude each other. */
   printGate?: PrintGate;
-  /** PRD §8.11: the worker that gets a published model's file (tests swap it). */
+  /** The worker that gets a published model's file (tests swap it). */
   runPublished?: (input: PublishedPassInput) => Promise<PublishedResult>;
   /** The printers' cameras, through their sessions, with a shared 3 s cache. */
   camera?: CameraFrames;
@@ -335,7 +335,7 @@ export interface ObjectServiceDeps {
   now?: () => number;
 }
 
-/** What the print sheet sends with Print (PRD §8.5). */
+/** What the print sheet sends with Print. */
 export interface PrintOptions extends PrintSettings {expectedDestinationId?: string; expectedPlate?: string; checked?: boolean; printCheckId?: string; filament?: FilamentChoice;
   /** The print sheet's estimate (`sliceSha256`): Print sends exactly that sliced file, the one its preview showed. */
   sliceSha256?: string;
@@ -425,7 +425,7 @@ function checkLoading(tray: FilamentChoice | undefined, choice: FilamentChoice |
 }
 /**
  * The spool a print uses, as the printer MCP reported it when the print was sent: what the project's result is drawn
- * in afterwards (PRD §5.4). `index` is the model's 1-based filament for a multi-part model; absent for one spool.
+ * in afterwards. `index` is the model's 1-based filament for a multi-part model; absent for one spool.
  */
 export interface PrintSpool {index?: number; colour: string; material?: string; name?: string}
 const slicerColour = (hex: string) => hex.toUpperCase().replace(/^(#[0-9A-F]{6})FF$/, '$1');
@@ -694,13 +694,13 @@ export function passKind(object: Pick<StmObject, 'kind' | 'scan' | 'capture' | '
   // Its model, if any, came from passes run on the request alone (the Nov 2 guitar pick); a duplicate keeps its source's scan.
   if (object.kind === 'copy' && !object.scan && !object.capture?.length && object.instructions?.trim()) return 'fit';
   if (object.kind) return object.kind;
-  // PRD §8.11: a link to a published model's page prints the designer's file; it is never designed.
+  // A link to a published model's page prints the designer's file; it is never designed.
   if (publishedLink(object.instructions)) return 'published';
   if (object.scan || object.capture?.length) return 'copy';
   return object.instructions?.trim() ? 'fit' : 'copy';
 }
 
-/** PRD §5.4: the Status Project Settings shows, from the project's state and what the person set. */
+/** The Status Project Settings shows, from the project's state and what the person set. */
 export function projectStatus(object: Pick<StmObject, 'state' | 'outcome'>): ProjectStatus {
   // `archived` is a separate flag now: the status underneath is what shows (KAN-217).
   // A known-good part stays known-good, through a reprint too.
@@ -1290,8 +1290,8 @@ export class ObjectService {
   }
 
   /**
-   * PRD §5.4 Status, set by hand at any time (for example to mark something done that printed elsewhere):
-   * `works` → state `confirmed`; `printed`; `not-printed` → `ready`; `needs-changes`; `archived` hides it, keeping everything.
+   * Status, set by hand at any time (for example to mark something done that printed elsewhere): `works` → state
+   * `confirmed`; `printed`; `not-printed` → `ready`; `needs-changes`; `archived` hides it, keeping everything.
    */
   setStatus(id: string, status: ProjectStatus): Promise<StmObject> {
     return this.#gate(id, () => this.#setStatusNow(id, status));
@@ -1397,9 +1397,9 @@ export class ObjectService {
       const starter = this.#starter(starterId);
       if (!starter) throw new InvalidStateError('Choose one of the starter projects.');
       const existing = (await this.#deps.store.list()).find(o => o.starterId === starterId);
-      // A starter waiting only for Downloads access goes on by itself once macOS allows it (Codex on #372).
-      // A starter project made before its kit rule (Nov 6, bb9da63c: the rig as one raw STL, Ready with no plates) gets
-      // the designer's kit when the starter is added again: cache, then Downloads, then one worker pass.
+      // A starter waiting only for Downloads access goes on by itself once macOS allows it (Codex on #372). A starter
+      // project made before its kit rule gets the designer's kit when the starter is added again: cache, then
+      // Downloads, then one worker pass.
       if (existing && this.#staleKit(existing, starter)) return this.#refetchStarter(existing.id, starter);
       if (existing) return await this.#resumeDownloads(existing) ?? this.get(existing.id);
       const store = this.#deps.store;
@@ -1407,9 +1407,9 @@ export class ObjectService {
       try {
         const credit = {url: starter.url, designer: starter.designer, site: starter.site, title: starter.title, licence: starter.licence};
         await store.update(created.id, o => ({...o, starterId, title: starter.title, credit}));
-        // Ready to go (David, Nov 5: "READY TO GO. not ready to be downloaded from maker world"): the same
-        // published-model pass a pasted link runs (PRD §8.11) gets the designer's own files with the person's own
-        // MakerWorld sign-in. Never bundled: the MakerWorld Standard Digital File License doesn't allow re-hosting.
+        // Ready to go: the same published-model pass a pasted link runs gets the designer's own files with the
+        // person's own MakerWorld sign-in. Never bundled: the MakerWorld Standard Digital File License doesn't allow
+        // re-hosting.
         try { return await this.start(created.id); }
         catch (error) {
           console.error(`starter ${starterId}: no download pass for project ${created.id}: ${this.#publicText(error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').slice(0, 400)}`);
@@ -1768,11 +1768,11 @@ export class ObjectService {
   }
 
   /**
-   * The current 3MF's filaments for the selected plate, and only those, as the printer MCP lists them
-   * (`list_3mf_plates` `filaments`, worked out as Bambu Studio does: PRD §8.0), overlaid with what the design pass
-   * declared (a designed 3MF carries filaments but no colours); the project's declared filament count (slice_stl
-   * takes one profile per declared filament); and a version of the model bytes and that answer. Declared colours
-   * follow the whole project's filament order. An incomplete list can fill in a uniquely identified filament.
+   * The current 3MF's filaments for the selected plate, and only those, as the printer MCP lists them, overlaid with
+   * what the design pass declared (a designed 3MF carries filaments but no colours); the project's declared filament
+   * count (slice_stl takes one profile per declared filament); and a version of the model bytes and that answer.
+   * Declared colours follow the whole project's filament order. An incomplete list can fill in a uniquely identified
+   * filament.
    */
   async #modelData(object: StmObject, override?: {destinationId?: string}): Promise<{filaments: ModelFilament[]; slots: number; version: string; slicedProject?: FilamentProposalInput['slicedProject']}> {
     const bytes = isMultipart(object) && object.current ? await this.#modelBytes(object).catch(() => Buffer.alloc(0)) : Buffer.alloc(0);
@@ -1856,8 +1856,8 @@ export class ObjectService {
   }
 
   /**
-   * The printer MCP's spool proposal for this model (`counterpart_propose_filaments`), read from the printer
-   * the print goes to. The companion keeps no colour matching of its own (PRD §8.0 item 7).
+   * The printer MCP's spool proposal for this model (`counterpart_propose_filaments`), read from the printer the
+   * print goes to. The companion keeps no colour matching of its own.
    */
   async #proposal(object: StmObject, input: FilamentProposalInput, override?: {destinationId?: string}): Promise<{proposal: FilamentProposal; destinationId: string}> {
     const destinationId = override ? override.destinationId : this.#destinationId(object);
@@ -1988,8 +1988,8 @@ export class ObjectService {
     if (!first || byIndex.size !== proposal.mapping.length || trays.size !== proposal.trays.length ||
         proposal.mapping.some(entry => entry.index > slots) || model.some(filament => !byIndex.has(filament.index)))
       throw new InvalidStateError('The printer service returned an incomplete spool mapping. Reopen the print sheet and try again.');
-    // Slicing takes one profile per declared filament, used or not; the printer is sent a tray only for the
-    // filaments this plate prints and -1 for the rest, as Bambu Studio sends it (the MCP's to apply, PRD §8.0).
+    // Slicing takes one profile per declared filament, used or not; the printer is sent a tray only for the filaments
+    // this plate prints and -1 for the rest, as Bambu Studio sends it (the MCP's to apply).
     const at = (index: number) => byIndex.get(index) ?? first;
     const loading = model.flatMap(({index}, i) => {
       const tray = at(index);
@@ -2642,7 +2642,7 @@ export class ObjectService {
     return this.#gate(id, async () => {
       const object = await this.get(id);
       if (object.state === 'printing' || object.state === 'touching-up') throw new InvalidStateError('Wait until the current step finishes.');
-      // An uncertain send stays on its own plate (plateProgress keeps it "unknown"); the others stay choosable (Nov 6).
+      // An uncertain send stays on its own plate (plateProgress keeps it "unknown"); the others stay choosable.
       if (!Number.isSafeInteger(fileIndex) || !Number.isSafeInteger(plateIndex) || !projectPlates(object).some(p => p.fileIndex === fileIndex && p.plateIndex === plateIndex))
         throw new InvalidStateError('Choose a plate in this model.');
       const updated = this.#changed(await this.#deps.store.update(id, o => selectingPlate(o, fileIndex, plateIndex)));
@@ -2847,8 +2847,8 @@ export class ObjectService {
     const settings: PrintSettings = {...(options.quality ? {quality: options.quality} : {}), ...(options.strength ? {strength: options.strength} : {}),
       ...(savedColour ? {colour: savedColour} : {}), ...(options.copies !== undefined ? {copies: options.copies} : {}),
       ...(options.pauseBeforeLayers?.length ? {pauseBeforeLayers: options.pauseBeforeLayers} : {})};
-    // What prints is what the sheet showed (Nov 5): the estimate's own sliced file, never a fresh slice nobody saw.
-    // The shown file for this model and these settings: a correction or a changed setting since the sheet finds none.
+    // What prints is what the sheet showed: the estimate's own sliced file, never a fresh slice nobody saw. The shown
+    // file for this model and these settings: a correction or a changed setting since the sheet finds none.
     const stl = await this.#modelBytes(object), page = await this.#revision(object, stl);
     if (options.designId !== undefined && page?.id !== options.designId)
       throw new InvalidStateError('The model or its print settings changed since the preview. Open Print again to see what will print.');
@@ -2878,12 +2878,12 @@ export class ObjectService {
     const design = page ? await this.#keep(object, page) : object.versions?.at(-1);
     const print = {bundleId: manifest.id, printId, ...(single ? {spoolDecision:single.decision} : {}), ...(design ? {versionId: design.id} : {}), ...(plate ? {plate} : {}), ...(printDestination ? {destination: printDestination, destinationId: printDestination.id} : {}),
       ...(Object.keys(settings).length ? {settings} : {})};
-    // PRD §8.10: held from here until the dispatch ends, so the printer's MCP isn't updated under it.
+    // Held from here until the dispatch ends, so the printer's MCP isn't updated under it.
     let release: () => void = () => undefined;
     verifyPrinter();
     try { release = this.#deps.printGate?.hold(gated) ?? release; }
     catch (error) { throw error instanceof PrinterUpdatingError ? new InvalidStateError(error.message) : error; }
-    // The part keeps the colour it was last printed in until this print is known to have been sent (PRD §5.4).
+    // The part keeps the colour it was last printed in until this print is known to have been sent.
     const started = await this.#deps.store.update(id, o => {
       verifyCheck(o);
       return {...o, plateProgress: plateChecked(retainedPlateProgress(o), plate), state: 'printing', progress: 'Connecting to your printer service…',
@@ -2931,7 +2931,7 @@ export class ObjectService {
     const sentSpools = single?.tray ? spools([spool(single.tray)]) : multipart?.spools;
     // Bind the same identities through the printer service's own preflight, including after any confirmation.
     const expectedSpools = single?.tray ? [expectedSpool(single.tray)] : multipart?.identities;
-    // Print Again slices again; the printer MCP reuses its own identical slice (PRD §8.0 item 8).
+    // Print Again slices again; the printer MCP reuses its own identical slice.
     const work = runner.runBundle(bundles, manifest.id, {print: true, signal: controller.signal, onProgress,
       ...(expectedSpools?.length ? {expectedSpools} : {}),
       presliced: {bytes: shown.bytes, extension: shown.extension, ...(shown.slicerWarning ? {slicerWarning: shown.slicerWarning} : {})}, expectedSha256: options.sliceSha256!,
@@ -3094,10 +3094,9 @@ export class ObjectService {
   }
 
   /**
-   * The printer MCP accepted the print. "Printed" now means printed (PRD §8.5):
-   * when the destination can report this job, the object stays `printing` and
-   * the monitor sets `printed` when the job finishes. A destination that can't
-   * report jobs (an older mcp-3D-printer-server) ends here, as before.
+   * The printer MCP accepted the print. "Printed" now means printed: when the destination can report this job, the
+   * object stays `printing` and the monitor sets `printed` when the job finishes. A destination that can't report
+   * jobs (an older mcp-3D-printer-server) ends here, as before.
    */
   /**
    * `sent`: the spools the print went out with, read from the printer MCP at dispatch; undefined when the MCP chose
@@ -3117,8 +3116,8 @@ export class ObjectService {
     const watchable = !!session && reports && !bambuConnect && (identified || !!dispatch?.fileBase);
     const dispatchedAt = new Date().toISOString();
     if (!watchable || !session) {
-      // PRD §2.6: no evidence, no "printed". The printer has it; Counterpart can't follow it.
-      // Sent to a printer Counterpart can't follow records the print: it closes any open question (#638).
+      // No evidence, no "printed". The printer has it; Counterpart can't follow it. Sent to a printer Counterpart
+      // can't follow records the print: it closes any open question (#638).
       const sentObject = await this.#deps.store.update(id, o => o.print?.bundleId !== bundleId ? o : closedByPrint({...o, state: 'sent', progress: undefined, printConfirmation: undefined,
         failure: undefined, print: {...o.print, spools: sent, dispatchedAt, uncertain: true, ...(dispatch?.jobName ? {jobName: dispatch.jobName} : {}), ...(dispatch?.taskId ? {taskId: dispatch.taskId} : {}),
           ...(bambuConnect ? {sentVia: 'bambu-connect' as const} : {})}}));
@@ -3205,8 +3204,8 @@ export class ObjectService {
     const stopped = report?.problems.find(problem => problem.severity === 'fatal' || problem.severity === 'error') ?? report?.problems[0];
     const context = {title: projectTitle(o), printer: o.print?.destination?.name ?? 'Your printer', ...(stopped ? {problem: stopped} : {})};
     switch (end) {
-      // A Done project printed again is still Done (PRD §5.4): the part is known to work.
-      // A new print after changes asks "Did it fit?" again: needs-changes ends with it (KAN-217).
+      // A Done project printed again is still Done: the part is known to work. A new print after changes asks "Did it
+      // fit?" again: needs-changes ends with it (KAN-217).
       case 'done': {
         const {outcome, ...rest} = base;
         // A finished print closes any open question (#638).
@@ -3263,7 +3262,7 @@ export class ObjectService {
     return camera.frame(destinationId, session, {model: session.config.selection?.model}).catch(() => undefined);
   }
 
-  /** PRD §8.10: a print is being prepared or monitored on this printer, so its MCP isn't updated now. */
+  /** A print is being prepared or monitored on this printer, so its MCP isn't updated now. */
   async printerBusy(destinationId: string): Promise<boolean> {
     const canonical = this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId;
     for (const object of await this.#deps.store.list()) {
@@ -3328,7 +3327,7 @@ export class ObjectService {
     return camera.frame(this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId, session, {model: session.config.selection?.model, view: true, ...options});
   }
 
-  /** Pause, resume or stop this project's print, through the destination's mutex (PRD §8.6). */
+  /** Pause, resume or stop this project's print, through the destination's mutex. */
   /**
    * Not under the object's gate: the printer MCP may ask its own confirmation
    * during the call, and answering it goes through that gate. A second control while
@@ -3412,7 +3411,7 @@ export class ObjectService {
         if (extname(name).toLowerCase() !== '.3mf') continue;
         const info = await stat(join(out, name)).catch(() => undefined);
         if (!info?.isFile() || info.size > 64 * 1024 * 1024) continue;
-        // Which filaments its parts print with is the MCP's to say (list_3mf_plates, PRD §8.0); without one, no ask.
+        // Which filaments its parts print with is the MCP's to say (list_3mf_plates); without one, no ask.
         const services = this.#destinationId(object) ? this.#deps.print?.destinations?.get(this.#destinationId(object)!) : this.#deps.print?.services;
         const listed = await services?.runner.modelPlates?.({modelPath: join(out, name), thumbnails: false, signal: AbortSignal.timeout(60_000)}).catch(() => undefined);
         const filaments = listed?.plates.flatMap(plate => plate.filaments ?? []) ?? [];
@@ -4240,7 +4239,7 @@ export class ObjectService {
         ...(opts.note ? {note: opts.note} : {})}]}));
     this.#changed(running);
     await this.#emit({id: randomUUID(), type: 'pass.started', projectId: object.id, data: {stage: first.words, estimateSec: passEstimate([first], plan, typical, startedAtMs).remainingSec}});
-    // A published model's title is its own name (PRD §8.11), set when the file arrives.
+    // A published model's title is its own name, set when the file arrives.
     if (kind !== 'published') this.#title(running);
     const controller = new AbortController();
     this.#controllers.set(object.id, controller);
@@ -4292,7 +4291,7 @@ export class ObjectService {
       void writing.catch(() => undefined);
     };
     if (kind === 'published') {
-      // PRD §8.11: never the design pass. The worker gets the designer's own file, or the project asks for it.
+      // Never the design pass. The worker gets the designer's own file, or the project asks for it.
       const published = (async () => {
         try { return await this.#getPublished(object, opts.note, photos, startedAtMs, controller.signal, onProgress, id => stage(id), worker); }
         finally { stage('saving'); await writing; }
@@ -4400,9 +4399,8 @@ export class ObjectService {
       withPassEnded(o.passes, startedAtMs, status === 'failed' ? {status, resumable: false} : {status}, now, summary ? {summary: this.#publicText(summary)} : {});
     const credit = result.model ? {url: result.model.url, site: result.model.site, title: result.model.title, ...(result.model.designer ? {designer: result.model.designer} : {}),
       ...(result.model.licence ? {licence: result.model.licence} : {})} : undefined;
-    // A starter whose files reached ~/Downloads while the pass ran is ready, whatever the worker concluded (Nov 6,
-    // e95f31ea: both 150 mm profiles were in Downloads at 21:08, the worker's own check missed them, and the project
-    // said "Sign in"). PRD §8.11 step 2.2: a matching download is used at once.
+    // A starter whose files reached ~/Downloads while the pass ran is ready, whatever the worker concluded. step 2.2:
+    // a matching download is used at once.
     if (result.status !== 'downloaded' && !(result.status === 'failed' && result.run?.stopReason === 'cancelled')) {
       const object = await store.get(id), starter = object.starterId ? this.#starter(object.starterId) : undefined;
       const files = starter ? await this.#starterFiles(starter, result.arrived ?? []) : [];
@@ -4416,8 +4414,7 @@ export class ObjectService {
     }
     // Downloads refused mid-pass: the same one sentence, not a failure that a Try Again would turn into another download.
     if (result.status !== 'downloaded' && result.downloadsDenied) { this.#logPublished(id, startedAtMs, result); return this.#downloadsDenied(id, startedAtMs); }
-    // Every published pass that doesn't bring the file back logs why, with what finds its transcript (Nov 6:
-    // a starter said "Sign in" while the browser was signed in, and the log had nothing).
+    // Every published pass that doesn't bring the file back logs why, with what finds its transcript.
     if (result.status !== 'downloaded') this.#logPublished(id, startedAtMs, result);
     if (result.status === 'failed') {
       const message = this.#publicText(result.reason);
@@ -4596,9 +4593,8 @@ export class ObjectService {
     const cached = await this.#cachedKit(starter);
     if (cached) return {files: cached, from: 'cache'};
     if (!starter.sha256?.length) {
-      // A one-file starter with a plate count is its own proof: the designer's 3MF with exactly that many plates (Nov 6,
-      // 7f1a9e33: the person's own download of the rig sat in Downloads while the worker fetched a second copy). Several
-      // files, like the caliper and its gauge, need pins: two variants can't be told from the pair.
+      // A one-file starter with a plate count is its own proof: the designer's 3MF with exactly that many plates.
+      // Several files, like the caliper and its gauge, need pins: two variants can't be told from the pair.
       if (starter.files !== 1 || !starter.plates) return undefined;
       const files = (await this.#starterDownloads(starter, await this.#modelFiles(this.#downloads(), 0))).filter(file => file.plates === starter.plates);
       if (!files.length) return undefined;
@@ -4680,8 +4676,8 @@ export class ObjectService {
         try { await rename(temporary, join(dir, relative)); } finally { await rm(temporary, {force: true}); }
       }
       if (!originals.includes(relative)) {
-        // A 3MF's plates are the printer MCP's reading of it (list_3mf_plates, PRD §8.0 item 9), as Bambu Studio shows
-        // them. With no printer MCP yet, they are listed when there is one (#listPlates).
+        // A 3MF's plates are the printer MCP's reading of it (list_3mf_plates), as Bambu Studio shows them. With no
+        // printer MCP yet, they are listed when there is one (#listPlates).
         const plates = format === '3mf' ? await this.#mcpPlates(dir, relative, metadata.sha256) : [];
         originals.push(relative); receipts.push({...metadata, plates: plates ?? [], ...(format === '3mf' && !plates ? {platesListed: false} : {}),
           path: relative, name: basename(file), ...(info.credit ? {credit: {...info.credit, ...(metadata.designer ? {designer: metadata.designer} : {}), ...(metadata.licence ? {licence: metadata.licence} : {})}} : {})});
@@ -4706,8 +4702,7 @@ export class ObjectService {
       passes: info.startedAtMs === undefined ? o.passes : withPassEnded(o.passes, info.startedAtMs, {status: 'done'}, now, summary ? {summary} : {})}));
     // #691: the designer's parts, each in its own colour, made after the project is ready.
     this.#queueParts(id, first.path);
-    // The file gave no name: the person's words do (Nov 10: a model-file project sat in the list as its request cut
-    // off mid-sentence, "First plate from Counterpart's own kernel…", because published projects were never titled).
+    // The file gave no name: the person's words do.
     this.#title(updated);
     // A starter that is ready keeps the kit it accepted, once per computer: Try Again and a second tap never download it.
     const starter = object.starterId ? this.#starter(object.starterId) : undefined;
@@ -4806,7 +4801,7 @@ export class ObjectService {
     });
   }
 
-  /** PRD §8.11's file Ask, answered: the person shared the designer's file (phone upload or a path on this Mac). */
+  /** The file Ask, answered: the person shared the designer's file (phone upload or a path on this Mac). */
   addModelFile(id: string, name: string, bytes: Buffer): Promise<StmObject> { return this.#gate(id, () => this.#addModelFile(id, name, bytes)); }
   #addModelFile(id: string, name: string, bytes: Buffer): Promise<StmObject> {
     return (async () => {
@@ -4891,9 +4886,9 @@ export class ObjectService {
   }
 
   /**
-   * PRD §5.3: a touch-up runs only when the person asked for one, by sending a request with the scan or asking for
-   * changes later. A copy's scan sent on its own becomes the project's model as it is and waits for them; a designer's
-   * 3MF sent on its own never gets here (`#keepDesignerFile`). Where this computer can't make that model's STL (no
+   * A touch-up runs only when the person asked for one, by sending a request with the scan or asking for changes
+   * later. A copy's scan sent on its own becomes the project's model as it is and waits for them; a designer's 3MF
+   * sent on its own never gets here (`#keepDesignerFile`). Where this computer can't make that model's STL (no
    * `scanToStl`), the touch-up runs as before.
    */
   #touchupAsked(object: StmObject, note: string | undefined, kind: PassKind): boolean {
@@ -5113,7 +5108,7 @@ export class ObjectService {
         design = {f3d: join('current', 'design.f3d'), ...(result.design.parameters ? {parameters: join('current', 'parameters.json')} : {})};
       }
       if (engine === 'code' && isCodeDesign(result.design)) {
-        // PRD §8.9: the script and its parameters are the project's design source, as design.f3d is for Fusion.
+        // The script and its parameters are the project's design source, as design.f3d is for Fusion.
         design = relativeDesign(dir, await copyDesign(result.design, join(currentDir, 'design')));
       }
       // A colour change alone does not move the scanned object inside the part.
@@ -5352,8 +5347,8 @@ export class ObjectService {
   #publicText(text: string): string { return publicTouchupText(text, {...process.env, ...(this.#deps.runningHandoff?.() ?? this.#deps.handoff)?.process.env}); }
 
   /**
-   * The scan files a client may fetch, with their sizes (`scanFiles`, PRD §5.4): the scan, and the phone's own model
-   * kept beside a Mac rebuild. Read from disk as the project is read, and written to it only when they change.
+   * The scan files a client may fetch, with their sizes (`scanFiles`): the scan, and the phone's own model kept
+   * beside a Mac rebuild. Read from disk as the project is read, and written to it only when they change.
    */
   async #scanFiles(object: StmObject): Promise<StmObject> {
     const dir = join(this.dir(object.id), 'scan');

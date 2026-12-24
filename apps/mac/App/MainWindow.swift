@@ -6,9 +6,9 @@ import CounterpartKit
 import ControlKit
 #endif
 
-// The Counterpart window (PRD §7.2, screens/mac-main.jpg): a sidebar of projects by what they need, the
-// project's model full height on the dark stage with glass over it, a toolbar of the Mac's own tools,
-// and an inspector. Every word about a project comes from ObjectWords.
+// The Counterpart window (screens/mac-main.jpg): a sidebar of projects by what they need, the project's model full
+// height on the dark stage with glass over it, a toolbar of the Mac's own tools, and an inspector. Every word about a
+// project comes from ObjectWords.
 
 struct MainWindow: View {
     @ObservedObject var model: ObjectsModel
@@ -358,8 +358,8 @@ private struct Sidebar: View {
         }
     }
 
-    /// "David's iPhone connected · Claude": who is paired and what does the work (PRD §7.2). Connected only on
-    /// evidence of a recent request; otherwise when it was last heard from.
+    /// "David's iPhone connected · Claude": who is paired and what does the work. Connected only on evidence of a
+    /// recent request; otherwise when it was last heard from.
     private var footer: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             HStack(spacing: 8) {
@@ -432,11 +432,11 @@ enum ModelEditor {
     struct Problem: Error { let text: String }
     static let blenderId = "org.blenderfoundation.blender"
 
-    /// Open in Blender (PRD §9.6): never a new Blender per click, and at most one that Counterpart started.
-    /// The Blender Counterpart started for editing, while it is open, imports from its inbox; otherwise one starts,
-    /// watching the inbox, and later clicks reuse it. Any other Blender (the person's own, or the companion's touch-up
-    /// Blender during a pass) is never sent anything: this one is then its own instance. The copy keeps the project's
-    /// own file untouched.
+    /// Open in Blender: never a new Blender per click, and at most one that Counterpart started. The Blender
+    /// Counterpart started for editing, while it is open, imports from its inbox; otherwise one starts, watching the
+    /// inbox, and later clicks reuse it. Any other Blender (the person's own, or the companion's touch-up Blender
+    /// during a pass) is never sent anything: this one is then its own instance. The copy keeps the project's own
+    /// file untouched.
     @MainActor static func openInBlender(_ source: URL) async -> Result<String, Problem> {
         let workspace = NSWorkspace.shared
         guard let application = workspace.urlForApplication(withBundleIdentifier: blenderId) else {
@@ -551,8 +551,8 @@ extension FocusedValues {
     }
 }
 
-/// PRD §5.4: Status, set by hand (Done is `works`), and Archive, which hides a project and keeps its status. The
-/// sidebar row's context menu, and the status capsule on the project page.
+/// Status, set by hand (Done is `works`), and Archive, which hides a project and keeps its status. The sidebar row's
+/// context menu, and the status capsule on the project page.
 struct ProjectStatusMenu: View {
     let object: Project
     @ObservedObject var model: ObjectsModel

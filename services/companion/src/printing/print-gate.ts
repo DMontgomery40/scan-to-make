@@ -4,11 +4,11 @@ export class PrinterUpdatingError extends Error {
 }
 
 /**
- * PRD §8.10: one admission point for prints, design/cleanup passes, and MCP updates. A print holds its printer from
- * admission until its dispatch ends (the project's `printing` state covers the monitored part after that);
- * design passes hold only their selected destination (or `current` when none is configured) through cleanup so
- * updates to another MCP package do not wait on unrelated passes. An update marks every printer sharing its install
- * before checking for prints, so neither kind of work can slip in under it.
+ * One admission point for prints, design/cleanup passes, and MCP updates. A print holds its printer from admission
+ * until its dispatch ends (the project's `printing` state covers the monitored part after that); design passes hold
+ * only their selected destination (or `current` when none is configured) through cleanup so updates to another MCP
+ * package do not wait on unrelated passes. An update marks every printer sharing its install before checking for
+ * prints, so neither kind of work can slip in under it.
  */
 export class PrintGate {
   #restartUntil = 0;

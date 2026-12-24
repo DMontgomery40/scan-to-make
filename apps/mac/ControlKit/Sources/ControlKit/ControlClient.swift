@@ -25,7 +25,7 @@ public struct ControlClient: Sendable {
         let reply: Response<T>
         do { reply = try JSONDecoder().decode(Response<T>.self, from: bytes) }
         catch { throw ControlClientError.invalidResponse }
-        // An answer before the request was read (`id: null`, the companion's `busy`) can only be a refusal (Nov 6).
+        // An answer before the request was read (`id: null`, the companion's `busy`) can only be a refusal.
         let unread = reply.id == nil && reply.error != nil && reply.result == nil
         guard reply.v == 1, reply.id == id || unread, (reply.result == nil) != (reply.error == nil) else { throw ControlClientError.invalidResponse }
         if let error = reply.error { throw error }

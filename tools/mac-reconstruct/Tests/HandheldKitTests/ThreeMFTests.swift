@@ -3,8 +3,7 @@ import AppKit
 import simd
 @testable import HandheldKit
 
-/// Nov 10: a 3MF with four objects (the bottle holder and three fit rings, `e4d404f2`) had no picture, and David couldn't
-/// tell what the project was. The 3MF standard alone draws it: objects, components in other parts, transforms, units
+/// The 3MF standard draws multi-object files directly: objects, components in other parts, transforms, units,
 /// and the colours the materials extension gives.
 final class ThreeMFTests: XCTestCase {
     var folder: URL!

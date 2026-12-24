@@ -15,7 +15,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 /**
- * Fills the phone's library without being asked (iOS `LibraryFiller`; docs/design/overhaul/on-device-library.md): every
+ * Fills the phone's library without being asked (iOS `LibraryFiller`): every
  * project's picture whenever the list loads or changes, three at a time, on any link; models of opened and recent projects
  * on an unmetered link; a scan only when the person keeps everything. A metered link is Android's own
  * `NET_CAPABILITY_NOT_METERED` being absent (cellular, a metered Wi-Fi, a hotspot).

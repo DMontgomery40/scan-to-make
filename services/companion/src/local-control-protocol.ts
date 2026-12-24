@@ -7,7 +7,7 @@ import {ReconstructionAnswerSchema} from '@scan-to-make/contracts/reconstruction
 
 export const MAX_REQUEST_BYTES = 64 * 1024;
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-/** Plain sentences the apps show as they are (Nov 6); a refusal with its own sentence replaces these. */
+/** Plain sentences the apps show as they are; a refusal with its own sentence replaces these. */
 const messages = {
   'invalid-request': 'Update Counterpart on this Mac, then try again.',
   'unsupported-version': 'Update Counterpart on this Mac, then try again.',
@@ -161,7 +161,7 @@ export const parameters = {
   'fusion.setupDone': z.strictObject({requestId:z.uuid(), ok:z.boolean(), message:z.string().max(500).optional()}),
   'fusion.setup': z.strictObject({install:z.boolean()}),
   'fusion.status': empty,
-  // The printer MCP's code design engine (PRD §8.9): its cad_status, and Set Up (cad_setup), on every layout.
+  // The printer MCP's code design engine: its cad_status, and Set Up (cad_setup), on every layout.
   'cad.status': empty,
   'cad.setup': empty,
   'settings.get': empty,

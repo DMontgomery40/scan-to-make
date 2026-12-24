@@ -4,8 +4,7 @@ import CoreImage
 import Vision
 
 /// A deliberate coloured backdrop (a green screen, or the lime panel on David's scan rig), keyed out of each photo
-/// before the rebuild. Any scan can have one; nothing here knows about the rig (David, Nov 9, PRD §5.2: "don't
-/// hardcode the rig's existence").
+/// before the rebuild. Any scan can have one; nothing here knows about the rig.
 ///
 /// Apple's own object masking keeps such a panel: on the Nov 8 and Nov 14 DAD scans the rig's panel filled the letters'
 /// counters and the D–A / A–D slots, and the model came back with green surface fused between the letters. The point
@@ -32,9 +31,9 @@ public enum BackdropKey {
     /// or leaves), and the middle 80% of its cells' mean hues spans at most `maximumHueSpread` degrees (one paint, not
     /// many greens).
     public static let minimumPanelShare = 0.02
-    /// Measured (Nov 14): the rig's panel, photo by photo, at fill 0.73–0.99 and hue spread 1–13.5° (Nov 8's dim,
-    /// mixed light at the low and high ends); no photo of any other capture on David's Mac reached 2% of the colour.
-    /// Grass and leaves sit far outside: many greens (spread over 30°) or speckled cells (fill about 0.7).
+    /// Measured: the rig's panel, photo by photo, at fill 0.73–0.99 and hue spread 1–13.5°; no photo of any other
+    /// capture on David's Mac reached 2% of the colour. Grass and leaves sit far outside: many greens (spread over
+    /// 30°) or speckled cells (fill about 0.7).
     public static let minimumFill = 0.8
     /// A backdrop has something in front of it: across the panel's border, the nearer surfaces next to it (the object,
     /// the plate) sit at least this much nearer, as the median step (metres). A deep object of the colour (a lime crate,
@@ -204,13 +203,12 @@ public enum BackdropKey {
             result.frontStep = frontStep(panel, cells: cells, colour: colour, depth: depth)
         }
         guard result.isBackdrop else { return result }
-        // Which regions of the colour are the object's own (review of #793): a green or yellow part of the object in the
-        // same photo as the panel must stay. The LiDAR can say so only for a region big enough to measure: the depth
-        // map is upsampled from far fewer points, so a letter's counter or the slot between two letters reads at the
-        // letter's own depth even where the panel shows through (on David's Nov 8 scan, keying by depth per pixel
-        // closed the A's counters again). So: regions of at least `objectRegionShare` of the photo whose median depth
-        // sits within `minimumGap` of the nearest surface are the object's, with a cell round them for the blurred
-        // edge; every other pixel of the colour is backdrop.
+        // Which regions of the colour are the object's own (review of #793): a green or yellow part of the object in
+        // the same photo as the panel must stay. The LiDAR can say so only for a region big enough to measure: the
+        // depth map is upsampled from far fewer points, so a letter's counter or the slot between two letters reads
+        // at the letter's own depth even where the panel shows through (on). So: regions of at least
+        // `objectRegionShare` of the photo whose median depth sits within `minimumGap` of the nearest surface are the
+        // object's, with a cell round them for the blurred edge; every other pixel of the colour is backdrop.
         var own = [Bool](repeating: false, count: total)
         for region in regions where Double(region.count) >= objectRegionShare * Double(total) {
             guard let median = medianDepth(region), median - nearestDepth < minimumGap else { continue }

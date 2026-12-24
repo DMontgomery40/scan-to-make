@@ -24,7 +24,7 @@ enum AppVersion {
     static var build: String { Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—" }
 }
 
-// Settings (PRD §7.5, screens/mac-settings-*.jpg and mac-devices.jpg): a real Settings scene with toolbar tabs.
+// Settings (screens/mac-settings-*.jpg and mac-devices.jpg): a real Settings scene with toolbar tabs.
 
 enum SettingsTab: String { case general, devices, printers, ai, advanced }
 
@@ -84,7 +84,7 @@ extension SettingsTab {
 // MARK: General
 
 struct GeneralSettings: View {
-    /// PRD §5.9: kept in the companion when it keeps them, so the phone shows and changes the same values.
+    /// Kept in the companion when it keeps them, so the phone shows and changes the same values.
     @ObservedObject private var companion = CompanionSettingsModel.shared
     @State private var login = LoginRegistrationAction.shownOn(SMAppService.mainApp.status)
     @State private var loginProblem: String?
@@ -521,9 +521,9 @@ struct PrintersSettings: View {
         return setup.packages.filter { !used.contains($0.package) }
     }
 
-    /// The companion updates it its own way (PRD §8.10) and the events carry the progress. Only offered by a
-    /// companion with `printers.updateMcp` (`capabilities.mcpUpdates`): no button that can only fail.
-    /// Update for a package no printer uses: the companion installs the latest into Counterpart's own copy.
+    /// The companion updates it its own way and the events carry the progress. Only offered by a companion with
+    /// `printers.updateMcp` (`capabilities.mcpUpdates`): no button that can only fail. Update for a package no
+    /// printer uses: the companion installs the latest into Counterpart's own copy.
     private func updateAppCopy(_ package: PrinterMcpPackage) {
         Task { await updates.update(package.appMcpId, fresh:false, socket:ModelAccessModel.socketPath(for:Installation(bundle:.main))) }
     }
@@ -717,7 +717,7 @@ struct AISettings: View {
                 if let problem = model.problem { Text(problem).font(.caption).foregroundStyle(.red) }
                 Text("New designs, corrections and scan cleanups use this choice. Running jobs keep their provider. Test sends a small request.").font(.caption).foregroundStyle(.secondary)
             }
-            // PRD §8.9: the printer MCP's code design engine, first, because it designs and cleans up when it's set up.
+            // The printer MCP's code design engine, first, because it designs and cleans up when it's set up.
             CodeEngineSettingsSection { [objects] action in try await objects.codeEngine(action) }
             BlenderAddonSettingsSection { action in
                 let socket = ModelAccessModel.socketPath(for: Installation(bundle: .main))
@@ -922,7 +922,7 @@ struct AdvancedSettings: View {
         .frame(height:640)
     }
 
-    /// PRD §5.10: a phone on the same Apple Account finds this Mac in iCloud and enrols by itself.
+    /// A phone on the same Apple Account finds this Mac in iCloud and enrols by itself.
     private var macPublication: String {
         if case .off(let why) = EventRelay.shared.cloud.status { return why + " Phones connect with the code in Add a Phone." }
         return EventRelay.shared.cloud.macPublication
@@ -1050,8 +1050,8 @@ struct QRTile<Code: View>: View {
 
 // MARK: - The menu-bar popover
 
-/// The menu bar popover (PRD §7.4, screens/mac-popover.jpg): the state of things at a glance, what's running,
-/// what needs you, the printers, and the way into the app, Add a Phone and Settings.
+/// The menu bar popover (screens/mac-popover.jpg): the state of things at a glance, what's running, what needs you,
+/// the printers, and the way into the app, Add a Phone and Settings.
 struct MenuBarPopover: View {
     @ObservedObject var nearby: NearbyModel
     @ObservedObject var mac: MacStatusModel
@@ -1133,7 +1133,7 @@ struct MenuBarPopover: View {
         .onDisappear { objects.setWatching(false, by:"popover") }
     }
 
-    /// Delivery to the phone runs in this app (PRD §8.8), so quitting says what stops.
+    /// Delivery to the phone runs in this app, so quitting says what stops.
     private var quit: some View {
         Button("Quit Counterpart (your phone stops getting updates)") { NSApp.terminate(nil) }
     }

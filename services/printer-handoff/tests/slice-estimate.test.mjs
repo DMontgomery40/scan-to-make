@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {slicedFacts} from '../dist/slice-estimate.js';
 
 // The estimate, settings and plates of a sliced file come from the MCP's inspect_print_file `sliced`
-// (bambu-printer-mcp 1.1.63+, mcp-3d-printer-server 1.2.36+); Counterpart never reads slicer files (PRD §8.0 item 9).
+// (bambu-printer-mcp 1.1.63+, mcp-3d-printer-server 1.2.36+); Counterpart never reads slicer files.
 test('reads the plate estimate, slice settings and plate count the MCP reports for the exact file', () => {
   assert.deepEqual(slicedFacts({sliced: {plate_count: 2, estimate: {seconds: 3420, grams: 19.2},
     settings: {layer_height_mm: 0.12, sparse_infill_percent: 25, wall_loops: 4, layer_count: 183, future: 1}}}),

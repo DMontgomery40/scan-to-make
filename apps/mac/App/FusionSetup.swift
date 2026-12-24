@@ -5,10 +5,10 @@ import ControlKit
 import AppKit
 import Darwin
 
-/// Settings → AI → Design with Fusion (PRD §8.9). Counterpart never ships or requires Fusion. The printer MCP owns
-/// Fusion's setup (`fusion_mcp_setup`, PRD §8.0 item 11): it finds Fusion, installs the Fusion360MCP add-in at the
-/// commit it pins (checking every file), the login item that gives Fusion `FUSION_MCP_PORT`, and its own
-/// `FUSION_MCP_*` settings. This app asks it, renders the answer and then asks Fusion itself (`fusion_mcp_status`).
+/// Settings → AI → Design with Fusion. Counterpart never ships or requires Fusion. The printer MCP owns Fusion's
+/// setup (`fusion_mcp_setup`): it finds Fusion, installs the Fusion360MCP add-in at the commit it pins (checking
+/// every file), the login item that gives Fusion `FUSION_MCP_PORT`, and its own `FUSION_MCP_*` settings. This app
+/// asks it, renders the answer and then asks Fusion itself (`fusion_mcp_status`).
 enum FusionSetup {
     /// The add-in's port, off Blender's 9876, for the ping that tells "reopen Fusion" from "update the MCP".
     static let port = "9877"

@@ -8,8 +8,8 @@ import {prepareTouchupPass, type TouchupPass} from '../touchup/inputs.js';
 import {runClaudeWorker, type TouchupProgress} from '../touchup/runner.js';
 
 /**
- * PRD §8.11: print a published model. The worker gets the designer's own file with the person's own
- * logins and never models a look-alike; the companion picks the download up and keeps it as published.
+ * Print a published model. The worker gets the designer's own file with the person's own logins and never models a
+ * look-alike; the companion picks the download up and keeps it as published.
  */
 
 const SITES: {host: RegExp; site: string}[] = [
@@ -37,8 +37,8 @@ export function publishedLink(text: string | undefined): {url: string; site: str
 }
 
 /**
- * Claude in Chrome's native messaging host, which `claude --chrome` drives. Claude Code installs it for each Chromium
- * browser it finds; the extension may live in any of them (David's is in Brave, Nov 6).
+ * Claude in Chrome's native messaging host, which `claude --chrome` drives. Claude Code installs it for each
+ * Chromium browser it finds; the extension may live in any of them.
  */
 const HOST = 'com.anthropic.claude_code_browser_extension.json';
 const SUPPORT = join(homedir(), 'Library', 'Application Support');

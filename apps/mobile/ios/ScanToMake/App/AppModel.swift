@@ -100,8 +100,8 @@ import CounterpartKit
         return (pairing, CompanionClient(pairing: pairing, transport: transport, deviceName: pairing.store.userAssignedName(), library: library), transport)
     }
 
-    /// Projects whose page or Printing screen is showing now, counted, so a push then a pop never loses one.
-    /// A notification about one of them isn't shown again as a banner: the screen already shows it (PRD §9.2).
+    /// Projects whose page or Printing screen is showing now, counted, so a push then a pop never loses one. A
+    /// notification about one of them isn't shown again as a banner: the screen already shows it.
     private(set) var onScreen: [String: Int] = [:]
     /// A sheet (Settings, Printers, New, Print) covers the page: a page under a sheet doesn't disappear, but isn't seen.
     var sheetUp = false
@@ -235,7 +235,7 @@ import CounterpartKit
         case "printing": route = .printing(ids.clip)
         case "print-finished": Fixtures.finished = true; route = .printing(ids.clip)
         case "live-activity": Fixtures.liveActivity = true
-        // The one-colour sheet: v1 prints one filament (PRD §5.5); "print" shows the same until parts arrive (M3b).
+        // The one-colour sheet: v1 prints one filament; "print" shows the same until parts arrive (M3b).
         case "print", "print-one": route = .print(ids.mic)
         case "print-pauses": Fixtures.pauses = [12, 140]; route = .print(ids.mic)
         case "print-noams": Fixtures.printer = "mcp-garage"; route = .print(ids.mic)

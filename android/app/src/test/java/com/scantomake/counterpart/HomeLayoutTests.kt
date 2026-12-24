@@ -107,9 +107,8 @@ import com.scantomake.counterpart.api.ScanLineage
 import androidx.compose.ui.test.SemanticsNodeInteraction
 
 /**
- * Every layout reaches the same things (PRD §6.1, "Every layout"). David, Nov 5: "where did the 'start with these
- * things' thing go, to print the 3d scan rig and the calipers?" On the Mac and iPad they showed only with no projects
- * or nothing selected; these keep Android's Home and Settings honest.
+ * Every layout reaches the same things ("Every layout"). On the Mac and iPad they showed only with no projects or
+ * nothing selected; these keep Android's Home and Settings honest.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35])
@@ -171,8 +170,10 @@ class HomeLayoutTests {
         compose.onNodeWithText("Try Again").performScrollTo().assertIsEnabled()
     }
 
-    /** David's Nov 9 bottle project, with projects present (PRD §6.1): the question's picture spans the card with a caption
-     *  true for any question, and What you sent shows the scan as one strip that fetches five of its 130 frames. */
+    /**
+     * The bottle project, with projects present: the question's picture spans the card with a caption true for any
+     * question, and What you sent shows the scan as one strip that fetches five of its 130 frames.
+     */
     @Test fun theQuestionsPictureIsLargeAndTheScanIsOneStripWithProjectsPresent() {
         val id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a04"
         val frames = (1..130).joinToString(",") { "\"%04d.heic\"".format(it) }
@@ -346,11 +347,12 @@ class HomeLayoutTests {
         return fake
     }
 
-    /** #616 slice 1 on Android (#743), with projects present (AGENTS.md "Every layout"). David (Nov 11): "my airpods max
-     *  hanger was printed and done and nothing changed that. and then i modified it and now it's no longer a thing that
-     *  was done". The changed-but-printed project's page lists its printed design under What you have, with that design's
-     *  own It works; opening it puts its own render on the stage with a bar back to the newest, while Print, changes and
-     *  the project's status wait. A one-design project's page has no sections at all. */
+    /**
+     * #616 slice 1 on Android (#743), with projects present: a changed-but-printed project's page lists its printed
+     * design under What you have with that design's own It works; opening it puts its own render on the stage with a
+     * bar back to the newest, while Print, changes and the project's status wait. A one-design project's page has no
+     * sections at all.
+     */
     @Test fun aChangedButPrintedProjectStillShowsItsPrintedDesignWithProjectsPresent() {
         val raw = parseObject(contractFixture("project-versions.json").readText())!!["project"]!!.jsonObject
         val first = "10000000-0000-4000-8000-000000000001"
@@ -724,7 +726,7 @@ class HomeLayoutTests {
         assertEquals("belt", opened)
     }
 
-    /** A size question is number fields, not a camera (David answered one in a paragraph of caliper readings, Nov 10):
+    /** A size question is number fields, not a camera:
      *  one field per size the computer asked about, in its words and prefilled, with Confirm; the numbers go back as
      *  numbers, with projects present. */
     @Test fun aSizeQuestionShowsItsNumbersPrefilledAndSendsNumbersWithProjectsPresent() {
@@ -848,7 +850,7 @@ class HomeLayoutTests {
     }
 
     @Test fun anOngoingPrintShowsTheCounterpartMarkAndTheRealObjectsPicture() = kotlinx.coroutines.runBlocking {
-        // The project's picture is the object alone, as the computer drew it; never the photo of the room (David, Nov 10).
+        // The project's picture is the object alone, as the computer drew it; never the photo of the room.
         val p = project("4a4c5c44-7379-4a92-8a20-11a4710331a2", "Bottle holder", "printing")
             .copy(photos = listOf("bottle.jpg"), capture = listOf("0001.heic"),
                 raw = kotlinx.serialization.json.JsonObject(mapOf("picture" to kotlinx.serialization.json.JsonPrimitive("pictures/part-0123456789abcdef.png"))))
@@ -933,7 +935,7 @@ class HomeLayoutTests {
         compose.onNodeWithTag("fit-size-longest").assertIsFocused()
     }
 
-    /** First look U14 (Nov 10): the second starter was cut off at the margin. Two fit whole on a phone; a third peeks. */
+    /** First look U14: the second starter was cut off at the margin. Two fit whole on a phone; a third peeks. */
     @Test fun starterCardsFitWholeOrPeekDeliberately() {
         assertTrue(com.scantomake.counterpart.ui.starterCardWidth(800.dp, 2) == 256.dp)
         val phone = com.scantomake.counterpart.ui.starterCardWidth(372.dp, 2)
@@ -943,7 +945,7 @@ class HomeLayoutTests {
         assertTrue("a deliberate peek of the third: $shown", shown > 0.2f && shown < 0.6f)
     }
 
-    /** First look U10 (Nov 10): "holder" listed projects with no hint why. A result whose title lacks it says where it matched. */
+    /** First look U10: "holder" listed projects with no hint why. A result whose title lacks it says where it matched. */
     @Test fun aSearchResultSaysWhereItMatched() {
         val hanger = project("h", "AirPods Max desk hanger", "ready").copy(instructions = "The main holder hooks over the desk edge and keeps the cups level while it charges overnight.")
         val wall = project("w", "Wall holder for three", "ready")
@@ -1054,12 +1056,13 @@ class HomeLayoutTests {
     @Test fun printerSoftwareRetainsWaitingMoveWhenAnotherUpdateStarts() = printerSoftwareMove(false, secondUpdate = true)
 
     /**
-     * PRD §8.10: the Move asked the companion for that install, which answered "waiting", and its finishing event never
-     * came (a companion restart). After the clock runs out the row says so, not "waiting" forever, and the Move stays pressable.
+     * The Move asked the companion for that install, which answered "waiting", and its finishing event never came (a
+     * companion restart). After the clock runs out the row says so, not "waiting" forever, and the Move stays
+     * pressable.
      */
     @Test fun printerSoftwareMoveThatNeverHearsBackSaysSo() = printerSoftwareMove(false, neverHears = true)
 
-    /** PRD §8.10: the clocks the companion's own bounds give (the Mac's and iPhone's), and an update under way that never finishes. */
+    /** The clocks the companion's own bounds give (the Mac's and iPhone's), and an update under way that never finishes. */
     @Test fun anMcpUpdateUnderWayThatNeverFinishesSaysSoOnItsOwnClock() {
         org.junit.Assert.assertEquals(120_000L, state.mcpWaitLimitMs)
         org.junit.Assert.assertEquals(35 * 60_000L, state.mcpStartedLimitMs)
@@ -1159,9 +1162,9 @@ class HomeLayoutTests {
     }
 
     /**
-     * Q9, PRD §6.1: with projects present, Home → Printers has "Keep printer software up to date" once, after the printers
-     * and their MCP copies, on as the computer sends it; turning it off sends `general.autoUpdateMcps: false`. A computer
-     * that doesn't send the key shows no switch.
+     * Q9, with projects present, Home → Printers has "Keep printer software up to date" once, after the printers and
+     * their MCP copies, on as the computer sends it; turning it off sends `general.autoUpdateMcps: false`. A
+     * computer that doesn't send the key shows no switch.
      */
     @Test fun keepPrinterSoftwareUpToDateIsInPrintersWithProjectsPresent() {
         val pkg = WireJson.decodeFromString<com.scantomake.counterpart.api.McpPackageCopies>(contractFixture("mcp-profile-copies.json").readText())
@@ -1223,9 +1226,9 @@ class HomeLayoutTests {
     }
 
     /**
-     * David, Nov 6: "adding a printer is filling out a form that hsould be mostly autofilled by discovery". With projects
-     * present, Home → Printers → Add a Printer lists what the MCPs found; the found P1S opens filled in, and only the access
-     * code is typed before Check and Add, the companion's `printers.check` and `printers.add` as on the Mac.
+     * With projects present, Home → Printers → Add a Printer lists what the MCPs found; the found P1S opens filled
+     * in, and only the access code is typed before Check and Add, the companion's `printers.check` and
+     * `printers.add` as on the Mac.
      */
     @Test fun addAPrinterFillsAFoundPrinterAndAsksOnlyTheAccessCodeWithProjectsPresent() {
         val transport = addPrinterFixture()
@@ -1336,7 +1339,7 @@ class HomeLayoutTests {
         return transport
     }
 
-    /** Settings → Printers follow-up (Nov 6): David's two P1S profiles each showed the same Move, ordered by id. */
+    /** Settings → Printers follow-up: David's two P1S profiles each showed the same Move, ordered by id. */
     @Test fun twoProfilesOfOnePrinterGetMovesThatReadApartInScreenOrderInsideTheirMcpGroup() {
         val packages = printersWithMoves()
         val titles = packages.flatMap { it.moves.map { move -> move.title } }
@@ -1437,7 +1440,7 @@ class HomeLayoutTests {
         compose.runOnIdle { org.junit.Assert.assertEquals(1, printers) }
     }
 
-    /** #799, PRD §6.1: Settings → Share Diagnostics… is there with projects present, and opens the share sheet with the ZIP. */
+    /** #799, Settings → Share Diagnostics… is there with projects present, and opens the share sheet with the ZIP. */
     @Test fun settingsSharesDiagnosticsWithProjectsPresent() {
         state.projects.value = listOf(project("a", "Existing project", "ready"))
         state.loaded.value = true
@@ -1455,8 +1458,10 @@ class HomeLayoutTests {
         assertTrue(send.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
     }
 
-    /** On-device library, PRD §6.1: Settings → Keep on this phone offers the three choices, the space it uses and Clear,
-     *  with projects present, as on the iPhone and iPad. */
+    /**
+     * On-device library, Settings → Keep on this phone offers the three choices, the space it uses and Clear, with
+     * projects present, as on the iPhone and iPad.
+     */
     @Test fun settingsOffersKeepOnThisPhoneWithProjectsPresent() {
         state.projects.value = listOf(project("a", "Existing project", "ready"))
         state.loaded.value = true
@@ -1518,7 +1523,7 @@ class HomeLayoutTests {
         assertTrue(tested)
     }
 
-    /** PRD §8.9, §6.1: Settings shows the code design engine from the computer's settings, and Set Up asks the computer to set it up. */
+    /** Settings shows the code design engine from the computer's settings, and Set Up asks the computer to set it up. */
     @Test fun settingsShowsTheCodeDesignEngineAndSetsItUpOnTheComputer() {
         app.pairingStore.save(v2Record(), false)
         val paths = mutableListOf<String>()
@@ -1550,7 +1555,7 @@ class HomeLayoutTests {
         org.junit.Assert.assertTrue(paths.contains("POST settings/cad/setup"))
     }
 
-    /** Nov 5, caliper card 1f1c5515: the print sheet says a designer's file prints with its own settings (PRD §6.1). */
+    /** Nov 5, caliper card 1f1c5515: the print sheet says a designer's file prints with its own settings. */
     @Test fun aDesignersFileSaysItPrintsWithItsOwnSettings() {
         // The companion's project for a designer's copy, as packages/contracts/fixtures/designer-own-settings.json has it.
         val designer = requireNotNull(Project.decode(WireJson.parseToJsonElement(contractFixture("designer-own-settings.json").readText()).jsonObject))
@@ -1563,7 +1568,7 @@ class HomeLayoutTests {
     }
 
     /**
-     * PRD §6.1 / §8.0 item 7: a multi-colour model's print sheet shows one row per part, each on the printer MCP's proposed
+     * / §8.0 item 7: a multi-colour model's print sheet shows one row per part, each on the printer MCP's proposed
      * spool in its words, with its note (#365, the Android side of #341's rows).
      */
     private val PROJECT = "1f1c5515-0000-4000-8000-000000000365"
@@ -1859,8 +1864,10 @@ class HomeLayoutTests {
         assertEquals("nothing is sliced while the colours are unread", emptyList<String>(), transport!!.paths.filter { it.endsWith("/estimate") })
     }
 
-    /** David's six-plate rig on Nov 6, from the shared fixture the companion's own tests check: plate 1's start timed out
-     *  ("unconfirmed"), then another plate was chosen ("switched", with `selected` the plate chosen). */
+    /**
+     * The six-plate rig, from the shared fixture the companion's own tests check: plate 1's start timed out
+     * ("unconfirmed"), then another plate was chosen ("switched", with `selected` the plate chosen).
+     */
     private val sixPlates by lazy { WireJson.parseToJsonElement(contractFixture("six-plate-unconfirmed.json").readText()).jsonObject }
     private fun rig(selected: Int, unconfirmed: Boolean): JsonObject {
         val project = sixPlates[if (unconfirmed) "unconfirmed" else "switched"]!!.jsonObject
@@ -1869,8 +1876,9 @@ class HomeLayoutTests {
         return JsonObject(project + mapOf("id" to JsonPrimitive(PROJECT), "printerDestinationId" to JsonPrimitive("p1s"), "plates" to plates))
     }
 
-    /** David, Nov 6: "i can't select which plate to print in the app i can see them but i can't click on them". On the
-     *  project, every plate stays a button after an unconfirmed start; only plate 1 says to check its result. */
+    /**
+     * On the project, every plate stays a button after an unconfirmed start; only plate 1 says to check its result.
+     */
     @Test fun everyPlateStaysChoosableOnTheProjectAfterAnUnconfirmedStart() {
         val unconfirmed = requireNotNull(Project.decode(rig(0, true)))
         assertEquals(true, unconfirmed.canSelectPlate)
@@ -2507,7 +2515,7 @@ class HomeLayoutTests {
         compose.onAllNodes(hasText("Read Again")).assertCountEquals(0)
     }
 
-    // MARK: Default printer (#913). David, Dec 23: "it won't let me change default printer"
+    // MARK: Default printer (#913).
 
     /** A computer with two printers that keeps its default, as `GET` and `POST …/default` answer it. */
     private inner class DefaultPrinterComputer(var default: String = P1S, val capable: Boolean = true) {
@@ -2800,7 +2808,7 @@ class HomeLayoutTests {
         assertEquals(emptyList<String>(), computer.pins())
     }
 
-    // MARK: Loaded spools that can't be used (#912). David, Dec 23: "it only listed 4 slots of ams for the h3c"
+    // MARK: Loaded spools that can't be used (#912).
 
     /** The H3C's nine docks, answering with a case of the shared `spools` (or, for a model in two colours, `colours`). */
     private inner class NineDocks(var answer: JsonObject, val parts: Boolean = false) {

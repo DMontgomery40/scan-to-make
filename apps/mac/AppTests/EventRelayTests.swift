@@ -5,7 +5,7 @@ import CloudKit
 import ControlKit
 #endif
 
-/// PRD §8.8 and §9.3 rules for delivery, tested apart from the socket, CloudKit and the relay.
+/// Rules for delivery, tested apart from the socket, CloudKit and the relay.
 final class EventRelayTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -212,7 +212,7 @@ final class EventRelayTests: XCTestCase {
         XCTAssertTrue(RelayDefault.enabled(stored: true, apsEnvironment: "development"))
     }
 
-    // MARK: Milestones on the activity (David, Nov 8)
+    // MARK: Milestones on the activity
 
     private func tokens(_ activities: [(device: String, print: String, token: String)], starters: [String] = []) -> LiveActivityTokens {
         LiveActivityTokens(pushToStart: starters.map { .init(deviceId: $0, token: "start-" + $0, updatedAt: "") },
@@ -733,7 +733,7 @@ final class EventRelayTests: XCTestCase {
         XCTAssertEqual(Set(record.changedKeys()), ["title", "openAsk", "confirmationId"])
     }
 
-    // MARK: This Mac in iCloud (PRD §5.10)
+    // MARK: This Mac in iCloud
 
     func testTheMacRecordCarriesWhatAPhoneNeedsToEnrol() throws {
         let enrolment = ICloudEnrolment(token: "tok", expiresAt: "2026-11-01T10:10:00Z", macId: "mac-1", spkiSha256: "abc",

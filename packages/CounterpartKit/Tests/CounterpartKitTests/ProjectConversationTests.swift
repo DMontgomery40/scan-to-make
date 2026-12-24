@@ -39,8 +39,7 @@ final class ProjectConversationTests: XCTestCase {
         XCTAssertEqual(ProjectConversation(project: project, queued: queue.messages[project.id] ?? []).entries.map(\.photos), [["photos/one.jpg"], ["photos/two.jpg"]])
     }
 
-    /// David, Nov 9: the request showed all of a scan's frames, 130 near-identical bottles. The scan is one thing: five
-    /// frames round the orbit and the count; photos the person added stay one by one.
+    /// The scan is one thing: five frames round the orbit and the count; photos the person added stay one by one.
     func testAScanIsOneStripOfFiveFramesAndTheCountBesideTheRequestPhotos() {
         var project = Project(id: "bottle", createdAtMs: 1, updatedAtMs: 2, state: .needsCloseup, photos: ["closeup.jpg"])
         project.instructions = "Make something that holds three of these"

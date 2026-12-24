@@ -2,7 +2,7 @@ import XCTest
 import LinkPresentation
 import CounterpartKit
 
-/// PRD §8.11: print what the designer published; the Mac's part is the file, the choices and the credit.
+/// Print what the designer published; the Mac's part is the file, the choices and the credit.
 final class PublishedModelTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 

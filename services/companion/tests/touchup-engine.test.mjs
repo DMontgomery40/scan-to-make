@@ -313,8 +313,8 @@ test('bound Fusion workers redact configured credentials without receiving them 
   assert.equal(failed.reason, 'Failure [redacted]');
 });
 
-// One engine (PRD §8.9, David Nov 9): the printer MCP's code design engine (cad/1) is chosen whenever it is there
-// and set up. A failed check cannot open a desktop application.
+// One engine: the printer MCP's code design engine (cad/1) is chosen whenever it is there and set up. A failed check
+// cannot open a desktop application.
 const CAD_TOOLS = ['cad_status', 'cad_setup', 'cad_run', 'cad_check_fit'];
 const LEGACY_TOOLS = ['blender_mcp_status', 'blender_mcp_call', 'fusion_mcp_status', 'fusion_mcp_new_design', 'fusion_mcp_call', 'fusion_mcp_export'];
 const cadStatus = (ready, configured = ready) => ({structuredContent: {configured, ready, python: configured ? '/cad/python' : null, build123d: '0.13.0', platform: 'darwin'}, content: []});
@@ -442,10 +442,10 @@ test('a code pass reads readiness and all design prompts on the same connection'
 test('a project whose passes ran on Blender moves to the code engine while the MCP re-checks itself after an update (#609)', async () => {
   const {CAD_STATUS_TIMEOUT_MS} = await import('../dist/touchup/code-engine.js');
   const {cadCalls} = await import('../dist/cad-settings.js');
-  // David, Nov 11 15:39Z: "Use the new design engine so that this comes with the under desk screw", in a project
-  // whose eight passes ran on Blender; the pass ran on Blender and said the engine "isn't set up". The first
-  // cad_status after an MCP update that changed the engine re-runs its confined round trip (bambu-printer-mcp 1.1.90:
-  // 14–22 s measured, and it waits up to 25 s for a busy engine), and a caller that gives up cancels it.
+  // The under desk screw", in a project whose eight passes ran on Blender; the pass ran on Blender and said the
+  // engine "isn't set up". The first cad_status after an MCP update that changed the engine re-runs its confined
+  // round trip (bambu-printer-mcp 1.1.90: 14–22 s measured, and it waits up to 25 s for a busy engine), and a caller
+  // that gives up cancels it.
   const RECHECK_MS = 22_000;
   const deadlines = [];
   const rechecking = () => ({

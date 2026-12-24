@@ -36,7 +36,7 @@ extension Project {
     public var selectedPlate: ProjectPlate? { plates?.first(where: \.selected) }
     public var completedPlateCount: Int { plates?.filter { $0.completedAtMs != nil }.count ?? 0 }
     /// Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate
-    /// ("Check print result") and never locks the others (David, Nov 6: "i can see them but i can't click on them").
+    /// ("Check print result") and never locks the others.
     public var canSelectPlate: Bool {
         !(plates ?? []).isEmpty && state != .printing && state != .touchingUp
     }

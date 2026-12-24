@@ -12,7 +12,7 @@ const tool = (name, properties = {}) => ({name, inputSchema: {type: 'object', pr
 const catalog = (...tools) => ({server: {name: 'srv', version: '1.2.3'}, tools});
 
 test('capabilities come only from counterpart_printer_info; an MCP without the contract lights up nothing and says Update', () => {
-  // An install from before counterpart/1 (get_printer_status only): no package-based guesses (PRD §8.0 item 4).
+  // An install from before counterpart/1 (get_printer_status only): no package-based guesses.
   const tools = [tool('get_printer_status'), tool('camera_snapshot'), tool('get_printer_filaments'),
     tool('pause_print'), tool('resume_print'), tool('cancel_print'), tool('slice_stl', {stl_path: {}})];
   for (const config of [bambu, {...bambu, selection: {model: 'x1c'}}, generic]) {
@@ -98,7 +98,7 @@ test('reports come from counterpart_print_progress when present and are validate
   await assert.rejects(readPrintReport(bad.session), {code: 'invalid-progress'});
   const none = sessionWith([tool('slice_stl')], {});
   await assert.rejects(readPrintReport(none.session), {code: 'progress-unavailable'});
-  // An MCP from before counterpart/1: its raw get_printer_status is never read in its place (PRD §8.0 item 4).
+  // An MCP from before counterpart/1: its raw get_printer_status is never read in its place.
   const old = sessionWith([tool('get_printer_status')], {get_printer_status: json({state: {flags: {printing: true}}})});
   await assert.rejects(readPrintReport(old.session), error => error.code === 'progress-unavailable' && /^Update mcp-3D-printer-server in Settings → Printers/.test(error.detail));
   assert.deepEqual(old.calls, []);

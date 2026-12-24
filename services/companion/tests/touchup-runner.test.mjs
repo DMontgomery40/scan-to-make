@@ -389,9 +389,9 @@ for (const [name,changes] of [['model turn',{num_turns:1}],['API work',{duration
  assert.equal((await runTouchupWorker(inv,pass)).resumeUnavailable,undefined);
 });
 
-// A code pass (PRD §8.9): every cad_run leaves its own `cad-*` folder under the pass's design folder, with the MCP's
-// protected receipt `cad-result.json` (cad/1): completed or not, final (the worker's selection) or not, its checks.
-// The worker can't write files, so Counterpart files the selected runs and keeps the latest as the model.
+// A code pass: every cad_run leaves its own `cad-*` folder under the pass's design folder, with the MCP's protected
+// receipt `cad-result.json` (cad/1): completed or not, final (the worker's selection) or not, its checks. The worker
+// can't write files, so Counterpart files the selected runs and keeps the latest as the model.
 const SOLID = 'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n';
 async function cadRun(cadDir, folder, name, {at, stl = SOLID, step = true, inputs, renders = ['front', 'contact'], final = false, valid = true, status = 'completed', receipt = true, extra = {}} = {}) {
   const {mkdir} = await import('node:fs/promises');

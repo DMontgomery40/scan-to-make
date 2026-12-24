@@ -199,7 +199,7 @@ public struct ColourMapping: Decodable, Sendable, Equatable, SpoolMapping {
     }
 }
 
-/// What the print sheet asks for (PRD §5.5, §8.5). Standard quality and strength send nothing, so the MCP's preset decides.
+/// What the print sheet asks for. Standard quality and strength send nothing, so the MCP's preset decides.
 public struct PrintSettings: Sendable, Equatable {
     public enum Quality: String, Sendable, CaseIterable { case draft, standard, fine }
     public enum Strength: String, Sendable, CaseIterable { case standard, strong, max }
@@ -371,7 +371,7 @@ public extension Project {
     var photoURLs: [URL] { photos.compactMap { file("photos/\($0)") } }
     var captureURLs: [URL] { (capture ?? []).compactMap { file("capture/\($0)") } }
     /// The project's picture everywhere on the Mac and in CloudKit (the phone's notifications and Live Activity): the
-    /// object alone on the stage (CounterpartKit `picturePath`, PRD §5.1), never a photo with its room (David, Nov 10).
+    /// object alone on the stage (CounterpartKit `picturePath`), never a photo with its room.
     var thumbnailURL: URL? {
         picture.flatMap(file) ?? (selectedPlate?.thumbnail ?? plates?.first?.thumbnail).flatMap(file) ?? renderURLs.first
     }
@@ -616,8 +616,8 @@ public extension ControlClient {
     }
 }
 
-/// `printers.updateMcp` (PRD §8.10): the companion updates an MCP install in its own way and reports progress as
-/// `mcp.update.*` events.
+/// `printers.updateMcp`: the companion updates an MCP install in its own way and reports progress as `mcp.update.*`
+/// events.
 public struct McpUpdate: Decodable, Sendable, Equatable {
     /// `started`, `waiting` (until Counterpart's own send, slice or design on it finishes), `current` (already the latest) or `unresolved` (it couldn't
     /// tell how this copy is installed; `found` says what it saw, and a fresh copy can be installed instead).
@@ -728,7 +728,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public var canPreparePrint: Bool { !isOffline && !isMonitoring }
     /// An idle monitor cannot accept a print. Live busy and offline states still matter.
     public var displayState: String? { isMonitoring && state == "ready" ? "monitoring" : state }
-    /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`, PRD §8.10).
+    /// The MCP install this printer uses, shared by its printers (`printers.updateMcp`).
     public let mcpId: String?
     /// The MCP its prints go through, as people know it, from the companion (absent before Nov 8).
     public let mcpLabel: String?
@@ -754,8 +754,8 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     public struct McpChoice: Decodable, Sendable, Equatable {
         public let backend: String
         public let destinationId: String
-        /// The install that MCP's profile runs, its name as people know it, and its versions (PRD §8.10), so the MCP
-        /// prints don't go through still has its own Settings row and Update. Absent from a companion before Nov 7.
+        /// The install that MCP's profile runs, its name as people know it, and its versions, so the MCP prints don't
+        /// go through still has its own Settings row and Update. Absent from a companion before Nov 7.
         public let mcpId: String?
         public let label: String?
         public let version: String?
@@ -801,7 +801,7 @@ public struct PrinterDestination: Decodable, Sendable, Identifiable, Equatable {
     }
 }
 
-/// What a printer's installed MCP can do (PRD §8.2), read by the companion from its tool list.
+/// What a printer's installed MCP can do, read by the companion from its tool list.
 public struct PrinterCapabilities: Decodable, Sendable, Equatable {
     public struct Update: Decodable, Sendable, Equatable {
         public let message: String
@@ -869,8 +869,8 @@ public struct PrinterCatalog: Decodable, Sendable, Equatable {
 }
 
 public extension PrintSettings {
-    /// Print Another (PRD §5.4): the settings the last print was sent with, so a reprint is the same print. Standard,
-    /// and the suggested colour, for what it didn't record.
+    /// Print Another: the settings the last print was sent with, so a reprint is the same print. Standard, and the
+    /// suggested colour, for what it didn't record.
     init(last: Project.Print?) {
         self.init(saved: last?.settings)
     }
@@ -900,7 +900,7 @@ public extension ControlClient {
         let reply: Reply = try await call("blender." + action.rawValue)
         return reply.blender
     }
-    /// The code design engine's row (PRD §8.9): `cad.status` reads the printer MCP's cad_status; `cad.setup` starts its
+    /// The code design engine's row: `cad.status` reads the printer MCP's cad_status; `cad.setup` starts its
     /// cad_setup and returns at once, and the row follows its progress with `cad.status`.
     func codeEngine(_ action: CodeEngineStatus.Action = .status) async throws -> CodeEngineStatus? {
         struct Reply: Decodable { let cad: CodeEngineStatus }

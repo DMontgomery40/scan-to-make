@@ -1,7 +1,7 @@
-// The Counterpart mark from the mockups (docs/design/overhaul/mockup-app, `AppIconMac`): two interlocking pieces, an
-// object and its counterpart, on the filament-orange accent (PRD §10). It stands in until the layered Icon Composer icon
-// (PRD §10 "App icon") replaces it. Regenerate the icon set and AppMark with:
-//   swiftc -O -o /tmp/render-app-icon apps/mac/scripts/render-app-icon.swift && /tmp/render-app-icon apps/mac/App/Assets.xcassets
+// The Counterpart mark from the mockups (`AppIconMac`): two interlocking pieces, an object and its counterpart, on
+// the filament-orange accent. It stands in until the layered Icon Composer icon replaces it. Regenerate the icon set
+// and AppMark with: swiftc -O -o /tmp/render-app-icon apps/mac/scripts/render-app-icon.swift && /tmp/render-app-icon
+// apps/mac/App/Assets.xcassets
 import AppKit
 import CoreGraphics
 import ImageIO
@@ -27,7 +27,7 @@ func render(_ n: Int, grid: Bool) -> CGImage {
         ctx.addPath(shape); ctx.setFillColor(color(0.9, 0.3, 0.12)); ctx.fillPath()
         ctx.restoreGState()
     }
-    // The accent, filament orange, to a deeper orange (PRD §10), top-leading to bottom-trailing.
+    // The accent, filament orange, to a deeper orange, top-leading to bottom-trailing.
     ctx.saveGState()
     ctx.addPath(shape); ctx.clip()
     let gradient = CGGradient(colorsSpace: srgb, colors: [color(1.0, 0.45, 0.18), color(0.85, 0.2, 0.1)] as CFArray, locations: [0, 1])!

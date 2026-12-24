@@ -1,8 +1,8 @@
 import Foundation
 
-/// Every setting the Mac has, as both apps show it (PRD §5.9, docs/protocols/settings.md). The companion stores
-/// the values and is the one source of truth; this is the list of keys, labels and defaults the phone and the
-/// Mac render from, so they say the same thing. Values come and go through `GET`/`PATCH /v1/settings`.
+/// Every setting the Mac has, as both apps show it (docs/protocols/settings.md). The companion stores the values and
+/// is the one source of truth; this is the list of keys, labels and defaults the phone and the Mac render from, so
+/// they say the same thing. Values come and go through `GET`/`PATCH /v1/settings`.
 public enum SettingsSchema {
     public struct NotificationType: Identifiable, Equatable, Sendable {
         /// The event type, e.g. `pass.ready`.
@@ -13,7 +13,7 @@ public enum SettingsSchema {
         public let mac: Bool
     }
 
-    /// One switch per type, in this order (PRD §8.8, §9.1).
+    /// One switch per type, in this order.
     public static let notificationTypes: [NotificationType] = [
         .init(id: "pass.ready", label: "Ready to print", phone: true, mac: true),
         .init(id: "pass.ask", label: "Needs a photo or an answer", phone: true, mac: true),
@@ -157,7 +157,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
     public var general: General?
     public var ai: AI?
     public var fusion: Fusion?
-    /// The printer MCP's code design engine (PRD §8.9), as the companion reads its `cad_status`.
+    /// The printer MCP's code design engine, as the companion reads its `cad_status`.
     public var cad: CodeEngineStatus?
 
     public init(milestones: String = "50", notifications: Notifications? = nil, general: General? = nil, ai: AI? = nil, fusion: Fusion? = nil, cad: CodeEngineStatus? = nil) {
@@ -221,7 +221,7 @@ public struct CompanionDevice: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// `POST /v1/printers/mcp/<mcpId>/update` (PRD §8.10).
+/// `POST /v1/printers/mcp/<mcpId>/update`.
 public struct MCPUpdate: Codable, Equatable, Sendable {
     public var mcpId: String
     /// started, waiting (a print is running: it updates after), current (already the latest), unresolved

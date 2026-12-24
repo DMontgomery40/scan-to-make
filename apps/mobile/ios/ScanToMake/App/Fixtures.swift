@@ -2,9 +2,9 @@
 import Foundation
 import CounterpartKit
 
-/// Debug builds only, for UI tests and the screenshot comparisons against docs/design/overhaul/screens:
+/// Debug builds only, for UI tests and visual screenshot checks:
 /// launched with `-CounterpartFixtures <folder>`, the app talks to this canned Mac instead of a real one.
-/// The folder holds the mockups' own assets (mic.stl, thumb-mic.png, photo1–4.jpg, bed.jpg, …), which stay
+/// The folder holds fixture assets (mic.stl, thumb-mic.png, photo1–4.jpg, bed.jpg, …), which stay
 /// out of Git. Release builds don't contain any of this.
 enum Fixtures {
     static let mcpCopyState = FixtureMcpCopyState()
@@ -33,9 +33,9 @@ enum Fixtures {
     /// `-CounterpartScreen preparing`: the cable clip is on the printer, getting ready (layer 0).
     nonisolated(unsafe) static var preparing = false
     nonisolated(unsafe) static var finished = false
-    /// `-CounterpartScreen live-activity`: the mic mount halfway through its print, its Live Activity started
-    /// the way a real print starts it, and the halfway notification as the notification service composes it
-    /// (PRD §9.1, §9.4). Its render is `render-live.png` in the assets folder, if there.
+    /// `-CounterpartScreen live-activity`: the mic mount halfway through its print, its Live Activity started the way
+    /// a real print starts it, and the halfway notification as the notification service composes it. Its render is
+    /// `render-live.png` in the assets folder, if there.
     nonisolated(unsafe) static var liveActivity = false
     /// Statuses set on this run (`PATCH …/settings`), by project id.
     nonisolated(unsafe) static var statuses: [String: String] = [:]
@@ -584,9 +584,9 @@ enum Fixtures {
                                  "seats": [["rotationDeg": [0, 0, 0], "translationMm": [0, 0, 0]]]],
                      "picture": "pictures/part-dad.png", "pictures": ["part": "pictures/part-dad.png", "together": "pictures/together-dad.png"]]]
         }
-        // `-CounterpartFixtureSet scan-stage` (Nov 10, every "What you scanned" on David's phone blank): with projects
-        // present, a copy whose scan the Mac lists but can't send (the canned Mac has no file: 404), and a copy whose only
-        // scan is a 192 MB rebuild (e9b21ab1's size), too large for a phone. Each stage keeps the Mac's picture and says why.
+        // `-CounterpartFixtureSet scan-stage`: with projects present, a copy whose scan the Mac lists but can't send
+        // (the canned Mac has no file: 404), and a copy whose only scan is a 192 MB rebuild (e9b21ab1's size), too
+        // large for a phone. Each stage keeps the Mac's picture and says why.
         if set == "scan-stage" {
             let ms = now.timeIntervalSince1970 * 1000
             func copy(_ id: String, _ title: String, _ files: [[String: Any]], ago: Double) -> [String: Any] {
@@ -616,8 +616,8 @@ enum Fixtures {
                     model(ids.potato, "Cable clips", ago: 120_000, ["pictureStates": ["part": "drawing"]]),
                     model(ids.v1, "Lattice vase", ago: 180_000, ["pictureStates": ["part": "failed"]])]
         }
-        // A copy of a designer's 3MF whose printer MCP says it prints with its own settings, saved at Fine/Strong
-        // (Nov 5, caliper card 1f1c5515): the sheet must start at Standard and say it prints the designer's settings.
+        // A copy of a designer's 3MF whose printer MCP says it prints with its own settings, saved at Fine/Strong:
+        // the sheet must start at Standard and say it prints the designer's settings.
         if set == "designer" {
             let now = now.timeIntervalSince1970 * 1000
             return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "ready",
@@ -625,9 +625,9 @@ enum Fixtures {
                 "current": ["model": "current/model.3mf", "renders": [], "ownSettings": true, "ownSettingsFor": "current"],
                 "settings": ["printDefaults": ["quality": "fine", "strength": "strong"]]]]
         }
-        // "plates-unconfirmed" is David's rig on Nov 6, from the shared fixture the companion's tests check
-        // (packages/contracts/fixtures/six-plate-unconfirmed.json, passed in by the UI test): plate 1's start timed out.
-        // Its doubt stays on plate 1; every plate stays choosable, here and in the Print sheet.
+        // "plates-unconfirmed" is The rig, from the shared fixture the companion's tests check
+        // (packages/contracts/fixtures/six-plate-unconfirmed.json, passed in by the UI test): plate 1's start timed
+        // out. Its doubt stays on plate 1; every plate stays choosable, here and in the Print sheet.
         if set == "plates-unconfirmed", let json = ProcessInfo.processInfo.environment["COUNTERPART_RIG_FIXTURE"],
            let rig = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any],
            var project = rig[plateChanged ? "switched" : "unconfirmed"] as? [String: Any] {
@@ -752,9 +752,10 @@ enum Fixtures {
         } ?? []
         // `-CounterpartFixtureSet grid`: only the projects Home shows as cards, so the grid is at the top.
         var shown = set == "grid" ? list.filter { ["ready", "printed", "confirmed", "failed"].contains($0["state"] as? String ?? "") } : list
-        // `-CounterpartFixtureSet ask-bottle`: the plush is David's Nov 9 fit project (Mac 30a2a33c): a size question
-        // whose picture boxes the whole bottle, and a scan of 130 frames. The pictures are `ask-bottle.jpg` and
-        // `bottle-capture/NNNN.heic` in the assets folder, never in Git. `COUNTERPART_ASK_NO_PHOTO` drops the ask's picture.
+        // `-CounterpartFixtureSet ask-bottle`: the plush is The fit project (Mac 30a2a33c): a size question whose
+        // picture boxes the whole bottle, and a scan of 130 frames. The pictures are `ask-bottle.jpg` and
+        // `bottle-capture/NNNN.heic` in the assets folder, never in Git. `COUNTERPART_ASK_NO_PHOTO` drops the ask's
+        // picture.
         if set == "ask-bottle" { shown = shown.map { $0["id"] as? String == ids.plush ? bottle(ago) : $0 } }
         // `-CounterpartFixtureSet ask-stranded` (#825): the plush is David's DAD project, started from its words alone while
         // its 68-photo scan stopped on the phone: no scan, no model, and a question asking for photos.
@@ -1408,7 +1409,7 @@ struct FixtureTransport: HTTPTransport {
         if path == "/v1/devices" && method == "GET" { return json(["devices": Fixtures.devices]) }
         if path.hasPrefix("/v1/devices/") && method == "DELETE" { return json(["removed": true]) }
         if path == "/v1/settings/cad" { return json(["cad": Fixtures.settings["cad"]!]) }
-        // The code design engine's Set Up: the computer starts it and the row follows its progress (PRD §8.9).
+        // The code design engine's Set Up: the computer starts it and the row follows its progress.
         if path == "/v1/settings/cad/setup" && method == "POST" {
             var settings = Fixtures.settings
             settings["cad"] = ["state": "setting-up", "message": "Setting up… 0 s so far.", "seconds": 0, "server": "bambu-printer-mcp", "canSetUp": false]

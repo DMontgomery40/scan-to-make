@@ -8,7 +8,7 @@ import type {PrinterBackend} from '@scan-to-make/printer-handoff';
 export type Readiness = ReturnType<typeof readiness> | 'monitoring';
 /**
  * One MCP the printer is set up in. Beyond the backend and its profile: the install it runs, its name as people know
- * it, and its versions, so Settings can give every MCP its own row and Update without naming packages itself (PRD §8.10).
+ * it, and its versions, so Settings can give every MCP its own row and Update without naming packages itself.
  */
 export interface PublicMcpChoice {backend: PrinterBackend; destinationId: string; mcpId?: string; label?: string; version?: string; latestVersion?: string}
 export interface PublicDestination extends Omit<PrinterDestination, 'mcps'> {
@@ -16,12 +16,12 @@ export interface PublicDestination extends Omit<PrinterDestination, 'mcps'> {
   stateCheckedAt?: string;
   capabilities?: PrinterCapabilities;
   mcpId?: string;
-  /** The MCP this printer's prints go through, as people know it (PRD §8.10): clients never name a package themselves. */
+  /** The MCP this printer's prints go through, as people know it: clients never name a package themselves. */
   mcpLabel?: string;
   mcps?: PublicMcpChoice[];
 }
 
-/** PRD §8.10: which install a destination runs, and the newest published version (McpUpdater). */
+/** Which install a destination runs, and the newest published version (McpUpdater). */
 export interface McpVersions {
   mcpId(destinationId: string): string | undefined;
   latestVersion(pkg: string, options?: {view?: boolean}): string | undefined;
@@ -56,9 +56,8 @@ export function newerVersion(a: string, b: string): boolean {
 export const READINESS_REFRESH_MS = 30_000;
 
 /**
- * What the companion knows about each configured destination: its long-lived
- * session (PRD §8.3), the capabilities its MCP showed when it connected, and
- * its last reported state. Nothing here starts a print.
+ * What the companion knows about each configured destination: its long-lived session, the capabilities its MCP
+ * showed when it connected, and its last reported state. Nothing here starts a print.
  */
 export class PrinterDirectory {
   readonly catalog: PrinterCatalog;
@@ -169,8 +168,8 @@ export class PrinterDirectory {
   }
 
   /**
-   * Capabilities come only from `counterpart_printer_info` (PRD §8.0 item 4), so a read that failed (a timeout, the
-   * printer briefly away) is tried again at the next refresh instead of leaving the printer without them.
+   * Capabilities come only from `counterpart_printer_info`, so a read that failed (a timeout, the printer briefly
+   * away) is tried again at the next refresh instead of leaving the printer without them.
    */
   #readInfo(destinationId: string, session: PrinterSession, catalog: PrinterToolCatalog, configuredOnly = false): Promise<void> {
     const reads = configuredOnly ? this.#configuredReads : this.#infoReads;
@@ -223,9 +222,9 @@ export class PrinterDirectory {
   }
 
   /**
-   * PRD §8.10: the printer itself says a print is running: any print, the phone's handoff or one started
-   * elsewhere, which Counterpart has no project for. Read now, not from the cache. A printer that can't be read
-   * isn't printing (and its MCP may be what needs the update).
+   * The printer itself says a print is running: any print, the phone's handoff or one started elsewhere, which
+   * Counterpart has no project for. Read now, not from the cache. A printer that can't be read isn't printing (and
+   * its MCP may be what needs the update).
    */
   async printing(destinationId: string): Promise<boolean> {
     const id = this.catalog.canonical(destinationId);

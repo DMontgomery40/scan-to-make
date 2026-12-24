@@ -1,8 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// The app once a Mac is paired: Home and a project on iPhone (and Duo folded); a sidebar and the project
-/// side by side on iPad and Duo unfolded (PRD §6). New, Print and search have keyboard shortcuts.
+/// The app once a Mac is paired: Home and a project on iPhone (and Duo folded); a sidebar and the project side by
+/// side on iPad and Duo unfolded. New, Print and search have keyboard shortcuts.
 struct ProjectsRoot: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
@@ -226,7 +226,7 @@ struct ProjectsRoot: View {
         .background(Color.black)
     }
 
-    /// A starter becomes a project on the Mac, which then opens (PRD §5.11).
+    /// A starter becomes a project on the Mac, which then opens.
     private func addStarter(_ starter: StarterProject) async throws {
         let ticket = store.startRequest()
         let project = try await store.mac.client.addStarter(starter)
@@ -353,7 +353,7 @@ struct StartPane: View {
     }
 }
 
-/// The iPad and Duo sidebar: Now, Needs you, Ready, Printed, the rest, and the starters (PRD §6, screens/ipad-split.jpg).
+/// The iPad and Duo sidebar: Now, Needs you, Ready, Printed, the rest, and the starters (screens/ipad-split.jpg).
 struct SidebarList: View {
     @Bindable var store: ProjectsStore
     @Binding var selection: String?
@@ -381,8 +381,8 @@ struct SidebarList: View {
     /// The projects in these phases, in the order the phases are given (printing before working, as on Home).
     /// Archived projects are only in Archived.
     private func group(_ phases: [ProjectPhase]) -> [Project] {
-        // A scan still on this phone needs you (Send to your Mac or Scan again), so it's listed
-        // near the top, not under Other where David couldn't find his unicorn (Nov 9).
+        // A scan still on this phone needs you (Send to your Mac or Scan again), so it's listed near the top, not
+        // under Other where David couldn't find his unicorn.
         let phase = { (p: Project) in store.localScanWords(p) != nil ? ProjectPhase.needsYou : store.words(p).phase }
         let rank = { (p: Project) in phases.firstIndex(of: phase(p)) ?? phases.count }
         return matches.enumerated()
@@ -537,14 +537,12 @@ struct SidebarRow: View {
         layout {
             ProjectImage(project: project, path: project.thumbnailPath, maxPixelSize: 160).frame(width: side, height: side).clipShape(.rect(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 2) {
-                // A project's name is how a person finds it: it wraps before it is ever cut (David's iPad, Nov 10:
-                // "Scan from Nov 9, 12:24…" and "…12:15…", cut exactly where they differ). Rows may grow taller.
+                // A project's name is how a person finds it: it wraps before it is ever cut. Rows may grow taller.
                 Text(words.title).font((compact && !large ? Font.subheadline : .body).weight(.semibold))
                     .lineLimit(wrap ? nil : 2).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("sidebar-title-\(project.id)")
-                // A scan still on this phone, as on Home's card.
-                // Under its section's heading the row shows only what differs, on two lines so it isn't cut off
-                // where the meaning is (David's iPad, Nov 10).
+                // A scan still on this phone, as on Home's card. Under its section's heading the row shows only what
+                // differs, on two lines so it isn't cut off where the meaning is.
                 let summary = compact ? Project.DesignDraft.capsule(project, phase: words.phase) : nil
                 Text(store.localScanWords(project) ?? summary ?? ProjectWords.row(project, line: words.line)).font(.caption)
                     .foregroundStyle(prominence == .increased ? .white.opacity(0.9) : words.phase.color).lineLimit(wrap ? nil : 2)

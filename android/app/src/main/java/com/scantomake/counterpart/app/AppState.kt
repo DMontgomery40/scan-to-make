@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
  */
 class AppState(private val app: Counterpart) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    /** What this phone keeps of the computer's projects (docs/design/overhaul/on-device-library.md). */
+    /** What this phone keeps of the computer's projects. */
     val library by lazy { LibraryFill(app, scope) }
 
     val status = MutableStateFlow<PairingStatus?>(null)
@@ -73,9 +73,9 @@ class AppState(private val app: Counterpart) {
     // Keep the original operation ID when its screen leaves composition or the copy mapping changes.
     val mcpUpdateAttempts = MutableStateFlow<Map<String, McpUpdateAttempt>>(emptyMap())
     /**
-     * PRD §8.10: an update that hears nothing more from the companion says so, as on the Mac and iPhone. A wait for
-     * Counterpart's own work: the companion waits up to 60 s, then admits the update after one claim and one npm lookup
-     * (~97 s at most before `started`).
+     * An update that hears nothing more from the companion says so, as on the Mac and iPhone. A wait for
+     * Counterpart's own work: the companion waits up to 60 s, then admits the update after one claim and one npm
+     * lookup (~97 s at most before `started`).
      */
     var mcpWaitLimitMs = 120_000L
     /** An update under way: three install steps of up to 10 minutes each plus the MCP's restart. */
@@ -302,8 +302,8 @@ class AppState(private val app: Counterpart) {
                             is EventUpdate.Event -> {
                                 val e = update.event
                                 // In the foreground it shows unless its project's page or Printing screen is showing
-                                // (PRD §9.2: suppress only what the app already shows). Either way it's seen once.
-                                // A notification that can't be shown never stops the project from being read again.
+                                // (suppress only what the app already shows). Either way it's seen once. A
+                                // notification that can't be shown never stops the project from being read again.
                                 runCatching {
                                     if (e.projectId != null && e.projectId in onScreen.value) Notifications.markSeen(app, e.id, e.seq)
                                     else Notifications.post(app, e)

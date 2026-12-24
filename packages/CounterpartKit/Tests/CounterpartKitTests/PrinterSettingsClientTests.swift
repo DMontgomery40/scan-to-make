@@ -82,7 +82,7 @@ final class PrinterSettingsClientTests: XCTestCase {
     }
 }
 
-/// Add Printer on the iPhone and iPad (PRD §6.1): the companion's own answers (the same fixture its route test and Android
+/// Add Printer on the iPhone and iPad: the companion's own answers (the same fixture its route test and Android
 /// read), the Mac's wire form, and the permissions the Mac's settings routes use.
 final class PrinterSetupClientTests: XCTestCase {
     private func client(_ transport: FakeTransport) throws -> CompanionClient {

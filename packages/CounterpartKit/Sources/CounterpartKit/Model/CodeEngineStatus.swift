@@ -1,7 +1,7 @@
 import Foundation
 
-/// The printer MCP's code design engine (PRD §8.9), as the companion reads it from the MCP's `cad_status` and shows it
-/// on every layout. The words are the companion's; `result` is the last Set Up's outcome in the MCP's own words.
+/// The printer MCP's code design engine, as the companion reads it from the MCP's `cad_status` and shows it on every
+/// layout. The words are the companion's; `result` is the last Set Up's outcome in the MCP's own words.
 public struct CodeEngineStatus: Codable, Sendable, Equatable {
     /// The last Set Up's outcome in the MCP's own words. A refusal's structured result (its code included) is carried by
     /// the companion; the apps show its sentence and suggestion and never choose by the code.

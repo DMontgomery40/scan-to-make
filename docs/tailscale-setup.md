@@ -123,7 +123,7 @@ The endpoint follows the transport the companion was initialized with:
   - the client must reach an address the certificate names;
   - leave login out of `pair-mcp`.
 
-On Nov 4 the installed Mac had no Tailscale at all, and its certificate named only its LAN IP. A cloud session cannot reach it until David picks a path; see open question 1 in [`design/remote-mcp.md`](design/remote-mcp.md). The paths are:
+For remote cloud sessions to reach a LAN-mode Mac, choose one of:
 - Tailscale with Serve mode;
 - Tailscale with a subnet route to the LAN IP;
 - a certificate that names the tailnet address, with `SCAN_TO_MAKE_LAN_ALL_ADDRESSES=1`.

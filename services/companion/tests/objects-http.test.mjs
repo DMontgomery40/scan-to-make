@@ -380,7 +380,7 @@ test('printing needs the printer scope', async t => {
   assert.equal((await call('POST', `/v1/objects/${id}/print`)).status, 403);
 });
 
-test('there are no plate routes: no plate photo, no plate answer (PRD §5.6)', async t => {
+test('there are no plate routes: no plate photo, no plate answer', async t => {
   const {call, store} = await fixture(t);
   const id = (await call('POST', '/v1/objects', {})).json.object.id;
   await writeFile(join(store.dir(id), 'plate.jpg'), 'jpeg');
@@ -665,7 +665,7 @@ test('unavailable or uncertain classification saves the note without changing th
     assert.match(reply.json.error.message, /message is saved/);
     if (index === 0) {
       assert.match(reply.json.error.message, /couldn't tell whether/, 'a real "unknown" answer is uncertainty');
-      // Only the refusal itself is logged (Nov 6), never a "could not run" for a real answer.
+      // Only the refusal itself is logged, never a "could not run" for a real answer.
       const lines = logged.mock.calls.map(call => String(call.arguments[0]));
       assert.deepEqual(lines.filter(line => !line.startsWith('http ')), []);
       assert.ok(lines.some(line => line.includes('/corrections refused: 409')), lines.join('\n'));
@@ -1002,9 +1002,8 @@ test('exports refuse recorded final and intermediate symlinks that leave the pro
 });
 
 
-// Nov 10: every "What you scanned" on David's phone was blank. A full-detail rebuild (192 MB) was refused with 413 and the
-// phone had nothing else to draw. The project says which scan files there are and how big; the phone's own model kept
-// beside a rebuild is served; over the limit nothing is read; and a file is streamed, not read whole first.
+// The project lists its scan files and sizes, serves the phone's own preview model kept beside a Mac rebuild,
+// refuses oversized scans before reading, and streams files instead of buffering them whole.
 test('the project lists its scan files and their sizes, serves the phone\'s own model, and refuses an oversized scan unread', async t => {
   const {call, service, store} = await fixture(t);
   const project = await service.create('Copy this bottle', 'copy');

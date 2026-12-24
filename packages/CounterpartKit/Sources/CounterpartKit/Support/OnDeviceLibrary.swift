@@ -1,8 +1,7 @@
 import Foundation
 
-/// What a phone keeps of its Mac's projects, so a screen always draws what the phone has already shown, with or without the
-/// Mac (David, Nov 11: "Never seen app in my life, since 2009 or so, struggle showing images it just had, 10 minutes later,
-/// because of a dependency on some Mac mini"). Design: docs/design/overhaul/on-device-library.md.
+/// What a phone keeps of its Mac's projects, so a screen always draws what the phone has already shown, with or
+/// without the Mac.
 ///
 /// - Where: Application Support (never purged by the system, unlike `Library/Caches`), one folder per paired Mac, excluded
 ///   from backup (the Mac can send it again) and protected until the phone's first unlock, so the background fill and a

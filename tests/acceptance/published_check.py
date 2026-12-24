@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only acceptance check for "Print a published model" (PRD §8.11).
+"""Read-only acceptance check for "Print a published model".
 
 Reads a project's files on the Mac; never calls the companion API, never contacts the printer.
 

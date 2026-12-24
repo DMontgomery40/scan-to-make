@@ -18,7 +18,7 @@ export function useWorkspace(enabled: boolean) {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const mcpNotices = {...mcpReplies, ...mcpEvents};
   const eventNotice = Object.values(mcpEvents).join(" ");
-  // A wait or an update under way that hears nothing more says so (PRD §8.10), in place of "waiting" forever.
+  // A wait or an update under way that hears nothing more says so, in place of "waiting" forever.
   const waits = useRef(mcpWaitClock((id) => setMcpEvents(old => ({...old, [id]: MCP_UNHEARD}))));
   useEffect(() => () => waits.current.stop(), []);
   const recordMcpNotice = (id: string, words: string, begins = false, phase?: McpPhase) => {

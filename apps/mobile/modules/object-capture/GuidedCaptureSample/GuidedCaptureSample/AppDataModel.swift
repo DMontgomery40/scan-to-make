@@ -457,7 +457,7 @@ extension AppDataModel {
             preconditionFailure("captureFolderManager unexpectedly nil!")
         }
 
-        // PRD §10 allows a success haptic when a result is ready and a warning on a plate alert, nothing else.
+        // Allows a success haptic when a result is ready and a warning on a plate alert, nothing else.
         session.shouldPlayHaptics = false
         // The app takes the photos (ShotPacer): "If disabled, only manually triggered shots are taken". Without a motion
         // sensor there is nothing to pace by, so Apple's auto-capture stays on.

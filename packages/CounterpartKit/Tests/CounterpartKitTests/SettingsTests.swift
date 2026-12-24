@@ -1,8 +1,8 @@
 import XCTest
 @testable import CounterpartKit
 
-/// Every Mac setting on the phone (PRD §5.9, docs/protocols/settings.md), the Mac's printer MCP updates
-/// (PRD §8.10) and the phone's name on requests.
+/// Every Mac setting on the phone (docs/protocols/settings.md), the Mac's printer MCP updates and the phone's name on
+/// requests.
 final class SettingsTests: XCTestCase {
     let full = #"""
     {"settings":{"milestones":"25-50-75",

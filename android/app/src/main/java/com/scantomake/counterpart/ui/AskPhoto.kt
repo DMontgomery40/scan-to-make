@@ -113,9 +113,11 @@ private fun RegionOverlay(region: Project.Region?, modifier: Modifier = Modifier
     }
 }
 
-/** The question's picture (David, Nov 9: "the area it's highlighting is almost impossible to see"): the card's width, the
- *  whole photo at its own aspect ratio, region dimmed-around and outlined, a caption true for any question. Tap opens it
- *  full screen, where it pinches and double-taps to zoom with the region still marked. */
+/**
+ * The question's picture: the card's width, the whole photo at its own aspect ratio, region dimmed-around and
+ * outlined, a caption true for any question. Tap opens it full screen, where it pinches and double-taps to zoom with
+ * the region still marked.
+ */
 @Composable
 fun AskPhoto(project: Project, ask: Project.Ask?) {
     // No picture at all: nothing, rather than an empty box whose caption names a picture that isn't there.

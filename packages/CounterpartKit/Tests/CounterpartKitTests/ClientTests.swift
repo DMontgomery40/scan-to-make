@@ -251,7 +251,7 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(fake.calls.map { $0.request.url?.path }, ["/v1/blender", "/v1/blender/check", "/v1/blender/update"])
     }
 
-    /// The code design engine's row (PRD §8.9): read with the settings, and Set Up, which the computer starts.
+    /// The code design engine's row: read with the settings, and Set Up, which the computer starts.
     func testTheCodeDesignEngineRowReadsTheSettingsAndSetsUpOnTheComputer() async throws {
         let ready = ["state": "not-set-up", "message": "Not set up yet.", "server": "bambu-printer-mcp", "canSetUp": true,
                      "size": "Set Up downloads about 367 MB and uses about 1.6 GB on this computer."] as [String: Any]
@@ -472,8 +472,8 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertNil(bodies[3]["kind"], "only fit or copy is sent")
     }
 
-    /// Project Settings' status (PRD §5.4): `PATCH /v1/objects/<id>/settings {status}`, the project back when the
-    /// Mac sends it, and "update your Mac" from an older one.
+    /// Project Settings' status: `PATCH /v1/objects/<id>/settings {status}`, the project back when the Mac sends it,
+    /// and "update your Mac" from an older one.
     func testTheStatusIsSetInProjectSettings() async throws {
         let id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a01"
         var sent: [(String, String, [String: Any])] = []
@@ -666,7 +666,7 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(Set(PrintChoice(colour: nil).body.keys), ["checked"])
         XCTAssertEqual(filament.displayName, "Bambu PLA Basic")
         XCTAssertEqual(PrinterFilament(slot: 254, colour: "#FFFFFF", material: "PETG", name: "Generic PETG #FFFFFF", filamentId: "", destinationId: "x").slotLabel, "PETG", "no MCP label: the material, never a slot formula")
-        // The printer MCP's words (PRD §8.0 item 7; Nov 2–3 review: "A1 · PLA PLA Basic PLA #000000").
+        // The printer MCP's words.
         let named = PrinterFilament(slot: 1, colour: "#FEC600", material: "PLA", name: "Sunflower Yellow PLA Basic", filamentId: "GFA00", destinationId: "x", label: "A2", feed: "ams")
         XCTAssertEqual(named.title, "A2 · Sunflower Yellow PLA Basic")
         XCTAssertEqual(named.spoolName, "Sunflower Yellow PLA Basic", "the MCP's name already says its material")
@@ -998,7 +998,7 @@ final class CompanionClientTests: XCTestCase {
         do { _ = try await c.download(p, "plate.jpg"); XCTFail("there's no plate photo to fetch") } catch {}
         XCTAssertEqual(fake.calls.count, 1)
         do { _ = try await c.download(p, "../../etc/passwd"); XCTFail() } catch {}
-        // The project's pictures the Mac drew (PRD §5.1): only `pictures/<name>.png`.
+        // The project's pictures the Mac drew: only `pictures/<name>.png`.
         let picture = try await c.download(p, "pictures/part-0123456789abcdef.png")
         XCTAssertTrue(picture.lastPathComponent.hasSuffix("pictures_part-0123456789abcdef.png"))
         XCTAssertEqual(fake.calls.last?.request.url?.path, "/v1/objects/\(p.id)/pictures/part-0123456789abcdef.png")
@@ -1584,7 +1584,7 @@ final class FormatTests: XCTestCase {
     }
 }
 
-/// PRD §9.1, §9.2: each notification's buttons, chosen from the event type, and what each background button asks the Mac.
+/// Each notification's buttons, chosen from the event type, and what each background button asks the Mac.
 final class NotificationActionsTests: XCTestCase {
     typealias A = NotificationActions
 
@@ -1681,7 +1681,7 @@ final class NotificationActionsTests: XCTestCase {
         XCTAssertEqual(sent["messageId"] as? String, "6F1C0E0A-3B0E-4B55-9B0C-1D3E5A7C9E11")
     }
 
-    /// Away from home the same buttons go as `CounterpartCommand` records the Mac already runs (PRD §9.3).
+    /// Away from home the same buttons go as `CounterpartCommand` records the Mac already runs.
     func testAwayFromHomeTheButtonsBecomeTheMacsCommands() {
         XCTAssertEqual(A.Command.status("p", .works).cloudCommands.map(\.type), ["status"])
         XCTAssertEqual(A.Command.status("p", .works).cloudCommands[0].payload, ["status": .string("works")])

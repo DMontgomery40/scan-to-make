@@ -4,9 +4,9 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The picture under a question from the Mac: shown at its own aspect ratio, the rest of the photo dimmed and the asked-about
-/// region outlined, so it reads at arm's length (David, Nov 9, on his iPad: "the area it's highlighting is almost impossible
-/// to see"). An ask carries no kind, so the caption only says where the question points, never what the Mac can or can't see.
+/// The picture under a question from the Mac: shown at its own aspect ratio, the rest of the photo dimmed and the
+/// asked-about region outlined, so it reads at arm's length. An ask carries no kind, so the caption only says where
+/// the question points, never what the Mac can or can't see.
 public enum AskPicture {
     /// The words under the picture, true for every question.
     public static func caption(hasPhoto: Bool, hasRegion: Bool) -> String {

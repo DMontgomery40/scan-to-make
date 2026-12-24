@@ -109,7 +109,7 @@ test('Mac and phone share one pending confirmation; an answered/expired ID canno
   const f=await fixture(t,{printHandoff:{relay}});
   const request=relay.request({method:'elicitation/create',params:{mode:'form',message:'Original confirmation',requestedSchema:{type:'object',properties:{confirmed:{type:'boolean'}},required:['confirmed']}}},{});
   const pending=(await f.call('confirmations.list')).result.items[0];
-  // PRD §5.6: no plate picture rides on a printer question.
+  // No plate picture rides on a printer question.
   assert.equal(pending.message,'Original confirmation');assert.equal('cameraSnapshot' in pending,false);
   assert.deepEqual((await f.call('confirmations.answer',{id:pending.id,answer:{action:'accept',content:{confirmed:true}}})).result,{answered:true});
   assert.deepEqual(await request,{action:'accept',content:{confirmed:true}});
@@ -441,15 +441,14 @@ test('long methods get their own socket deadline; everything else keeps 10 s', a
   assert.equal(methodDeadlineMs('objects.estimate', {}), 630000, 'its slice may take 600 s, after reading what it slices');
   assert.equal(methodDeadlineMs('objects.cancelPrint', {}), 730000, 'the printer question window (10 min) plus 2 min, plus 10 s');
   assert.equal(methodDeadlineMs('objects.get', {}), undefined);
-  // Nov 6: a 57 MB STL for a starter's file Ask outlived the 10 s deadline; the Mac got no answer at all.
+  // Large STL uploads for a starter's file Ask need more than the default 10 s deadline.
   assert.equal(methodDeadlineMs('objects.addFile', {}), 120000);
-  // Nov 6, 14:43: printers.mcps missed 10 s on a busy Mac and Settings lost an MCP's row. It answers inside the Mac's 15 s.
+  // printers.mcps can exceed 10 s on a busy Mac; keep its deadline inside the Mac's 15 s window.
   assert.equal(methodDeadlineMs('printers.mcps', {}), 13000);
 });
 
-// Nov 6: David's project page said "Something went wrong on your Mac." The companion had closed the Mac's request
-// at its deadline without a word, then finished the work. Every refused or unfinished request now gets a code and
-// a sentence, and the companion's log says which method and why.
+// A request past its deadline must receive a structured error code and sentence rather than closing silently,
+// and the companion logs which method failed and why.
 test('a request past its deadline is answered timed-out, never dropped, and the refusal is logged',async t=>{
   const root=await mkdtemp('/tmp/stmc-');t.after(()=>rm(root,{recursive:true,force:true}));
   let finished=false;

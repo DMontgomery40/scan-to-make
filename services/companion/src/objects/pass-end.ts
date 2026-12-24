@@ -7,10 +7,10 @@ export const PASS_STATUSES = ['done', 'unchanged', 'needs_closeup', 'needs_file'
 export type PassStatus = typeof PASS_STATUSES[number];
 
 /**
- * The ending of a pass. Only an ending that stopped short of an answer can say its worker's session may continue;
- * a finished answer or a question to the person never does (PRD §8.9: "Completed answers and person cancellation
- * never resume"). Before this type each of seven places closed a pass by hand, and one of them once left
- * `resumable` unset, so a finished conversation was continued (the Nov 9 train review, finding 2).
+ * The ending of a pass. Only an ending that stopped short of an answer can say its worker's session may continue; a
+ * finished answer or a question to the person never does ("Completed answers and person cancellation never resume").
+ * Before this type each of seven places closed a pass by hand, and one of them once left `resumable` unset, so a
+ * finished conversation was continued (the Nov 9 train review, finding 2).
  */
 export type PassEnd =
   | {status: 'done' | 'unchanged' | 'needs_closeup' | 'needs_file'}
@@ -75,8 +75,8 @@ export function canRetryPass(object: Pick<StmObject, 'state' | 'failure' | 'fail
 }
 
 /**
- * The pass whose ending is the project's failure. A project saved before `failedPass` was recorded (Nov 10) says it
- * the old way: its last pass's last activity line is the failure sentence.
+ * The pass whose ending is the project's failure. A project saved before `failedPass` was recorded says it the old
+ * way: its last pass's last activity line is the failure sentence.
  */
 export function failedPass(object: Pick<StmObject, 'state' | 'failure' | 'failedPass' | 'passes'>): number | undefined {
   if (object.failedPass !== undefined || object.state !== 'failed' || !object.failure) return object.failedPass;
@@ -93,8 +93,7 @@ export function passWords(pass: Pick<ObjectPass, 'endedAtMs' | 'status' | 'limit
   if (pass.endedAtMs === undefined) return undefined;
   switch (pass.status) {
     case 'unchanged': return 'Nothing needed changing';
-    // Any question, not only a close-up: this status also ends a pass that asked to confirm sizes or pick a part
-    // (Nov 10: a size question read "Asked for a close-up" on real data).
+    // Any question, not only a close-up: this status also ends a pass that asked to confirm sizes or pick a part.
     case 'needs_closeup': return 'Asked you a question';
     case 'needs_file': return "Asked for the designer's file";
     case 'capped': return pass.limit ? limitWords(pass.limit) : 'Stopped at a limit';

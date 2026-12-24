@@ -4,9 +4,9 @@ import {toolResultJson, type ModelFileInfo, type PrinterMcpClient} from '@scan-t
 import type {TouchupPass} from './inputs.js';
 
 /**
- * Counterpart's side of the printer MCP's code design engine (`cad/1`, PRD §8.9). The MCP owns the engine, its
- * Python, how a script looks and how it is checked; Counterpart only asks whether it is there and ready, gives a
- * pass somewhere to keep its runs, and keeps the script and parameters as the project's design source.
+ * Counterpart's side of the printer MCP's code design engine (`cad/1`). The MCP owns the engine, its Python, how a
+ * script looks and how it is checked; Counterpart only asks whether it is there and ready, gives a pass somewhere to
+ * keep its runs, and keeps the script and parameters as the project's design source.
  */
 
 /** A code design, as a project keeps it: the script and its parameters, plus the input snapshots it reads. */

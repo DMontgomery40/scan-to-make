@@ -5,8 +5,8 @@ import enum CounterpartKit.SettingsSchema
 import ControlKit
 #endif
 
-/// Settings → General → Notifications on this Mac (PRD §9.1's Mac column, screens/mac-settings-general.jpg).
-/// Each switch covers one or more event types from the companion's log (docs/protocols/events.md).
+/// Settings → General → Notifications on this Mac ('s Mac column, screens/mac-settings-general.jpg). Each switch
+/// covers one or more event types from the companion's log (docs/protocols/events.md).
 enum NotificationSwitch: String, CaseIterable, Identifiable {
     case ready, ask, confirm, firstLayer, paused, done, problem, lost
     var id: String { rawValue }
@@ -45,7 +45,7 @@ enum NotificationSwitch: String, CaseIterable, Identifiable {
 }
 
 /// `print.milestone` on the Mac: off by default. Which milestones exist is one setting shared with the iPhone (the
-/// print monitor's, PRD §8.6, default halfway); choosing a level here sets it, and Off turns them off on this Mac only.
+/// print monitor's, default halfway); choosing a level here sets it, and Off turns them off on this Mac only.
 enum ProgressNotifications: String, CaseIterable, Identifiable {
     case off, halfway, quarters, every10
     var id: String { rawValue }
@@ -139,7 +139,7 @@ enum LoginRegistrationAction: Equatable {
     }
 }
 
-/// PRD §5.9: the first time the companion keeps settings, this Mac's own choices go up to it.
+/// The first time the companion keeps settings, this Mac's own choices go up to it.
 enum SettingsMigration {
     /// `turnedOff`: the person switched Open at login off on this Mac (`openAtLoginOff`). Only that carries "off" up: a
     /// login item that isn't registered yet (a first launch whose `register()` failed or hadn't run) is the default, on,

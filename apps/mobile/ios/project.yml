@@ -1,7 +1,6 @@
-# The iPhone and iPad app: pure Swift and SwiftUI (PRD §3). Regenerate the committed project after
-# changing this file: `xcodegen generate --spec apps/mobile/ios/project.yml` (from the repository root).
-# The bundle id, team and Keychain items are the ones every earlier build used, so an installed app
-# upgrades in place and keeps its pairing.
+# The iPhone and iPad app: pure Swift and SwiftUI. Regenerate the committed project after changing this file:
+# `xcodegen generate --spec apps/mobile/ios/project.yml` (from the repository root). The bundle id, team and Keychain
+# items are the ones every earlier build used, so an installed app upgrades in place and keeps its pairing.
 name: ScanToMake
 options:
   bundleIdPrefix: com.scantomake

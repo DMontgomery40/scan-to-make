@@ -425,8 +425,8 @@ async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: Eng
   const fetchGuidance = deps.guidance ?? printerDesignGuidance;
   // A connection blip gets one more try; the pass never starts without the MCP's guidance.
   const guidance = preparedGuidance ?? await fetchGuidance(input.handoff, input.signal) ?? await fetchGuidance(input.handoff, input.signal);
-  // PRD §8.0 #10: how the slicer orients, supports and checks a slice comes only from the MCP. An MCP that couldn't
-  // be reached, or that answers without slicing guidance (it predates it), means the pass doesn't start.
+  // #10: how the slicer orients, supports and checks a slice comes only from the MCP. An MCP that couldn't be
+  // reached, or that answers without slicing guidance (it predates it), means the pass doesn't start.
   if (!guidance) {
     return {status: 'failed', reason: slicingGuidanceUnreachable(input.handoff.backend), renders: [], checkpoints: [], stats: {seconds: 0, toolCalls: 0}, passDir: pass.dir};
   }

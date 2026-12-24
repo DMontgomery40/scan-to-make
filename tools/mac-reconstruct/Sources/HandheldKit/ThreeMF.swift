@@ -5,8 +5,7 @@ import simd
 /// A 3MF model, read from the open 3MF standard only: the core specification (objects, meshes, components, build items,
 /// transforms, units), the materials and properties extension (`basematerials`, `colorgroup`) and the production
 /// extension (components kept in other model parts, `p:path`). Never a slicer's own files under `Metadata/`: which part
-/// prints on which filament and which objects sit on which plate are the printer MCP's to report (AGENTS.md, "The app
-/// staples onto the MCPs"). Nov 10: a 3MF with four objects had no picture, and David couldn't tell what it was.
+/// prints on which filament and which objects sit on which plate are the printer MCP's responsibility.
 public struct ThreeMF {
     /// One placed mesh, in the build's frame, in millimetres (Z up, as the file has it).
     public struct Mesh {

@@ -33,7 +33,7 @@ import ControlKit
         guard let status = try? await Self.client(for:"status.get").status() else { return }
         available = status.capabilities.printerSetup
         guard available else { return }
-        // Read twice before saying it couldn't: a busy Mac may miss the first deadline (Nov 6, 14:43).
+        // Read twice before saying it couldn't: a busy Mac may miss the first deadline.
         var answer: (packages: [PrinterMcpPackage], options: PrinterSetupOptions?)?
         for attempt in 0..<2 where answer == nil {
             if attempt > 0 { try? await Task.sleep(for:.seconds(1)) }
@@ -70,11 +70,11 @@ import ControlKit
     }
 }
 
-/// One printer MCP in Settings → Printer software (#775; David, Nov 12: "messy af looking, double entries, confusing
-/// wording"): its name and version; "Up to date", or "<version> available" with one **Update** (Counterpart's own copy,
-/// `printers.updateMcp` with `appMcpId`); the printers that use it, each once; and only when a printer runs another copy,
-/// one line and **Use Counterpart’s** (the Move). One this Mac hasn't is offered as **Download**. The words are
-/// CounterpartKit's `PrinterSoftwareRow`, the same on the iPhone and iPad.
+/// One printer MCP in Settings → Printer software (#775): its name and version; "Up to date", or "<version>
+/// available" with one **Update** (Counterpart's own copy, `printers.updateMcp` with `appMcpId`); the printers that
+/// use it, each once; and only when a printer runs another copy, one line and **Use Counterpart’s** (the Move). One
+/// this Mac hasn't is offered as **Download**. The words are CounterpartKit's `PrinterSoftwareRow`, the same on the
+/// iPhone and iPad.
 struct McpPackageRow: View {
     let package: PrinterMcpPackage
     let status: McpUpdateStatus?

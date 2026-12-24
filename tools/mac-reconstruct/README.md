@@ -15,18 +15,17 @@ macOS command-line tools for rebuilding and checking scans on the Mac.
   `.high` placed 5–7 of 24 photos in three runs, against 9 of 24 unordered. The companion runs it at `full` on every
   image a walk-around sent (`ReconstructInput.objectCapture`).
 - **A flat green or yellow-green backdrop is keyed out** (`HandheldKit/BackdropKey.swift`, `--backdrop auto`, the
-  default), on any scan that has one: a green screen, or the lime panel on David's scan rig (nothing assumes the rig).
-  Apple's masking kept the rig's panel, which filled the DAD sign's counters and the gaps between its letters with
-  green surface (Nov 8 and Nov 14). A pixel is of the colour when it is saturated yellow-green to green with almost no
-  blue (the panel measured RGB ≈ 160,147,31 in warm light to 202,211,67 in daylight; the sign's wood base, black
-  letters and grey plate all fail it). Grass, leaves and a yellow-green wall pass that too, so a photo shows a backdrop
+  default), on any scan that has one (e.g., a green screen or lime panel).
+  Apple's masking can keep a bright green panel and fill counters or gaps between letters with
+  green surface. A pixel is of the colour when it is saturated yellow-green to green with almost no
+  blue (typically RGB ≈ 160,147,31 in warm light to 202,211,67 in daylight). Grass, leaves and a yellow-green wall pass that too, so a photo shows a backdrop
   only when its largest region of the colour (depth cells mostly that colour, connected) is a deliberate panel: at least
   2% of the photo, its cells at least 80% that colour on average (flat, not broken up), the middle 80% of their hues
   within 15° (one paint, not many greens), its median depth at least 0.12 m behind the nearest surface in the
   LiDAR depth, and something clearly in front of it: across its border, the nearer surfaces next to it sit at least
-  0.04 m nearer (DAD rig photos: median 0.10 m) (the median step, sampled past the depth map's blurred edge). A deep object of the colour with no
-  backdrop (a lime crate) fails that last test: its far face meets its own walls and the table at about its own depth. Measured on every capture on David's Mac (Nov 14): the rig's panel at fill 0.73–0.99 and hue spread
-  1–13.5° per photo; no photo of any other capture reached 2% of the colour. When a quarter of the photos or more show one, the folder goes in as `PhotogrammetrySample`s
+  0.04 m nearer (the median step, sampled past the depth map's blurred edge). A deep object of the colour with no
+  backdrop (a lime crate) fails that last test: its far face meets its own walls and the table at about its own depth.
+  When a quarter of the photos or more show one, the folder goes in as `PhotogrammetrySample`s
   (`loadCaptureSample`: the same image, metadata, depth and gravity Apple's folder input reads) and each such photo
   gets an object mask: Vision's foreground minus the backdrop, cleaned by a 4 px opening, which also drops any feature
   of the object thinner than 9 px (about half a millimetre at 0.17 m). The masks are made once, in the first pass, and
@@ -38,8 +37,7 @@ macOS command-line tools for rebuilding and checking scans on the Mac.
   upsampled from far fewer points and reads a letter's counter at the letter's own depth. The trade-off is a green
   screen's: a small feature of the object in the backdrop's own colour (under 2% of the photo, or touching the panel in
   the photo) is keyed with it.
-  `--backdrop off` keeps the folder input untouched; `--backdrop samples` goes through samples with no key (on Nov 14
-  it matched the folder input: 194.3 × 25.3 × 102.2 against 194.6 × 24.7 × 102.5 mm).
+  `--backdrop off` keeps the folder input untouched; `--backdrop samples` goes through samples with no key.
   `mac-reconstruct backdrop <images-folder> [--save-masks <dir>]` prints what the key sees in each photo and saves the
   masks. The rig's stand under the plate then comes along with the plate; `--remove-support` handles that (below).
 - `mac-reconstruct stl <model.usdz> <output.stl> [--render <png>] [--remove-support]` writes the model's triangles as a
@@ -58,11 +56,8 @@ macOS command-line tools for rebuilding and checking scans on the Mac.
   clipping its own edge, holes kept (a hollow foot gets a ring, not a disc), with no new corners, so the kept triangles
   are unchanged and a scan that was watertight stays watertight. The result is levelled on the plane, turned so its
   long side runs along x, and drawn for the project page. The `{"done":…}` line then carries `"support"`, with
-  `"capTriangles"` and the `"openEdges"` left (0 when the scan was closed). On David's DAD sign (Nov 9, 94 photos) the
-  cut alone left 1,081 open edges; the cap closes them with 1,079 triangles and leaves the other 68,113 byte for byte.
-  Apple's `Request.Geometry` box was tried instead and doesn't do it: with its floor just above the plate (0.5 mm over the sign's lowest points), the
-  sign came back clipped at the floor and open (3,302 open edges), with the plate's scraps above the floor still on it. On David's Nov 9 rescan (28 photos) it took the rebuild from
-  185 × 230 × 125 mm (half a round plate) to the sign alone, 204 × 58 × 101 mm.
+  `"capTriangles"` and the `"openEdges"` left (0 when the scan was closed).
+  Apple's `Request.Geometry` box leaves clipped floors open and retains scraps above the floor, so planar support cutting and ear-clipping capping are used instead.
 - `mac-reconstruct samples <images-folder> <output.usdz> [detail] [--masks <dir> | --no-masks] [--save-masks <dir> [--masks-only]]`
   rebuilds a handheld scan: the phone stays still and the object turns in the hand. Each photo becomes a
   `PhotogrammetrySample` with its embedded depth (metres), EXIF and calibration, and no gravity (the object moves

@@ -5,8 +5,8 @@ import ServiceManagement
 import ControlKit
 #endif
 
-/// PRD §5.9: settings live in the companion, and both apps read and write the same values (docs/protocols/settings.md).
-/// This Mac applies the ones that change it (open at login, the Dock, keeping awake) whenever they change, on either
+/// Settings live in the companion, and both apps read and write the same values (docs/protocols/settings.md). This
+/// Mac applies the ones that change it (open at login, the Dock, keeping awake) whenever they change, on either
 /// device: at launch, on `settings.changed`, and on a 30 s read in case an event was missed. An older companion that
 /// doesn't keep them leaves this Mac's own settings as they are.
 @MainActor final class CompanionSettingsModel: ObservableObject {

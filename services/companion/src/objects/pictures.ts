@@ -10,12 +10,11 @@ import type {StmObject} from './store.js';
 import {seatMatrix} from './seats.js';
 
 /**
- * A project's picture (PRD §5.1, §5.4; David, Nov 10: "of ALL THE OPTIONS, the scanned thing, the 3d thing, everything
- * else, this option, of the photograph including everything in it is by far the worst"). It is the project page's
- * first picture, drawn as the object alone on the apps' stage, once, here, so every client, notification and Live
- * Activity shows the same one: the result in the spool it prints in (or the neutral material before one is chosen);
- * before a result, the scanned object in its own colours; before a scan model exists, a photo's subject cut out of
- * its room. A designer's file whose every plate has its own picture keeps them; any other file is drawn whole.
+ * A project's picture. It is the project page's first picture, drawn as the object alone on the apps' stage, once,
+ * here, so every client, notification and Live Activity shows the same one: the result in the spool it prints in (or
+ * the neutral material before one is chosen); before a result, the scanned object in its own colours; before a scan
+ * model exists, a photo's subject cut out of its room. A designer's file whose every plate has its own picture keeps
+ * them; any other file is drawn whole.
  */
 export interface PictureSpec {
   /** A project path: `current/model.stl` or `scan/scan.usdz`. */
@@ -74,10 +73,10 @@ export function firstColour(object: Pick<StmObject, 'print' | 'current'>): strin
 }
 
 /**
- * What each of the project's pictures draws (CounterpartKit `ProjectGallery`'s entries, for clients that show pictures).
- * Every model file gets one, a 3MF like an STL (Nov 10: a 3MF with four objects had none and David couldn't tell what
- * the project was), drawn as its objects sit in the file. A designer's file that carries its own plate pictures keeps
- * them and gets none drawn; a multi-plate file is drawn whole until the MCP reports which objects sit on which plate.
+ * What each of the project's pictures draws (CounterpartKit `ProjectGallery`'s entries, for clients that show
+ * pictures). Every model file gets one, a 3MF like an STL, drawn as its objects sit in the file. A designer's file
+ * that carries its own plate pictures keeps them and gets none drawn; a multi-plate file is drawn whole until the
+ * MCP reports which objects sit on which plate.
  */
 export function pictureSpecs(object: StmObject): Partial<Record<PictureRole, PictureSpec>> {
   const specs: Partial<Record<PictureRole, PictureSpec>> = {};

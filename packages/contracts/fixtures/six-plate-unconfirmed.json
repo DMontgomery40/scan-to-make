@@ -1,5 +1,5 @@
 {
- "about": "David's six-plate scan rig (project 7f1a9e33, Nov 6) as the companion serves it: plate 1's start timed out (print.uncertain), then plate 4 was chosen, then plate 1 again; and a send that was cancelled before anything went out. Every plate stays choosable; only a plate whose send may have reached the printer (plates[].uncertain) asks \"I checked the printer\". services/companion/tests/published.test.mjs checks these against the companion's own output.",
+ "about": "Six-plate scan rig fixture as the companion serves it: plate 1's start timed out (print.uncertain), then plate 4 was chosen, then plate 1 again; and a send that was cancelled before anything went out. Every plate stays choosable; only a plate whose send may have reached the printer (plates[].uncertain) asks \"I checked the printer\". services/companion/tests/published.test.mjs checks these against the companion's own output.",
  "unconfirmed": {
   "id": "7f1a9e33-84b7-46ca-94c3-df97d74b0526",
   "title": "3D scan platform",

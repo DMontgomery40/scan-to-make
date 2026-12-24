@@ -5,7 +5,7 @@ import CounterpartKit
 import ControlKit
 #endif
 
-// The rules the event relay (PRD §8.8) follows, kept apart from the I/O so each one is tested on its own.
+// The rules the event relay follows, kept apart from the I/O so each one is tested on its own.
 
 /// Where the relay reads from next. It survives restarts; a log that was pruned or recreated moves it to the
 /// companion's own `next`, so the relay never stalls behind a cursor the log can't serve.
@@ -28,7 +28,7 @@ struct EventCursor {
 /// Older (the Mac was asleep, or Counterpart wasn't running): only a terminal event that still stands, once.
 enum CatchUp {
     static let window: TimeInterval = 10 * 60
-    /// The events that can still matter after the fact (PRD §8.8).
+    /// The events that can still matter after the fact.
     static let terminal: Set<String> = ["print.done", "print.failed", "pass.ready", "pass.ask"]
 
     /// - Parameters:
@@ -62,8 +62,8 @@ struct NotifiedEvents {
     }
 }
 
-/// The off-LAN mirror's write rate (PRD §8.8): every event upserts its project, but a print's upserts are capped at
-/// one per 60 s unless its state changed.
+/// The off-LAN mirror's write rate: every event upserts its project, but a print's upserts are capped at one per 60 s
+/// unless its state changed.
 struct UpsertGate {
     static let interval: TimeInterval = 60
     private var last: [String: (at: Date, state: String)] = [:]
@@ -77,8 +77,8 @@ struct UpsertGate {
     }
 }
 
-/// Commands from the phone through CloudKit (PRD §9.3): only from this user's own private database, and only while
-/// they are fresh. Freshness is judged by the server's creation time, never a time the phone wrote.
+/// Commands from the phone through CloudKit: only from this user's own private database, and only while they are
+/// fresh. Freshness is judged by the server's creation time, never a time the phone wrote.
 enum CommandFreshness {
     static let window: TimeInterval = 10 * 60
     static func isFresh(created: Date?, now: Date) -> Bool {
@@ -145,7 +145,7 @@ struct PhoneCommand: Equatable {
             return ("objects.answerPrintConfirmation", params)
         case "status":
             // "Did it fit?" answered from the phone's notification (It Works, Needs Changes): the same Project
-            // Settings call the Mac's own card makes (`objects.settings.set {id, status}`, PRD §5.4).
+            // Settings call the Mac's own card makes (`objects.settings.set {id, status}`).
             guard case .string(let status)? = payload["status"], ["works", "needs-changes"].contains(status) else { return nil }
             params["status"] = .string(status)
             return ("objects.settings.set", params)
@@ -349,18 +349,17 @@ struct LiveActivityRecovery {
     }
 }
 
-/// Whether the relay is on (David, Nov 8: on by default in production-signed Mac builds). A choice made in Settings
-/// always wins. Development-signed builds stay off by default: their phones' tokens are Sandbox ones, which the production
-/// relay would reject (and deny for 30 days).
+/// Whether the relay is on. A choice made in Settings always wins. Development-signed builds stay off by default:
+/// their phones' tokens are Sandbox ones, which the production relay would reject (and deny for 30 days).
 enum RelayDefault {
     static func enabled(stored: Bool?, apsEnvironment: String?) -> Bool { stored ?? (apsEnvironment == "production") }
 }
 
-/// David, Nov 8: while a print's Live Activity is running, its progress milestones (first layer, 50%, …) arrive as an
-/// alert on the activity (`update(_:alertConfiguration:)`; the relay's APNs `alert`) instead of a separate notification.
-/// Pauses, problems and "done" stay notifications (CloudKit, with their camera frames). A milestone is a separate
-/// notification when the relay is off or any known paired device lacks this print's activity. Once activity
-/// delivery is chosen, account-wide CloudKit fallback is allowed only when every recipient failed.
+/// While a print's Live Activity is running, progress milestones (first layer, 50%, …) arrive as an alert on the
+/// activity (`update(_:alertConfiguration:)`; the relay's APNs `alert`) instead of a separate notification. Pauses,
+/// problems and "done" stay notifications (CloudKit, with their camera frames). A milestone is a separate notification
+/// when the relay is off or any known paired device lacks this print's activity. Once activity delivery is chosen,
+/// account-wide CloudKit fallback is allowed only when every recipient failed.
 enum MilestoneAlert {
     static let types: Set<String> = ["print.first-layer", "print.milestone"]
 
@@ -489,9 +488,9 @@ enum LiveActivityStart {
     }
 }
 
-/// The `CounterpartMac` record (PRD §5.10, docs/protocols/cloudkit.md): this Mac, published so a phone on the same
-/// Apple Account finds it and enrols by itself. Rewritten on launch, whenever the addresses change, and every 5 minutes
-/// while the app runs (each write carries a fresh enrolment token).
+/// The `CounterpartMac` record (docs/protocols/cloudkit.md): this Mac, published so a phone on the same Apple Account
+/// finds it and enrols by itself. Rewritten on launch, whenever the addresses change, and every 5 minutes while the
+/// app runs (each write carries a fresh enrolment token).
 enum MacPublication {
     static let interval: TimeInterval = 5 * 60
 

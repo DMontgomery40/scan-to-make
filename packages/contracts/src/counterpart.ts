@@ -12,8 +12,7 @@ const uuid = z.uuid();
 const iso = z.iso.datetime({ offset: true });
 const text = (max: number) => z.string().max(max);
 
-// ---------------------------------------------------------------------------
-// Events (PRD §8.7)
+// --------------------------------------------------------------------------- Events
 
 export const COUNTERPART_EVENT_TYPES = [
   'pass.started', 'pass.stage', 'pass.ready', 'pass.ask', 'pass.failed',
@@ -22,13 +21,13 @@ export const COUNTERPART_EVENT_TYPES = [
   'print.not-started', 'print.unreachable', 'print.sent',
   // #630: the printer's own camera shows something the printer doesn't detect itself (nothing coming out of the nozzle).
   'print.check',
-  // PRD §5.4: a project's status (or, later, its settings) changed.
+  // A project's status (or, later, its settings) changed.
   'project.updated',
   // A project and its files were deleted; `data.by` says from where.
   'project.deleted',
   // Companion-wide settings changed; clients refresh their saved preferences.
   'settings.changed',
-  // PRD §8.10 (KAN-214 PR 6). No projectId; emitted only once every client decodes events without one.
+  // (KAN-214 PR 6). No projectId; emitted only once every client decodes events without one.
   'mcp.update.started', 'mcp.update.waiting', 'mcp.update.done', 'mcp.update.failed',
 ] as const;
 export const CounterpartEventTypeSchema = z.enum(COUNTERPART_EVENT_TYPES);
@@ -64,7 +63,7 @@ export const CounterpartEventDataSchema = z.strictObject({
   log: text(4096).optional(),
 });
 
-/** Exactly PRD §8.7's `CounterpartEvent`. `frame` is relative to the project's directory. */
+/** Exactly the `CounterpartEvent`. `frame` is relative to the project's directory. */
 export const CounterpartEventSchema = z.strictObject({
   v: z.literal(1),
   seq: z.number().int().positive(),
@@ -98,8 +97,8 @@ export const EventsPageSchema = z.strictObject({
 });
 export type EventsPage = z.infer<typeof EventsPageSchema>;
 
-// ---------------------------------------------------------------------------
-// Project status words (PRD §4 state table), written by the companion's events/words.ts
+// --------------------------------------------------------------------------- Project status words (state table),
+// written by the companion's events/words.ts
 
 export const PROJECT_PHASES = ['sending', 'working', 'needs-you', 'ready', 'preparing', 'printing', 'printed', 'failed', 'sent', 'confirmed', 'draft'] as const;
 export const ProjectPhaseSchema = z.enum(PROJECT_PHASES);
@@ -115,14 +114,13 @@ export const ObjectStatusSchema = z.strictObject({
    * again. Absent when the whole line is already that (a print's line, a failure's sentence).
    */
   detail: text(300).optional(),
-  /** SF Symbol name from the PRD §4 table. */
+  /** SF Symbol name from the table. */
   symbol: text(64),
   tint: z.enum(['blue', 'orange', 'accent', 'green', 'secondary', 'red']),
 });
 export type ObjectStatus = z.infer<typeof ObjectStatusSchema>;
 
-// ---------------------------------------------------------------------------
-// Printing (PRD §8.4–§8.6)
+// --------------------------------------------------------------------------- Printing (–§8.6)
 
 export const PRINT_STATES = ['idle', 'preparing', 'printing', 'paused', 'finished', 'failed', 'cancelled', 'offline', 'busy'] as const;
 export const PrintStateSchema = z.enum(PRINT_STATES);
@@ -245,7 +243,7 @@ export const PrintEstimateSchema = z.strictObject({
 });
 export type PrintEstimate = z.infer<typeof PrintEstimateSchema>;
 
-/** What a destination's installed MCP can do, read from its `initialize` reply and tool list (PRD §8.2). */
+/** What a destination's installed MCP can do, read from its `initialize` reply and tool list. */
 export const PrinterCapabilitiesSchema = z.strictObject({
   statusOnly: z.literal(true).optional(),
   server: z.strictObject({ name: text(128), version: text(64) }),
@@ -279,7 +277,7 @@ export const PrinterCapabilitiesSchema = z.strictObject({
     package: z.enum(['bambu-printer-mcp', 'mcp-3d-printer-server']),
     /** The package manager command for how this MCP is installed, as argv; absent when it can't be told (a git checkout). */
     command: z.array(text(512)).max(16).optional(),
-    /** PRD §8.10 (PR 6): the newest published version (`npm view`), when it is newer than this one or features are missing. */
+    /** (PR 6): the newest published version (`npm view`), when it is newer than this one or features are missing. */
     latestVersion: text(64).optional(),
   }).optional(),
   detectedAt: iso,
@@ -305,7 +303,7 @@ export const PrinterDestinationSchema = z.strictObject({
   stateCheckedAt: iso.optional(),
   /** Absent until the destination's MCP has connected once since the companion started. */
   capabilities: PrinterCapabilitiesSchema.optional(),
-  /** PRD §8.10 (PR 6): the MCP install this printer runs; every printer on the same install shares it. */
+  /** (PR 6): the MCP install this printer runs; every printer on the same install shares it. */
   mcpId: z.string().regex(/^mcp-[0-9a-f]{16}$/).optional(),
   /** The MCP its prints go through, as people know it (`mcp-3D-printer-server`): clients show it as sent. */
   mcpLabel: text(64).optional(),
@@ -323,7 +321,7 @@ export const PrinterDestinationSchema = z.strictObject({
 });
 export type PrinterDestination = z.infer<typeof PrinterDestinationSchema>;
 
-/** `printers.updateMcp` / `POST /v1/printers/mcp/<mcpId>/update` (PRD §8.10). */
+/** `printers.updateMcp` / `POST /v1/printers/mcp/<mcpId>/update`. */
 export const McpUpdateSchema = z.strictObject({
   mcpId: z.string().regex(/^mcp-[0-9a-f]{16}$/),
   state: z.enum(['started', 'waiting', 'current', 'unresolved']),
@@ -334,8 +332,7 @@ export const McpUpdateSchema = z.strictObject({
 });
 export type McpUpdate = z.infer<typeof McpUpdateSchema>;
 
-// ---------------------------------------------------------------------------
-// Passes (PRD §4, §8.7, §8.9)
+// --------------------------------------------------------------------------- Passes
 
 export const PASS_STAGES = ['building', 'preparing', 'working', 'saving'] as const;
 export const PassStageSchema = z.strictObject({
@@ -420,8 +417,10 @@ export const AskSchema = z.strictObject({
   /** The region to highlight on `photo`, as fractions of its width and height (origin top-left). */
   region: z.strictObject({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().min(0).max(1), height: z.number().min(0).max(1) }).optional(),
   answers: z.array(z.enum(['camera', 'photos', 'best-guess', 'text', 'file', 'choice', 'sizes'])).min(1).max(6),
-  /** PRD §8.11 (PR 7): `file` asks for a published model's file, `choice` lists options. Absent means `closeup`.
-   *  Kept for clients from before `kind`; a `sizes` ask leaves it absent, so they show the question and their text box. */
+  /**
+   * (PR 7): `file` asks for a published model's file, `choice` lists options. Absent means `closeup`. Kept for
+   * clients from before `kind`; a `sizes` ask leaves it absent, so they show the question and their text box.
+   */
   type: z.enum(['closeup', 'file', 'choice']).optional(),
   /**
    * What the project is waiting on the person for: the one enumeration of waits. `closeup`: a photo or words about
@@ -450,8 +449,7 @@ export const AskSchema = z.strictObject({
 });
 export type Ask = z.infer<typeof AskSchema>;
 
-// ---------------------------------------------------------------------------
-// Settings and Live Activity tokens (PRD §8.6, §8.8)
+// --------------------------------------------------------------------------- Settings and Live Activity tokens
 
 export const MilestonesSchema = z.enum(['off', '50', '25-50-75', 'every-10']);
 // Sparse maps preserve explicit choices, including event types introduced by newer clients.
@@ -483,7 +481,7 @@ export const CompanionSettingsPatchSchema = z.strictObject({
   .refine(value => !value.ai || Object.keys(value).length === 1, 'Change AI separately from other settings');
 export type CompanionSettingsPatch = z.infer<typeof CompanionSettingsPatchSchema>;
 
-/** PRD §5.4 Status, set by hand: `PATCH /v1/objects/<id>/settings {status}` / `objects.settings.set {id, status}`. */
+/** Status, set by hand: `PATCH /v1/objects/<id>/settings {status}` / `objects.settings.set {id, status}`. */
 export const PROJECT_STATUSES = ['not-printed', 'printed', 'works', 'needs-changes', 'archived'] as const;
 export const ProjectStatusSchema = z.enum(PROJECT_STATUSES);
 export type ProjectStatus = z.infer<typeof ProjectStatusSchema>;

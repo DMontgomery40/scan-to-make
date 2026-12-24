@@ -32,7 +32,7 @@ public struct ControlStatus: Decodable, Sendable {
         public let nearbyPairing: Bool
         /// `objects.create` and `objects.addFile`: projects can start on this Mac.
         public let objectsCreate: Bool
-        /// `events.wait`: the event log (PRD §8.7).
+        /// `events.wait`: the event log.
         public let events: Bool
         /// Pause, resume and cancel a running print.
         public let printControl: Bool
@@ -42,11 +42,11 @@ public struct ControlStatus: Decodable, Sendable {
         public let structuredPasses: Bool
         /// The printer's confirmation is relayed with every elicitation field type, and answered with typed values.
         public let genericConfirmations: Bool
-        /// `printers.updateMcp` and the `mcp.update.*` events (PRD §8.10).
+        /// `printers.updateMcp` and the `mcp.update.*` events.
         public let mcpUpdates: Bool
-        /// Published models (PRD §8.11): `objects.create {url}`, `file` and `choice` Asks, `kind: "model"` files.
+        /// Published models: `objects.create {url}`, `file` and `choice` Asks, `kind: "model"` files.
         public let publishedModels: Bool
-        /// Project Settings (PRD §5.4): `objects.settings.set {id, status | archived}`, the Done state.
+        /// Project Settings: `objects.settings.set {id, status | archived}`, the Done state.
         public let projectPreferences: Bool
         public let projectSettings: Bool
         public let projectRename: Bool

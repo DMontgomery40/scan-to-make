@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/** The same cases as CounterpartKit's `OnDeviceLibraryTests` (docs/design/overhaul/on-device-library.md). */
+/** The same cases as CounterpartKit's `OnDeviceLibraryTests`. */
 class OnDeviceLibraryTests {
     private val base = Files.createTempDirectory("library").toFile()
     private fun library() = OnDeviceLibrary(base).apply { use("https://a:9077") }

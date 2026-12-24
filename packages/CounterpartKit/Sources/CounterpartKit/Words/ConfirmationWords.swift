@@ -1,10 +1,9 @@
 import Foundation
 
-/// The printer MCP's own confirmation, in rows (PRD §5.5, screens/phone-confirm.jpg). bambu-printer-mcp asks
-/// "Start a checked print on P1S (serial)? Nozzles: 0.4 mm. Materials: PLA. Peak targets: …. File SHA-256: …."
-/// followed by anything else it says. The rows are read from that message; every other sentence stays in the
-/// MCP's own words, never reworded, and the full message is always one tap away. Another MCP's message is
-/// shown as it is.
+/// The printer MCP's own confirmation, in rows (screens/phone-confirm.jpg). bambu-printer-mcp asks "Start a checked
+/// print on P1S (serial)? Nozzles: 0.4 mm. Materials: PLA. Peak targets: …. File SHA-256: …." followed by anything
+/// else it says. The rows are read from that message; every other sentence stays in the MCP's own words, never
+/// reworded, and the full message is always one tap away. Another MCP's message is shown as it is.
 public struct ConfirmationWords: Equatable, Sendable {
     public struct Fact: Equatable, Sendable {
         public var symbol: String

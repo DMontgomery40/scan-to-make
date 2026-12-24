@@ -1,9 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-// The visual system (PRD §10), as the mockups in docs/design/overhaul/mockup-app draw it: one warm accent,
-// fixed status colours always paired with a symbol and words, content on a near-black stage, and system
-// Liquid Glass for the controls on top.
+// Visual system: one warm accent, fixed status colours always paired with a symbol and words,
+// content on a near-black stage, and system Liquid Glass for the controls on top.
 
 extension Color {
     /// "Filament orange": the primary action, selection and Ready only.

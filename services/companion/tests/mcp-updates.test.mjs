@@ -26,7 +26,7 @@ function mac(files = {}, links = {}) {
 const bambu = (command, args = [], extra = {}) => ({backend: 'bambu-printer-mcp', process: {command, args, ...extra}});
 const pkgJson = (version, name = 'bambu-printer-mcp') => JSON.stringify({name, version});
 
-test('PRD §8.10: npx, a global npm prefix, the app\'s own copy and a git checkout are each recognised', () => {
+test('npx, a global npm prefix, the app\'s own copy and a git checkout are each recognised', () => {
   const env = mac({
     '/opt/homebrew/lib/node_modules/bambu-printer-mcp/package.json': pkgJson('1.1.44'),
     '/opt/homebrew/lib/node_modules/bambu-printer-mcp/dist/index.js': '',
@@ -274,9 +274,8 @@ test('an updated MCP that never restarts or connects ends the update with a sent
   }
 });
 
-// David, Nov 6: "the printer being busy has nothing to do with a update for an mcp, and also, that print has nothing to
-// do with counterpart right now it was printed by studio". Update runs at once while the printer prints; only
-// Counterpart's own send, slice or design on that MCP holds it back, and only briefly.
+// Update runs at once while the printer prints; only Counterpart's own send, slice or design on that MCP holds it
+// back, and only briefly.
 test('a printing printer never holds Update back; Counterpart\'s own send does, briefly, then it runs or says why', async t => {
   const {inFlight} = await import('../dist/printing/mcp-updates.js');
   const prefix = `${APP}/printers/bambu`;
@@ -1117,7 +1116,7 @@ test('explicitly moving a checkout to Counterpart’s updated copy preserves the
 });
 
 test('Settings → Printers follow-up: a Move to Counterpart’s copy never falls back to the ssh forced command it replaced', async t => {
-  // David's P1S, Nov 6: ssh → authorized_keys command="… printers/bambu-1.1.46 …" (1.1.65), moved to Counterpart's copy.
+  // 1.46 …" (1.1.65), moved to Counterpart's copy.
   const node = '/Applications/Scan to Make.app/Contents/Resources/Payload/node/bin/node';
   const stale = `${APP}/printers/bambu-1.1.46`, own = `${APP}/printers/bambu/lib/node_modules/bambu-printer-mcp`;
   const forced = `cd /Users/ada/bambu-printer-mcp && MCP_TRANSPORT=stdio TMPDIR='${APP}/printer-handoff/runtime-tmp' exec '${node}' '${stale}/lib/node_modules/bambu-printer-mcp/dist/index.js'`;
@@ -1190,7 +1189,7 @@ test('Settings → Printers follow-up: each Move names its printer, MCP and copy
   assert.equal(new Set([...card.moves, ...generic.moves].map(move => move.title)).size, 3);
 });
 
-/** David's P1S before its Moves (Nov 6): one profile on each MCP, both on an older copy. Shared with every client's tests. */
+/** David's P1S before its Moves: one profile on each MCP, both on an older copy. Shared with every client's tests. */
 async function twoProfileMoves() {
   const {PrinterSetup} = await import('../dist/printing/setup.js');
   const stale = `${APP}/printers/bambu-1.1.46`, own = `${APP}/printers/bambu`, generic = `${APP}/printers/generic`, dir = `${HOME}/mcp-3D-printer-server`;
@@ -1218,9 +1217,9 @@ test('Settings → Printers follow-up: the shared two-profile fixture is what th
 });
 
 /**
- * #775 (David, Nov 12: "messy af looking, double entries, confusing wording"): Settings → Printer software's row data.
- * One P1S with two profiles, both on Counterpart's copy; mcp-3D used by nothing. `latest` per package; `own` puts the
- * P1S's second profile on a checkout of its own. Shared with every client's tests as `mcp-printer-software-*.json`.
+ * #775: Settings → Printer software's row data. One P1S with two profiles, both on Counterpart's copy; mcp-3D used
+ * by nothing. `latest` per package; `own` puts the P1S's second profile on a checkout of its own. Shared with every
+ * client's tests as `mcp-printer-software-*.json`.
  */
 async function printerSoftware({latest = {'bambu-printer-mcp': '1.1.94', 'mcp-3d-printer-server': '1.2.76'}, own = false, ownOnly = false, noAppCopy = false, catalogName = 'P1S', nameOf} = {}) {
   const {PrinterSetup} = await import('../dist/printing/setup.js');

@@ -1,11 +1,11 @@
 import SwiftUI
 import CounterpartKit
 
-/// The pictures at the top of a project's page (PRD §5.4 Pictures): every entry of the project's `ProjectGallery`, one
-/// at a time, on the dark stage. A row of labels under the stage moves between them: none for one entry, a few labels
-/// for the common two or three, a scrolling row for a designer's dozen plates. The labels sit below the stage, never
-/// over it, so a drag always turns the model (HIG, Page controls: a scrolling row for an arbitrary number of pages;
-/// Segmented controls: short noun labels, no introductory text).
+/// The pictures at the top of a project's page: every entry of the project's `ProjectGallery`, one at a time, on the
+/// dark stage. A row of labels under the stage moves between them: none for one entry, a few labels for the common
+/// two or three, a scrolling row for a designer's dozen plates. The labels sit below the stage, never over it, so a
+/// drag always turns the model (HIG, Page controls: a scrolling row for an arbitrary number of pages; Segmented
+/// controls: short noun labels, no introductory text).
 struct ProjectGalleryView: View {
     let store: ProjectsStore
     let project: Project
@@ -111,7 +111,7 @@ struct ProjectGalleryView: View {
         .task(id: wantKey) { _ = wants.claim(wantKey); want() }
     }
 
-    /// The store fetches them, so leaving the page never stops a download (Nov 10). Coming back to the page or to the app
+    /// The store fetches them, so leaving the page never stops a download. Coming back to the page or to the app
     /// starts again one that failed meanwhile (a suspended app's transfer drops).
     private func want() {
         guard scenePhase == .active else { return }
@@ -484,11 +484,11 @@ struct ProjectGalleryView: View {
 
     // MARK: AR: one control, for what the stage shows
 
-    /// What the stage's AR chip can do for an entry (Nov 11: one AR control, not a chip and a second button). A part is
-    /// prepared on tap from the mesh its stage turns (`Entry.arMesh`, #769: an earlier design's own file, a multi-part
-    /// design's merged mesh); the scan is Object Capture's own USDZ. Together, a plate and a designer's 3MF picture have no
-    /// AR file the phone can make, so they offer none. While the model comes the chip is there and says so; when it didn't
-    /// come, the chip waits, dimmed, for the stage's Try Again (#606, David: "ar is gone").
+    /// What the stage's AR chip can do for an entry. A part is prepared on tap from the mesh its stage turns
+    /// (`Entry.arMesh`, #769: an earlier design's own file, a multi-part design's merged mesh); the scan is Object
+    /// Capture's own USDZ. Together, a plate and a designer's 3MF picture have no AR file the phone can make, so they
+    /// offer none. While the model comes the chip is there and says so; when it didn't come, the chip waits, dimmed,
+    /// for the stage's Try Again (#606).
     enum ARChip: Equatable {
         case show(URL), prepare(URL), preparing, failed(URL), failedScan(URL), needsMac, coming, didntCome(String)
 
@@ -655,8 +655,8 @@ struct ProjectGalleryView: View {
     }
 }
 
-/// The scan's photos, one tap in from "What you scanned": where raw photos belong (David, Nov 10). The first one, large,
-/// and how many there are; the whole set is under "What you sent".
+/// The scan's photos, one tap in from "What you scanned": where raw photos belong. The first one, large, and how many
+/// there are; the whole set is under "What you sent".
 private struct ScanPhotos: View {
     let project: Project
     let photos: [String]

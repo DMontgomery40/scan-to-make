@@ -1,7 +1,7 @@
 /**
  * The printer MCP's verdict on a slice: `slicer_report` in a slicing tool's structured content (bambu-printer-mcp
  * 1.1.64+, mcp-3d-printer-server 1.2.42+), read from the slicer's own result. Counterpart never reads the slicer's
- * formats (PRD §8.0 item 9).
+ * formats.
  */
 export interface SlicerReport {
   /** The slicer refused the slice: nothing may be printed from it. */

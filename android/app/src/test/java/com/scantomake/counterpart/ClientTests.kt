@@ -353,7 +353,7 @@ class CompanionClientTests {
         assertEquals("generation:health", CompanionClient.scope("GET", "/healthz"))
         assertEquals("projects:read", CompanionClient.scope("GET", "/v1/objects/printers"))
         assertEquals("printer-handoff:use", CompanionClient.scope("GET", "/v1/objects/$id/filaments"))
-        // A project's pictures and See It Together (PRD §5.1, §5.4).
+        // A project's pictures and See It Together.
         assertEquals("projects:read", CompanionClient.scope("GET", "/v1/objects/$id/pictures/part-0123456789abcdef.png"))
         assertEquals("captures:import", CompanionClient.scope("POST", "/v1/objects/$id/locate"))
         assertEquals("printer-handoff:use", CompanionClient.scope("GET", "/v1/objects/$id/camera.jpg"))
@@ -424,7 +424,7 @@ class CompanionClientTests {
         assertEquals(setOf("checked"), PrintChoice(null).body.keys)
         assertEquals("Bambu PLA Basic", filament.displayName)
         assertEquals("PETG", PrinterFilament(254, "#FFFFFF", "PETG", "Generic PETG #FFFFFF", "", "x").slotLabel)
-        // The printer MCP's words (PRD §8.0 item 7; Nov 2–3 review: "A1 · PLA PLA Basic PLA #000000").
+        // The printer MCP's words.
         val named = PrinterFilament(1, "#FEC600", "PLA", "Sunflower Yellow PLA Basic", "GFA00", "x", label = "A2")
         assertEquals("A2", named.slotLabel)
         assertEquals("Sunflower Yellow PLA Basic", named.spoolName)

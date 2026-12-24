@@ -252,11 +252,10 @@ test('Copy this object with no words keeps an imported scan with no photos as th
   assert.equal(inputs.length, passesBefore, 'kept as it is, never touched up');
 });
 
-// David, Nov 11: "when you do a revision or addition to an existing thing all that projects history and context need
-// to go with it ... you're basically 'forking' the project". Every source below is made through the routes the person
-// uses (New, the Mac's questions answered in words, Ask for changes), so its object.json has the shape production writes:
-// a question lives on the pass that asked it and the project's `ask`, its answer is the person's bare message, and
-// the two meet only in the answering pass's note (`Answer to "…": …`).
+// Every source below is made through the routes the person uses (New, the Mac's questions answered in words, Ask for
+// changes), so its object.json has the shape production writes: a question lives on the pass that asked it and the
+// project's `ask`, its answer is the person's bare message, and the two meet only in the answering pass's note
+// (`Answer to "…": …`).
 
 const tick = () => new Promise(r => setTimeout(r, 3));
 const MEASURED = {sizeSource: 'measured', measured: [{id: 'width', label: 'Width', mm: 75.1}, {id: 'height', label: 'Height', mm: 158}]};

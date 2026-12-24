@@ -12,8 +12,8 @@ final class StarterProjectTests: XCTestCase {
         XCTAssertNotNil(try XCTUnwrap(StarterProject.all.first { $0.id == "long-vernier-caliper" }).imageFile)
     }
 
-    /// First look U14 (Nov 10): on the iPhone the second starter was cut off at the margin. Cards keep their natural
-    /// width where all fit (the Mac, the iPad), shrink so two fit whole on a phone, and with more than two show a
+    /// First look U14: on the iPhone the second starter was cut off at the margin. Cards keep their natural width
+    /// where all fit (the Mac, the iPad), shrink so two fit whole on a phone, and with more than two show a
     /// deliberate peek of the next.
     func testStarterCardsFitWholeOrPeekDeliberately() throws {
         guard #available(iOS 26.0, macOS 26.0, *) else { throw XCTSkip("needs the 26 SDKs") }

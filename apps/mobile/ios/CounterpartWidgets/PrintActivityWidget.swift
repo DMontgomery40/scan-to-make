@@ -8,9 +8,9 @@ import CounterpartKit
     var body: some Widget { PrintActivityWidget() }
 }
 
-/// The print's Live Activity (PRD §9.4). It wears the same identity as the print notifications (§9.1): the
-/// Counterpart mark in filament orange, the project's own picture, and the notifications' words ("38 min
-/// left · layer 84 of 212 · P1S"), so a Lock Screen with both reads as one app.
+/// The print's Live Activity. It wears the same identity as the print notifications (§9.1): the Counterpart mark in
+/// filament orange, the project's own picture, and the notifications' words ("38 min left · layer 84 of 212 · P1S"),
+/// so a Lock Screen with both reads as one app.
 ///
 /// Apple's HIG (Live Activities): "If you include a logo mark, display it without a container … Don't use the
 /// entire app icon", and on the Lock Screen "Don't replicate notification layouts". So the mark, colour,
@@ -137,8 +137,8 @@ struct ActivityPercent: View {
     }
 }
 
-/// "Printing · 37:59 left": the state in the notifications' words, and the time left counting down on its
-/// own between updates (PRD §8.8).
+/// "Printing · 37:59 left": the state in the notifications' words, and the time left counting down on its own between
+/// updates.
 struct ActivityStatus: View {
     let context: ActivityViewContext<PrintAttributes>
 

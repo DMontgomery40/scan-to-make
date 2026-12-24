@@ -61,7 +61,7 @@ export interface PrintRunInput {
 }
 /** A choice put to the person before a print (`PrintRunInput.ask`). */
 export interface PrintAsk {message: string; title: string; choices: {value: string; title: string}[]; proceed: string}
-/** How the printer will report this print, so its job can be recognised (PRD §8.6). */
+/** How the printer will report this print, so its job can be recognised. */
 export interface DispatchIdentity {
   /** The printer's task id, when the print tool returned a real one. */
   taskId?: string;
@@ -170,8 +170,8 @@ export interface PrinterHandoffRunnerOptions {
   onStep?: (step: PrintStep) => void;
   onStderr?: (chunk: string) => void;
   /**
-   * The destination's long-lived session (PRD §8.3). Without one, each
-   * operation opens its own MCP process and closes it when it ends.
+   * The destination's long-lived session. Without one, each operation opens its own MCP process and closes it when
+   * it ends.
    */
   session?: PrinterSession;
 }
@@ -277,10 +277,10 @@ export class PrinterHandoffRunner {
 
   /**
    * Whether this 3MF prints with the process it carries (a designer's project), as the MCP says: get_slice_settings'
-   * `own_process`, asked with the slice arguments Print's own slice gets (`runSlicer`, then slice_stl's names), so the
-   * MCP decides which of them replace or change the file's process (PRD §8.0). `unsupported` when this MCP can't
-   * answer (no get_slice_settings, no own_process, or one of those arguments missing): an older MCP the person
-   * updates. A failed call throws; nothing here reads an MCP's errors.
+   * `own_process`, asked with the slice arguments Print's own slice gets (`runSlicer`, then slice_stl's names), so
+   * the MCP decides which of them replace or change the file's process. `unsupported` when this MCP can't answer (no
+   * get_slice_settings, no own_process, or one of those arguments missing): an older MCP the person updates. A
+   * failed call throws; nothing here reads an MCP's errors.
    */
   async ownProcess(input: {modelPath: string; selection?: PrinterSelection; slicer?: Pick<PrinterSlicer, 'enableSupport' | 'supportType'>; signal?: AbortSignal}): Promise<boolean | 'unsupported'> {
     // Print's slicer for this file, with the design's own supports as Print sends them (`input.slicer`).
@@ -626,8 +626,8 @@ export class PrinterHandoffRunner {
           fail('filament-selection-unsupported');
       }
     }
-    // What this MCP's slice can apply (supports, copies, orient): the MCP says, the app never knows slicers (PRD §8.0).
-    // An MCP without it (older than bambu-printer-mcp 1.1.58 / mcp-3d-printer-server 1.2.32) gets none of them.
+    // What this MCP's slice can apply (supports, copies, orient): the MCP says, the app never knows slicers. An MCP
+    // without it (older than bambu-printer-mcp 1.1.58 / mcp-3d-printer-server 1.2.32) gets none of them.
     const slicing = info?.capabilities.slicing;
     // A chosen quality or strength the MCP can't apply is refused, never silently printed at preset values.
     {
@@ -638,7 +638,7 @@ export class PrinterHandoffRunner {
           || (slicer.wallLoops !== undefined && !Object.hasOwn(sliceProperties, 'wall_loops'))
           || (slicer.sparseInfillDensity !== undefined && !Object.hasOwn(sliceProperties, 'sparse_infill_density'))
           || (slicer.pauseAtLayers?.length && !Object.hasOwn(sliceProperties, 'pause_at_layers'))
-          // Supports and copies only where the MCP says its slice applies them (capabilities.slicing, PRD §8.0).
+          // Supports and copies only where the MCP says its slice applies them (capabilities.slicing).
           || ((slicer.enableSupport !== undefined || slicer.supportType !== undefined) && !slicing?.supports)
           || (slicer.enableSupport !== undefined && !Object.hasOwn(sliceProperties, 'enable_support'))
           || (slicer.supportType !== undefined && !Object.hasOwn(sliceProperties, 'support_type'))
@@ -744,7 +744,7 @@ export class PrinterHandoffRunner {
     if (slicerWarning) await this.#slicerGo(slicerWarning, tag, signal);
 
     await progress('checking-printer');
-    // PRD §5.6: no bed check. Bambu's own bed levelling finds a full plate; the MCP's own confirmation is relayed as it asks.
+    // No bed check. Bambu's own bed levelling finds a full plate; the MCP's own confirmation is relayed as it asks.
     const printContext: ElicitationContext = tag;
 
     // The printer MCP owns its route and the printer's errors: Print never clears one itself.

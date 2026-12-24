@@ -1,4 +1,4 @@
-// PRD §8.0: the app is stapled onto the printer MCPs. Every MCP name app code writes or reads is listed in
+// The app is stapled onto the printer MCPs. Every MCP name app code writes or reads is listed in
 // docs/protocols/mcp-contract.md; adding one (or dropping one) forces an edit there, where its boundary is decided.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -17,7 +17,7 @@ test('every MCP tool, argument and metadata name in app code is in the contract 
   const listed = new Set([...sections].filter(([title]) => title !== FIELDS).flatMap(([, set]) => [...set]));
   const missing = [...names.keys()].filter(name => !listed.has(name)).sort();
   assert.deepEqual(missing.map(name => `${name} (${[...names.get(name)].join(', ')})`), [],
-    `App code uses MCP names that ${doc} doesn't list. Should this live in the MCPs instead (PRD §8.0)? If not, list it.`);
+    `App code uses MCP names that ${doc} doesn't list. Should this live in the MCPs instead? If not, list it.`);
   assert.deepEqual([...listed].filter(name => !names.has(name)).sort(), [], `${doc} lists names app code no longer uses: remove them.`);
 });
 

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import CounterpartKit
 
-/// PRD §5.4 Pictures: the gallery is derived from the project's data, the same on every client
+/// Pictures: the gallery is derived from the project's data, the same on every client
 /// (packages/contracts/fixtures/project-gallery.json, also read by Android and Linux).
 final class ProjectGalleryTests: XCTestCase {
     func testEveryClientDerivesTheSamePicturesFromTheSharedCases() throws {
@@ -337,9 +337,9 @@ final class ProjectGalleryTests: XCTestCase {
         XCTAssertEqual(ProjectGallery(project: try copy(unreadable)).first?.kind, .scan, "a part list that can't be read: the scan leads")
     }
 
-    /// The stage stays dark for every colour (David, Nov 11: "we just entered light mode without a flashbang
-    /// alert"): a dark part is made readable in its material, not by changing the backdrop. Its drawn colour is
-    /// lifted to the floor the Mac's still pictures use; colours already above it are drawn as they are.
+    /// The stage stays dark for every colour: a dark part is made readable in its material, not by changing the
+    /// backdrop. Its drawn colour is lifted to the floor the Mac's still pictures use; colours already above it are
+    /// drawn as they are.
     func testEveryFilamentColourStaysReadableOnTheDarkStage() throws {
         let data = try Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/project-gallery.json"))
         let doc = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -387,8 +387,8 @@ final class ProjectGalleryTests: XCTestCase {
         XCTAssertEqual(x[0], 10, accuracy: 1e-9); XCTAssertEqual(x[1], 21, accuracy: 1e-9); XCTAssertEqual(x[2], 30, accuracy: 1e-9)
     }
 
-    /// Nov 10, David's five scans: what each stage fetches. What you scanned draws the phone's own model beside a Mac
-    /// rebuild; Together draws the scan (the seats' frame); nothing over the phone's limit is asked for.
+    /// What each stage fetches: What you scanned draws the phone's own model beside a Mac rebuild; Together draws the
+    /// scan (the seats' frame); nothing over the phone's limit is asked for.
     func testEachStageFetchesAScanThePhoneCanTake() {
         let limit = Double(64 * 1024 * 1024)
         func scanned(_ files: [Project.ScanFile]?) -> Project {

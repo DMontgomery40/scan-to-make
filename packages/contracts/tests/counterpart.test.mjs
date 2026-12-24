@@ -16,8 +16,8 @@ test('live print records round-trip tray location and spool identity including o
 });
 
 test('the wire fixtures cover every event type once, in order, and each one validates', () => {
-  // `events` keeps the 20 samples the apps' decode tests count; later types are in their own keys,
-  // and `macEvents` have no projectId (PRD §8.10).
+  // `events` keeps the 20 samples the apps' decode tests count; later types are in their own keys, and `macEvents`
+  // have no projectId.
   const all = [...fixture.events, ...fixture.projectEvents, ...fixture.macEvents];
   assert.deepEqual(all.map(event => event.type).sort(), [...c.COUNTERPART_EVENT_TYPES].sort());
   assert.equal(new Set(all.map(event => event.type)).size, all.length, 'each type once');
@@ -26,7 +26,7 @@ test('the wire fixtures cover every event type once, in order, and each one vali
   assert.equal(fixture.events.length, 20);
   assert.ok([...fixture.events, ...fixture.projectEvents].every(event => event.projectId) && fixture.macEvents.every(event => !('projectId' in event)));
   for (const update of fixture.mcpUpdates) c.McpUpdateSchema.parse(update);
-  // PRD §5.6: there is no bed check; Bambu's own bed levelling finds a full plate.
+  // There is no bed check; Bambu's own bed levelling finds a full plate.
   assert.ok(!c.COUNTERPART_EVENT_TYPES.includes('plate.blocked'));
 });
 
@@ -41,7 +41,7 @@ test('every other wire fixture validates against its schema', () => {
   c.PrintEstimateSchema.parse({...fixture.estimate, slicerWarning: 'It seems object clean_flat.stl has floating cantilever. Please re-orient the object or enable support generation.'});
   assert.throws(() => c.PrintEstimateSchema.parse({...fixture.estimate, slicerWarning: 'x'.repeat(2001)}));
   for (const destination of fixture.destinations) c.PrinterDestinationSchema.parse(destination);
-  // A printer in both MCPs: each MCP's install, name and versions (PRD §8.10, every MCP keeps its row).
+  // A printer in both MCPs: each MCP's install, name and versions (every MCP keeps its row).
   const both = JSON.parse(readFileSync(new URL('../fixtures/printer-both-mcps.json', import.meta.url), 'utf8'));
   for (const destination of both.destinations) c.PrinterDestinationSchema.parse(destination);
   c.AskSchema.parse(fixture.ask);

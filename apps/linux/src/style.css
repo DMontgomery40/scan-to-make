@@ -283,7 +283,7 @@ main > .model-view {
 .dimensions:empty {
   display: none;
 }
-/* The gallery's labels (PRD §5.4 Pictures): under the stage's top controls, a row that scrolls for a dozen plates. */
+/* The gallery's labels: under the stage's top controls, a row that scrolls for a dozen plates. */
 .gallery-labels {
   position: absolute;
   top: 54px;

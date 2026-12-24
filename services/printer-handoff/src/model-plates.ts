@@ -1,12 +1,12 @@
 /**
- * A designer's 3MF plates, as the printer MCP lists them before slicing (`list_3mf_plates`, bambu-printer-mcp 1.1.69+,
- * mcp-3d-printer-server 1.2.49+). Counterpart doesn't read a project's plate metadata itself (PRD §8.0 item 9): the
- * plates the person picks from are the ones Bambu Studio shows for the same file.
+ * A designer's 3MF plates, as the printer MCP lists them before slicing (`list_3mf_plates`, bambu-printer-mcp
+ * 1.1.69+, mcp-3d-printer-server 1.2.49+). Counterpart doesn't read a project's plate metadata itself: the plates
+ * the person picks from are the ones Bambu Studio shows for the same file.
  */
 /**
  * One project filament as the MCP lists it (list_3mf_plates `filaments` / `project_filaments`, bambu-printer-mcp
- * 1.1.73+, mcp-3d-printer-server 1.2.53+): `index` from 1 is its slice_stl load_filaments position and its
- * print_3mf ams_mapping position + 1. Which filaments a plate prints is the MCP's to say (PRD §8.0).
+ * 1.1.73+, mcp-3d-printer-server 1.2.53+): `index` from 1 is its slice_stl load_filaments position and its print_3mf
+ * ams_mapping position + 1. Which filaments a plate prints is the MCP's to say.
  */
 export interface McpPlateFilament {index: number; colour?: string; material?: string; filamentId?: string; name?: string}
 

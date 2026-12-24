@@ -57,10 +57,10 @@ const library = z.array(storedSpare).max(256);
 export type SpareFilament = z.infer<typeof library>[number];
 export type SpareChange = {save:z.input<typeof spareEdit>} | {remove:string} | {import:z.input<typeof spareEdit>[]};
 
-// General values are supplied by the Mac, never guessed by the companion. Empty notification
-// maps mean the documented platform defaults; stored false values always remain explicit.
-// The companion's own General choice, `autoUpdateMcps`, is on until the person turns it off (David, Nov 10: "ours
-// should default to on"): a new install and a settings file from before it was added both read it as on.
+// General values are supplied by the Mac, never guessed by the companion. Empty notification maps mean the documented
+// platform defaults; stored false values always remain explicit. The companion's own General choice,
+// `autoUpdateMcps`, is on until the person turns it off: a new install and a settings file from before it was added
+// both read it as on.
 export const DEFAULT_SETTINGS: CompanionSettings = {milestones: '50', notifications: {mac: {}, devices: {}}, general: {autoUpdateMcps: true}};
 /** Whether the companion keeps the printer MCPs up to date by itself (Settings → Printers). */
 export const autoUpdatesMcps = (settings: CompanionSettings): boolean => settings.general?.autoUpdateMcps !== false;

@@ -15,7 +15,7 @@ export interface RemoteMcpServices {
   destinations: () => ReadonlyMap<string, RemoteMcpDestination>;
   /** The bundle store; remote writes go to `<bundleRoot>/remote/<deviceId>/`. */
   bundleRoot: string;
-  /** PRD §8.10 admission for a destination; throws while its MCP updates. */
+  /** Admission for a destination; throws while its MCP updates. */
   admit?: (destinationId: string) => () => void;
   /** #827: why no printer MCP may be reached now (no printer listed yet), in words for the person; checked per request. */
   refuse?: () => string | undefined;

@@ -1,9 +1,9 @@
 import SwiftUI
 import CounterpartKit
 
-/// Find your Mac (PRD §5.10, journey.md §3.4): point the camera at the code in Counterpart on your Mac, or
-/// pair with a Mac on this Wi-Fi from the card underneath (both screens show the same 6 digits; click Allow
-/// on the Mac). Both paths end at the same pinned device credential. An already-paired phone sees its Mac.
+/// Find your Mac (journey.md §3.4): point the camera at the code in Counterpart on your Mac, or pair with a Mac on
+/// this Wi-Fi from the card underneath (both screens show the same 6 digits; click Allow on the Mac). Both paths end
+/// at the same pinned device credential. An already-paired phone sees its Mac.
 ///
 /// Guards (each async entry point, its guard, and when it releases):
 /// - QR code or link → `pairQR`: `working` (single flight, kind `.qr`); released when the pairing settles.

@@ -7,8 +7,8 @@ import CounterpartKit
 import ControlKit
 #endif
 
-/// One project (PRD §7.2): the model full height on the dark stage, the state in a glass capsule, the size,
-/// what the Mac needs or is doing in one glass card, and a glass bar with Ask for changes… and Print….
+/// One project: the model full height on the dark stage, the state in a glass capsule, the size, what the Mac needs
+/// or is doing in one glass card, and a glass bar with Ask for changes… and Print….
 struct ProjectDetail: View {
     let object: Project
     @ObservedObject var model: ObjectsModel
@@ -29,7 +29,7 @@ struct ProjectDetail: View {
     @State private var targeted = false
     @State private var stopping = false
     @State private var cancellingPass = false
-    /// The gallery entry shown (PRD §5.4 Pictures); nil is the first.
+    /// The gallery entry shown; nil is the first.
     @State private var picture: String?
     @State private var measured: [String: [Double]] = [:]
 
@@ -61,8 +61,8 @@ struct ProjectDetail: View {
     }
 
     /// The state of the design on the stage; with Project Settings, also the menu that sets it (Done for something
-    /// printed elsewhere, PRD §5.4). An earlier design selected shows its own state and draft (#616, #788), and its
-    /// menu waits for the newest, as on the iPhone and iPad.
+    /// printed elsewhere). An earlier design selected shows its own state and draft (#616, #788), and its menu waits
+    /// for the newest, as on the iPhone and iPad.
     @ViewBuilder private var statusCapsule: some View {
         let capsule = CapsuleWords(stageObject)
         if model.capabilities?.projectSettings == true && viewingDesign == nil {
@@ -212,8 +212,8 @@ struct ProjectDetail: View {
     private var gallery: ProjectGallery { ProjectGallery(project: stageObject) }
     private var entry: ProjectGallery.Entry? { gallery.entries.first { $0.id == picture } ?? gallery.first }
 
-    /// Which picture (PRD §5.4): a segmented control for the common two or three, a pop-up for a designer's many plates
-    /// (HIG macOS: a segmented control to switch views in a toolbar area; a pop-up button for a long list). None for one.
+    /// Which picture: a segmented control for the common two or three, a pop-up for a designer's many plates (HIG
+    /// macOS: a segmented control to switch views in a toolbar area; a pop-up button for a long list). None for one.
     @ViewBuilder private var pictureChooser: some View {
         let entries = ProjectStageOffer.pictureChoices(stageObject)
         let choice = Binding(get: { entry?.id ?? "" }, set: { picture = $0 })
@@ -404,7 +404,7 @@ struct ProjectDetail: View {
                 MacAskSizes(form: form, working: blocked) { sizes in Task { await model.answerSizes(sizes, on: object.id) } }
                     .id(ask.id)
             }
-            // The question's picture (David, Nov 9: the phone's was "almost impossible to see"; the Mac showed none).
+            // The question's picture (the Mac showed none).
             if let ask = object.openAsk, let url = object.askPhotoURL ?? object.thumbnailURL {
                 MacAskPhoto(url: url, region: ask.photo != nil ? ask.region : nil, caption: AskPicture.caption(ask), version: object.updatedAtMs)
             }
@@ -571,9 +571,9 @@ struct ProjectDetail: View {
     }
 }
 
-/// The printer MCP's own confirmation, answered here exactly as asked (PRD §5.5): every field it asks, with its own
-/// title and description, as a checkbox, a choice, text or a number (CounterpartKit's schema and checks, shared with
-/// the phone). Each check is the person's to tick; the camera photo is only a reference.
+/// The printer MCP's own confirmation, answered here exactly as asked: every field it asks, with its own title and
+/// description, as a checkbox, a choice, text or a number (CounterpartKit's schema and checks, shared with the
+/// phone). Each check is the person's to tick; the camera photo is only a reference.
 struct PrintConfirmationForm: View {
     let object: Project
     let question: Project.PrintConfirmation
@@ -697,9 +697,9 @@ private struct ConfirmationFieldRow: View {
     }
 }
 
-/// PRD §8.11: the project waits for the designer's own file. The worker tries the person's browser and `~/Downloads`
-/// first; this is the last step, never a look-alike. The file can come from a drop, Choose File…, the model page in the
-/// browser, or a new download ("Use *name*?").
+/// The project waits for the designer's own file. The worker tries the person's browser and `~/Downloads` first; this
+/// is the last step, never a look-alike. The file can come from a drop, Choose File…, the model page in the browser,
+/// or a new download ("Use *name*?").
 private struct FileAskCard: View {
     let object: Project
     let ask: PublishedExtras.Ask
@@ -758,8 +758,8 @@ private struct FileAskCard: View {
     }
 }
 
-/// PRD §8.11: a question with the companion's own options (which plate or object, which colour), answered here or on
-/// the phone. Several can be picked when the Ask allows it.
+/// A question with the companion's own options (which plate or object, which colour), answered here or on the phone.
+/// Several can be picked when the Ask allows it.
 private struct ChoiceAskCard: View {
     let object: Project
     let ask: PublishedExtras.Ask
@@ -821,7 +821,7 @@ private struct ChoiceAskCard: View {
 private struct DidItFitCard: View {
     let object: Project
     @ObservedObject var model: ObjectsModel
-    /// A published model: "Did it come out right?" (PRD §8.11).
+    /// A published model: "Did it come out right?".
     let published: Bool
     let needsChanges: () -> Void
     @State private var hidden = false

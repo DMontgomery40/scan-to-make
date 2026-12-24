@@ -70,8 +70,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
- * New (PRD §5.2): say what you need, show it, and send. The text is kept whatever you do; a scan returns here
- * attached; Send creates the project at once and the files follow while the project shows Sending.
+ * New: say what you need, show it, and send. The text is kept whatever you do; a scan returns here attached; Send
+ * creates the project at once and the files follow while the project shows Sending.
  */
 @Composable
 fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit, scan: (String) -> Unit, seed: String? = null) {

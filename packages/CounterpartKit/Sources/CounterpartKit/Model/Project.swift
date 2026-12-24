@@ -1,10 +1,10 @@
 import Foundation
 import os
 
-/// One thing you want made (PRD §4), as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md).
-/// Wire names are the companion's. Unknown fields are ignored and unknown enum values decode as unknown,
-/// so an update on one side never breaks the other. Fields the companion doesn't serve yet are optional
-/// and the screens show an honest fallback without them (PRD §2.6).
+/// One thing you want made, as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md). Wire names are the
+/// companion's. Unknown fields are ignored and unknown enum values decode as unknown, so an update on one side never
+/// breaks the other. Fields the companion doesn't serve yet are optional and the screens show an honest fallback
+/// without them.
 public struct Project: Codable, Identifiable, Equatable, Sendable {
     public enum State: String, Codable, Sendable {
         /// `sent`: the printer took the job but Counterpart can't follow it (no job id, or Bambu Connect). Terminal.
@@ -27,7 +27,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     /// The model prints with the settings its file carries (a designer's 3MF), as its printer's MCP says.
     public var printsWithOwnSettings: Bool { current?.ownSettings == true }
 
-    /// The print sheet's line under Quality and Strength for a designer's file (Nov 5); nil for any other file.
+    /// The print sheet's line under Quality and Strength for a designer's file; nil for any other file.
     /// `quality`/`strength` are the wire values (`standard` sends nothing, so the file's own settings print).
     public func designerSettingsWords(quality: String, strength: String) -> String? {
         guard printsWithOwnSettings else { return nil }
@@ -60,8 +60,8 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     /// Where a print sheet starts: the resolved defaults, except that a file that prints with its own settings starts
     /// at Standard quality and strength, which send nothing, so its layer height, walls and infill print as the
-    /// designer set them, never as the last print's or saved choice (Nov 5). Project Settings keeps showing and saving
-    /// the saved defaults themselves (`resolvedPrintDefaults`).
+    /// designer set them, never as the last print's or saved choice. Project Settings keeps showing and saving the
+    /// saved defaults themselves (`resolvedPrintDefaults`).
     public func printSheetStart(destinationId: String?) -> PrintSettings {
         var start = resolvedPrintDefaults(destinationId: destinationId)
         if printsWithOwnSettings { start.quality = nil; start.strength = nil }
@@ -95,7 +95,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var print: Print?
     public var printerDestinationId: String?
     public var printConfirmation: PrintConfirmation?
-    /// The PRD §4 state line, written by the companion (KAN-214 PR 3). Show `text` as is.
+    /// The state line, written by the companion (KAN-214 PR 3). Show `text` as is.
     public var status: Status?
     /// A short generated title ("Mic mount"), PR 4.
     public var title: String?
@@ -108,13 +108,13 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var reconstructionReview: JSONValue?
     /// The project's folder on the Mac. Only the Mac's control socket (`objects.list`) sends it; absent on `/v1/objects`.
     public var directory: String?
-    /// Project Settings (PRD §5.4), stored by the companion: so far, the status you set.
+    /// Project Settings, stored by the companion: so far, the status you set.
     public var settings: Settings?
     /// "Did it fit?" as the companion keeps it (`works`, `needs-changes`), beside `settings.status`.
     public var outcome: String?
     /// Hidden from Home (Archive). Kept beside `settings.status`.
     public var archived: Bool?
-    /// The project's picture (PRD §5.1): the object alone on the stage, drawn once by the Mac (`pictures/…png`).
+    /// The project's picture: the object alone on the stage, drawn once by the Mac (`pictures/…png`).
     public var picture: String?
     /// Each gallery picture the Mac drew, for layouts that show pictures: `part`, `scan`, `together`, `photo`.
     public var pictures: [String: String]?
@@ -353,7 +353,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
 
     // MARK: Nested types
 
-    /// Project Settings (PRD §5.4). Every part is optional, so a newer Mac's other settings never break decoding.
+    /// Project Settings. Every part is optional, so a newer Mac's other settings never break decoding.
     public struct Settings: Codable, Equatable, Sendable {
         /// not-printed, printed, works, needs-changes, archived, or a newer value kept as its string.
         public var status: String?
@@ -403,7 +403,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public init(atMs: Double, kind: String, text: String) { self.atMs = atMs; self.kind = kind; self.text = text }
     }
 
-    /// One stage of a pass, with its times (PRD §4 Pass).
+    /// One stage of a pass, with its times (Pass).
     public struct Stage: Codable, Equatable, Sendable {
         /// building, preparing, working, saving
         public var id: String
@@ -689,7 +689,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public init(x: Double, y: Double, width: Double, height: Double) { self.x = x; self.y = y; self.width = width; self.height = height }
     }
 
-    /// A structured question from the Mac (PRD §4 Ask).
+    /// A structured question from the Mac (Ask).
     public struct Ask: Codable, Equatable, Sendable {
         /// The kinds of question this build knows how to answer (contracts `AskSchema.kind`).
         public static let knownKinds: Set<String> = ["closeup", "file", "choice", "region", "scale", "sizes"]
@@ -748,7 +748,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     }
     public struct PrintEvent: Codable, Equatable, Sendable { public var atMs: Double; public var message: String }
 
-    /// The print monitor's record of a print (PRD §8.6).
+    /// The print monitor's record of a print.
     public struct PrintMonitor: Codable, Equatable, Sendable {
         /// starting, watching, ended
         public var phase: String
@@ -797,7 +797,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var fileBase: String?
         /// "bambu-connect" when the print was handed to Bambu Connect on the Mac.
         public var sentVia: String?
-        /// The spools this print uses (PRD §5.4): the result is drawn in them.
+        /// The spools this print uses: the result is drawn in them.
         public var spools: [Spool]?
 
         public init(bundleId: String, uncertain: Bool? = nil, destination: PrintDestination? = nil, sliced: Bool? = nil,
@@ -982,7 +982,7 @@ public struct PrintConfirmationResponse: Codable, Equatable, Sendable {
     public init(confirmationId: String, answer: Answer) { self.confirmationId = confirmationId; self.answer = answer }
 }
 
-/// The latest normalized printer report for a print (`PrintLive`, PRD §8.4).
+/// The latest normalized printer report for a print (`PrintLive`).
 public struct PrintLive: Codable, Equatable, Sendable {
     public struct Job: Codable, Equatable, Sendable {
         public var name: String
@@ -1124,7 +1124,7 @@ public enum ISO {
     }
 }
 
-/// The status a person sets on a project (PRD §5.4 Project Settings): `PATCH /v1/objects/<id>/settings {status}`.
+/// The status a person sets on a project (Project Settings): `PATCH /v1/objects/<id>/settings {status}`.
 public enum ProjectStatus: String, CaseIterable, Sendable {
     case notPrinted = "not-printed", printed, works, needsChanges = "needs-changes", archived
 

@@ -3,7 +3,7 @@ import type {PhysicalAssessment, PhysicalEvidence, PrintReport} from '@scan-to-m
 import type {CounterpartEventType, PrintLive, PrintMonitor} from '@scan-to-make/contracts/counterpart';
 import {printPreparing} from '../events/words.js';
 
-/** PRD §8.6 cadence. */
+/** Cadence. */
 export const MONITOR = {
   startWindowMs: 180_000,
   startPollMs: 3_000,
@@ -149,8 +149,8 @@ export function matchJob(target: Pick<MonitorTarget, 'taskId' | 'jobName' | 'fil
 }
 
 /**
- * The report as Counterpart shows it. Until the first layer the printer is getting ready (PRD §8.6): the state is
- * `preparing` and there is no percent or time left (Bambu reports a few percent and the whole print's time then).
+ * The report as Counterpart shows it. Until the first layer the printer is getting ready: the state is `preparing`
+ * and there is no percent or time left (Bambu reports a few percent and the whole print's time then).
  */
 function liveFrom(report: PrintReport): PrintLive {
   const preparing = printPreparing(report.state, report.job);
@@ -191,10 +191,9 @@ export function uniqueIdentity(target: Pick<MonitorTarget, 'taskId' | 'jobName'>
 const problemsKey = (report: PrintReport) => report.problems.map(problem => problem.code).sort().join(',');
 
 /**
- * Watches one dispatched print until it ends (PRD §8.6). It confirms the start
- * from the printer's own reports, raises the print events, and saves its state
- * after every change so a restarted companion carries on without repeating a
- * milestone. It never sends anything to the printer.
+ * Watches one dispatched print until it ends. It confirms the start from the printer's own reports, raises the print
+ * events, and saves its state after every change so a restarted companion carries on without repeating a milestone.
+ * It never sends anything to the printer.
  */
 export class PrintMonitorRunner {
   readonly target: MonitorTarget;

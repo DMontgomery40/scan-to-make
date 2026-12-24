@@ -19,7 +19,7 @@ const integer = (value: string | null, fallback: number, min: number, max: numbe
   return Number.isSafeInteger(number) && number >= min && number <= max ? number : undefined;
 };
 
-/** `GET /v1/events?after=&wait=&limit=` (PRD §8.7): the phone's long poll. */
+/** `GET /v1/events?after=&wait=&limit=`: the phone's long poll. */
 export function createEventRoutes(log: EventLog) {
   let polls = 0;
   return {

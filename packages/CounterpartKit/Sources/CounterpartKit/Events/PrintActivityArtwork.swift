@@ -2,8 +2,8 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// What a print's Live Activity shows beside its words (PRD §9.4): the project's own picture, or the
-/// Counterpart mark when there is none yet. Never a generic printer.
+/// What a print's Live Activity shows beside its words: the project's own picture, or the Counterpart mark when there
+/// is none yet. Never a generic printer.
 public enum PrintActivityArtwork: Equatable, Sendable {
     case thumbnail(URL)
     case mark

@@ -569,8 +569,8 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertNotEqual(parts, [parts[0], other])
     }
 
-    /// Regression (Nov 4 one-trunk audit): a multi-colour 3MF keeps one spool row per part on the Mac print sheet,
-    /// each starting on its nearest loaded spool, and Print stays off until every part has one.
+    /// Regression: a multi-colour 3MF keeps one spool row per part on the Mac print sheet, each starting on its
+    /// nearest loaded spool, and Print stays off until every part has one.
     func testMultiColourModelKeepsOneSpoolRowPerPartOnTheMacPrintSheet() throws {
         let tray = { (slot: Int, colour: String) in try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
             ["slot":slot, "colour":colour, "material":"PLA", "name":"PLA \(colour)", "filamentId":"GFA00", "destinationId":"p1s"])) }
@@ -586,7 +586,7 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertNil(ColourMapping(filaments: [], trays: trays).spools(slots: [:]), "a one-colour model has no per-part rows")
     }
 
-    /// PRD §8.0 item 7: the printer MCP proposes each colour's spool and names it; the sheet shows its words.
+    /// Item 7: the printer MCP proposes each colour's spool and names it; the sheet shows its words.
     func testTheSheetShowsTheMCPsSpoolNamesFeedsAndNotes() throws {
         let tray = { (slot: Int, label: String, name: String, feed: String) in try JSONDecoder().decode(PrinterFilament.self, from: JSONSerialization.data(withJSONObject:
             ["slot":slot, "colour":"#FFFFFF", "material":"PLA", "name":name, "filamentId":"GFA00", "destinationId":"p1s", "label":label, "feed":feed])) }
@@ -829,8 +829,7 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertEqual(plain.blenderModelURL?.path, current.appendingPathComponent("model.stl").path, "an STL model opens itself")
     }
 
-    /// David, Nov 10: "of ALL THE OPTIONS ... the photograph including everything in it is by far the worst". The picture is
-    /// the object alone as the Mac drew it, else the design's render; never a photo or a scan frame.
+    /// The picture is the object alone as the Mac drew it, else the design's render; never a photo or a scan frame.
     func testThePictureIsTheObjectAloneNeverAPhotoOfTheRoom() throws {
         var object = ready
         object["photos"] = ["bottle.jpg"]

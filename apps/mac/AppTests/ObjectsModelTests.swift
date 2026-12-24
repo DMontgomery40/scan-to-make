@@ -629,9 +629,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertTrue(model.projects(forPrinter: "here").isEmpty)
     }
 
-    /// David, Nov 6, on his six-plate rig: "i can't select which plate to print in the app i can see them but i can't click
-    /// on them". Plate 1's start couldn't be confirmed (`print.uncertain`), which disabled every plate on the Mac. Every
-    /// plate stays choosable with projects present, and only the plate that may have started asks for the printer check.
+    /// Plate 1's start couldn't be confirmed (`print.uncertain`), which disabled every plate on the Mac. Every plate
+    /// stays choosable with projects present, and only the plate that may have started asks for the printer check.
     func testEveryPlateStaysChoosableAfterAnUnconfirmedStartWithProjectsPresent() async throws {
         let companion = FakeObjects()
         // The shared fixture the companion's own tests check: David's rig after plate 1's start timed out.
@@ -661,9 +660,9 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(calls.filter { $0.hasPrefix("plate:") }, ["plate:0:5", "plate:0:4", "plate:0:3", "plate:0:2", "plate:0:1", "plate:0:0"])
     }
 
-    /// David's Nov 9 bottle project (PRD §6.1): with other projects present, its question's picture resolves to the ask's
-    /// own file in the project folder with a caption true for any question, and Request shows the scan as five frames and
-    /// the count, each a file in the project, never all 130.
+    /// The bottle project: with other projects present, its question's picture resolves to the ask's own file in the
+    /// project folder with a caption true for any question, and Request shows the scan as five frames and the count,
+    /// each a file in the project, never all 130.
     func testTheQuestionsPictureAndTheScanStripAreReachableWithProjectsPresent() async throws {
         let companion = FakeObjects()
         let ask: [String: Any] = ["id": "1af638c1-ec63-46fc-aa2f-e74cd29df231", "question": "Kroger doesn't publish this bottle's size. Can you confirm?",
@@ -716,11 +715,11 @@ private func project(_ item: [String: Any]) throws -> Project {
     }
 
     /// Add printer…'s Slicer section stays reachable with projects present: the chosen MCP's own slicer choice and
-    /// paths (mcp-3d-printer-server 1.2.50's `counterpart_setup_fields`), and only a changed slicer is sent (Codex review on #346).
-    /// Settings → AI → Design engine (PRD §8.9, §6.1): the code design engine's row reads the companion and Set Up asks
-    /// it to set the engine up, with projects present.
-    /// PRD §5.4 Pictures on the Mac, with projects present: a fit with its seats shows the part, Together and what was
-    /// scanned, chosen over the stage (ProjectDetail's segmented control); one without seats offers See It Together.
+    /// paths (mcp-3d-printer-server 1.2.50's `counterpart_setup_fields`), and only a changed slicer is sent (Codex
+    /// review on #346). Settings → AI → Design engine: the code design engine's row reads the companion and Set Up
+    /// asks it to set the engine up, with projects present. Pictures on the Mac, with projects present: a fit with
+    /// its seats shows the part, Together and what was scanned, chosen over the stage (ProjectDetail's segmented
+    /// control); one without seats offers See It Together.
     func testTheProjectPicturesAndSeeItTogetherAreReachableWithProjectsPresent() async throws {
         let companion = FakeObjects()
         var holder = item("holder", "printed")
@@ -1097,8 +1096,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertEqual(server.requests, 2, "SpareFilamentLibrary should reload when settings.changed arrives while idle")
     }
 
-    /// Q9, PRD §6.1: Settings → Printers has "Keep printer software up to date" in Printer MCPs, beside the MCPs and
-    /// their Update buttons, with projects present; it shows the companion's value and changes `general.autoUpdateMcps`.
+    /// Q9, Settings → Printers has "Keep printer software up to date" in Printer MCPs, beside the MCPs and their
+    /// Update buttons, with projects present; it shows the companion's value and changes `general.autoUpdateMcps`.
     func testKeepPrinterSoftwareUpToDateIsInPrintersSettingsWithProjectsPresent() async throws {
         let companion = FakeObjects()
         await companion.set([item("caliper", "ready")])
@@ -2542,7 +2541,7 @@ private func project(_ item: [String: Any]) throws -> Project {
     }
 
     /// Nov 5, caliper card 1f1c5515: "It shouldn't have changed a single thing about the physical print". The Mac's
-    /// print sheet starts a designer's file at Standard and says so, from the project the companion serves (PRD §6.1).
+    /// print sheet starts a designer's file at Standard and says so, from the project the companion serves.
     func testADesignersFilePrintsWithItsOwnSettings() async throws {
         let companion = FakeObjects()
         let designer: [String: Any] = ["model": "current/model.3mf", "renders": [], "ownSettings": true, "ownSettingsFor": "current"]
@@ -2589,7 +2588,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         }
     }
 
-    /// First look U10 (Nov 10): "holder" listed projects with nothing to show why. Every result whose title lacks the word
+    /// First look U10: "holder" listed projects with nothing to show why. Every result whose title lacks the word
     /// carries the line it matched in, with projects present; one whose title has it carries none.
     func testEverySearchResultWhoseTitleLacksTheWordSaysWhereItMatched() async throws {
         let companion = FakeObjects()
@@ -2606,7 +2605,6 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertNil(model.searchReason(hanger, query: " "))
     }
 
-    /// David, Nov 5: "where did the 'start with these things' thing go, to print the 3d scan rig and the calipers?"
     /// The Mac showed the starters only with no project selected, and it selects the first project on launch.
     func testTheSidebarListsTheStartersWhileProjectsExist() async {
         let companion = FakeObjects()
@@ -2651,8 +2649,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         XCTAssertNil(ObjectsModel.fileKind(URL(fileURLWithPath:"/a/b.pdf")))
     }
 
-    /// H1–H3 (Nov 11): the drop zone, the window, Choose Files…, File ▸ Open… and the document types a Finder Open With
-    /// offers Counterpart for read one list. The plist declares only its models, so Counterpart isn't offered for photos.
+    /// H1–H3: the drop zone, the window, Choose Files…, File ▸ Open… and the document types a Finder Open With offers
+    /// Counterpart for read one list. The plist declares only its models, so Counterpart isn't offered for photos.
     func testNewProjectTakesOneListOfFiles() throws {
         let plist = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Config/Info.plist")
@@ -2708,8 +2706,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         }
     }
 
-    /// H1, H2 (Nov 11): a file opened with Counterpart (Open With, a double-click, the Dock icon, `open -a`) or from
-    /// File ▸ Open… starts the same New Project a drop on the window does, and becomes the same project.
+    /// H1, H2: a file opened with Counterpart (Open With, a double-click, the Dock icon, `open -a`) or from File ▸
+    /// Open… starts the same New Project a drop on the window does, and becomes the same project.
     func testAnOpenedFileStartsTheProjectADropDoes() async throws {
         for ext in ObjectsModel.photoExtensions + ObjectsModel.modelExtensions {
             let file = URL(fileURLWithPath: "/tmp/holder.\(ext)")
@@ -2778,8 +2776,8 @@ private func project(_ item: [String: Any]) throws -> Project {
         }
     }
 
-    /// Nov 6: David's starter project said "Something went wrong on your Mac." whatever the companion said; the
-    /// companion had closed the request without an answer. The Mac shows the companion's own sentence.
+    /// When the companion refuses a request or closes it without an answer, the Mac shows the companion's own sentence
+    /// rather than a generic fallback.
     func testARefusalSaysTheCompanionsOwnSentence() async {
         for (code, message) in [("unavailable", "Update bambu-printer-mcp in Settings → Printers."), ("invalid-request", "Choose a whole number of copies."),
                                 ("timed-out", "Your Mac took too long to answer. It may still finish; this page updates when it does."),
@@ -2790,7 +2788,7 @@ private func project(_ item: [String: Any]) throws -> Project {
         // An older companion's words for developers still read as plain sentences, and `internal` never shows its text.
         XCTAssertEqual(ObjectsModel.sentence(for: ControlRemoteError(code: "unavailable", message: "The requested capability is unavailable")), "That isn’t available on your Mac right now.")
         XCTAssertEqual(ObjectsModel.sentence(for: ControlRemoteError(code: "internal", message: "stack trace")), "Something went wrong on your Mac.")
-        // No answer at all: the work may still have happened (David's file was added; the page then showed it Ready).
+        // No answer at all: the work may still have happened (e.g., the file was added and the page later shows it Ready).
         XCTAssertEqual(ObjectsModel.sentence(for: ControlClientError.invalidResponse), "Your Mac didn’t answer. It may still have done it: this page shows what it did.")
         let companion = FakeObjects()
         await companion.set([item("a", "ready")])

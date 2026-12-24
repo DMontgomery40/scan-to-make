@@ -2,7 +2,7 @@ import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto'
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 
-/** PRD §5.10: an enrolment token lives 10 minutes and is replaced every 5, so a published one is always good for 5 more. */
+/** An enrolment token lives 10 minutes and is replaced every 5, so a published one is always good for 5 more. */
 export const ENROLMENT_TOKEN_LIFETIME_MS = 10 * 60_000;
 export const ENROLMENT_TOKEN_REPLACE_MS = 5 * 60_000;
 

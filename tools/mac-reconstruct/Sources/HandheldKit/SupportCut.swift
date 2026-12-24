@@ -17,8 +17,7 @@ public struct SupportCut: Equatable {
 }
 
 /// Removes whatever an Object Capture scan stood on that Apple's object masking kept: a table, a desk, the floor, a
-/// plate or any platform. Nothing here knows what it was; the surface is found from the mesh alone (David's Nov 9
-/// rescan kept about half of a round plate as a curved shell under the sign).
+/// plate or any platform. Nothing here knows what it was; the surface is found from the mesh alone.
 ///
 /// `corners` are triangles three at a time, in millimetres, Z up. Deterministic, in this order:
 /// 1. The support plane: the plane through the most upward-facing area in the bottom half of the model, refined by a
@@ -38,12 +37,13 @@ public struct SupportCut: Equatable {
 ///
 /// When that finds nothing, it tries again with what a scan rig adds under its plate: first without loose pieces
 /// floating wholly below the largest piece, then looking for the plane in the model's lower 60% instead of its bottom
-/// half. With the backdrop keyed out (BackdropKey) Apple keeps the rig's stand under the plate, which pushes the plate
-/// just past the bottom half: on David's Nov 14 scan as a loose chunk, on his Nov 8 scan joined to the plate, at 52% of
+/// half. With the backdrop keyed out (BackdropKey) Apple keeps the rig's stand under the plate, which pushes the
+/// plate just past the bottom half: on The scan as a loose chunk, on his Nov 8 scan joined to the plate, at 52% of
 /// the model's height. A support sits low with the object standing on it; an object's own high step (a step stool's
 /// top, a shelf's top board) sits above 60% and is never searched (review of #801, F3). Step 4 still has to hold, and
 /// it is the only guard in the 50–60% band: an object's own step there (a chair's seat under a tall back) is cut as a
-/// support (#803; `testAnObjectsOwnStepInTheRetryBandIsNeverCutAsASupport` is an expected failure until it is settled).
+/// support (#803; `testAnObjectsOwnStepInTheRetryBandIsNeverCutAsASupport` is an expected failure until it is
+/// settled).
 public func removeSupport(_ corners: [SIMD3<Float>], clearance: Double = 0.5, band: Double = 2,
                           maximumTilt: Double = 15, minimumOutsideArea: Double = 5000) -> (corners: [SIMD3<Float>], cut: SupportCut)? {
     if let cut = removeSupportOnce(corners, clearance: clearance, band: band, maximumTilt: maximumTilt, minimumOutsideArea: minimumOutsideArea) {

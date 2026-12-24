@@ -36,7 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Welcome (PRD §5.10): the two jobs. */
+/** Welcome: the two jobs. */
 @Composable
 fun WelcomeScreen(next: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Brush.radialGradient(listOf(Palette.filament.copy(alpha = 0.30f), Color.Black), radius = 900f,
@@ -84,7 +84,7 @@ fun JobCard(art: ImageVector, title: String, detail: String, chips: List<Pair<Im
 
 fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier = this.then(Modifier.clickable(onClick = onClick))
 
-/** Notifications, asked with their reason (PRD §5.10 step 3). */
+/** Notifications, asked with their reason. */
 @Composable
 fun NotifyPermissionScreen(done: () -> Unit) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { done() }

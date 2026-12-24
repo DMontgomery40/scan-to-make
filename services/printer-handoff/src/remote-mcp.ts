@@ -27,8 +27,8 @@ const RANK: Record<RemoteClass, number> = {read: 0, design: 1, control: 2, print
 /**
  * What the printer MCP declares for remote devices, per tool, in `_meta["counterpart/remote"]` (bambu-printer-mcp
  * 1.1.64+, mcp-3d-printer-server 1.2.42+): the least scope that may call it, the arguments that raise that scope,
- * and the arguments that are not plain values. Counterpart keeps no tool or argument names of its own (PRD §8.0):
- * a tool without a declaration (an older MCP) is raw, so only a device trusted with everything sees it.
+ * and the arguments that are not plain values. Counterpart keeps no tool or argument names of its own: a tool
+ * without a declaration (an older MCP) is raw, so only a device trusted with everything sees it.
  */
 export const REMOTE_META_KEY = 'counterpart/remote';
 export type ArgumentKind = 'config' | 'config-top' | 'path' | 'output';
@@ -176,7 +176,7 @@ export interface RemoteMcpOptions {
   questionMs?: number;
   /** A remote tool call's limit (default 120 s); a call that overruns ends its connection, as any abandoned call does. */
   toolTimeoutMs?: number;
-  /** PRD §8.10: admits printer work; throws while the MCP updates. Held for every call above read. */
+  /** Admits printer work; throws while the MCP updates. Held for every call above read. */
   admit?: () => () => void;
   /** How long a remote call waits for the session's mutex (default 30 s). */
   lockTimeoutMs?: number;
@@ -231,7 +231,7 @@ export async function createRemoteMcpServer(session: PrinterSession, caller: Rem
     let release: (() => void) | undefined;
     const stopQuestions = watchQuestions();
     try {
-      // Like the app's own design passes and prints (PRD §8.10): no MCP update swaps files under this call.
+      // Like the app's own design passes and prints: no MCP update swaps files under this call.
       if (cls !== 'read') release = options.admit?.();
       // No signal: a dispatched call runs to its own timeout even if the remote client goes away,
       // so a closed socket never quarantines the session the app shares.

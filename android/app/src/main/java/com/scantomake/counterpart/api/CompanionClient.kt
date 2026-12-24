@@ -174,7 +174,7 @@ class CompanionClient(
                     CompanionException("no-camera", "This printer has no camera Counterpart can use.")
                 reply.status == 404 && (newer || code == "method-not-allowed") -> CompanionException.unsupported
                 reply.status == 405 -> CompanionException.unsupported
-                // The computer's own sentence, whatever the status, when it says it's written for the person (Nov 6).
+                // The computer's own sentence, whatever the status, when it says it's written for the person.
                 !error?.get("sentence").str.isNullOrBlank() -> CompanionException(code ?: "refused", error?.get("sentence").str!!)
                 reply.status == 404 -> CompanionException("not-found", "This is no longer on your computer.")
                 reply.status == 409 -> CompanionException("conflict", message ?: "Wait until the current step finishes.")
@@ -497,7 +497,7 @@ class CompanionClient(
     suspend fun changeSettings(patch: JsonObject): JsonObject = request("PATCH", "/v1/settings", patch)["settings"].obj ?: throw invalid()
     /** Settings → the code design engine's row, read fresh (the plain settings read never starts the printer MCP). */
     suspend fun codeEngine(): JsonObject? = request("GET", "/v1/settings/cad")["cad"].obj
-    /** Settings → the code design engine's Set Up (PRD §8.9): the computer starts the printer MCP's cad_setup and returns at once. */
+    /** Settings → the code design engine's Set Up: the computer starts the printer MCP's cad_setup and returns at once. */
     suspend fun setUpCodeEngine(): JsonObject = request("POST", "/v1/settings/cad/setup", jsonOf())["settings"].obj ?: throw invalid()
     suspend fun devices(): List<JsonObject> = request("GET", "/v1/devices")["devices"].arr?.mapNotNull { it.obj } ?: emptyList()
 

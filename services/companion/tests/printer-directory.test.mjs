@@ -217,7 +217,7 @@ test('a view shares recent camera frames and event snapshots without overlapping
   await session.close();
 });
 
-test('PRD §8.10: printing() asks the printer now, so a print with no project (the phone handoff) still counts', async () => {
+test('printing() asks the printer now, so a print with no project (the phone handoff) still counts', async () => {
   let state = 'printing', now = 1_000_000;
   const d = destination({tools: CONTRACT, status: () => progress(state)});
   const directory = new PrinterDirectory(catalog, id => id === 'current' ? d.session : undefined, {now: () => now});
@@ -332,10 +332,9 @@ test('#766: nameOf, which project snapshots and event words read, gives the same
   assert.equal(directory.nameOf('current'), directory.list().destinations[0].name);
 });
 
-// Nov 6, David: "now i only see one to update and missing the other one". A P1S set up in both MCPs is one printer; each
-// MCP it is set up in carries its own install, name and versions, so Settings' row for the MCP prints don't go through
-// still has its Update (packages/contracts/fixtures/printer-both-mcps.json, which the Mac's row test reads too).
-test('PRD §8.10: each MCP a printer is set up in names its install, label and versions', async () => {
+// A printer set up in both MCPs is listed as one printer, and each MCP it is set up in carries its own install,
+// label, and versions so Settings can update both installs (matches packages/contracts/fixtures/printer-both-mcps.json).
+test('each MCP a printer is set up in names its install, label and versions', async () => {
   const {readFile} = await import('node:fs/promises');
   const expected = JSON.parse(await readFile(new URL('../../../packages/contracts/fixtures/printer-both-mcps.json', import.meta.url), 'utf8'));
   const both = {...catalog, destinations: [{id: 'current', name: 'Bambu Lab P1S', backend: 'bambu-printer-mcp', source: 'current', origin: 'printer-handoff',

@@ -5,8 +5,8 @@ import {basename, dirname, isAbsolute, join, resolve, sep} from 'node:path';
 import type {PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
 
 /**
- * PRD §8.10: how a printer MCP is installed, worked out from the process the
- * companion runs, so Update can update that installation where it is.
+ * How a printer MCP is installed, worked out from the process the companion runs, so Update can update that
+ * installation where it is.
  */
 export type McpInstall =
   | {type: 'npx'; pkg: string; spec: string; version?: string}
@@ -248,7 +248,7 @@ function launch(inner: {cwd?: string; env: Record<string, string>}): {cwd?: stri
   return {...(inner.cwd ? {cwd: inner.cwd} : {}), ...(Object.keys(inner.env).length ? {env: inner.env} : {})};
 }
 
-/** PRD §8.10's table, in order: npx, global npm prefix, the app's own install, git checkout, or wrapped in ssh. */
+/** The table, in order: npx, global npm prefix, the app's own install, git checkout, or wrapped in ssh. */
 export function resolveMcpInstall(config: PrinterHandoffConfig, env: InstallEnvironment): ResolvedMcpInstall {
   const pkg = packageName(config.backend);
   const command = config.process.command, args = config.process.args ?? [];

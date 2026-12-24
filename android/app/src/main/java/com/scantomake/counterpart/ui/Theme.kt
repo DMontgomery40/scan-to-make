@@ -56,8 +56,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-// The visual system (PRD §10), as the iPhone app draws it: one warm accent ("filament orange"), fixed status
-// colours always paired with a symbol and words, content on a near-black stage.
+// The visual system, as the iPhone app draws it: one warm accent ("filament orange"), fixed status colours always
+// paired with a symbol and words, content on a near-black stage.
 object Palette {
     val filament = Color(0xFFFF732E)
     val stageTop = Color(0xFF212429)

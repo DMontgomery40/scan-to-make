@@ -6,10 +6,9 @@ const MODEL = /^[A-Za-z0-9,._ -]{1,64}$/;
 const FLUSH_EVERY_MS = 5 * 60 * 1000;
 
 /**
- * When each paired device was last seen, and its hardware model from the
- * optional `X-Scan-Device-Model` header (PRD §4 Device, §7.5). Kept apart from
- * auth.json so its strict schema and older companions never see these fields.
- * In memory per request; written at most every five minutes per device.
+ * When each paired device was last seen, and its hardware model from the optional `X-Scan-Device-Model` header
+ * (Device, §7.5). Kept apart from auth.json so its strict schema and older companions never see these fields. In
+ * memory per request; written at most every five minutes per device.
  */
 export class DevicePresence {
   readonly #path: string;

@@ -114,8 +114,8 @@ final class DesignHistoryTests: XCTestCase {
         XCTAssertEqual(ProjectWords.phase(project), .confirmed)
     }
 
-    /// The hanger's Nov 4 design on David's Mac: three attempts kept only as frame folders, ends unknown. It went to the
-    /// printer, so it never reads "Not printed yet", and on the stage it is "Sent to your printer", not "Ready to print".
+    /// A design whose print attempts kept only frame folders with unknown ends still went to the printer, so it never
+    /// reads "Not printed yet", and on the stage it is "Sent to your printer", not "Ready to print".
     func testADesignWhosePrintsEndedUnknownIsNeverCalledUnprinted() throws {
         var project = try versions()
         let middle = project.versions![1]
@@ -164,10 +164,9 @@ final class DesignHistoryTests: XCTestCase {
         XCTAssertEqual(Project.versionMesh("versions/abc/touched.stl"), "versions/abc/touched.stl")
     }
 
-    /// #769, David (Nov 12, build 202611121212): "Already printed items no longer have explore in 3D or AR, some do actually
-    /// but some don't". His records: a sealed design is `versions/<id>/touched.stl` or `touched.3mf` (never `model.stl`, which
-    /// this fixture used to say), and a multi-part design's model is `current/model.3mf` with its merged `current/model.stl`
-    /// beside it. Every design on the stage, the newest or one opened from history, turns in 3D and offers AR from its own mesh.
+    /// #769: a sealed design is `versions/<id>/touched.stl` or `touched.3mf`, and a multi-part design's model is
+    /// `current/model.3mf` with its merged `current/model.stl` beside it. Every design on the stage, the newest or one
+    /// opened from history, turns in 3D and offers AR from its own mesh.
     func testEveryPrintedDesignOnTheStageTurnsInThreeDAndOffersARFromItsOwnMesh() throws {
         var project = try versions()
         let history = DesignHistory(project)

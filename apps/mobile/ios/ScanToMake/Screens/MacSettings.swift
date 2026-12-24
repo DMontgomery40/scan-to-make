@@ -1,8 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// Every setting the Mac has, on the phone (PRD §5.9, docs/protocols/settings.md): a window onto the companion's
-/// settings, never a copy. Values are read on appear, after each change and on `settings.changed`.
+/// Every setting the Mac has, on the phone (docs/protocols/settings.md): a window onto the companion's settings,
+/// never a copy. Values are read on appear, after each change and on `settings.changed`.
 @MainActor @Observable final class MacSettingsModel {
     var settings: CompanionSettings?
     var devices: [CompanionDevice]?
@@ -105,10 +105,9 @@ import CounterpartKit
     }
 }
 
-/// Settings → Notifications: this iPhone's alerts and the Mac's switches, and the progress updates
-/// (PRD §9.1). Per-event switches for this iPhone aren't ready yet, so instead of a disabled list
-/// (F9) the top says so in one sentence and links to the app's iOS notification settings; the Mac's
-/// own switches below are live.
+/// Settings → Notifications: this iPhone's alerts and the Mac's switches, and the progress updates. Per-event
+/// switches for this iPhone aren't ready yet, so instead of a disabled list (F9) the top says so in one sentence and
+/// links to the app's iOS notification settings; the Mac's own switches below are live.
 struct MacNotificationSettings: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openURL) private var openURL
@@ -156,7 +155,7 @@ struct MacNotificationSettings: View {
     }
 }
 
-/// The Settings sections that change the Mac (PRD §5.9): printers, AI, Fusion, phones and iPads, general.
+/// The Settings sections that change the Mac: printers, AI, Fusion, phones and iPads, general.
 struct MacSettingsSections: View {
     let model: MacSettingsModel
     @State private var confirmRemoveAll = false
@@ -170,7 +169,7 @@ struct MacSettingsSections: View {
                 MCPCopiesView(store: model.store)
             }
         }
-        // PRD §8.9: the printer MCP's code design engine; hidden when the computer's companion predates it.
+        // The printer MCP's code design engine; hidden when the computer's companion predates it.
         CodeEngineSettingsSection { action in try await model.store.mac.client.codeEngine(action) }
         if model.store.macCapabilities.contains("blenderAddon") {
             BlenderAddonSettingsSection { action in try await model.store.mac.client.blenderAddon(action) }
@@ -378,10 +377,10 @@ struct MacSettingsSections: View {
 }
 
 
-/// Settings → Printer software (#775), shared by Settings and Printers on compact and regular-width layouts: one quiet row
-/// per MCP from the companion's fields (CounterpartKit `PrinterSoftwareRow`). Its name and version; "Up to date", or
-/// "<version> available" with one Update; the printers that use it, each once; and only when a printer runs another
-/// copy, one line and one "Use Counterpart’s". David, Nov 12: "messy af looking, double entries, confusing wording".
+/// Settings → Printer software (#775), shared by Settings and Printers on compact and regular-width layouts: one
+/// quiet row per MCP from the companion's fields (CounterpartKit `PrinterSoftwareRow`). Its name and version; "Up to
+/// date", or "<version> available" with one Update; the printers that use it, each once; and only when a printer runs
+/// another copy, one line and one "Use Counterpart’s".
 struct MCPCopiesView: View {
     let store: ProjectsStore
     var printerId: String? = nil

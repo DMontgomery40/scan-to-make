@@ -161,8 +161,8 @@ struct CounterpartCommands: Commands {
             Button("New Project…") { newProject?() }
                 .keyboardShortcut("n")
                 .disabled(newProject == nil)
-            // H2 (Nov 11): the system file chooser for the files New Project takes. Not tied to the window's focus, as
-            // New Project… is; with no window open, whether the menu has it is unchecked (review of #582, finding 4).
+            // H2: the system file chooser for the files New Project takes. Not tied to the window's focus, as New
+            // Project… is; with no window open, whether the menu has it is unchecked (review of #582, finding 4).
             Button("Open…") { OpenedFiles.choose() }
                 .keyboardShortcut("o")
             Button("Add a Phone…") { NSApp.activate(); openWindow(id:"pairing") }
@@ -174,7 +174,7 @@ struct CounterpartCommands: Commands {
             Link("Print the scan rig by Kass 3D", destination: CounterpartIdentifiers.scanRig)
         }
         CommandGroup(replacing:.appTermination) {
-            // Delivery to the phone runs in this app (PRD §8.8), so quitting says what stops.
+            // Delivery to the phone runs in this app, so quitting says what stops.
             Button("Quit Counterpart (your phone stops getting updates)") { NSApp.terminate(nil) }
                 .keyboardShortcut("q")
         }
@@ -241,9 +241,9 @@ struct CounterpartCommands: Commands {
         return true
     }
 
-    /// H1 (Nov 11): Finder's Open With, a double-click with Counterpart chosen, a drop on the Dock icon and `open -a`
-    /// all land here. The window comes forward and takes the files into New Project as a drop on it does, naming any
-    /// it can't use.
+    /// H1: Finder's Open With, a double-click with Counterpart chosen, a drop on the Dock icon and `open -a` all land
+    /// here. The window comes forward and takes the files into New Project as a drop on it does, naming any it can't
+    /// use.
     func application(_ application: NSApplication, open urls: [URL]) {
         if OpenedFiles.shared.receive(urls.filter(\.isFileURL)) { AppRouter.shared.open(.main) }
     }
@@ -277,7 +277,7 @@ struct CounterpartCommands: Commands {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
-    /// CloudKit's content-available push for a new command from the phone (PRD §9.3).
+    /// CloudKit's content-available push for a new command from the phone.
     func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
         EventRelay.shared.cloud.fetchCommands()
     }

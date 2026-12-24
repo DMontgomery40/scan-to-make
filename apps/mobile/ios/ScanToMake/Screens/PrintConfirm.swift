@@ -1,9 +1,9 @@
 import SwiftUI
 import CounterpartKit
 
-/// The printer MCP's own confirmation, answered here (PRD §5.5, screens/phone-confirm.jpg). bambu-printer-mcp
-/// asks through MCP elicitation before every print: one message and a form of switches. Nothing goes to the
-/// printer until it's answered; an answer belongs to exactly this question and never carries over.
+/// The printer MCP's own confirmation, answered here (screens/phone-confirm.jpg). bambu-printer-mcp asks through MCP
+/// elicitation before every print: one message and a form of switches. Nothing goes to the printer until it's
+/// answered; an answer belongs to exactly this question and never carries over.
 ///
 /// Guards: one answer at a time (`working`); an expired or replaced question can't be accepted
 /// (`PrintConfirmation.response` checks id and time).
@@ -129,9 +129,9 @@ struct FactRow: View {
     }
 }
 
-/// A question this app can't show (PRD §5.5, screens/phone-confirm-mac.jpg). When the Mac answers any printer
-/// question (`genericConfirmations`), it's answered there; otherwise the way on is to stop this print.
-/// Nothing reaches the printer meanwhile.
+/// A question this app can't show (screens/phone-confirm-mac.jpg). When the Mac answers any printer question
+/// (`genericConfirmations`), it's answered there; otherwise the way on is to stop this print. Nothing reaches the
+/// printer meanwhile.
 struct AnswerOnMacSheet: View {
     let store: ProjectsStore
     let project: Project

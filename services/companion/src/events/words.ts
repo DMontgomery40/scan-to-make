@@ -2,9 +2,8 @@ import type {CounterpartEvent, CounterpartEventType, NotifyLevel, ObjectStatus} 
 import {DRAFT_LINE} from '@scan-to-make/contracts/counterpart';
 
 /**
- * Every sentence Counterpart shows about a project's progress comes from here
- * (PRD §8.7), so the Mac, the phone, the Lock Screen and the menu bar all say
- * the same thing. Kept free of I/O: callers pass what they know.
+ * Every sentence Counterpart shows about a project's progress comes from here, so the Mac, the phone, the Lock
+ * Screen and the menu bar all say the same thing. Kept free of I/O: callers pass what they know.
  */
 
 export interface TitleSource {title?: string; instructions?: string; scan?: string; capture?: string[]; createdAtMs?: number; current?: {sizeMm?: readonly number[]}}
@@ -44,8 +43,8 @@ export function duration(seconds: number): string {
 const PREPARING_STAGE = /^(?:(?:high temperature )?auto bed level|heatbed preheating|heating |vibration compensation|calibrat|scanning bed|identifying build plate|homing|cleaning nozzle|checking extruder|motor noise|measur|enhancing motion|nozzle offset|auto check|confirming birdseye|laser calibration|live view camera calibration|waiting for (?:the )?(?:heatbed|chamber)|adjusting heatbed|printing calibration lines|cutting module offset|thermal preconditioning|preparing hotend|hotend pick and place|purifying the chamber|cooling chamber|the toolhead moves above the purge chute)/i;
 
 /**
- * PRD §8.6: a print is still getting ready until its first layer. Bambu reports `printing` with layer 0 (and a
- * few percent) while it heats, cleans and levels; that isn't printing yet. Without a layer count, the stage says.
+ * A print is still getting ready until its first layer. Bambu reports `printing` with layer 0 (and a few percent)
+ * while it heats, cleans and levels; that isn't printing yet. Without a layer count, the stage says.
  */
 export function printPreparing(state: string | undefined, job?: {layer?: number; stage?: string}): boolean {
   if (state === 'preparing') return true;
@@ -60,16 +59,15 @@ const noText = (problem: PrinterProblem) => {
   return !message || message === problem.code || /no description|^the printer reported (?:problem|error) /i.test(message);
 };
 /**
- * The printer's own words: "The printer stopped: <its message>", or "The printer stopped (<code>)" when it has
- * none. Nothing more: no advice and no guessed cause (David, 2026-11-02: Counterpart sends the print; the printer
- * runs its own checks). The project offers Print Again.
+ * The printer's own words: "The printer stopped: <its message>", or "The printer stopped (<code>)" when it has none.
+ * Nothing more: no advice and no guessed cause (the printer runs its own checks). The project offers Print Again.
  */
 export function printerStopped(problem: PrinterProblem | undefined): string {
   if (!problem) return 'The printer stopped.';
   return noText(problem) ? `The printer stopped (${problem.code}).` : `The printer stopped: ${problem.message?.trim()}`;
 }
 
-/** The failure sentence for a print that ended without finishing (PRD §8.6). */
+/** The failure sentence for a print that ended without finishing. */
 export function printEndFailure(end: 'failed' | 'not-started' | 'replaced', context: {title: string; printer: string; problem?: PrinterProblem}): string {
   switch (end) {
     case 'not-started': return `${context.printer} didn't start ${context.title}. Nothing was sent twice.`;
@@ -78,7 +76,7 @@ export function printEndFailure(end: 'failed' | 'not-started' | 'replaced', cont
   }
 }
 
-/** The `sent` state's words (PRD §2.6: never success without evidence). */
+/** The `sent` state's words (never success without evidence). */
 export function sentWords(printer: string, bambuConnect: boolean): string {
   return bambuConnect ? 'Finish on your Mac: press Print in Bambu Connect' : `Sent to ${printer} · Counterpart can't follow this print`;
 }
@@ -109,8 +107,8 @@ export function printLogLine(type: string, data?: CounterpartEvent['data'], reas
   return PRINT_LOG[type];
 }
 
-// ---------------------------------------------------------------------------
-// Event words (PRD §9.1; docs/protocols/events.md "Types, words and levels")
+// --------------------------------------------------------------------------- Event words (docs/protocols/events.md
+// "Types, words and levels")
 
 
 export interface WordsContext {
@@ -209,8 +207,7 @@ export function eventWords(type: CounterpartEventType, data: CounterpartEvent['d
   return {title: title.slice(0, 200), body: body.slice(0, 500), notify: NOTIFY[type]};
 }
 
-// ---------------------------------------------------------------------------
-// The project's status line (PRD §4 state table)
+// --------------------------------------------------------------------------- The project's status line (state table)
 
 export interface StatusSource extends TitleSource {
   versions?: {id: string; outcome?: string; printedAtMs?: number; sealedAtMs: number}[];
@@ -315,7 +312,7 @@ export function objectStatus(object: StatusSource, updatedAtMs?: number): Object
       const at = object.print?.monitor?.endedAt ?? object.print?.dispatchedAt ?? (updatedAtMs ? new Date(updatedAtMs).toISOString() : undefined);
       return {phase: 'printed', text: at ? `Printed ${formatDate(at)}` : 'Printed', symbol: 'shippingbox', tint: 'secondary'};
     }
-    // PRD §5.4: marked Works (Done on Home and in the Mac sidebar).
+    // Marked Works (Done on Home and in the Mac sidebar).
     case 'confirmed': return {phase: 'confirmed', text: 'Done · it works', symbol: 'checkmark.circle.fill', tint: 'green'};
     case 'sent': return {phase: 'sent', text: sentWords(object.print?.destination?.name ?? 'your printer', object.print?.sentVia === 'bambu-connect'), symbol: 'paperplane', tint: 'secondary'};
     // The row says why it stopped; what to do about it is the project page's.

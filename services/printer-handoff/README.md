@@ -22,7 +22,7 @@ This package does not reimplement slicing or printer control.
   some argument shapes), and declares MCP elicitation support when a relay is
   supplied.
 - `PrinterSession` / `PrinterSessionPool` — one long-lived MCP connection per
-  printer destination (PRD §8.3), shared by every call to it. Holders keep it
+  printer destination, shared by every call to it. Holders keep it
   open; it closes 120 s after the last holder and call. A lost connection is
   reopened by the next call after a 1, 2, 5, 15 then 30 s backoff. Reads run
   concurrently; calls that change the printer or can ask a question

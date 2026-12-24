@@ -6,9 +6,9 @@ import type {EventDraft} from './printing/monitor.js';
 import {CAD_STATUS_TIMEOUT_MS} from './touchup/code-engine.js';
 
 /**
- * Settings → the code design engine (PRD §5.9, §7.5, §8.9): the printer MCP's own `cad_status`, and Set Up, which runs
- * its `cad_setup {install: true}` on the printer MCP as the companion runs it. Every layout reads the same view.
- * The words are Counterpart's, from the MCP's structured fields; only a failed setup shows the MCP's own reason.
+ * Settings → the code design engine: the printer MCP's own `cad_status`, and Set Up, which runs its `cad_setup
+ * {install: true}` on the printer MCP as the companion runs it. Every layout reads the same view. The words are
+ * Counterpart's, from the MCP's structured fields; only a failed setup shows the MCP's own reason.
  */
 export interface CadView {
   state: 'checking' | 'unavailable' | 'not-set-up' | 'setting-up' | 'ready';

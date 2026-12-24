@@ -1,9 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// New (PRD §5.2, screens/phone-new.jpg): say what you need, show it five ways, and send. The text is kept
-/// whatever you do; a scan returns here attached; Send creates the project at once and the files follow
-/// while the project shows Sending.
+/// New (screens/phone-new.jpg): say what you need, show it five ways, and send. The text is kept whatever you do; a
+/// scan returns here attached; Send creates the project at once and the files follow while the project shows Sending.
 ///
 /// Guards: every action runs through `run`, single flight (`working`), released when it settles. A capture
 /// finished for this draft is never reopened or replaced; its files are sent from the project page if a
@@ -63,8 +62,8 @@ struct NewObjectView: View {
         private(set) var removableRun: String?
         /// A scan that finished, in hand or walked around, or none: nothing to say and nothing for Remove.
         mutating func clear() { self = ScanStop() }
-        /// A scan stopped after keeping `photos`: Remove is offered whatever it kept (David, Nov 15: a 68-photo stop
-        /// could never be taken off once the Mac was told about it; Remove now tells the Mac to forget it).
+        /// A scan stopped after keeping `photos`: Remove is offered whatever it kept (Remove now tells the Mac to
+        /// forget it).
         mutating func stopped(run: String, photos: Int) {
             self.photos = photos
             removableRun = run
@@ -193,7 +192,7 @@ struct NewObjectView: View {
                     // A kept scan is the whole of what's shown: the Mac has it, its photos and its checked sizes.
                     if seed == nil {
                     Text("Show it").font(.headline)
-                    // One way to scan: walking round it and the scan rig are the same capture (David, Nov 9).
+                    // One way to scan: walking round it and the scan rig are the same capture.
                     ScanTile(enabled: store.canScan && working == nil, canScan: store.canScan,
                              scan: { Task { await scan(handheld: false) } },
                              printRig: { openURL(CounterpartIdentifiers.scanRig) })
@@ -819,8 +818,8 @@ private struct ScanUseRow: View {
     }
 }
 
-/// Scan it (PRD §5.2, §11.1): the one scan, walking round it or swinging round it on a scan rig, with Kass 3D's rig
-/// credited and linked underneath. Both run Apple's same freeform capture, so there is one tile, not two modes.
+/// Scan it: the one scan, walking round it or swinging round it on a scan rig, with Kass 3D's rig credited and linked
+/// underneath. Both run Apple's same freeform capture, so there is one tile, not two modes.
 struct ScanTile: View {
     let enabled: Bool
     /// This phone or iPad has LiDAR (an iPhone Duo or a LiDAR-less iPad doesn't).

@@ -3,8 +3,8 @@ import AppKit
 import RealityKit
 import CounterpartKit
 
-/// The dark "stage" behind every model (PRD §2.1, §10): the object is the hero, glass floats over it. Dark for
-/// every part, however dark its filament (a dark part is floored in its material, CounterpartKit `StageMaterial`).
+/// The dark "stage" behind every model: the object is the hero, glass floats over it. Dark for every part, however
+/// dark its filament (a dark part is floored in its material, CounterpartKit `StageMaterial`).
 struct StageBackground: View {
     var body: some View {
         ZStack {
@@ -14,10 +14,10 @@ struct StageBackground: View {
     }
 }
 
-/// The project's model on the dark stage (PRD §2.1, §10, §9.6). A still of it (the companion's render) shows by
-/// default; RealityKit renders only while the person turns or zooms it, and goes back to the still about 3 s after the
-/// last touch, or at once when the window is hidden, minimised or covered. One live view per window at most: the
-/// print sheet's stage is always the still.
+/// The project's model on the dark stage. A still of it (the companion's render) shows by default; RealityKit renders
+/// only while the person turns or zooms it, and goes back to the still about 3 s after the last touch, or at once
+/// when the window is hidden, minimised or covered. One live view per window at most: the print sheet's stage is
+/// always the still.
 struct ModelStage: View {
     let url: URL
     /// Changes when the file is rewritten, so a new pass reloads the model.
@@ -34,7 +34,7 @@ struct ModelStage: View {
     var posterVersion: Double? = nil
     var posterLabel = "Preview"
     @State private var retry = 0
-    /// The spool an STL prints in (PRD §5.4); nil draws the neutral material.
+    /// The spool an STL prints in; nil draws the neutral material.
     var tint: NSColor? = nil
     /// Together (docs/protocols/seats.md): the scan in its own colours at each seat (row-major 4×4, the part's millimetres).
     var object: URL? = nil

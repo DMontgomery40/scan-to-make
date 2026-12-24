@@ -53,7 +53,7 @@ APNs accepts only HTTP/2.
 - **If production ever fails to reach APNs:**
   - the relay answers `503 apns_unreachable` (or `apns_unavailable`);
   - `wrangler tail` shows `"outcome":"apns-unreachable"`;
-  - the phone keeps its activity current itself, as PRD §8.8 describes for running without the relay.
+  - the phone keeps its activity current itself when running without the relay.
 
 ## Free plan
 

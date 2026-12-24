@@ -67,26 +67,26 @@ export function designChanged(project: Project, design: string | undefined) {
   return otherDesign(project.current?.designId, design);
 }
 /**
- * Whether Home lists the starters (PRD §5.11). They follow the view, never the project count: on the Mac and iPad
- * they once showed only with no projects or nothing selected, and David asked where they went (Nov 5). The Projects
- * view lists them under the grid; a search or the In progress and Archive views show only projects.
+ * Whether Home lists the starters. They follow the view, never the project count: on the Mac and iPad they once
+ * showed only with no projects or nothing selected, and David asked where they went. The Projects view lists them
+ * under the grid; a search or the In progress and Archive views show only projects.
  */
 export function startersShown(view: { search: string; filter: string }) {
   return view.search.trim() === "" && view.filter === "all";
 }
 
-/** The project's picture: the object alone on the stage, never a photo of the room (David, Nov 10; `gallery.ts`). */
+/** The project's picture: the object alone on the stage, never a photo of the room (`gallery.ts`). */
 export function projectThumbnail(p: Project): string | undefined {
   const path = picturePath(p);
   return path ? filePath(p, path) : undefined;
 }
 
-/** What Needs Changes puts before the person's words, as on the iPhone, iPad, Android and Mac (PRD §5.4). */
+/** What Needs Changes puts before the person's words, as on the iPhone, iPad, Android and Mac. */
 export const AFTER_PRINTING = "After printing: ";
 
 /**
- * "Did it fit?" (PRD §5.4) on a project whose print the printer says finished, until it's answered here or with any
- * status in Project settings: the same condition as the other clients (`ProjectWords`, printed + monitor done).
+ * "Did it fit?" on a project whose print the printer says finished, until it's answered here or with any status in
+ * Project settings: the same condition as the other clients (`ProjectWords`, printed + monitor done).
  */
 export function didItFitQuestion(p: Project): string | undefined {
   if (p.state !== "printed" || p.print?.monitor?.endState !== "done") return undefined;
@@ -361,9 +361,8 @@ export const words = (p: Project) =>
 export const activePrint = (p: Project) =>
   p.state === "printing" || !!p.print?.uncertain;
 /**
- * Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate ("unknown")
- * and never locks the others (David, Nov 6: "i can't select which plate to print in the app i can see them but i can't
- * click on them").
+ * Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate
+ * ("unknown") and never locks the others.
  */
 export const canSelectPlate = (p: Project) =>
   !!p.plates?.length && p.state !== "printing" && p.state !== "touching-up";
@@ -683,8 +682,8 @@ export function mcpPackageIds(pkg: import("./types").McpPackage): string[] {
 }
 
 /**
- * What Update's answer says, in words: never the bare state (Nov 6: "waiting" was shown as is). Waiting for a print
- * Counterpart's own work is a sentence, not progress; the mcp.update.* events carry it on from there.
+ * What Update's answer says, in words: never the bare state. Waiting for a print Counterpart's own work is a
+ * sentence, not progress; the mcp.update.* events carry it on from there.
  */
 export function mcpUpdateNotice(reply: {update?: {state: string; toVersion?: string; found?: string}; state?: string; toVersion?: string; found?: string}): string {
   const update = reply.update ?? (reply.state ? {state: reply.state, toVersion: reply.toVersion, found: reply.found} : undefined);
@@ -721,7 +720,7 @@ export function mcpMoveNotice(reply: {update: {state: string; found?: string}}):
 
 /**
  * The print sheet's starting choices: the saved defaults, except that a file that prints with its own settings (a
- * designer's 3MF, as its printer's MCP says) starts at Standard quality and strength, which send nothing (Nov 5).
+ * designer's 3MF, as its printer's MCP says) starts at Standard quality and strength, which send nothing.
  */
 export function startingChoices(project: Pick<Project, "settings" | "preferences" | "current">): PrintOptions {
   const saved = project.settings?.printDefaults ?? project.preferences?.printDefaults ?? {};
@@ -820,9 +819,9 @@ export function unavailableTitle(f: import("./types").UnavailableFilament): stri
 }
 
 /**
- * PRD §8.10: an update that hears nothing more from the companion says so, as on the Mac and phones. A wait for
- * Counterpart's own work: the companion waits up to 60 s, then admits the update after one claim and one npm lookup
- * (~97 s at most before `started`).
+ * An update that hears nothing more from the companion says so, as on the Mac and phones. A wait for Counterpart's
+ * own work: the companion waits up to 60 s, then admits the update after one claim and one npm lookup (~97 s at most
+ * before `started`).
  */
 export const MCP_WAIT_LIMIT_MS = 120_000;
 /** An update under way: three install steps of up to 10 minutes each plus the MCP's restart. */
@@ -991,7 +990,7 @@ export function addressField(options: SetupOptions | undefined, printerType: str
   };
 }
 
-/** The code design engine's row (PRD §8.9), as the companion's `cad.status` reports the printer MCP's cad_status. */
+/** The code design engine's row, as the companion's `cad.status` reports the printer MCP's cad_status. */
 export interface CodeEngineView {
   state: "checking" | "unavailable" | "not-set-up" | "setting-up" | "ready";
   message: string;
@@ -1031,7 +1030,7 @@ export function clampRegion(r: Region | undefined): Region | undefined {
   return right - left > 0.001 && bottom - top > 0.001 ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
 }
 
-/** The words under a question's picture, true for any question (David, Nov 9; CounterpartKit `AskPicture.caption`). */
+/** The words under a question's picture, true for any question (CounterpartKit `AskPicture.caption`). */
 export function askCaption(ask: { photo?: string; region?: Region } | undefined): string {
   if (!ask?.photo) return "Your project’s picture. No picture came with this question.";
   return clampRegion(ask.region) ? "The outlined part is what this question is about." : "The picture that goes with this question.";
@@ -1187,10 +1186,12 @@ export function stageMark(pass: Pick<Pass, "endedAtMs" | "status" | "stages">, i
   return stage?.endedAtMs ? "✓" : "◌";
 }
 
-/** What a project's page leads with and what else it offers, as one decision: the port of CounterpartKit
- *  `PageActions` (PRD §5.4 One main action). One filled control, `main`; an action appears once; Print is in the bar
- *  only where `printPlace` is "bar", filled only when it is `main`, and in the failed card under its true name
- *  otherwise. Held to the shared table `main-actions.json`. */
+/**
+ * What a project's page leads with and what else it offers, as one decision: the port of CounterpartKit
+ * `PageActions`. One filled control, `main`; an action appears once; Print is in the bar only where `printPlace` is
+ * "bar", filled only when it is `main`, and in the failed card under its true name otherwise. Held to the shared
+ * table `main-actions.json`.
+ */
 export interface PageActions {
   main?: "scan" | "finishSending" | "confirmSizes" | "openCamera" | "chooseFile" | "review" | "print" | "openPrinting" | "itWorks" | "retry";
   others: string[];

@@ -3,8 +3,8 @@ package com.scantomake.counterpart.api
 import java.util.Locale
 
 /**
- * The pictures at the top of a project's page (PRD §5.4 Pictures), derived from its data, in order. Port of
- * CounterpartKit `ProjectGallery`; both read `packages/contracts/fixtures/project-gallery.json`.
+ * The pictures at the top of a project's page, derived from its data, in order. Port of CounterpartKit
+ * `ProjectGallery`; both read `packages/contracts/fixtures/project-gallery.json`.
  */
 data class ProjectGallery(val entries: List<Entry>) {
     enum class Kind(val wire: String) { Part("part"), Plate("plate"), Together("together"), Scan("scan") }
@@ -38,11 +38,12 @@ data class ProjectGallery(val entries: List<Entry>) {
         fun sizeText(measured: List<Double>? = null): String? = sizeWords(measured ?: sizeMm)?.let { "$measures · $it" }
 
         /**
-         * What the stage's AR opens for this entry, as a project path (CounterpartKit `ProjectGallery.Entry.ar`, #840): the
-         * one rule every client derives from the project's own state. A part that turns in 3D offers the STL its stage turns,
-         * a scan its own USDZ; Together, a plate, a part shown as a picture and a handheld STL scan offer none. Android shows
-         * no AR control (PRD §6.1). For the shared cases the value is the iPhone's; the iPhone alone also reads a scan's file
-         * sizes and names the phone's preview under a too-large rebuild, which Android, with no AR control, has no use for.
+         * What the stage's AR opens for this entry, as a project path (CounterpartKit `ProjectGallery.Entry.ar`,
+         * #840): the one rule every client derives from the project's own state. A part that turns in 3D offers the
+         * STL its stage turns, a scan its own USDZ; Together, a plate, a part shown as a picture and a handheld STL
+         * scan offer none. Android shows no AR control. For the shared cases the value is the iPhone's; the iPhone
+         * alone also reads a scan's file sizes and names the phone's preview under a too-large rebuild, which
+         * Android, with no AR control, has no use for.
          */
         val ar: String?
             get() {
@@ -114,8 +115,9 @@ data class ProjectGallery(val entries: List<Entry>) {
             drawnParts(project, plate)?.let { return listOf(PrintablePart("result", label, Drawing.Parts(it), Colour.Own, current.sizeMm)) }
             val mesh = partMesh(project)
             if (mesh == null) {
-                // A designer's 3MF has no merged mesh: the Mac's drawing of all the file's objects first, as on the other
-                // clients (Nov 10). Always an entry (review B2 on #539): with no picture yet ("") the stage says it is coming or that it can't be had.
+                // A designer's 3MF has no merged mesh: the Mac's drawing of all the file's objects first, as on the
+                // other clients. Always an entry (review B2 on #539): with no picture yet ("") the stage says it is
+                // coming or that it can't be had.
                 val render = project.pictures["part"] ?: current.renders.firstOrNull()?.let(::renderPath) ?: plates.firstOrNull()?.thumbnail ?: ""
                 return listOf(PrintablePart("result", label, Drawing.Picture(render), Colour.Own, current.sizeMm))
             }
@@ -193,9 +195,9 @@ data class PrintablePart(
 )
 
 /**
- * The project's picture everywhere (Home, search, notifications): the gallery's first entry drawn as the object alone on
- * the stage by the computer (`picture`); until then a designer's plate or a design's render; never a photo of the room
- * (David, Nov 10). Null shows the placeholder.
+ * The project's picture everywhere (Home, search, notifications): the gallery's first entry drawn as the object
+ * alone on the stage by the computer (`picture`); until then a designer's plate or a design's render; never a photo
+ * of the room. Null shows the placeholder.
  */
 fun Project.picturePath(): String? = picture ?: selectedPlate?.thumbnail ?: plates?.firstOrNull()?.thumbnail
     ?: current?.renders?.firstOrNull()?.let(ProjectGallery::renderPath)
@@ -236,8 +238,8 @@ fun Project.still(entry: ProjectGallery.Entry): Still {
 }
 
 /**
- * A part made to fit a scanned object, made before passes said where it sits: the computer can find it. Only for a USDZ
- * scan, the one frame Together is drawn in today (PRD §6.1).
+ * A part made to fit a scanned object, made before passes said where it sits: the computer can find it. Only for a
+ * USDZ scan, the one frame Together is drawn in today.
  */
 val Project.canLocate: Boolean get() = kind == "fit" && scan?.lowercase(Locale.ROOT)?.endsWith(".usdz") == true && current != null &&
     current.model.lowercase(Locale.ROOT).endsWith(".stl") && current.seats.isNullOrEmpty() &&

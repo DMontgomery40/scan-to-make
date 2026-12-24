@@ -94,8 +94,7 @@ public struct ProjectConversation: Equatable, Sendable {
     }
 }
 
-/// A scan's frames (David, Nov 9: "it also seems highly unnecessary to show every single one of these (and thus load every
-/// single one of these) images"): a few spread round the orbit and the count; the whole set opens in its own lazy view.
+/// A scan's frames: a few spread round the orbit and the count; the whole set opens in its own lazy view.
 public struct ScanPhotos: Equatable, Sendable {
     /// Every frame, project-relative (`capture/0001.heic`), for the full view.
     public var frames: [String]

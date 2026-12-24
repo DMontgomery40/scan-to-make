@@ -1,7 +1,7 @@
 import XCTest
 
-/// David, 2026-11-01: bed checks are removed as a thing from this app and both MCPs. Nothing in apps/mac may bring
-/// one back: no plate or bed check, no "plate is clear" answer, no plate prompt, event, switch or command.
+/// Nothing in apps/mac may bring one back: no plate or bed check, no "plate is clear" answer, no plate prompt, event,
+/// switch or command.
 final class NoBedCheckTests: XCTestCase {
     func testNoBedCheckAnywhereInTheMacApp() throws {
         let mac = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

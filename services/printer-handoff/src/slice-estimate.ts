@@ -1,7 +1,7 @@
 /**
  * What the printer MCP's `inspect_print_file` says about the exact sliced file (`sliced`, bambu-printer-mcp 1.1.64+,
  * mcp-3d-printer-server 1.2.42+): the selected plate's estimate and slice settings and the file's plate count.
- * Counterpart never reads slicer files for them (PRD §8.0 item 9); an MCP without them gives no estimate.
+ * Counterpart never reads slicer files for them; an MCP without them gives no estimate.
  */
 export interface SliceEstimate { seconds?: number; grams?: number }
 export interface SliceSettings { layerHeightMm?: number; infillPercent?: number; wallLoops?: number; layers?: number }

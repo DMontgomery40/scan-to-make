@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.decodeFromJsonElement
 
 /**
- * Add printer (PRD §5.8, §6.1): what the companion's `printers.discover`, `.check`, `.obtain` and `.add` answer over
+ * Add printer: what the companion's `printers.discover`, `.check`, `.obtain` and `.add` answer over
  * `/v1/printers/setup/` (objects-api.md), the same calls the Mac and Linux make. Port of CounterpartKit
  * `PrinterSetup.swift`. Every brand, field, label and hint is the printer MCPs' own (`counterpart_setup_fields`).
  */

@@ -54,8 +54,10 @@ fun ProjectPlates(project: Project, busy: Boolean, select: (ProjectPlate) -> Uni
     }
 }
 
-/** The plate a Print sheet prints, and the way to change it there (David, Nov 6: the sheet opened on plate 1 and he
- *  couldn't switch it). Each plate is a radio choice for TalkBack and the keyboard; the estimate and pictures follow it. */
+/**
+ * The plate a Print sheet prints, and the way to change it there. Each plate is a radio choice for TalkBack and the
+ * keyboard; the estimate and pictures follow it.
+ */
 @Composable
 fun PrintSheetPlates(project: Project, busy: Boolean, select: (ProjectPlate) -> Unit) {
     val plates = project.plates.orEmpty()

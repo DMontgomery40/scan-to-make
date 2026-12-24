@@ -313,10 +313,10 @@ test('an active print locks plate changes; cancelling does not complete the plat
  await f.service.selectPlate(object.id,0,1);
 });
 
-// David, Nov 6, on his six-plate rig: "i can't select which plate to print in the app i can see them but i can't click
-// on them". Plate 1's Print timed out waiting for the printer's MQTT report, so the companion kept it uncertain, and that
-// locked every other plate. The doubt belongs to the plate that was sent: the others stay choosable and printable (the
-// printer MCP refuses a start unless a fresh report shows the printer idle), and only that plate asks for a check again.
+// Plate 1's Print timed out waiting for the printer's MQTT report, so the companion kept it uncertain, and that
+// locked every other plate. The doubt belongs to the plate that was sent: the others stay choosable and printable
+// (the printer MCP refuses a start unless a fresh report shows the printer idle), and only that plate asks for a
+// check again.
 const NOT_CONFIRMED=/may already be printing/i;
 // The shared fixture every client reads (packages/contracts/fixtures/six-plate-unconfirmed.json): checked here against
 // what the companion itself serves, so the clients' tests and the companion can't drift apart.
@@ -401,8 +401,7 @@ test('explicit Printed acknowledges just the selected plate, including unmonitor
  assert.equal(reset.plates[1].status,'not-printed');assert.equal(reset.plates.filter(p=>p.completedAtMs).length,1);
 });
 
-// A designer's 3MF keeps its own plates (David, Nov 6: "if i download the 3d scanning rig ... and open it in bambu, it
-// just shows up as six plates. BEFORE slicing"). The plates and their pictures are the printer MCP's (list_3mf_plates).
+// A designer's 3MF keeps its own plates. The plates and their pictures are the printer MCP's (list_3mf_plates).
 const PNG_1PX=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC','base64');
 const kit=()=>{const {unzipSync}=createRequire(new URL('../../printer-handoff/package.json',import.meta.url))('fflate');const entries=unzipSync(model('3D scan platform',6));for(let n=1;n<=6;n++)entries[`Metadata/plate_${n}.png`]=new Uint8Array(PNG_1PX);return Buffer.from(zipSync(entries));};
 test('a six-plate kit comes in as its six plates, with their pictures, from the printer MCP',async t=>{

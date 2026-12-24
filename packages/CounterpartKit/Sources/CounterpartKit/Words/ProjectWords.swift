@@ -1,7 +1,7 @@
 import Foundation
 
-/// The PRD §4 project states, as the screens show them. Derived from the Mac's own state plus what the
-/// phone knows (an upload still running is "sending").
+/// The project states, as the screens show them. Derived from the Mac's own state plus what the phone knows (an
+/// upload still running is "sending").
 public enum ProjectPhase: String, Equatable, Sendable, CaseIterable {
     /// Nothing sent yet: waiting for a scan, photos or a description to be sent.
     case draft
@@ -62,7 +62,7 @@ public enum ProjectPhase: String, Equatable, Sendable, CaseIterable {
     public var isRunning: Bool { [.sending, .working, .preparing, .printing].contains(self) }
 }
 
-/// Status colours are fixed (PRD §10) and always paired with a symbol and words.
+/// Status colours are fixed and always paired with a symbol and words.
 public enum Tone: String, Equatable, Sendable {
     case working, needsYou, accent, printing, secondary, failed
 }
@@ -73,8 +73,8 @@ public enum ProjectAction: Equatable, Sendable {
     case finishSending, scan, attachPhotos, makeIt, print, printChecked, correct, openCamera, bestGuess, retry, itWorks, needsChanges
 }
 
-/// A project in plain words: the one source of status words for the phone, iPad and (later) the Mac,
-/// the Lock Screen and the menu bar. Copy follows PRD §4 and journey.md §9.
+/// A project in plain words: the one source of status words for the phone, iPad and (later) the Mac, the Lock Screen
+/// and the menu bar. Copy follows and journey.md §9.
 public struct ProjectWords: Equatable, Sendable {
     public let title: String
     public let phase: ProjectPhase

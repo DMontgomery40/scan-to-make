@@ -39,8 +39,9 @@ final class ProjectSearchTests: XCTestCase {
         XCTAssertFalse(Project.validName(String(repeating: "🖨", count: 61)))
     }
 
-    /// First look U10 (Nov 10): "holder" listed "3D scan platform" and "AirPods Max desk hanger" with no reason. A result
-    /// whose title lacks a searched word says where it matched, with the words marked; one whose title has them says nothing.
+    /// First look U10: "holder" listed "3D scan platform" and "AirPods Max desk hanger" with no reason. A result
+    /// whose title lacks a searched word says where it matched, with the words marked; one whose title has them says
+    /// nothing.
     func testAResultShowsWhereItMatchedWhenTheTitleDoesnt() throws {
         let long = "okay the main holder is actually terrible cause the ridge of teh rails holds it too high and it wobbles when I take the headphones off"
         let data = Data(#"{"id":"a","createdAtMs":1,"updatedAtMs":2,"state":"ready","title":"AirPods Max desk hanger","passes":[],"messages":[{"id":"m","text":"\#(long)","atMs":1,"photos":[]}]}"#.utf8)

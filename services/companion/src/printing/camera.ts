@@ -17,11 +17,10 @@ export const CAMERA_STALE_MS = 120_000;
 export const CAMERA_HOLD_MS = 30_000;
 
 /**
- * The printer camera through the destination's session (PRD §8.6): a refreshing
- * photo, never video. One shared 3 s cache per destination, so several viewers
- * (the phone, the Mac, a Live Activity) don't hit the camera more than once.
- * A view never waits on the camera when there is a recent frame: it gets that
- * frame (with when it was taken) while the next one is fetched.
+ * The printer camera through the destination's session: a refreshing photo, never video. One shared 3 s cache per
+ * destination, so several viewers (the phone, the Mac, a Live Activity) don't hit the camera more than once. A view
+ * never waits on the camera when there is a recent frame: it gets that frame (with when it was taken) while the next
+ * one is fetched.
  */
 export class CameraFrames {
   /** The last frame each destination returned, and when it arrived. */

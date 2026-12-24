@@ -69,7 +69,7 @@ protocol ObjectsCompanion: Sendable {
     func devices() async throws -> [ControlDevice]
     /// The selected provider for subsequent model jobs.
     func aiProvider() async -> String?
-    /// Settings → AI → Design engine: the printer MCP's code design engine (PRD §8.9), read or set up by the companion.
+    /// Settings → AI → Design engine: the printer MCP's code design engine, read or set up by the companion.
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus?
     func create(instructions: String?, kind: String?) async throws -> Project
     func addFile(_ id: String, kind: String, path: String) async throws -> Project
@@ -78,11 +78,11 @@ protocol ObjectsCompanion: Sendable {
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate
     func control(_ id: String, _ action: PrintControl) async throws -> Project
-    /// PRD §8.11: the objects with what a published model adds (credit, files, the Ask's type).
+    /// The objects with what a published model adds (credit, files, the Ask's type).
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras])
     func answerAsk(_ id: String, askId: String, choices: [String]) async throws -> Project
     func createPublished(url: String, instructions: String?) async throws -> Project
-    /// Project Settings (PRD §5.4): `status` or `archived`.
+    /// Project Settings: `status` or `archived`.
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project
     func duplicate(_ id: String) async throws -> Project
     func fusionAvailable() async -> Bool
@@ -304,7 +304,7 @@ struct SocketObjects: ObjectsCompanion {
     /// What this Mac's companion can do; nil until it answers. Features it lacks show why instead of failing.
     @Published private(set) var capabilities: ControlStatus.Capabilities?
     @Published private(set) var devices: [ControlDevice] = []
-    /// PRD §8.11, by project id: the designer's credit, the files, and the Ask's type.
+    /// By project id: the designer's credit, the files, and the Ask's type.
     @Published private(set) var extras: [String: PublishedExtras] = [:]
     @Published private(set) var aiProvider: String?
     @Published private(set) var availability = Availability.loading
@@ -349,7 +349,7 @@ struct SocketObjects: ObjectsCompanion {
 
     var selected: Project? { objects.first { $0.id == selection } }
 
-    /// The sidebar (PRD §7.2): Now, Needs you, Ready, Printed, each newest first. Empty groups are left out.
+    /// The sidebar: Now, Needs you, Ready, Printed, each newest first. Empty groups are left out.
     var groups: [(group: ProjectGroup, objects: [Project])] {
         // An archived project leaves its group for Archived, whatever its status (which Unarchive restores).
         let words = Dictionary(uniqueKeysWithValues:objects.map { ($0.id, extras[$0.id]?.archived == true ? .archived : $0.words.group) })
@@ -373,10 +373,9 @@ struct SocketObjects: ObjectsCompanion {
     var ordered: [Project] { groups.flatMap(\.objects) }
 
     /// The sidebar with a search applied, how many projects the search leaves out, and the starters. The sidebar says
-    /// that number out loud: on Nov 5 a search left in the field showed 1 of 10 projects and nothing said the rest were
-    /// hidden. The starters are listed whenever no search is typed, projects or not: they once showed only with nothing
-    /// selected, which the first-project selection made unreachable (David, Nov 5: "where did the 'start with these
-    /// things' thing go").
+    /// that number out loud: previously a search left in the field showed 1 of 10 projects and nothing said the rest
+    /// were hidden. The starters are listed whenever no search is typed, projects or not: they once showed only with
+    /// nothing selected, which the first-project selection made unreachable.
     func groups(matching query: String) -> (groups: [(group: ProjectGroup, objects: [Project])], hidden: Int, starters: [StarterProject]) {
         let shown = groups.compactMap { entry -> (group: ProjectGroup, objects: [Project])? in
             let matches = entry.objects.filter { $0.matchesSearch(query, additional: [printer(for: $0)?.name ?? ""]) }
@@ -560,13 +559,13 @@ struct SocketObjects: ObjectsCompanion {
     @discardableResult func apply(read: Int, _ list: [Project], _ extras: [String: PublishedExtras]) -> Bool {
         guard read > readApplied else { return false }
         readApplied = read
-        // Published only when something changed: an unchanged read redraws nothing (PRD §9.6).
+        // Published only when something changed: an unchanged read redraws nothing.
         if objects != list { objects = list }
         if self.extras != extras { self.extras = extras }
         return true
     }
 
-    /// The Design engine row's code design engine (PRD §8.9): its state, or Set Up, through the companion.
+    /// The Design engine row's code design engine: its state, or Set Up, through the companion.
     func codeEngine(_ action: CodeEngineStatus.Action) async throws -> CodeEngineStatus? { try await companion.codeEngine(action) }
 
     @discardableResult func refresh() async -> Double {
@@ -665,17 +664,17 @@ struct SocketObjects: ObjectsCompanion {
         if aiProvider != provider { aiProvider = provider }
     }
 
-    /// Starts a project on this Mac (PRD §7.2): the request, then each dropped file, then the pass. Photos
-    /// (JPEG, HEIC, PNG) go in as photos; STL, 3MF and USDZ as the thing to copy. Returns one sentence when it
-    /// didn't go through; the project is selected when it did. `kind` is only the person's own choice: with none, none is
-    /// sent and the companion decides from the words and files (#867).
+    /// Starts a project on this Mac: the request, then each dropped file, then the pass. Photos (JPEG, HEIC, PNG) go
+    /// in as photos; STL, 3MF and USDZ as the thing to copy. Returns one sentence when it didn't go through; the
+    /// project is selected when it did. `kind` is only the person's own choice: with none, none is sent and the
+    /// companion decides from the words and files (#867).
     func startProject(instructions: String, files: [URL], kind: String? = nil, url: String? = nil) async -> String? {
         if url != nil && capabilities?.publishedModels != true { return "Update Counterpart’s companion to get the designer’s model file." }
         guard capabilities?.objectsCreate == true else { return Self.createUnavailable }
         let text = String(instructions.trimmingCharacters(in:.whitespacesAndNewlines).prefix(4000))
         guard !text.isEmpty || !files.isEmpty || url != nil else { return "Say what you need, or drop a photo or a model." }
         do {
-            // A model page's link (PRD §8.11): the companion reads the page and gets the designer's own file.
+            // A model page's link: the companion reads the page and gets the designer's own file.
             var object = try await (url != nil && capabilities?.publishedModels == true
                 ? companion.createPublished(url:url!, instructions:text.isEmpty ? nil : text)
                 : companion.create(instructions:[url, text.isEmpty ? nil : text].compactMap { $0 }.joined(separator:" ").nilIfEmpty,
@@ -684,7 +683,7 @@ struct SocketObjects: ObjectsCompanion {
             for file in files {
                 // Open (review of #582, finding 6): a path, read only now; a file since ejected or evicted fails here, after create.
                 guard var kind = Self.fileKind(file) else { continue }
-                // A published model's own file is the designer's model, never a scan to touch up (PRD §8.11).
+                // A published model's own file is the designer's model, never a scan to touch up.
                 if published && ["stl", "3mf"].contains(file.pathExtension.lowercased()) { kind = "model" }
                 object = try await companion.addFile(object.id, kind:kind, path:file.path)
             }
@@ -781,13 +780,13 @@ struct SocketObjects: ObjectsCompanion {
         for watcher in watching { setWatching(true, by:watcher) }
     }
 
-    /// Runs one action on one object. Returns whether it went through.
-    /// Answers a published model's `file` Ask with the designer's file (PRD §8.11): the companion copies it and resumes.
+    /// Runs one action on one object. Returns whether it went through. Answers a published model's `file` Ask with
+    /// the designer's file: the companion copies it and resumes.
     @discardableResult func useModelFile(_ file: URL, for id: String) async -> Bool {
         await change(id) { try await self.companion.addFile(id, kind:"model", path:file.path) }
     }
 
-    /// Project Settings' Status (PRD §5.4): `not-printed`, `printed`, `works` (Done), `needs-changes`.
+    /// Project Settings' Status: `not-printed`, `printed`, `works` (Done), `needs-changes`.
     @discardableResult func setStatus(_ status: String, for id: String, versionId: String? = nil) async -> Bool {
         guard capabilities?.projectSettings == true else { return false }
         let pending = objects.first(where: { $0.id == id })?.pendingFollowup
@@ -1124,8 +1123,8 @@ struct SocketObjects: ObjectsCompanion {
         }
     }
 
-    /// One plain sentence for an action that didn't go through: the companion's own, whenever it sends one (Nov 6:
-    /// every refusal but a conflict read "Something went wrong on your Mac."). `internal` never carries one.
+    /// One plain sentence for an action that didn't go through: the companion's own, whenever it sends one.
+    /// `internal` never carries one.
     nonisolated static func sentence(for error: Error) -> String {
         if let remote = error as? ControlRemoteError {
             let message = remote.message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1160,9 +1159,9 @@ private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-/// PRD §5.4: after printing, "Did it fit?" It works marks the project Done (`status: works`); Needs changes starts Ask
-/// for changes with "After printing: " and keeps the print history. Asked once per print: an answer, or Not Now, ends
-/// it until the next print finishes.
+/// After printing, "Did it fit?" It works marks the project Done (`status: works`); Needs changes starts Ask for
+/// changes with "After printing: " and keeps the print history. Asked once per print: an answer, or Not Now, ends it
+/// until the next print finishes.
 enum DidItFit {
     /// This project's last print.
     static func key(_ object: Project) -> String { "fit.dismissed.\(object.id).\(object.print?.printId ?? object.print?.bundleId ?? "")" }
@@ -1173,8 +1172,8 @@ enum DidItFit {
     static func dismiss(_ object: Project, defaults: UserDefaults = .standard) { defaults.set(true, forKey: key(object)) }
 }
 
-/// What a project's stage offers on the Mac (PRD §5.4): `ProjectDetail` renders these, and ObjectsModelTests asks
-/// them about the projects the model holds.
+/// What a project's stage offers on the Mac: `ProjectDetail` renders these, and ObjectsModelTests asks them about the
+/// projects the model holds.
 enum ProjectStageOffer {
     /// The pictures the chooser over the stage offers: every gallery entry when there is more than one, none for one.
     static func pictureChoices(_ object: Project) -> [ProjectGallery.Entry] {

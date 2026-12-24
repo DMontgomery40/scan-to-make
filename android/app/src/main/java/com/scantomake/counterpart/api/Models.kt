@@ -22,9 +22,9 @@ inline fun <reified T> JsonObject.opt(key: String): T? {
 }
 
 /**
- * One thing you want made (PRD §4), as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md). Port of
- * CounterpartKit `Project`. Wire names are the companion's; unknown fields are ignored; unknown states decode
- * as `Unknown`; only a missing id, time or state makes an object unreadable.
+ * One thing you want made, as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md). Port of
+ * CounterpartKit `Project`. Wire names are the companion's; unknown fields are ignored; unknown states decode as
+ * `Unknown`; only a missing id, time or state makes an object unreadable.
  */
 data class Project(
     val id: String,
@@ -85,8 +85,10 @@ data class Project(
     val preservesPublishedFilaments: Boolean get() = current?.model?.endsWith(".3mf", ignoreCase = true) == true
     val slicedOriginal: Boolean get() = selectedPlate?.sliced ?: (raw["publishedSelection"].obj?.get("sliced").bool == true)
     val completedPlateCount: Int get() = plates?.count { it.completedAtMs != null } ?: 0
-    /** Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate
-     *  ("Check print result") and never locks the others (David, Nov 6: "i can see them but i can't click on them"). */
+    /**
+     * Any plate can be chosen except while a step runs. A send Counterpart couldn't confirm stays on its own plate
+     * ("Check print result") and never locks the others.
+     */
     val canSelectPlate: Boolean get() = !plates.isNullOrEmpty() && state != State.Printing && state != State.TouchingUp
     /** Print asks "I checked the printer" first: the last send, or the chosen plate's, may have reached it (the companion's rule). */
     val printNeedsCheck: Boolean get() = printCheckId != null || print?.uncertain == true || selectedPlate?.uncertain == true
@@ -246,7 +248,7 @@ data class Project(
         val estimate: PrintEstimate? = null, val printId: String? = null, val destinationId: String? = null,
         val dispatchedAt: String? = null, val jobName: String? = null, val live: PrintLive? = null, val monitor: PrintMonitor? = null,
         val sentVia: String? = null,
-        /** The spools this print uses (PRD §5.4): the result is drawn in them. */
+        /** The spools this print uses: the result is drawn in them. */
         val spools: List<Spool>? = null,
     )
 
@@ -263,7 +265,7 @@ data class Project(
         @Serializable data class Item(val at: Double, val who: String, val text: String)
     }
 
-    /** The project's picture (PRD §5.1): the object alone on the stage, as the computer drew it (`pictures/…png`). */
+    /** The project's picture: the object alone on the stage, as the computer drew it (`pictures/…png`). */
     val picture: String? get() = raw["picture"].str
     /** The project whose scan this one was made from, with its title then ("Make something else from this scan"). */
     val scanFrom: Pair<String, String>? get() = raw["scanFrom"].obj?.let { from -> from["id"].str?.let { id -> id to (from["title"].str ?: "") } }
@@ -389,7 +391,7 @@ data class PrintConfirmation(val id: String, val message: String, val expiresAtM
     }
 }
 
-/** The status a person sets on a project (PRD §5.4 Project Settings). */
+/** The status a person sets on a project (Project Settings). */
 enum class ProjectStatus(val wire: String, val label: String) {
     NotPrinted("not-printed", "Not printed"), Printed("printed", "Printed"), Works("works", "Done"),
     NeedsChanges("needs-changes", "Needs changes"), Archived("archived", "Archived");
@@ -606,9 +608,9 @@ fun List<PrinterFilament?>.loadedByHand(): List<PrinterFilament> = filterNotNull
 @Serializable
 data class SliceEstimate(val destinationId: String = "", val quality: String = "standard", val strength: String = "standard",
                          val seconds: Double? = null, val grams: Double? = null, val layers: Int? = null, val slicerWarning: String? = null,
-                         // What the printer MCP actually sliced with: the app never guesses slicer numbers (PRD §8.0).
+                         // What the printer MCP actually sliced with: the app never guesses slicer numbers.
                          val layerHeightMm: Double? = null, val wallLoops: Int? = null, val infillPercent: Double? = null,
-                         // The sliced file this estimate made, and the printer MCP's pictures of that exact file (Nov 5).
+                         // The sliced file this estimate made, and the printer MCP's pictures of that exact file.
                          val sliceSha256: String? = null, val preview: SlicePreview? = null,
                          // The design it was sliced from: Print sends it back as it came, with the slice.
                          val designId: String? = null,

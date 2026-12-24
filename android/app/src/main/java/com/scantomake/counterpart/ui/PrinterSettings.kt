@@ -133,8 +133,8 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
                 Modifier.fillMaxWidth(), enabled = !busy) { updateMcp(false) }
             if (update?.state == "unresolved" && updateEvent == null)
                 SecondaryButton("Install a Fresh Copy", Modifier.fillMaxWidth(), enabled = !busy) { updateMcp(true) }
-            // Events carry the completed/failed result. Never poll by replaying a mutation after an uncertain send.
-            // A wait or an update under way whose event never came says so (PRD §8.10), and Update stays pressable.
+            // Events carry the completed/failed result. Never poll by replaying a mutation after an uncertain send. A
+            // wait or an update under way whose event never came says so, and Update stays pressable.
             if (printer.mcpId in unheard) Text(AppState.MCP_UNHEARD, color = Palette.secondary, fontSize = 12.sp)
             else if (updateEvent != null) {
                 Text(updateEvent.title, color = if (updateEvent.type.endsWith("failed")) Palette.failed else Palette.secondary, fontSize = 13.sp)
@@ -225,8 +225,7 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // #775 (David, Nov 12: "messy af looking, double entries, confusing wording"): one quiet row per MCP, the same words
-        // as the iPhone, iPad, Mac and Linux (`McpPackageCopies.row`).
+        // #775: one quiet row per MCP, the same words as the iPhone, iPad, Mac and Linux (`McpPackageCopies.row`).
         fun running(id: String): Boolean {
             if (id in unheard) return false
             if (busy == id) return true
@@ -277,7 +276,7 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
         // Events are authoritative even when the accepted mutation's HTTP reply never arrived.
         attempts.values.filter { it.printerId == printerId }.forEach { attempt ->
             val event = events[attempt.mcpId]?.takeIf { it.seq > attempt.eventFloor }
-            // A wait or an update under way whose event never came says so (PRD §8.10); Move and Update stay pressable.
+            // A wait or an update under way whose event never came says so; Move and Update stay pressable.
             val words = if (attempt.mcpId in unheard) AppState.MCP_UNHEARD else event?.body?.takeIf { it.isNotBlank() } ?: event?.title ?: attempt.result?.words
             words?.let { Text(it, fontSize = 12.sp) }
             if (event == null) attempt.problem?.let { Text(it, color = Palette.failed, fontSize = 12.sp) }

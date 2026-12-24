@@ -76,7 +76,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
-/** Find your Mac (PRD §5.10 step 2): scan the Mac's QR code, open its link, or pair with a Mac on this Wi-Fi. */
+/** Find your Mac: scan the Mac's QR code, open its link, or pair with a Mac on this Wi-Fi. */
 @Composable
 fun FindYourMacScreen(replace: Boolean = false, onPaired: () -> Unit, cancel: (() -> Unit)? = null) {
     val context = LocalContext.current

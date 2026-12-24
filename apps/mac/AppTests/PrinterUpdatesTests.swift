@@ -2,7 +2,7 @@ import XCTest
 import Darwin
 import struct CounterpartKit.PrinterSoftwareRow
 
-/// PRD §8.10: Update asks the companion, which updates the install its own way and reports with `mcp.update.*`.
+/// Update asks the companion, which updates the install its own way and reports with `mcp.update.*`.
 @MainActor final class PrinterUpdatesTests: XCTestCase {
     func testPackageShowsTheProfileCopySeparatelyFromTheAppCopy() throws {
         var root = URL(fileURLWithPath: #filePath)
@@ -16,9 +16,9 @@ import struct CounterpartKit.PrinterSoftwareRow
         XCTAssertNotEqual(use.mcpId, package.appMcpId)
     }
 
-    /// Settings → Printers follow-up (Nov 6): David's two P1S profiles each showed "Move Bambu Lab P1S to Counterpart's
-    /// updated copy", ordered by id. Each Move now names its MCP and copy, in the order the uses are listed, and a stale
-    /// copy (printers/bambu-1.1.46 behind ssh) says it's older than Counterpart's.
+    /// Settings → Printers follow-up: David's two P1S profiles each showed "Move Bambu Lab P1S to Counterpart's
+    /// updated copy", ordered by id. Each Move now names its MCP and copy, in the order the uses are listed, and a
+    /// stale copy (printers/bambu-1.1.46 behind ssh) says it's older than Counterpart's.
     func testTwoProfilesOfOnePrinterGetMovesThatReadApartInScreenOrder() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
@@ -49,8 +49,8 @@ import struct CounterpartKit.PrinterSoftwareRow
         XCTAssertEqual(package.uses?.first?.words, "Bambu Lab P1S uses Counterpart’s older copy at /x/printers/bambu-1.1.46 (1.1.65).")
     }
 
-    // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): the Mac's
-    // row reads the companion's fields through CounterpartKit's PrinterSoftwareRow, the same words as the iPhone and iPad.
+    // #775: the Mac's row reads the companion's fields through CounterpartKit's PrinterSoftwareRow, the same words as
+    // the iPhone and iPad.
     private func software(_ name: String) throws -> [PrinterMcpPackage] {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 { root.deleteLastPathComponent() }
@@ -134,9 +134,8 @@ import struct CounterpartKit.PrinterSoftwareRow
         XCTAssertFalse(updates.apply(try event("mcp.update.done", #"{}"#)), "an update event without its install changes nothing")
     }
 
-    /// Nov 6, David: "mcps won't update they just spin forever". Update did reach the companion; a print was running, so
-    /// it answered `waiting`, and the row drew a spinner for the hours the print had left. Pressing Update sends
-    /// `printers.updateMcp` for that install, and waiting reads as the sentence, with no spinner.
+    /// Pressing Update sends `printers.updateMcp` for that install. When a print is running and the companion answers
+    /// `waiting`, the row reads as a plain sentence with no spinner.
     func testPressingUpdateSendsTheRequestAndWaitingForAPrintIsASentenceNotASpinner() async throws {
         let companion = try OneRequestSocket(reply: ["update": ["mcpId": "mcp-c9d06fd7c405328e", "state": "waiting", "fromVersion": "1.1.73", "toVersion": "1.1.76"]])
         let updates = PrinterUpdates()
@@ -156,8 +155,8 @@ import struct CounterpartKit.PrinterSoftwareRow
         }
     }
 
-    /// Nov 6, David: "now i only see one to update and missing the other one". printers.mcps timed out once, and the
-    /// rows fell back to the printer list, where a P1S set up in both MCPs is one printer: mcp-3D-printer-server had no row.
+    /// When `printers.mcps` cannot be read and rows fall back to the printer list, every MCP a printer is set up in
+    /// still gets its own row.
     func testEveryMcpAPrinterIsSetUpInHasARowEvenWhenTheMcpListCantBeRead() {
         let p1s = PrinterDestination(id: "current", name: "Bambu Lab P1S", backend: "bambu-printer-mcp",
                                      capabilities: PrinterCapabilities(server: .init(name: "bambu-printer-mcp", version: "1.1.73"),

@@ -229,7 +229,7 @@ export interface Project {
   publishedSelection?: { fileIndex?: number; plateIndex?: number; sliced?: boolean };
   /** The project whose scan this one was made from, with its title then ("Make something else from this scan"). */
   scanFrom?: { id: string; title: string };
-  /** The project's picture (PRD §5.1): the object alone on the stage, drawn by the computer. */
+  /** The project's picture: the object alone on the stage, drawn by the computer. */
   picture?: string;
   pictures?: { part?: string; scan?: string; together?: string; photo?: string };
   /** A picture the computer has not drawn, by role: drawing now, or failed (none is coming until what it shows changes). */
@@ -291,7 +291,7 @@ export interface Project {
       activeFilament?: ActiveFilament;
     };
     events?: { atMs: number; message: string }[];
-    /** The spools this print uses (PRD §5.4). */
+    /** The spools this print uses. */
     spools?: { index?: number; colour: string; material?: string; name?: string }[];
   };
 }
@@ -611,8 +611,8 @@ export interface McpPackage {
     words?: string;
   }[];
   /**
-   * The Moves in the order the uses are listed, each titled by its printers, MCP and copy (Nov 6). #775 adds
-   * `printers` (each once), `words` (the row's one line) and `reason` (why it isn't kept current, Q9).
+   * The Moves in the order the uses are listed, each titled by its printers, MCP and copy. #775 adds `printers`
+   * (each once), `words` (the row's one line) and `reason` (why it isn't kept current, Q9).
    */
   moves?: { mcpId: string; title: string; printers?: string[]; words?: string; reason?: string }[];
   /** #775: the printers that use it, each once; a newer version Update installs; npm said nothing is newer. */

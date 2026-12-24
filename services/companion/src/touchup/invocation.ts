@@ -8,8 +8,8 @@ import type {TouchupPass} from './inputs.js';
 import {isCodeDesign, passCadDir, type DesignSource} from './code-engine.js';
 
 /**
- * The request for a scan sent for cleanup with no words from the person (PRD §5.3: that runs only when they asked
- * for changes without saying which).
+ * The request for a scan sent for cleanup with no words from the person (that runs only when they asked for changes
+ * without saying which).
  */
 export const TOUCHUP_INSTRUCTION = 'Clean up this scan so it prints as the real object in the photos looks: recognise what it is, repair what the scan got wrong, and keep its size.';
 
@@ -70,8 +70,8 @@ export const TOUCHUP_RESULT_SCHEMA = {
 } as const;
 
 /**
- * The design engine for a pass (PRD §8.9): the printer MCP's code engine whenever it is there and set up; otherwise
- * Blender for copies, and Fusion for new designs when it's connected.
+ * The design engine for a pass: the printer MCP's code engine whenever it is there and set up; otherwise Blender for
+ * copies, and Fusion for new designs when it's connected.
  */
 export type DesignEngine = 'blender' | 'fusion' | 'code';
 
@@ -92,8 +92,8 @@ const FUSION_RULES = `${ON_ENGINE.fusion}
 - If you can, save clear PNG views of the design to the output folder, named so the clearest overall view sorts first.`;
 
 /**
- * The code engine's lines (PRD §8.9). How a script looks, which libraries it has and how a scan is prepared are the
- * printer MCP's (its instructions, added below); these lines are only where Counterpart keeps each run.
+ * The code engine's lines. How a script looks, which libraries it has and how a scan is prepared are the printer
+ * MCP's (its instructions, added below); these lines are only where Counterpart keeps each run.
  */
 const CODE_RULES = `${ON_ENGINE.code}
 - Build it with the printer MCP's code design engine (its cad_* tools), following its instructions below. Give every cad_run the design folder from the files list as its output_dir.
@@ -108,8 +108,8 @@ const EXPORT_RULES = {
 };
 
 /**
- * The worker's rules, composed per pass (PRD §8.9): a shared core, then only the sections that pass needs.
- * Every pass gets the core; the rest depend on the pass's kind, its inputs and whether the person wrote anything.
+ * The worker's rules, composed per pass: a shared core, then only the sections that pass needs. Every pass gets the
+ * core; the rest depend on the pass's kind, its inputs and whether the person wrote anything.
  */
 const CORE_RULES = (engine: string, exports: string = EXPORT_RULES.app, stuck = 'for example Blender stops responding') => `You are making a useful 3D object for a person. Understand what they want it to do, the things it must fit, and how they will assemble and use it. Deliver a complete model that answers that request.
 ${engine}
@@ -153,11 +153,9 @@ const CAPTURED_RULES = (tools: string) => `${RULE_SECTIONS.captured}
 - When you inspect it, compare the rear and underside explicitly with the supplied photos, accounting for the object being turned over between photographs. A smooth, closed scan surface can still be a reconstruction defect. Before calling any region unseen, check all supplied views and identify which views support that conclusion; do not infer missing photographic coverage from missing mesh detail.`;
 
 /**
- * #427, in a fixed order for every engine (Nov 10: a code fit pass measured the scan 29.8 deep and 150 tall against
- * calipers of 28 and 145, judged it unimportant, designed without asking, and chose 1.5 mm a side so the cavity
- * swallowed the scan). Measurements define the interface; a disagreement stops the pass with the ask before any
- * fit-critical geometry; the fit is then chosen per interface from what it has to do (Nov 10: 0.5 mm a side was right for a
- * drop-in bottle holder and would ruin a mic clamp), never one number for all; a fit check is information.
+ * #427, in a fixed order for every engine. Measurements define the interface; a disagreement stops the pass with the
+ * ask before any fit-critical geometry; the fit is then chosen per interface from what it has to do, never one
+ * number for all; a fit check is information.
  */
 const FIT_SIZE_RULES = (scanCheck: string) => `${RULE_SECTIONS.fitSizes}
 Settle the sizes the part must fit in this order, before modelling anything that depends on them:
@@ -336,8 +334,8 @@ export function toolBlocked(args: readonly string[], server: string, tool: strin
 
 export const BLENDER_RULES = `${ON_ENGINE.blender}\n` + "- Reach Blender only through the printer MCP's blender_mcp_* tools. Start in the empty scene you are given, and work only with objects in the current scene (bpy.context.scene.objects).";
 /**
- * The printer MCP's own guidance for a pass: how to design for its printers and how its slicer
- * orients, supports and checks a slice. The app holds no slicer knowledge (PRD §8.0 item 10).
+ * The printer MCP's own guidance for a pass: how to design for its printers and how its slicer orients, supports and
+ * checks a slice. The app holds no slicer knowledge.
  */
 export interface DesignGuidance {
   design?: string; slicing?: string; cad?: string;
@@ -354,7 +352,7 @@ export interface DesignGuidance {
 
 /** What decides a pass's rules: the inputs `buildTouchupInvocation` already has. */
 export interface PassRules {
-  /** "copy" cleans up or copies a captured or supplied object; "fit" designs something new (PRD §8.9). */
+  /** "copy" cleans up or copies a captured or supplied object; "fit" designs something new. */
   kind: 'copy' | 'fit';
   engine?: DesignEngine;
   /** The person wrote something: the project's request or a change they asked for. */
@@ -419,7 +417,7 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
   engine?: DesignEngine; documentId?: string; handoff?: PrinterHandoffConfig; design?: DesignSource; guidance?: DesignGuidance;
   /** A code pass's converted capture: its unit and up axis, from the conversion report. */
   scanFrame?: ScanFrame;
-  /** The pass's kind (PRD §8.9). Without it, a pass with a scan is a copy and one without is a new design, as passKind decides. */
+  /** The pass's kind. Without it, a pass with a scan is a copy and one without is a new design, as passKind decides. */
   kind?: 'copy' | 'fit';
   /** The current model's seats, for a change to restate (docs/protocols/seats.md). */
   seats?: unknown[];

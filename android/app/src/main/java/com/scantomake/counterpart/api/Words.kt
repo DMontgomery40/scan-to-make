@@ -64,7 +64,7 @@ object Format {
     }
 }
 
-/** The PRD §4 project states, as the screens show them. Port of CounterpartKit `ProjectPhase`. */
+/** The project states, as the screens show them. Port of CounterpartKit `ProjectPhase`. */
 enum class ProjectPhase(val wire: String, val label: String, val tone: Tone) {
     Draft("draft", "Not sent yet", Tone.Secondary),
     Sending("sending", "Sending to your computer", Tone.Working),
@@ -271,7 +271,7 @@ class ProjectWords(project: Project, sending: Boolean = false, localScan: Boolea
     }
 }
 
-/** The words under a question's picture, true for any question (CounterpartKit `AskPicture`; David, Nov 9). */
+/** The words under a question's picture, true for any question (CounterpartKit `AskPicture`). */
 object AskPicture {
     fun caption(ask: Project.Ask?): String = when {
         ask?.photo == null -> "Your project’s picture. No picture came with this question."
@@ -288,7 +288,7 @@ object AskPicture {
     }
 }
 
-/** A scan's frames as one thing: five round the orbit and the count (CounterpartKit `ScanPhotos`; David, Nov 9). */
+/** A scan's frames as one thing: five round the orbit and the count (CounterpartKit `ScanPhotos`). */
 object ScanPhotos {
     const val SHOWN = 5
     /** 130 frames give 0, 32, 65, 97, 129, as on the iPhone, Mac and Linux. */

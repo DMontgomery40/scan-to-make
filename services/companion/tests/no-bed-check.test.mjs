@@ -4,7 +4,8 @@ import {readdir, readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-// PRD §5.6: there is no bed check in Counterpart, its companion or the printer MCPs; Bambu's own bed levelling finds a full plate.
+// There is no bed check in Counterpart, its companion or the printer MCPs; Bambu's own bed levelling finds a full
+// plate.
 const ROOTS = ['services/companion/src', 'services/printer-handoff/src', 'packages/contracts/src', 'packages/contracts/fixtures'];
 const repo = fileURLToPath(new URL('../../../', import.meta.url));
 async function files(dir) {

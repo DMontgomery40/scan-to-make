@@ -1,6 +1,6 @@
 # Retest: print a published model (the MakerWorld caliper)
 
-This is the acceptance run for PRD §8.11 once KAN-214's PR 7, 7b and 7c and a Mac deploy are live. The check is read-only throughout: it never calls the companion API, never restarts anything and never contacts the printer beyond what the app does. Nothing gets pushed through by hand. If a step fails, the fix goes into the code and the run starts again.
+This is the read-only acceptance run for printing a published model. The check is read-only throughout: it never calls the companion API, never restarts anything and never contacts the printer beyond what the app does. Nothing gets pushed through by hand. If a step fails, the fix goes into the code and the run starts again.
 
 ## Steps (on the phone)
 1. New → paste `https://makerworld.com/en/models/198362-vernier-caliper-ruler-two-lengths#profileId-232006` with the original words (the 150 mm, or the 220 mm if only that has the depth gauge; the depth gauge; both on one plate; black and yellow; the Counterpart logo in place of the maker's logo) → Send.

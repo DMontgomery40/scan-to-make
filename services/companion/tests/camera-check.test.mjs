@@ -80,7 +80,7 @@ function scriptedJudge(answers) {
   };
   return {judge, seen};
 }
-// Opus 5.5's own answers on these two frames with this prompt (Nov 12 calibration run, PR description).
+// Opus 5.5's own answers on these two frames with this prompt.
 const EMPTY_PLATE = {seen: 'The dark, textured plate is in view across the middle and looks bare: only scratches and sparkle, no lines, filled areas or raised parts.',
   visibility: 'clear', footprintVisible: true, deposition: 'absent'};
 const PLASTIC = {seen: 'Grey printed parts stand on the plate in the middle of the picture.', visibility: 'clear', footprintVisible: true, deposition: 'present'};

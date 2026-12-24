@@ -15,7 +15,7 @@ final class MCPCopiesTests: XCTestCase {
         XCTAssertEqual(CompanionClient.scope("POST", "/v1/printers/mcp/mcp-0000000000000002/update"), "projects:write")
     }
 
-    /// Settings → Printers follow-up (Nov 6): David's two P1S profiles each showed "Move Bambu Lab P1S to Counterpart's
+    /// Settings → Printers follow-up: David's two P1S profiles each showed "Move Bambu Lab P1S to Counterpart's
     /// updated copy", ordered by id. The companion's titles name the MCP and copy, in the order the uses are listed.
     func testTwoProfilesOfOnePrinterGetMovesThatReadApartInScreenOrder() throws {
         struct Reply: Decodable { let packages: [MCPPackageCopies] }
@@ -43,7 +43,7 @@ final class MCPCopiesTests: XCTestCase {
         XCTAssertNotEqual(package.moveTitle(package.moveIDs[0]), package.moveTitle(package.moveIDs[1]))
         XCTAssertEqual(package.uses[0].words, "Bambu Lab P1S uses Counterpart’s older copy at /x/printers/bambu-1.1.46 (1.1.65).")
     }
-    // #775 (David, Nov 12: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
+    // #775: one quiet row per MCP.
     private func software(_ name: String) throws -> [MCPPackageCopies] {
         struct Reply: Decodable { let packages: [MCPPackageCopies] }
         return try JSONDecoder().decode(Reply.self, from: Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/mcp-printer-software-\(name).json"))).packages

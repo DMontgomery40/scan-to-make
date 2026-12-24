@@ -128,8 +128,8 @@ function ProjectPrint({
   project, projects = [], printers, defaultDestinationId, capabilities, apply, onClose, created, onCreated,
 }: PrintProps & { created: boolean; onCreated: (plate: Project) => void }) {
   const [plan, setPlan] = useState<PlatePlan>();
-  // The plate this sheet prints: the one it opened on, or one chosen in it (Nov 6). Another device changing it makes
-  // the sheet stale, and the companion checks it again at dispatch.
+  // The plate this sheet prints: the one it opened on, or one chosen in it. Another device changing it makes the
+  // sheet stale, and the companion checks it again at dispatch.
   const [frozen, setFrozen] = useState(() => freezePlate(project));
   const [frozenModel, setFrozenModel] = useState(() => project.current?.model);
   const moved = freezePlate(project) !== frozen || project.current?.model !== frozenModel;
@@ -339,7 +339,7 @@ function ProjectPrint({
       setChanging(false);
     }
   };
-  // Every choice Print makes: the estimate slices exactly these (Nov 5), so changing one slices again.
+  // Every choice Print makes: the estimate slices exactly these, so changing one slices again.
   let pausesProblem = "";
   let pauseBeforeLayers: number[] = [];
   try {
@@ -601,8 +601,7 @@ function ProjectPrint({
       )}
       <div className="print-layout">
         <div>
-          {/* What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
-              design render or a thumbnail the file carried along. */}
+          {/* Live 3D preview with selected spool colours, or on-demand sliced plate preview. */}
           <section className="what-will-print" aria-label="What will print">
             <div className="preview-header">
               <h3>{previewMode === "sliced" ? "What will print" : "Preview"}</h3>

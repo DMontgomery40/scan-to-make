@@ -87,24 +87,23 @@ export interface PrintHandoffServices {
   relay: ElicitationRelay;
   runner: Pick<PrinterHandoffRunner, 'runBundle' | 'backend'> & Partial<Pick<PrinterHandoffRunner, 'filaments' | 'proposeFilaments' | 'filamentPresets' | 'setAmsSlot' | 'session' | 'run' | 'estimate' | 'ownProcess' | 'modelPlates' | 'modelParts' | 'makePlate'>>;
   selection?: PrinterHandoffConfig['selection'];
-  /** PRD §8.10: holds the printer for a print, so its MCP isn't updated under it; throws while it updates. */
+  /** Holds the printer for a print, so its MCP isn't updated under it; throws while it updates. */
   admit?: () => () => void;
   /** #827: why nothing may be sent to a printer now (no printer listed yet), in words for the person; checked per request. */
   refuse?: () => string | undefined;
   /** The other destinations' relays: their remote (`/v1/mcp`) questions are listed and answered here too. */
   remoteRelays?: () => ElicitationRelay[];
   /**
-   * A bundle's `POST …/print` slices and sends a file nobody was shown, so it is refused (Nov 5): projects print
-   * from their print sheet, which shows the MCP's picture of the exact file it sends. Only this route's own tests
-   * of admission, replay and recovery set this.
+   * A bundle's `POST …/print` slices and sends a file nobody was shown, so it is refused: projects print from their
+   * print sheet, which shows the MCP's picture of the exact file it sends. Only this route's own tests of admission,
+   * replay and recovery set this.
    */
   allowUnpreviewedBundlePrints?: boolean;
 }
 
 /**
- * Builds the production services from an operator printer-handoff config.
- * With a pool, every call to this destination goes through its one long-lived
- * MCP session (PRD §8.3); without one, each run opens and closes its own.
+ * Builds the production services from an operator printer-handoff config. With a pool, every call to this
+ * destination goes through its one long-lived MCP session; without one, each run opens and closes its own.
  */
 export function createPrintHandoffServices(configInput: PrinterHandoffConfig, bundlesDirectory: string,
   shared?: {pool: PrinterSessionPool; destinationId: string; onConnect?: (catalog: PrinterToolCatalog) => void;

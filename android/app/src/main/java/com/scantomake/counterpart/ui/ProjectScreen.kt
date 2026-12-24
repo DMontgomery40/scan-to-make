@@ -101,7 +101,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
 
-/** A project (PRD §5.3): its model, what the Mac is doing or asking, and what you can do next. */
+/** A project: its model, what the Mac is doing or asking, and what you can do next. */
 /** #842: the stage's height while there is nothing to draw (the iPhone's 120 pt). */
 val EMPTY_STAGE = 120.dp
 
@@ -231,8 +231,8 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         val acts = idle && version == null
         val scroll = rememberScrollState()
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            // The project's pictures (PRD §5.4): what will print in its spool, the two together, what was scanned. The
-            // computer draws each once; a row of labels under the stage chooses one (none for one, a scrolling row for many).
+            // The project's pictures: what will print in its spool, the two together, what was scanned. The computer
+            // draws each once; a row of labels under the stage chooses one (none for one, a scrolling row for many).
             val gallery = remember(shown) { ProjectGallery.of(shown) }
             var chosen by remember(id, version?.id) { mutableStateOf<String?>(null) }
             val entry = gallery.entries.firstOrNull { it.id == chosen } ?: gallery.first
@@ -537,7 +537,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             // A project made from another: that one's conversation first, read-only, then this one's request (#613).
             InheritedConversation(remember(project, projects) { ProjectConversation(project, projects) }, open)
             project.instructions?.takeIf { it.isNotBlank() }?.let { SectionTitle("You asked"); Text(it, color = Palette.secondary) }
-            // The scan as one strip and its count, never every frame (David, Nov 9).
+            // The scan as one strip and its count, never every frame.
             ScanStrip(project)
             Text("Sent: " + ProjectWords.sentLine(project), color = Palette.secondary, fontSize = 13.sp)
             Spacer(Modifier.height(24.dp))
@@ -589,7 +589,7 @@ fun PrintConfirmationCard(project: Project, confirmation: PrintConfirmation, ena
     } }
 }
 
-/** "Did it fit?" after a finished print (PRD §5.4), on the project and on the finished Printing screen alike. */
+/** "Did it fit?" after a finished print, on the project and on the finished Printing screen alike. */
 @Composable
 fun DidItFitCard(project: Project, enabled: Boolean, itWorks: () -> Unit, needsChanges: () -> Unit) {
     GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
