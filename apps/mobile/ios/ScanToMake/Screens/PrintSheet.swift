@@ -425,6 +425,8 @@ private struct ProjectPrintSheet: View {
     @State private var feedRetry = 0
     @State private var mappingRetry = 0
     @State private var spool: Int?
+    @State private var userPickedSlot = false
+    @State private var userPickedNotice: String?
     @State private var quality = PrintQuality.standard
     @State private var strength = PrintStrength.standard
     /// You chose Quality / Strength in this sheet; until then each starts at a designer's file's own settings.
@@ -1079,7 +1081,7 @@ private struct ProjectPrintSheet: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                         .accessibilityIdentifier("choose-a-spool-hint")
                 }
-                if !filaments.isEmpty { SpoolPickerRow(filaments: filaments, selected: $spool).disabled(busy != nil) }
+                if !filaments.isEmpty { SpoolPickerRow(filaments: filaments, selected: manualSpoolSelection).disabled(busy != nil) }
                 if let chosen { profileRow(chosenProfile, part: nil, material: chosen.material) }
                 if loaded.hasBlocked { blockedSpools(loaded, reading: feedState == .loading) { feedRetry += 1 } }
             }
@@ -1593,10 +1595,18 @@ private struct ProjectPrintSheet: View {
         return matches.count == 1 ? matches.first?.slot : nil
     }
 
+    private var manualSpoolSelection: Binding<Int?> {
+        Binding(get: { spool }, set: { next in
+            spool = next
+            userPickedSlot = next != nil
+            userPickedNotice = next != nil ? loaded.notice : nil
+        })
+    }
+
     private func loadFilaments(for key: String) async {
         guard !Task.isCancelled, key == feedLoadKey else { return }
-        // Another printer or plate starts over; Read Again keeps the spools on screen until the answer.
-        if feedFrom != feedSource { loaded = .init(); spool = nil; feedFrom = "" }
+        // Another printer, plate or design starts over; Read Again keeps the spools on screen until the answer.
+        if feedFrom != feedSource { loaded = .init(); spool = nil; userPickedSlot = false; userPickedNotice = nil; feedFrom = "" }
         feedState = .loading
         guard project != nil, !published, !destinationId.isEmpty, canPrepare else { return }
         let id = destinationId
@@ -1604,8 +1614,19 @@ private struct ProjectPrintSheet: View {
             let reported = try await store.mac.filaments(projectId)
             guard key == feedLoadKey, id == destinationId, !Task.isCancelled else { return }
             let latest = try reported.checked(for: id)
-            // Keep an explicit override while still loaded; otherwise pick the suggested spool, and never fall back when a notice warns about missing material.
-            spool = PrintPreviewPresentation.initialSingleSpoolSlot(menu: latest, for: id, keeping: chosen)
+            // Keep a manual override only for the same notice state; an automatic pick never survives a notice that removes suggestion.
+            let resolved = PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: latest,
+                for: id,
+                keeping: chosen,
+                userPicked: userPickedSlot,
+                previousNotice: userPickedNotice
+            )
+            spool = resolved
+            if !userPickedSlot || resolved == nil || latest.notice != userPickedNotice {
+                userPickedSlot = false
+                userPickedNotice = nil
+            }
             loaded = latest
             spools[id] = latest
             feedFrom = feedSource
@@ -1622,8 +1643,10 @@ private struct ProjectPrintSheet: View {
         }
     }
 
-    /// What a single-spool filament read is for: this printer, readiness and plate; and which read of it this is.
-    private var feedSource: String { "\(project != nil)#\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(destinationId)" }
+    /// What a single-spool filament read is for: this printer, readiness, plate and design; and which read of it this is.
+    private var feedSource: String {
+        "\(project != nil)#\(canPrepare)#\(published)#\(project?.selectedPlate?.id ?? "")#\(destinationId)#\(project?.current?.model ?? "")#\(project?.mediaVersionTag ?? "")#\(design ?? "")#\(Int64(project?.updatedAtMs ?? 0))"
+    }
     private var feedLoadKey: String { "\(feedSource)#\(feedRetry)" }
 
     /// What the spool rows are for: this printer, plate and design. The mapping reloads when any of them changes, or on Read Again.

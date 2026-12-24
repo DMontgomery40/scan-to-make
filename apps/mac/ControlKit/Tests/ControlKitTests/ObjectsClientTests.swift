@@ -984,5 +984,9 @@ final class ObjectsClientTests: XCTestCase {
         XCTAssertEqual(try menu.checked(for: "h3c").notice, notice)
         XCTAssertEqual(menu.counterpartReport.notice, notice)
         withExtendedLifetime(socket) {}
+
+        let decode = { (text: String) in try JSONDecoder().decode(ControlStatus.Capabilities.self, from: Data(text.utf8)) }
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"targetPrinterOnCreate":true}"#).targetPrinterOnCreate)
+        XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).targetPrinterOnCreate)
     }
 }

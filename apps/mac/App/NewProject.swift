@@ -29,7 +29,7 @@ struct NewProjectPane: View {
     @State private var refusal: String?
     /// A fit's exact size, as the iPhone's seeded sheet asks it: starts on "Use scan", the thing it must fit.
     @State private var fitChoice = FitChoice()
-    @State private var selectedPrinterId: String?
+    @State private var explicitPrinterId: String?
 
     init(model: ObjectsModel, draft: NewProjectDraft, close: @escaping () -> Void) {
         self.model = model
@@ -37,8 +37,6 @@ struct NewProjectPane: View {
         _seed = State(initialValue: draft.seed)
         _files = State(initialValue: draft.files)
         _refusal = State(initialValue: ObjectsModel.refusal(for: draft.refused))
-        let initialPrinter = draft.seed?.printerDestinationId ?? model.printerCatalog?.defaultDestinationId
-        _selectedPrinterId = State(initialValue: initialPrinter)
     }
 
     private var available: Bool { model.capabilities?.objectsCreate == true }
@@ -46,18 +44,19 @@ struct NewProjectPane: View {
     /// A model page's link in the request. The project prints what the designer published.
     private var link: URL? { ModelLink.find(in: request) }
     private var configuredPrinters: [PrinterDestination] { model.printerCatalog?.destinations ?? [] }
-    private var showsPrinterPicker: Bool { configuredPrinters.count > 1 }
-    private var effectivePrinterId: String? {
-        if let selected = selectedPrinterId?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty {
-            return model.printerCatalog?.resolved(selected)?.id ?? selected
-        }
-        if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
-            return model.printerCatalog?.resolved(seedPrinter)?.id ?? seedPrinter
-        }
-        if let defaultId = model.printerCatalog?.defaultDestinationId, !defaultId.isEmpty {
-            return model.printerCatalog?.resolved(defaultId)?.id ?? defaultId
-        }
-        return configuredPrinters.first?.id
+    private func targetPrinterPlan(isMakeFromScan: Bool) -> TargetPrinterSelection.Plan {
+        let catalog = model.printerCatalog
+        let defaultId = catalog.flatMap { cat in cat.resolved(cat.defaultDestinationId)?.id }
+        let seedId = seed?.printerDestinationId.flatMap { catalog?.resolved($0)?.id }
+        let explicitId = explicitPrinterId.flatMap { catalog?.resolved($0)?.id }
+        return TargetPrinterSelection.resolve(
+            destinationIds: configuredPrinters.map(\.id),
+            resolvedDefaultId: defaultId,
+            resolvedSeedOrDraftId: seedId,
+            resolvedExplicitId: explicitId,
+            supportsTargetPrinterOnCreate: model.capabilities?.targetPrinterOnCreate == true,
+            isMakeFromScan: isMakeFromScan
+        )
     }
 
     var body: some View {
@@ -115,13 +114,10 @@ struct NewProjectPane: View {
         // Another scan is another thing to fit: its size starts from the scan again.
         .onChange(of: seed?.id) {
             fitChoice = FitChoice()
-            if let seedPrinter = seed?.printerDestinationId, !seedPrinter.isEmpty {
-                selectedPrinterId = model.printerCatalog?.resolved(seedPrinter)?.id ?? seedPrinter
-            }
+            explicitPrinterId = nil
         }
         .task {
             if model.printerCatalog == nil { await model.refreshPrinters() }
-            if selectedPrinterId == nil { selectedPrinterId = effectivePrinterId }
         }
         .navigationTitle("New Project")
         .navigationSubtitle("Your Mac starts as soon as you create it")
@@ -292,8 +288,9 @@ struct NewProjectPane: View {
 
     /// Shown only when more than one printer is configured; a single printer is silently assumed by default.
     @ViewBuilder private var targetPrinterSection: some View {
-        if showsPrinterPicker {
-            let selectedPrinter = model.printerCatalog?.resolved(effectivePrinterId) ?? configuredPrinters.first
+        let plan = targetPrinterPlan(isMakeFromScan: seed != nil)
+        if plan.showsPicker {
+            let selectedPrinter = plan.displayedId.flatMap { id in configuredPrinters.first { $0.id == id } }
             HStack(spacing: 12) {
                 Label("Target Printer", systemImage: "printer.fill")
                     .font(.headline)
@@ -301,7 +298,7 @@ struct NewProjectPane: View {
                 Menu {
                     ForEach(configuredPrinters) { destination in
                         Button {
-                            selectedPrinterId = destination.id
+                            explicitPrinterId = destination.id
                         } label: {
                             let label = PrintPreviewPresentation.targetPrinterLabel(name: destination.name, model: destination.model)
                             if destination.id == selectedPrinter?.id {
@@ -337,10 +334,17 @@ struct NewProjectPane: View {
     private func start() {
         starting = true
         problem = nil
-        let targetPrinter = effectivePrinterId
+        let isMakeFromScan = seed != nil && scanUse != nil
+        let plan = targetPrinterPlan(isMakeFromScan: isMakeFromScan)
+        if isMakeFromScan, let unsupported = plan.makeFromScanUnsupportedMessage {
+            problem = unsupported
+            starting = false
+            return
+        }
+        let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId
         Task {
             if let seed, let scanUse {
-                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: targetPrinter)
+                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId)
             } else if let link {
                 problem = await model.startProject(instructions: ModelLink.words(in: request, without: link), files: files, kind: "published",
                                                    url: link.absoluteString, destinationId: targetPrinter)

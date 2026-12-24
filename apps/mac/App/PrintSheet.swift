@@ -380,6 +380,8 @@ private struct ProjectPrintSheet: View {
     @State private var inventoryRetry = 0
     @State private var loadedInventory: PrintInventoryRequest?
     @State private var slot: Int?
+    @State private var userPickedSlot = false
+    @State private var userPickedNotice: String?
     /// A multi-part model: its filaments, the loaded spools, and the spool chosen for each (filament index → slot).
     @State private var mapping: ColourMapping?
     @State private var mappingSlots: [Int: Int] = [:]
@@ -746,7 +748,7 @@ private struct ProjectPrintSheet: View {
                         Text("Choose a spool").font(.subheadline).foregroundStyle(.secondary)
                             .accessibilityIdentifier("choose-a-spool-hint")
                     }
-                    MacSpoolPickerRow(filaments: filaments, selected: $slot)
+                    MacSpoolPickerRow(filaments: filaments, selected: manualSlotSelection)
                         .disabled(model.working.contains(object.id))
                     if let note = spoolNote {
                         Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1312,10 +1314,18 @@ private struct ProjectPrintSheet: View {
         }
     }
 
+    private var manualSlotSelection: Binding<Int?> {
+        Binding(get: { slot }, set: { next in
+            slot = next
+            userPickedSlot = next != nil
+            userPickedNotice = next != nil ? loaded.notice : nil
+        })
+    }
+
     private func loadFilaments(_ request: PrintInventoryRequest) async {
         guard !Task.isCancelled, request == inventoryRequest else { return }
         if loadedInventory.map({ request.source.keepsChoices(of: $0.source) }) != true {
-            loaded = .init(); slot = nil; mapping = nil; mappingSlots = [:]
+            loaded = .init(); slot = nil; userPickedSlot = false; userPickedNotice = nil; mapping = nil; mappingSlots = [:]
         }
         guard let destination = request.source.destination else { filamentState = .idle; return }
         filamentState = .loading
@@ -1332,7 +1342,18 @@ private struct ProjectPrintSheet: View {
                 let reported = try await model.filaments(request.source.project)
                 guard !Task.isCancelled, request == inventoryRequest else { return }
                 let latest = try request.choices(in: reported)
-                slot = PrintPreviewPresentation.initialSingleSpoolSlot(menu: latest, for: destination, keeping: chosen)
+                let resolved = PrintPreviewPresentation.initialSingleSpoolSlot(
+                    menu: latest,
+                    for: destination,
+                    keeping: chosen,
+                    userPicked: userPickedSlot,
+                    previousNotice: userPickedNotice
+                )
+                slot = resolved
+                if !userPickedSlot || resolved == nil || latest.notice != userPickedNotice {
+                    userPickedSlot = false
+                    userPickedNotice = nil
+                }
                 loaded = latest
             }
             loadedInventory = request

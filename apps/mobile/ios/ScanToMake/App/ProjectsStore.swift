@@ -399,6 +399,7 @@ import CounterpartKit
     /// The Mac keeps Project Settings: status, Did it fit?, Done.
     var projectSettings: Bool { macCapabilities.contains("projectSettings") }
     var projectRename: Bool { macCapabilities.contains("projectRename") }
+    var targetPrinterOnCreate: Bool { macCapabilities.contains("targetPrinterOnCreate") }
 
     /// Hide from Home, or show again. A Mac whose settings carry `archived` keeps the status exactly; an older one
     /// gets back the status that was under it.

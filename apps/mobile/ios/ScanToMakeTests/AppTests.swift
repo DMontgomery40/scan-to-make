@@ -2745,10 +2745,86 @@ extension AppTests {
     }
 
     func testFilamentNoticePreventsAutoSelectingIncompatibleSpoolOnPrintSheet() {
+        let plaSuggested = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
+                                           filamentId: "GFA00", destinationId: "h3c", suggested: true, label: "AMS-3H 1", feed: "ams")
         let pla = PrinterFilament(slot: 0, colour: "#141414", material: "PLA", name: "Black PLA Basic",
                                   filamentId: "GFA00", destinationId: "h3c", label: "AMS-3H 1", feed: "ams")
-        let menu = FilamentMenu(filaments: [pla], notice: "Camera case requires TPU 90A, which isn't loaded.")
-        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: menu, for: "h3c", keeping: nil))
-        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: menu, for: "h3c", keeping: pla), 0)
+        let tpuSuggested = PrinterFilament(slot: 5, colour: "#7C4F35", material: "TPU", name: "Brown TPU 90A",
+                                           filamentId: "GFU00", destinationId: "h3c", suggested: true, label: "AMS-3H 6", feed: "ams")
+        let notice = "Camera case requires TPU 90A, which isn't loaded."
+
+        // Initial PLA auto-selection.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: FilamentMenu(filaments: [plaSuggested]), for: "h3c"), 0)
+        // Redesign requires unloaded TPU: earlier automatic selection clears to nil.
+        let redesignMenu = FilamentMenu(filaments: [pla], notice: notice)
+        XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: redesignMenu, for: "h3c", keeping: plaSuggested, userPicked: false, previousNotice: nil))
+        // Explicit user tap under this notice survives refresh while notice stays.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: redesignMenu, for: "h3c", keeping: pla, userPicked: true, previousNotice: notice), 0)
+        // Once TPU is loaded and notice clears, suggested TPU is selected.
+        XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: FilamentMenu(filaments: [pla, tpuSuggested]), for: "h3c", keeping: pla, userPicked: true, previousNotice: notice), 5)
+    }
+
+    func testTargetPrinterSelectionRespectsCatalogAndCapabilityOnPhone() {
+        let empty = TargetPrinterSelection.resolve(
+            destinationIds: [],
+            resolvedDefaultId: "current",
+            resolvedSeedOrDraftId: "current",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(empty.showsPicker)
+        XCTAssertNil(empty.createDestinationId)
+
+        let one = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertFalse(one.showsPicker)
+        XCTAssertNil(one.createDestinationId)
+
+        let untouchedTwo = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "removed",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertTrue(untouchedTwo.showsPicker)
+        XCTAssertEqual(untouchedTwo.displayedId, "p1s")
+        XCTAssertNil(untouchedTwo.createDestinationId)
+
+        let explicitTwo = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: true
+        )
+        XCTAssertEqual(explicitTwo.createDestinationId, "h3c")
+
+        let olderTwoDraft = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertNil(olderTwoDraft.createDestinationId)
+        XCTAssertEqual(olderTwoDraft.fallbackSelectPrinterId, "h3c")
+
+        let olderTwoScan = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: nil,
+            resolvedExplicitId: "h3c",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: true
+        )
+        XCTAssertNil(olderTwoScan.createDestinationId)
+        XCTAssertEqual(olderTwoScan.makeFromScanUnsupportedMessage, TargetPrinterSelection.updateForMakeFromScanPrinter)
     }
 }
