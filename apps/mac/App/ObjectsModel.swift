@@ -59,7 +59,11 @@ protocol ObjectsCompanion: Sendable {
     func print(_ id: String, checked: Bool) async throws -> Project
     func answerPrintConfirmation(_ id: String, confirmationId: String, answer: PrintConfirmationAnswer) async throws -> Project
     func start(_ id: String) async throws -> Project
+    func cancelPass(_ id: String) async throws -> Project
     func delete(_ id: String) async throws
+    func spareFilaments() async throws -> [SpareFilament]
+    func printerFilaments(destinationId: String) async throws -> LoadedSpools
+    func setPrinterSlot(destinationId: String, amsId: Int?, trayId: Int?, external: Bool, nozzle: String?, libraryFilamentId: String?, clear: Bool) async throws -> LoadedSpools?
     /// What the companion can do (capability flags) and the phones paired with it, for the footer and gating.
     func status() async throws -> ControlStatus
     func devices() async throws -> [ControlDevice]
@@ -72,7 +76,7 @@ protocol ObjectsCompanion: Sendable {
     func addPhotoFile(_ id: String, path: String, forMessage: Bool) async throws -> String
     func correct(_ id: String, note: String, photos: [String]) async throws -> Project
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project
-    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate
     func control(_ id: String, _ action: PrintControl) async throws -> Project
     /// PRD §8.11: the objects with what a published model adds (credit, files, the Ask's type).
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras])
@@ -90,6 +94,10 @@ protocol ObjectsCompanion: Sendable {
 
 extension ObjectsCompanion {
     func locate(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
+    func cancelPass(_ id: String) async throws -> Project { throw ControlClientError.unavailable }
+    func spareFilaments() async throws -> [SpareFilament] { [] }
+    func printerFilaments(destinationId: String) async throws -> LoadedSpools { throw ControlClientError.unavailable }
+    func setPrinterSlot(destinationId: String, amsId: Int?, trayId: Int?, external: Bool, nozzle: String?, libraryFilamentId: String?, clear: Bool) async throws -> LoadedSpools? { throw ControlClientError.unavailable }
     func makeFromScan(_ id: String, kind: String, instructions: String, fit: ProjectFit?) async throws -> Project { throw ControlClientError.unavailable }
 }
 
@@ -130,6 +138,9 @@ extension ObjectsCompanion {
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project { throw ControlClientError.unavailable }
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate {
         throw ControlClientError.unavailable
+    }
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String?, libraryFilamentIds: [String?]?) async throws -> PrintEstimate {
+        try await estimate(id, destinationId: destinationId, quality: quality, strength: strength, copies: copies, filaments: filaments, modelVersion: modelVersion, colour: colour, pauseBeforeLayers: pauseBeforeLayers)
     }
     func control(_ id: String, _ action: PrintControl) async throws -> Project { throw ControlClientError.unavailable }
     func objectsWithExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) { (try await objects(), [:]) }
@@ -207,7 +218,16 @@ struct SocketObjects: ObjectsCompanion {
         try await ControlClient(socketPath:path).answerPrintConfirmation(id, confirmationId:confirmationId, answer:answer)
     }
     func start(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).startObject(id) }
+    func cancelPass(_ id: String) async throws -> Project { try await ControlClient(socketPath:path).cancelPass(id) }
     func delete(_ id: String) async throws { try await ControlClient(socketPath:path).deleteObject(id) }
+    func spareFilaments() async throws -> [SpareFilament] { try await ControlClient(socketPath:path).spareFilaments() }
+    func printerFilaments(destinationId: String) async throws -> LoadedSpools {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "printers.filaments")).printerFilaments(destinationId: destinationId)
+    }
+    func setPrinterSlot(destinationId: String, amsId: Int?, trayId: Int?, external: Bool, nozzle: String?, libraryFilamentId: String?, clear: Bool) async throws -> LoadedSpools? {
+        try await ControlClient(socketPath: path, timeout: ControlClient.timeout(for: "printers.setSlot"))
+            .setPrinterSlot(destinationId: destinationId, amsId: amsId, trayId: trayId, external: external, nozzle: nozzle, libraryFilamentId: libraryFilamentId, clear: clear)
+    }
     func status() async throws -> ControlStatus { try await ControlClient(socketPath:path).status() }
     func devices() async throws -> [ControlDevice] { try await ControlClient(socketPath:path).devices() }
     func aiProvider() async -> String? {
@@ -229,8 +249,8 @@ struct SocketObjects: ObjectsCompanion {
     func print(_ id: String, checked: Bool, settings: PrintSettings) async throws -> Project {
         try await ControlClient(socketPath:path, timeout:30).printObject(id, checked:checked, settings:settings, overrideDefaults:true)
     }
-    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int]) async throws -> PrintEstimate {
-        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.estimate")).estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers)
+    func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament], modelVersion: String?, colour: PrintSettings.Colour?, pauseBeforeLayers: [Int], libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) async throws -> PrintEstimate {
+        try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:"objects.estimate")).estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds)
     }
     func control(_ id: String, _ action: PrintControl) async throws -> Project {
         try await ControlClient(socketPath:path, timeout:ControlClient.timeout(for:action.method)).controlPrint(id, action)
@@ -385,6 +405,23 @@ struct SocketObjects: ObjectsCompanion {
 
     func colourMapping(_ id: String) async throws -> ColourMapping { try await companion.colourMapping(id) }
 
+    func spareFilaments() async throws -> [SpareFilament] { try await companion.spareFilaments() }
+
+    func printerFilaments(destinationId: String) async throws -> LoadedSpools {
+        try await companion.printerFilaments(destinationId: destinationId)
+    }
+
+    func setPrinterSlot(destinationId: String, address: MacSpoolSlotAddress, libraryFilamentId: String?) async throws -> LoadedSpools? {
+        try await companion.setPrinterSlot(destinationId: destinationId, amsId: address.amsId, trayId: address.trayId,
+                                           external: address.external, nozzle: address.nozzle,
+                                           libraryFilamentId: libraryFilamentId, clear: libraryFilamentId == nil)
+    }
+
+    /// Cancels an active or queued design/cleanup pass (`objects.cancelPass`).
+    @discardableResult func cancelPass(_ id: String) async -> Bool {
+        await change(id) { try await self.companion.cancelPass(id) }
+    }
+
     /// The previewed printer, for a companion that checks it before printing (`capabilities.defaultPrinter`); an older one
     /// refuses the field.
     private func expected(_ destinationId: String?) -> String? { capabilities?.defaultPrinter == true ? destinationId : nil }
@@ -454,8 +491,9 @@ struct SocketObjects: ObjectsCompanion {
 
     /// The slice estimate for the sheet; nil when the companion can't give one (the sheet says so).
     func estimate(_ id: String, destinationId: String?, quality: PrintSettings.Quality, strength: PrintSettings.Strength, copies: Int?, filaments: [PrinterFilament] = [], modelVersion: String? = nil,
-                  colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = []) async throws -> PrintEstimate {
-        try await companion.estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers)
+                  colour: PrintSettings.Colour? = nil, pauseBeforeLayers: [Int] = [],
+                  libraryFilamentId: String? = nil, libraryFilamentIds: [String?]? = nil) async throws -> PrintEstimate {
+        try await companion.estimate(id, destinationId:destinationId, quality:quality, strength:strength, copies:copies, filaments:filaments, modelVersion:modelVersion, colour:colour, pauseBeforeLayers:pauseBeforeLayers, libraryFilamentId:libraryFilamentId, libraryFilamentIds:libraryFilamentIds)
     }
 
     /// Pause, resume or stop a print (`capabilities.printControl`). The printer MCP may ask its own confirmation first.
@@ -806,9 +844,9 @@ struct SocketObjects: ObjectsCompanion {
     func makePlate(_ plan: PlatePlan) async throws -> Project {
         let items = plan.items
         let ids = Set(items.map(\.id))
-        guard ids.count >= 2, ids.count == items.count, ids.count <= PlatePlan.limit,
+        guard items.count >= 2, items.count <= PlatePlan.limit,
               working.isDisjoint(with: ids) else {
-            throw ControlRemoteError(code: "conflict", message: "Choose at least two available projects for the plate.")
+            throw ControlRemoteError(code: "conflict", message: "Choose at least two available models for the plate.")
         }
         guard let source = objects.first(where: { $0.id == plan.id }), let destination = printDestination(for: source),
               destination.id == plan.printer.id, destination.capabilities?.plateLayout == true else {

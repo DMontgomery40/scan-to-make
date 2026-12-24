@@ -52,6 +52,7 @@ struct ModelStage: View {
     @State private var simulatedLiveFailure = false
     #endif
     @State private var posterIdentity: String?
+    @State private var posterGeometryIdentity: String?
     @State private var retryGeneration = 0
     /// The model for this identity loaded with geometry (the stage's state for VoiceOver and UI tests).
     @State private var meshReady = false
@@ -64,6 +65,7 @@ struct ModelStage: View {
     @State private var starts = BodyKick()
     @State private var urlTrace = BodyKick()
 
+    private var geometryIdentity: String { "\(url?.absoluteString ?? "empty")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats)#\(parts.map(\.url.absoluteString).joined(separator: "|"))" }
     private var identity: String { "\(url?.absoluteString ?? "empty")#\(tint?.description ?? "default")#\(twoTone)#\(yaw)#\(pitch)#\(fit)#\(object?.absoluteString ?? "")#\(seats)#\(StagePart.key(parts))" }
     /// One load per model, scene and Try Again.
     private var startKey: String { "\(identity)#\(scenePhase)#\(retryGeneration)" }
@@ -165,18 +167,22 @@ struct ModelStage: View {
     private func start() {
         guard scenePhase == .active else { return }
         let wanted = identity
+        let wantedGeometry = geometryIdentity
         wantedIdentity = wanted
         resetTurn()
         failed = false; meshReady = false
-        if posterIdentity != identity { poster = nil }
+        // Keep the previous tinted still on screen while a new colour renders for the exact same mesh, so tapping
+        // spools in PrintSheet never flashes blank.
+        if posterGeometryIdentity != wantedGeometry { poster = nil; posterIdentity = nil }
         // The still this phone already drew of this model: on the stage at once on a revisit (#720).
-        if poster == nil, let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
-            poster = hit; posterIdentity = wanted; MediaTrace.record("poster.hit", ["at": "stage-start"])
+        if let hit = ModelPoster.cached(key: wanted, yaw: yaw, pitch: pitch, fit: fit) {
+            poster = hit; posterIdentity = wanted; posterGeometryIdentity = wantedGeometry
+            MediaTrace.record("poster.hit", ["at": "stage-start"])
         }
         loadJob?.cancel()
         loadJob = nil
         guard let url, scenePhase == .active else { return }
-        if poster != nil, measured == nil {
+        if posterIdentity == wanted, poster != nil, measured == nil {
             // A revisit can display its exact still without parsing and
             // uploading the full model. Live interaction still loads it.
             meshReady = true
@@ -210,7 +216,7 @@ struct ModelStage: View {
                 if UserDefaults.standard.bool(forKey: "CounterpartFailPoster") { image = nil }
                 #endif
                 guard stillWanted(), !Task.isCancelled else { return }
-                if let image { poster = image; posterIdentity = wanted; drawn?() }
+                if let image { poster = image; posterIdentity = wanted; posterGeometryIdentity = wantedGeometry; drawn?() }
                 // The model loaded, so it turns live; the Mac's picture stays until then (#606). Only a stage with no other
                 // picture that never turns (the starters') says it couldn't be shown.
                 if image == nil, !hasPlaceholder, !interactive { failed = true; starts.failed(key); undrawable?() }
@@ -257,7 +263,7 @@ struct ModelStage: View {
     }
 
     @ViewBuilder private var still: some View {
-        if let poster = poster ?? cachedPoster {
+        if let poster = cachedPoster ?? poster {
             Image(decorative: poster, scale: 1).resizable().scaledToFit()
         } else if let placeholder {
             placeholder

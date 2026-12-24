@@ -1,48 +1,356 @@
 import SwiftUI
 import AppKit
+import CounterpartKit
 #if canImport(ControlKit)
 import ControlKit
 #endif
 
-/// Spares are a design reference for the whole library, independent of each printer’s live inventory.
+/// Words and rules for Filament Library filaments, shared by the library, the print sheet and a printer's slots.
+enum FilamentWords {
+    /// The polymer a material is, as the companion compares a library filament with a loaded spool (`polymerFamily` in
+    /// filament-library.ts): "PLA Wood" is PLA, while a carbon-fiber blend is a family of its own.
+    static func family(_ material: String) -> String {
+        let name = material.uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        func starts(_ pattern: String) -> Bool { name.range(of: "^" + pattern + "\\b", options: .regularExpression) != nil }
+        let blends = [("PLA[- ]?(CF|GF)", "PLA-CF"), ("PETG[- ]?(CF|GF)", "PETG-CF"), ("ABS[- ]?(CF|GF)", "ABS-GF"), ("ASA[- ]?(CF|GF)", "ASA-CF"),
+                      ("(PA|PA6|PA12|PAHT)[- ]?(CF|GF)", "PA-CF")]
+        if let blend = blends.first(where: { starts($0.0) }) { return blend.1 }
+        for plain in ["PLA", "PETG", "TPU", "ABS", "ASA"] where starts(plain) { return plain }
+        if starts("(PA|PA6|PA12|PAHT|NYLON)") { return "PA" }
+        return ["PC", "PVA", "BVOH", "HIPS", "PP"].first { starts($0) } ?? name
+    }
+
+    /// The library filaments a loaded spool can be printed with; all of them when the printer doesn't say what is loaded.
+    static func compatible(_ library: [SpareFilament], with loaded: String?) -> [SpareFilament] {
+        guard let loaded else { return library }
+        return library.filter { family($0.material) == family(loaded) }
+    }
+
+    static func title(_ spool: SpareFilament) -> String { spool.name ?? spool.material }
+
+    /// "Bambu Lab · PETG · Matte", under the title; its color when there is nothing else to say. A finish that only repeats
+    /// the opacity is left to the badge beside it.
+    static func detail(_ spool: SpareFilament) -> String {
+        let finish = spool.resolvedOpacity != .opaque && spool.finish?.caseInsensitiveCompare(spool.resolvedOpacity.title) == .orderedSame ? nil : spool.finish
+        let words = [spool.vendor, spool.name == nil ? nil : spool.material, finish].compactMap { $0 }.filter { !$0.isEmpty }
+        return words.isEmpty ? (spool.resolvedOpacity == .clear ? "No color" : spool.colour) : words.joined(separator: " · ")
+    }
+
+    static func matches(_ spool: SpareFilament, _ query: String) -> Bool {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        let text = [spool.name, spool.vendor, spool.material, spool.finish, spool.colour, spool.notes, spool.resolvedOpacity.title].compactMap { $0 }.joined(separator: " ")
+        return words.allSatisfy { text.localizedCaseInsensitiveContains($0) }
+    }
+
+    /// The companion's starting settings for a material that came from no preset.
+    static func fallback(_ material: String, opacity: FilamentOpacity, in defaults: [String: FilamentSlicerSettings]) -> FilamentSlicerSettings? {
+        let family = family(material)
+        if family == "PETG", opacity != .opaque || material.localizedCaseInsensitiveContains("translucent"), let translucent = defaults["PETG TRANSLUCENT"] {
+            return translucent
+        }
+        return defaults[family] ?? defaults[String(family.prefix { $0 != "-" })]
+    }
+
+    static func imported(_ count: Int) -> String {
+        switch count {
+        case 0: return "Nothing new to import. Filaments you saved in Bambu Studio or OrcaSlicer show here."
+        case 1: return "Imported 1 filament from your slicer."
+        default: return "Imported \(count) filaments from your slicer."
+        }
+    }
+}
+
+/// How the slot API names a place (`printers.setSlot`), from the slot number the printer MCP reports.
+struct MacSpoolSlotAddress: Equatable, Sendable {
+    var amsId: Int?, trayId: Int?
+    var external = false
+    /// Which nozzle an external spool feeds, on a printer that reports one for each.
+    var nozzle: String?
+
+    /// Nil when the MCP takes no declaration for that place, such as an external feed beside an AMS-3H rack.
+    init?(slot: Int, in places: SpoolPlaces) {
+        switch slot {
+        case 0...15: amsId = slot / 4; trayId = slot % 4
+        case 28...36: amsId = 32; trayId = slot - 28
+        case 128...135: amsId = slot; trayId = 0
+        case 254, 255:
+            guard !places.rack.contains(where: { (28...36).contains($0.slot) }) else { return nil }
+            external = true
+            // Only a printer with two nozzles reports 255: the main one's spool, with 254 the deputy's.
+            if places.external.contains(where: { $0.slot == 255 }) { nozzle = slot == 255 ? "main" : "deputy" }
+        default: return nil
+        }
+    }
+}
+
+struct OpacityBadge: View {
+    let opacity: FilamentOpacity
+    var body: some View {
+        Text(opacity.title).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
+    }
+}
+
+struct FilamentSummaryRow: View {
+    let spool: SpareFilament
+    var body: some View {
+        HStack(spacing: 12) {
+            SpoolDot(spool, size: 30)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(FilamentWords.title(spool)).font(.headline).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text(FilamentWords.detail(spool)).font(.caption).foregroundStyle(.secondary)
+                    if spool.resolvedOpacity != .opaque { OpacityBadge(opacity: spool.resolvedOpacity) }
+                }
+                if let summary = spool.settingsSummary {
+                    Text(summary).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// One slicer setting as the editor shows it, with the range the companion accepts.
+struct SlicerField: Identifiable {
+    enum Value { case whole(WritableKeyPath<FilamentSlicerSettings, Int?>), decimal(WritableKeyPath<FilamentSlicerSettings, Double?>) }
+    let id: String
+    let title: String
+    var unit = ""
+    let range: ClosedRange<Double>
+    let value: Value
+
+    struct Group: Identifiable { let id: String, title: String, symbol: String, fields: [SlicerField] }
+
+    private static func whole(_ id: String, _ title: String, _ unit: String, _ range: ClosedRange<Double>, _ path: WritableKeyPath<FilamentSlicerSettings, Int?>) -> Self {
+        .init(id: id, title: title, unit: unit, range: range, value: .whole(path))
+    }
+    private static func decimal(_ id: String, _ title: String, _ unit: String, _ range: ClosedRange<Double>, _ path: WritableKeyPath<FilamentSlicerSettings, Double?>) -> Self {
+        .init(id: id, title: title, unit: unit, range: range, value: .decimal(path))
+    }
+
+    static let groups: [Group] = [
+        Group(id: "temperatures", title: "Temperatures", symbol: "thermometer.medium", fields: [
+            whole("nozzleTempInitial", "Nozzle, first layer", "°C", 1...350, \.nozzleTempInitial),
+            whole("nozzleTemp", "Nozzle, other layers", "°C", 1...350, \.nozzleTemp),
+            whole("nozzleTempMin", "Nozzle minimum", "°C", 1...350, \.nozzleTempMin),
+            whole("nozzleTempMax", "Nozzle maximum", "°C", 1...350, \.nozzleTempMax),
+            whole("bedTempTexturedInitial", "Textured PEI, first layer", "°C", 0...150, \.bedTempTexturedInitial),
+            whole("bedTempTextured", "Textured PEI, other layers", "°C", 0...150, \.bedTempTextured),
+            whole("bedTempSmoothInitial", "Smooth PEI, first layer", "°C", 0...150, \.bedTempSmoothInitial),
+            whole("bedTempSmooth", "Smooth PEI, other layers", "°C", 0...150, \.bedTempSmooth),
+            whole("bedTempCoolInitial", "Cool plate, first layer", "°C", 0...150, \.bedTempCoolInitial),
+            whole("bedTempCool", "Cool plate, other layers", "°C", 0...150, \.bedTempCool),
+            whole("bedTempSuperTackInitial", "SuperTack plate, first layer", "°C", 0...150, \.bedTempSuperTackInitial),
+            whole("bedTempSuperTack", "SuperTack plate, other layers", "°C", 0...150, \.bedTempSuperTack),
+            whole("bedTempEngInitial", "Engineering plate, first layer", "°C", 0...150, \.bedTempEngInitial),
+            whole("bedTempEng", "Engineering plate, other layers", "°C", 0...150, \.bedTempEng),
+            whole("chamberTemp", "Chamber", "°C", 0...100, \.chamberTemp),
+            whole("softeningTemp", "Softening temperature", "°C", 20...300, \.softeningTemp),
+        ]),
+        Group(id: "flow", title: "Flow and Speed", symbol: "speedometer", fields: [
+            decimal("flowRatio", "Flow ratio", "", 0.5...1.5, \.flowRatio),
+            decimal("maxVolumetricSpeed", "Maximum volumetric speed", "mm³/s", 0.5...100, \.maxVolumetricSpeed),
+            decimal("pressureAdvance", "Pressure advance", "", 0...2, \.pressureAdvance),
+            decimal("diameterMm", "Diameter", "mm", 1.5...3, \.diameterMm),
+            decimal("density", "Density", "g/cm³", 0.5...5, \.density),
+            decimal("shrinkagePct", "Shrinkage", "%", 80...120, \.shrinkagePct),
+            decimal("costPerKg", "Cost", "$/kg", 0...10_000, \.costPerKg),
+        ]),
+        Group(id: "cooling", title: "Cooling", symbol: "fan", fields: [
+            whole("fanMinSpeed", "Minimum fan speed", "%", 0...100, \.fanMinSpeed),
+            whole("fanMaxSpeed", "Maximum fan speed", "%", 0...100, \.fanMaxSpeed),
+            whole("noCoolingFirstLayers", "No cooling for the first", "layers", 0...100, \.noCoolingFirstLayers),
+            whole("fullFanSpeedLayer", "Full fan speed at layer", "", 0...100, \.fullFanSpeedLayer),
+            decimal("slowDownLayerTime", "Slow down below layer time", "s", 0...300, \.slowDownLayerTime),
+            decimal("slowDownMinSpeed", "Minimum print speed", "mm/s", 1...500, \.slowDownMinSpeed),
+            whole("overhangFanSpeed", "Overhang fan speed", "%", 0...100, \.overhangFanSpeed),
+            whole("auxFanSpeed", "Auxiliary fan speed", "%", 0...100, \.auxFanSpeed),
+            whole("exhaustFanSpeed", "Exhaust fan speed", "%", 0...100, \.exhaustFanSpeed),
+        ]),
+        Group(id: "retraction", title: "Retraction and Drying", symbol: "arrow.up.and.down", fields: [
+            decimal("retractionLength", "Retraction length", "mm", 0...15, \.retractionLength),
+            decimal("retractionSpeed", "Retraction speed", "mm/s", 1...150, \.retractionSpeed),
+            decimal("zHop", "Z-hop", "mm", 0...10, \.zHop),
+            decimal("wipeDistance", "Wipe distance", "mm", 0...20, \.wipeDistance),
+            whole("dryingTemp", "Drying temperature", "°C", 30...120, \.dryingTemp),
+            whole("dryingHours", "Drying time", "hours", 1...72, \.dryingHours),
+            whole("requiredNozzleHrc", "Required nozzle hardness", "HRC", 0...100, \.requiredNozzleHrc),
+        ]),
+    ]
+    static let all = groups.flatMap(\.fields)
+
+    func text(in settings: FilamentSlicerSettings) -> String {
+        switch value {
+        case .whole(let path): return settings[keyPath: path].map(String.init) ?? ""
+        case .decimal(let path): return settings[keyPath: path].map(Self.plain) ?? ""
+        }
+    }
+    static func plain(_ number: Double) -> String { number == number.rounded() && abs(number) < 1e9 ? String(Int(number)) : String(number) }
+}
+
+/// The slicer settings while they are being typed.
+struct SlicerSettingsDraft: Equatable {
+    var texts: [String: String] = [:]
+    var wipe: Bool?
+
+    init(_ settings: FilamentSlicerSettings = .init()) {
+        for field in SlicerField.all { let text = field.text(in: settings); if !text.isEmpty { texts[field.id] = text } }
+        wipe = settings.wipe
+    }
+
+    subscript(_ field: SlicerField) -> String {
+        get { texts[field.id] ?? "" }
+        set { texts[field.id] = newValue.isEmpty ? nil : newValue }
+    }
+
+    private func number(_ field: SlicerField) -> Double? {
+        Double(self[field].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
+    }
+    private func isBlank(_ field: SlicerField) -> Bool { self[field].trimmingCharacters(in: .whitespaces).isEmpty }
+
+    func problem(_ field: SlicerField) -> String? {
+        guard !isBlank(field) else { return nil }
+        let unit = field.unit.isEmpty ? "" : field.unit == "%" || field.unit == "°C" ? field.unit : " \(field.unit)"
+        let range = "\(SlicerField.plain(field.range.lowerBound)) to \(SlicerField.plain(field.range.upperBound))\(unit)"
+        guard let number = number(field), number.isFinite else { return "\(field.title): enter a number from \(range)." }
+        if case .whole = field.value, number != number.rounded() { return "\(field.title): enter a whole number from \(range)." }
+        return field.range.contains(number) ? nil : "\(field.title): use \(range)."
+    }
+    var problem: String? { SlicerField.all.lazy.compactMap { problem($0) }.first }
+
+    var settings: FilamentSlicerSettings {
+        var settings = FilamentSlicerSettings()
+        for field in SlicerField.all where !isBlank(field) && problem(field) == nil {
+            guard let number = number(field) else { continue }
+            switch field.value {
+            case .whole(let path): settings[keyPath: path] = Int(number)
+            case .decimal(let path): settings[keyPath: path] = number
+            }
+        }
+        settings.wipe = wipe
+        return settings
+    }
+}
+
+/// A filament being added or changed: a preset fills everything, a material brings its usual settings while they are
+/// still nobody's own, and Clear has no color.
+struct FilamentDraft: Equatable {
+    var form: SpareFilamentForm
+    var slicer: SlicerSettingsDraft
+    private(set) var presetName: String?
+    private var filled: SlicerSettingsDraft?
+    private(set) var filledFor: String?
+    private var solidColour: String
+
+    init(_ form: SpareFilamentForm) {
+        self.form = form
+        slicer = .init(form.settings)
+        solidColour = form.opacity == .clear ? "#808080" : form.colour
+    }
+
+    var saved: SpareFilamentForm { var form = form; form.settings = slicer.settings; return form }
+    var problem: String? { slicer.problem ?? saved.problem }
+    var usesTypicalSettings: Bool { filled != nil && slicer == filled }
+
+    mutating func setOpacity(_ opacity: FilamentOpacity) {
+        guard opacity != form.opacity else { return }
+        if form.opacity != .clear, form.hex != nil { solidColour = form.colour }
+        form.opacity = opacity
+        form.colour = opacity == .clear ? "#00000000" : solidColour
+    }
+
+    mutating func apply(_ preset: FilamentPreset) {
+        if form.name == presetName { form.name = "" }
+        let colour = form.opacity == .clear ? solidColour : form.colour
+        form.apply(preset: preset)
+        if preset.defaultColour == nil, form.opacity != .clear { form.colour = colour }
+        if form.opacity != .clear { solidColour = form.colour }
+        slicer = .init(preset.settings)
+        presetName = preset.displayName
+        filled = nil; filledFor = nil
+    }
+
+    mutating func fillTypical(_ defaults: [String: FilamentSlicerSettings]) {
+        guard form.basePreset == nil, form.id == nil, slicer == SlicerSettingsDraft() || usesTypicalSettings else { return }
+        let settings = FilamentWords.fallback(form.material, opacity: form.opacity, in: defaults)
+        slicer = settings.map { SlicerSettingsDraft($0) } ?? .init()
+        filled = settings == nil ? nil : slicer
+        filledFor = settings == nil ? nil : FilamentWords.family(form.material)
+    }
+}
+
+/// Your filaments, kept on this Mac: what each one is, how it looks and the slicer settings it prints with. Designs can
+/// suggest them, a print can use their settings, and a printer's slot can be set to one.
 struct SpareFilamentLibrary: View {
     static let settingsChangedNotification = Notification.Name("com.scantomake.mac.settingsChanged")
     @Environment(\.dismiss) private var dismiss
     private let socketPath: String
+    private let presetPrinter: String?
     @State private var spools: [SpareFilament]?
-    @State private var form = SpareFilamentForm()
+    @State private var draft = FilamentDraft(.init())
     @State private var editing = false
+    @State private var pickingPreset = false
     @State private var removing: SpareFilament?
     @State private var busy = false
     @State private var problem: String?
+    @State private var note: String?
     @State private var search = ""
     @State private var pendingReload = false
+    @State private var catalog: FilamentPresetsCatalog?
+    @State private var catalogProblem: String?
+    @State private var openGroups: Set<String> = ["temperatures"]
 
-    private enum Operation { case read, save(SpareFilamentForm), remove(String) }
+    private enum Operation { case read, save(SpareFilamentForm), remove(String), bringIn }
 
-    init(socketPath: String) {
+    private static let materials = ["PLA", "PETG", "TPU", "ABS", "ASA", "PC", "PA", "PLA-CF", "PETG-CF", "PA-CF"]
+    private static let finishes = ["Basic", "Matte", "Silk", "Translucent", "Glow", "Wood", "Marble", "CF"]
+
+    init(socketPath: String, presetPrinter: String? = nil) {
         self.socketPath = socketPath
+        self.presetPrinter = presetPrinter
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(editing ? (form.id == nil ? "Add Spare Spool" : "Edit Spare Spool") : "Filament Library")
-                .font(.title2.bold())
-            Text("Counterpart can suggest these spares when designing a project. To print with one, load it into your printer first.")
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(editing ? (draft.form.id == nil ? "Add Filament" : "Edit Filament") : "Filament Library")
+                    .font(.title2.bold())
+                Spacer()
+                if !editing {
+                    Button("Import from Slicer", systemImage: "square.and.arrow.down") {
+                        Task { await perform(.bringIn) }
+                    }
+                    .disabled(busy || spools == nil)
+                    .help("Adds the filaments you saved in Bambu Studio or OrcaSlicer on this Mac, with their settings.")
+                    .accessibilityIdentifier("import-slicer-filaments")
+                }
+            }
+            Text(editing
+                 ? "Start from a slicer preset or fill in what’s printed on the spool. A blank setting is left to the slicer."
+                 : "Choose one of these when you print to use its slicer settings, or assign it to a printer slot. Load it into your printer first.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let note, !editing {
+                Label(note, systemImage: "checkmark.circle").font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("import-result")
+            }
             if editing { editor }
             else if let spools { library(spools) }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } else if editing, let issue = draft.problem {
+                Text(issue).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
                 if editing {
                     Button("Cancel") { editing = false; problem = nil }.keyboardShortcut(.cancelAction)
-                    Button("Save") { Task { await perform(.save(form)) } }
-                        .keyboardShortcut(.defaultAction).disabled(form.problem != nil)
+                    Button("Save") { Task { await perform(.save(draft.saved)) } }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut(.defaultAction).disabled(draft.problem != nil)
                         .accessibilityIdentifier("save-spare-filament")
                 } else {
                     if spools == nil && !busy {
@@ -50,7 +358,7 @@ struct SpareFilamentLibrary: View {
                     }
                     Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
                     if let spools {
-                        Button("Add Spool…", systemImage: "plus") { edit(nil) }
+                        Button("Add Filament…", systemImage: "plus") { edit(nil) }
                             .buttonStyle(.glassProminent).disabled(spools.count >= 256)
                             .accessibilityIdentifier("add-spare-filament")
                     }
@@ -58,7 +366,7 @@ struct SpareFilamentLibrary: View {
             }
             .controlSize(.large)
         }
-        .padding(24).frame(width: 530).tint(.filament)
+        .padding(24).frame(width: 620, height: editing ? 640 : 500).tint(.filament)
         .disabled(busy).interactiveDismissDisabled(busy || editing)
         .task { await perform(.read) }
         .onReceive(NotificationCenter.default.publisher(for: Self.settingsChangedNotification)) { _ in
@@ -69,75 +377,191 @@ struct SpareFilamentLibrary: View {
         .onChange(of: editing) { reloadIfPending() }
         .onChange(of: removing) { reloadIfPending() }
         .onChange(of: busy) { reloadIfPending() }
-        .confirmationDialog("Remove this spare?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+        .onChange(of: draft.form.material) { fillTypical() }
+        .onChange(of: draft.form.opacity) { fillTypical() }
+        .onChange(of: catalog) { fillTypical() }
+        .sheet(isPresented: $pickingPreset) {
+            MacFilamentPresetPicker(catalog: catalog, problem: catalogProblem, retry: { Task { await loadCatalog() } }) { preset in
+                draft.apply(preset)
+            }
+        }
+        .confirmationDialog("Remove this filament?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                             titleVisibility: .visible, presenting: removing) { spool in
             Button("Remove", role: .destructive) { Task { await perform(.remove(spool.id)) } }
             Button("Cancel", role: .cancel) {}
         } message: { spool in
-            Text("\(spool.name ?? spool.material) (\(spool.colour)) will be removed from the library. Your printer settings stay the same.")
+            Text("\(FilamentWords.title(spool)) and its settings will be removed from the library. Your printer and slicer stay the same.")
         }
     }
 
     @ViewBuilder private func library(_ spools: [SpareFilament]) -> some View {
         if spools.isEmpty {
-            ContentUnavailableView("No spare spools yet", systemImage: "swatchpalette",
-                                   description: Text("Add the material and color from a spool’s label."))
-                .frame(height: 180)
+            ContentUnavailableView("No filaments yet", systemImage: "swatchpalette",
+                                   description: Text("Add one from its label, from a slicer preset, or import your saved slicer filaments."))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            let filtered = spools.filter { spool in
-                search.isEmpty || [spool.material, spool.colour, spool.name ?? ""].contains { $0.localizedCaseInsensitiveContains(search) }
-            }
-            TextField("Find a material, color or name", text: $search).textFieldStyle(.roundedBorder)
+            let filtered = spools.filter { FilamentWords.matches($0, search) }
+            TextField("Find a name, brand, material or color", text: $search).textFieldStyle(.roundedBorder)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if filtered.isEmpty { Text("No matching spools.").foregroundStyle(.secondary).padding() }
+                    if filtered.isEmpty { Text("No matching filaments.").foregroundStyle(.secondary).padding() }
                     ForEach(filtered) { spool in
                         HStack(spacing: 12) {
-                            SpoolDot(hex: spool.colour)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(spool.name ?? spool.material).font(.headline).lineLimit(2)
-                                Text(spool.name == nil ? spool.colour : "\(spool.material) · \(spool.colour)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Edit…") { edit(spool) }.accessibilityLabel("Edit \(spool.name ?? spool.material)")
+                            FilamentSummaryRow(spool: spool)
+                            Button("Edit…") { edit(spool) }.accessibilityLabel("Edit \(FilamentWords.title(spool))")
                             Button("Remove", systemImage: "trash", role: .destructive) { removing = spool }
-                                .labelStyle(.iconOnly).accessibilityLabel("Remove \(spool.name ?? spool.material)").help("Remove spare spool")
+                                .labelStyle(.iconOnly).accessibilityLabel("Remove \(FilamentWords.title(spool))").help("Remove filament")
                         }
-                        .padding(.vertical, 9).padding(.horizontal, 5)
+                        .padding(.vertical, 8).padding(.horizontal, 5)
                         Divider()
                     }
                 }
             }
-            .frame(height: 250)
-            if spools.count >= 256 { Text("The library holds 256 spools. Remove a spare to add another.").font(.caption) }
+            .frame(maxHeight: .infinity)
+            if spools.count >= 256 { Text("The library holds 256 filaments. Remove one to add another.").font(.caption) }
         }
     }
 
     private var editor: some View {
-        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
-            GridRow {
-                Text("Material")
-                TextField("PLA Wood", text: $form.material).accessibilityLabel("Material")
-            }
-            GridRow {
-                Text("Color")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    ColorPicker("Color", selection: Binding(get: { Color(hex: form.hex ?? "#808080") }, set: { color in
-                        guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
-                        let bytes = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { UInt8(clamping: Int(($0 * 255).rounded())) }
-                        form.colour = String(format: "#%02X%02X%02X", bytes[0], bytes[1], bytes[2])
-                    }), supportsOpacity: false).labelsHidden()
-                    TextField("#RRGGBB", text: $form.colour).accessibilityLabel("Hex color").frame(width: 116).monospaced()
+                    Button("Start from Slicer Preset…", systemImage: "slider.horizontal.3") {
+                        pickingPreset = true
+                        if catalog == nil { Task { await loadCatalog() } }
+                    }
+                    .accessibilityIdentifier("spare-start-preset")
+                    if let preset = draft.presetName ?? draft.form.basePreset {
+                        Text(preset).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                }
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                    GridRow {
+                        Text("Material").frame(width: 72, alignment: .trailing)
+                        HStack(spacing: 6) {
+                            TextField("PLA", text: $draft.form.material).accessibilityLabel("Material")
+                            Menu {
+                                ForEach(Self.materials, id: \.self) { choice in Button(choice) { draft.form.material = choice } }
+                            } label: { Image(systemName: "chevron.up.chevron.down") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                        }
+                    }
+                    GridRow {
+                        Text("Name").frame(width: 72, alignment: .trailing)
+                        TextField("Optional, such as Walnut", text: $draft.form.name).accessibilityLabel("Name")
+                    }
+                    GridRow {
+                        Text("Brand").frame(width: 72, alignment: .trailing)
+                        TextField("Optional, such as Bambu Lab", text: $draft.form.vendor).accessibilityLabel("Brand")
+                    }
+                    GridRow {
+                        Text("Finish").frame(width: 72, alignment: .trailing)
+                        HStack(spacing: 6) {
+                            TextField("Optional, such as Matte", text: $draft.form.finish).accessibilityLabel("Finish")
+                            Menu {
+                                ForEach(Self.finishes, id: \.self) { choice in Button(choice) { draft.form.finish = choice } }
+                            } label: { Image(systemName: "chevron.up.chevron.down") }
+                            .menuStyle(.borderlessButton).fixedSize()
+                        }
+                    }
+                    GridRow {
+                        Text("Opacity").frame(width: 72, alignment: .trailing)
+                        Picker("Opacity", selection: Binding(get: { draft.form.opacity }, set: { draft.setOpacity($0) })) {
+                            ForEach(FilamentOpacity.allCases, id: \.self) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented).labelsHidden()
+                        .accessibilityIdentifier("spare-opacity")
+                    }
+                    GridRow {
+                        Text("Color").frame(width: 72, alignment: .trailing)
+                        HStack(spacing: 10) {
+                            SpoolDot(hex: draft.form.hex ?? "#808080", opacity: draft.form.opacity, size: 28)
+                            if draft.form.opacity == .clear {
+                                Text("Clear filament has no color.").font(.callout).foregroundStyle(.secondary)
+                            } else {
+                                ColorPicker("Color", selection: Binding(get: { Color(hex: draft.form.hex ?? "#808080") }, set: { color in
+                                    guard let rgb = NSColor(color).usingColorSpace(.sRGB) else { return }
+                                    let bytes = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { UInt8(clamping: Int(($0 * 255).rounded())) }
+                                    draft.form.colour = String(format: "#%02X%02X%02X", bytes[0], bytes[1], bytes[2])
+                                }), supportsOpacity: false).labelsHidden()
+                                TextField("#RRGGBB", text: $draft.form.colour).accessibilityLabel("Hex color").frame(width: 116).monospaced()
+                            }
+                        }
+                    }
+                    GridRow {
+                        Text("Notes").frame(width: 72, alignment: .trailing)
+                        TextField("Optional", text: $draft.form.notes).accessibilityLabel("Notes")
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Slicer Settings").font(.headline)
+                        Spacer()
+                        if draft.usesTypicalSettings, let family = draft.filledFor {
+                            Text("Typical \(family) settings — check against your spool’s label.").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    ForEach(SlicerField.groups) { group in
+                        DisclosureGroup(isExpanded: Binding(
+                            get: { openGroups.contains(group.id) },
+                            set: { if $0 { openGroups.insert(group.id) } else { openGroups.remove(group.id) } }
+                        )) {
+                            VStack(spacing: 6) {
+                                ForEach(group.fields) { field in
+                                    HStack(spacing: 8) {
+                                        Text(field.title)
+                                            .font(.callout)
+                                            .foregroundStyle(draft.slicer.problem(field) != nil ? .red : .primary)
+                                        Spacer()
+                                        TextField("–", text: Binding(get: { draft.slicer[field] }, set: { draft.slicer[field] = $0 }))
+                                            .textFieldStyle(.roundedBorder)
+                                            .multilineTextAlignment(.trailing).monospacedDigit()
+                                            .frame(width: 84)
+                                            .accessibilityLabel(field.unit.isEmpty ? field.title : "\(field.title), \(field.unit)")
+                                            .accessibilityIdentifier("spare-setting-\(field.id)")
+                                        Text(field.unit).font(.caption).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
+                                    }
+                                    if field.id == "zHop" {
+                                        HStack {
+                                            Text("Wipe while retracting").font(.callout)
+                                            Spacer()
+                                            Picker("Wipe while retracting", selection: $draft.slicer.wipe) {
+                                                Text("Slicer’s choice").tag(Bool?.none)
+                                                Text("On").tag(Bool?.some(true))
+                                                Text("Off").tag(Bool?.some(false))
+                                            }
+                                            .labelsHidden().frame(width: 140)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(.top, 6).padding(.leading, 12)
+                        } label: {
+                            Label(group.title, systemImage: group.symbol).font(.subheadline.weight(.medium))
+                        }
+                    }
                 }
             }
-            GridRow {
-                Text("Name")
-                TextField("Optional, such as Walnut", text: $form.name).accessibilityLabel("Spool name")
-            }
-            if let issue = form.problem { Text(issue).font(.caption).foregroundStyle(.secondary).gridCellColumns(2) }
+            .padding(.trailing, 8)
         }
-        .textFieldStyle(.roundedBorder)
+        .frame(maxHeight: .infinity)
+        .task { if catalog == nil { await loadCatalog() } }
+    }
+
+    private func fillTypical() { if let catalog { draft.fillTypical(catalog.fallbackDefaults) } }
+
+    private func loadCatalog() async {
+        catalogProblem = nil
+        do {
+            let client = try ControlClient(socketPath: socketPath, timeout: ControlClient.timeout(for: "filaments.presets"))
+            catalog = try await client.filamentPresets(destinationId: presetPrinter)
+        } catch {
+            if !Task.isCancelled { catalogProblem = error.localizedDescription }
+        }
     }
 
     private func reloadIfPending() {
@@ -147,8 +571,8 @@ struct SpareFilamentLibrary: View {
     }
 
     private func edit(_ spool: SpareFilament?) {
-        problem = nil
-        form = SpareFilamentForm(spool)
+        problem = nil; note = nil
+        draft = FilamentDraft(SpareFilamentForm(spool))
         editing = true
     }
 
@@ -158,21 +582,126 @@ struct SpareFilamentLibrary: View {
         problem = nil
         defer { busy = false }
         do {
-            let client = try ControlClient(socketPath: socketPath)
             switch operation {
-            case .read: spools = try await client.spareFilaments()
-            case .save(let draft): spools = try await client.saveSpareFilament(draft); search = ""
-            case .remove(let id): spools = try await client.removeSpareFilament(id)
+            case .read:
+                let client = try ControlClient(socketPath: socketPath)
+                spools = try await client.spareFilaments()
+            case .save(let saved):
+                let client = try ControlClient(socketPath: socketPath)
+                spools = try await client.saveSpareFilament(saved); search = ""; editing = false
+            case .remove(let id):
+                let client = try ControlClient(socketPath: socketPath)
+                spools = try await client.removeSpareFilament(id)
+            case .bringIn:
+                note = nil
+                let client = try ControlClient(socketPath: socketPath, timeout: ControlClient.timeout(for: "filaments.import"))
+                let result = try await client.importFilamentPresets(destinationId: presetPrinter)
+                spools = result.spools
+                note = FilamentWords.imported(result.imported)
             }
-            editing = false
         } catch {
             if case .read = operation { problem = error.localizedDescription }
             else if error is ControlClientError || (error as? ControlRemoteError)?.code == "timed-out" {
-                // A lost reply can follow a successful add. Read the library before offering another save.
                 editing = false
                 spools = nil
-                problem = "Counterpart couldn’t confirm the change. Reload the library to check your spares."
+                problem = "Counterpart couldn’t confirm the change. Reload the library to check your filaments."
             } else { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// The slicer's filament presets, yours before the slicer's own.
+struct MacFilamentPresetPicker: View {
+    let catalog: FilamentPresetsCatalog?
+    let problem: String?
+    let retry: () -> Void
+    let choose: (FilamentPreset) -> Void
+    @State private var query = ""
+    @State private var material = ""
+    @Environment(\.dismiss) private var dismiss
+
+    static func shown(_ presets: [FilamentPreset], query: String, material: String) -> (user: [FilamentPreset], system: [FilamentPreset]) {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        let matching = presets.filter { preset in
+            (material.isEmpty || FilamentWords.family(preset.material) == material)
+                && words.allSatisfy { "\(preset.displayName) \(preset.vendor) \(preset.material)".localizedCaseInsensitiveContains($0) }
+        }
+        return (matching.filter { $0.source == "user" }, matching.filter { $0.source != "user" })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Slicer Presets").font(.title3.bold())
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let catalog {
+                let shown = Self.shown(catalog.presets, query: query, material: material)
+                let materials = Set(catalog.presets.map { FilamentWords.family($0.material) }).sorted()
+                HStack {
+                    TextField("Name, brand or material", text: $query).textFieldStyle(.roundedBorder)
+                    if materials.count > 1 {
+                        Picker("Material", selection: $material) {
+                            Text("All").tag("")
+                            ForEach(materials, id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden().frame(width: 120)
+                    }
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if catalog.presets.isEmpty {
+                            Text("No slicer presets were found on this Mac. Fill in the settings yourself instead.")
+                                .foregroundStyle(.secondary).padding()
+                        } else if shown.user.isEmpty && shown.system.isEmpty {
+                            Text("No matching presets.").foregroundStyle(.secondary).padding()
+                        }
+                        if !shown.user.isEmpty {
+                            Text("Your Presets").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 6)
+                            rows(shown.user)
+                        }
+                        if !shown.system.isEmpty {
+                            Text("System Presets").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.vertical, 6)
+                            rows(shown.system)
+                        }
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            } else if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Button("Try Again", action: retry)
+                Spacer()
+            } else {
+                HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Reading your slicer’s presets…").foregroundStyle(.secondary) }
+                Spacer()
+            }
+        }
+        .padding(20).frame(width: 520, height: 480)
+    }
+
+    private func rows(_ presets: [FilamentPreset]) -> some View {
+        ForEach(presets) { preset in
+            Button { choose(preset); dismiss() } label: {
+                HStack(spacing: 12) {
+                    if let colour = preset.defaultColour {
+                        SpoolDot(hex: colour, opacity: preset.defaultOpacity, size: 24)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(preset.displayName).foregroundStyle(.primary)
+                        HStack(spacing: 6) {
+                            Text([preset.vendor, preset.material].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            if preset.defaultOpacity != .opaque { OpacityBadge(opacity: preset.defaultOpacity) }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 7).padding(.horizontal, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Divider()
         }
     }
 }

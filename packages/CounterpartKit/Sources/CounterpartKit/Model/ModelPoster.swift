@@ -23,12 +23,16 @@ extension StageMaterial {
         #if os(macOS)
         guard let rgb = base.tint.usingColorSpace(.sRGB) else { return material }
         let peak = max(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+        let alpha = rgb.alphaComponent
         #else
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
-        guard base.tint.getRed(&r, green: &g, blue: &b, alpha: nil) else { return material }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, alpha: CGFloat = 1
+        guard base.tint.getRed(&r, green: &g, blue: &b, alpha: &alpha) else { return material }
         let peak = max(r, g, b)
         #endif
-        if peak < 0.32 {
+        if alpha < 0.99 {
+            material.blending = .transparent(opacity: .init(scale: Float(max(0.18, alpha))))
+            material.roughness = 0.22
+        } else if peak < 0.32 {
             material.emissiveColor = .init(color: .white)
             material.emissiveIntensity = 0.055 * Float(min(1, (0.32 - peak) / 0.11))
         }
@@ -46,8 +50,8 @@ extension StageMaterial {
 
     private static let images: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
-        cache.countLimit = 8
-        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 24
+        cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
     private static let work = MediaWork<CGImage>(label: "poster", timeout: .seconds(15))

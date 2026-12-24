@@ -721,3 +721,250 @@ extension View {
         accessibilityRepresentation { Button(name, action: action) }
     }
 }
+
+/// Live printer spools (AMS rack + external spool) with non-RFID slot declaration from the Filament Library
+/// (`printers.filaments` / `printers.setSlot`).
+struct MacPrinterSpoolsSection: View {
+    let printer: PrinterDestination
+    let socketPath: String
+    /// The spool currently feeding an active print, if any (never declarable while in use).
+    var inUse: String? = nil
+    @State private var loaded: LoadedSpools?
+    @State private var loading = false
+    @State private var problem: String?
+    @State private var choosing: SpoolPlaces.Place?
+    @State private var expanded = false
+
+    private var canRead: Bool { printer.capabilities?.filaments != "none" && !printer.isOffline }
+
+    var body: some View {
+        if printer.capabilities?.filaments == "none" {
+            Text("\(printer.name) doesn’t report its filament. You’ll pick what’s loaded when you print.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            DisclosureGroup(isExpanded: $expanded) {
+                content.padding(.top, 6)
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Loaded spools").font(.callout.weight(.medium))
+                    if let count = loaded?.slotCount {
+                        Text(count).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if loading { ProgressView().controlSize(.mini) }
+                }
+            }
+            .onChange(of: expanded) { _, open in
+                if open && loaded == nil && canRead { Task { await refresh() } }
+            }
+            .sheet(item: $choosing) { place in
+                if let loaded, let address = MacSpoolSlotAddress(slot: place.slot, in: SpoolPlaces(loaded.counterpartReport)) {
+                    MacSlotFilamentSheet(printer: printer, place: place, address: address, socketPath: socketPath) { updated in
+                        if let updated { self.loaded = updated; self.problem = nil }
+                        else { Task { await refresh() } }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        let places = loaded.map { SpoolPlaces($0.counterpartReport) }
+        let active = places?.inUse(inUse)
+        VStack(alignment: .leading, spacing: 10) {
+            if printer.isOffline {
+                Text("\(printer.name) is offline. Its spools show here when it’s back.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if let places, !places.isEmpty {
+                if !places.rack.isEmpty {
+                    let cols = Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: places.columns)
+                    LazyVGrid(columns: cols, alignment: .leading, spacing: 10) {
+                        ForEach(places.rack) { place in
+                            slotCell(place, in: places, active: active)
+                        }
+                    }
+                }
+                if !places.external.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(places.external.count == 1 ? "External spool" : "External spools")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(places.external) { place in
+                            slotCell(place, in: places, active: active)
+                        }
+                    }
+                }
+                if let loaded, loaded.hasBlocked {
+                    UnavailableSpools(loaded.unavailable, problem: loaded.problem)
+                }
+                if places.rack.contains(where: { canDeclare($0, in: places, active: active) })
+                    || places.external.contains(where: { canDeclare($0, in: places, active: active) }) {
+                    Text("Click a spool to set it from your Filament Library, for spools \(printer.name) can’t identify itself.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let loaded, loaded.hasBlocked {
+                UnavailableSpools(loaded.unavailable, problem: loaded.problem)
+            } else if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            } else if loading {
+                HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Reading \(printer.name)’s spools…").font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Text("\(printer.name) reports no loaded filament.").font(.caption).foregroundStyle(.secondary)
+            }
+            if canRead {
+                Button("Refresh Spools", systemImage: "arrow.clockwise") { Task { await refresh() } }
+                    .controlSize(.small).disabled(loading)
+                    .accessibilityIdentifier("refresh-printer-spools-\(printer.id)")
+            }
+        }
+    }
+
+    private func canDeclare(_ place: SpoolPlaces.Place, in places: SpoolPlaces, active: SpoolPlaces.Place?) -> Bool {
+        !printer.isOffline && !printer.isMonitoring && place != active && MacSpoolSlotAddress(slot: place.slot, in: places) != nil
+    }
+
+    @ViewBuilder private func slotCell(_ place: SpoolPlaces.Place, in places: SpoolPlaces, active: SpoolPlaces.Place?) -> some View {
+        let isActive = place == active
+        let declarable = canDeclare(place, in: places, active: active)
+        let inner = HStack(spacing: 8) {
+            if let blocked = place.blocked {
+                UnavailableSpoolDot(blocked, size: 24)
+            } else {
+                SpoolDot(hex: place.colour ?? "#808080", opacity: place.opacity, size: 24, selected: isActive)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(place.label).font(.caption.weight(.semibold)).foregroundStyle(isActive ? Color.filament : .primary)
+                    if let nozzle = place.nozzle { Text(nozzle).font(.caption2.monospacedDigit()).foregroundStyle(.secondary) }
+                }
+                Text(place.name ?? "Unknown spool").font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        .background(.quaternary.opacity(0.4), in: .rect(cornerRadius: 8))
+        if declarable {
+            Button { choosing = place } label: { inner.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .help("Set \(place.fullLabel) from your Filament Library")
+                .accessibilityIdentifier("spool-place-\(place.slot)")
+        } else {
+            inner.accessibilityIdentifier("spool-place-\(place.slot)")
+        }
+    }
+
+    private func refresh() async {
+        guard !loading, canRead else { return }
+        loading = true; problem = nil
+        defer { loading = false }
+        do {
+            let client = try ControlClient(socketPath: socketPath, timeout: ControlClient.timeout(for: "printers.filaments"))
+            let reported = try await client.printerFilaments(destinationId: printer.id)
+            if !Task.isCancelled { loaded = try reported.checked(for: printer.id) }
+        } catch {
+            if !Task.isCancelled { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// Assigns a Filament Library entry (or clears) a non-RFID AMS or external slot via `printers.setSlot`.
+struct MacSlotFilamentSheet: View {
+    let printer: PrinterDestination
+    let place: SpoolPlaces.Place
+    let address: MacSpoolSlotAddress
+    let socketPath: String
+    let updated: (LoadedSpools?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var library: [SpareFilament]?
+    @State private var problem: String?
+    @State private var saving: String?
+    @State private var query = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                if let blocked = place.blocked { UnavailableSpoolDot(blocked, size: 32) }
+                else { SpoolDot(hex: place.colour ?? "#808080", opacity: place.opacity, size: 32) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(place.label).font(.title3.bold())
+                    Text(place.name ?? "Unknown spool").font(.callout).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving != nil)
+            }
+            Text("This tells \(printer.name) what you loaded; it doesn’t move any filament. A Bambu spool with a tag keeps what the printer reads from it.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            TextField("Find a name, brand or material", text: $query).textFieldStyle(.roundedBorder)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if let library {
+                        let shown = library.filter { FilamentWords.matches($0, query) }
+                        if library.isEmpty {
+                            Text("Add a filament in Filament Library first.").foregroundStyle(.secondary).padding()
+                        } else if shown.isEmpty {
+                            Text("No filament matches “\(query)”.").foregroundStyle(.secondary).padding()
+                        }
+                        ForEach(shown) { spool in
+                            Button { setSlot(spool.id) } label: {
+                                HStack {
+                                    FilamentSummaryRow(spool: spool)
+                                    if saving == spool.id { ProgressView().controlSize(.small) }
+                                }
+                                .padding(.vertical, 6).padding(.horizontal, 4).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(saving != nil)
+                            .accessibilityIdentifier("slot-filament-\(spool.id)")
+                            Divider()
+                        }
+                    } else if problem == nil {
+                        ProgressView().padding()
+                    } else {
+                        Button("Try Again") { Task { await load() } }.padding()
+                    }
+                }
+            }
+            .frame(height: 240)
+            HStack {
+                Button("Clear This Slot", role: .destructive) { setSlot(nil) }
+                    .disabled(saving != nil)
+                    .accessibilityIdentifier("slot-clear")
+                if saving == "" { ProgressView().controlSize(.small) }
+                Spacer()
+            }
+        }
+        .padding(20).frame(width: 480)
+        .interactiveDismissDisabled(saving != nil)
+        .task { await load() }
+    }
+
+    private func load() async {
+        problem = nil
+        do {
+            let client = try ControlClient(socketPath: socketPath)
+            library = try await client.spareFilaments()
+        } catch {
+            if !Task.isCancelled { problem = error.localizedDescription }
+        }
+    }
+
+    private func setSlot(_ libraryId: String?) {
+        saving = libraryId ?? ""; problem = nil
+        Task {
+            defer { saving = nil }
+            do {
+                let client = try ControlClient(socketPath: socketPath, timeout: ControlClient.timeout(for: "printers.setSlot"))
+                let spools = try await client.setPrinterSlot(destinationId: printer.id, amsId: address.amsId, trayId: address.trayId,
+                                                             external: address.external, nozzle: address.nozzle,
+                                                             libraryFilamentId: libraryId, clear: libraryId == nil)
+                let checked = try spools?.checked(for: printer.id)
+                updated(checked)
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}

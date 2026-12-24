@@ -107,7 +107,7 @@ public final class CompanionClient: @unchecked Sendable {
             if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") || path == "/v1/filaments" { return "projects:write" }
         case "POST":
             if is_("/v1/blender/(check|update)") { return "projects:write" }
-            if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
+            if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
             if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
             if is_("/v1/settings/(ai/test|fusion/setup|cad/setup)") || path == "/v1/filaments" || path == "/v1/filaments/import" { return "projects:write" }
@@ -260,7 +260,7 @@ public final class CompanionClient: @unchecked Sendable {
         let error = JSONValue.object(from: reply.body)?["error"]?.object
         let message = error?["message"]?.string, code = error?["code"]?.string
         let newer = path.hasPrefix("/v1/events") || path.hasPrefix("/v1/settings") || path.hasSuffix("/camera.jpg") || path.contains("/print/")
-            || path.hasSuffix("/estimate") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
+            || path.hasSuffix("/estimate") || path.hasSuffix("/cancel-pass") || path.contains("/asks/") || path.hasPrefix("/v1/devices") || path.hasSuffix("/settings")
             || path.hasPrefix("/v1/printers/") || path == "/v1/filaments" || path.hasPrefix("/v1/filaments/") || path == "/v1/objects/plate"
             || (path.hasPrefix("/v1/objects/printers/") && (path.hasSuffix("/route") || path.hasSuffix("/mcp")))
         switch reply.status {
@@ -328,6 +328,10 @@ public final class CompanionClient: @unchecked Sendable {
     }
     public func start(_ id: String, captureManifest: [String: Any]? = nil) async throws -> Project {
         try await request("POST", "/v1/objects/\(id)/start", json: captureManifest.map { ["captureManifest": $0] } ?? [:], as: One.self).object
+    }
+    /// Cancels an active or queued pass on the Mac (`POST /v1/objects/<id>/cancel-pass`).
+    public func cancelPass(_ id: String) async throws -> Project {
+        try await request("POST", "/v1/objects/\(id)/cancel-pass", json: [:], as: One.self).object
     }
     /// A walk-around's every image, named before any is sent (`source: "object-capture"`): the Mac then refuses to
     /// start on part of it, from any client, and takes no frame outside the list. Needs `objectCaptureImages`.

@@ -494,7 +494,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             return note
         }
         static let changeTriggers: Set<String?> = [nil, "changes", "late-photos"]
-        public var failed: Bool { ["failed", "interrupted"].contains(status ?? "") }
+        public var failed: Bool { ["failed", "interrupted", "cancelled"].contains(status ?? "") }
         /// The stage running now: the last one started and not ended.
         public var currentStage: Stage? { stages?.last { $0.endedAtMs == nil } }
     }

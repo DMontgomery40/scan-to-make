@@ -28,6 +28,7 @@ struct ProjectDetail: View {
     @State private var dropProblem: String?
     @State private var targeted = false
     @State private var stopping = false
+    @State private var cancellingPass = false
     /// The gallery entry shown (PRD §5.4 Pictures); nil is the first.
     @State private var picture: String?
     @State private var measured: [String: [Double]] = [:]
@@ -425,9 +426,19 @@ struct ProjectDetail: View {
                 Text("You can leave this. Counterpart tells you when it’s ready.").font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
+            if object.state == .touchingUp {
+                Button("Cancel Pass…", role: .destructive) { cancellingPass = true }
+                    .buttonStyle(.glass).disabled(blocked)
+                    .accessibilityIdentifier("cancel-pass")
+            }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .glassEffect(.regular, in: .rect(cornerRadius: 14))
+        .confirmationDialog("Cancel this pass?", isPresented: $cancellingPass, titleVisibility: .visible) {
+            Button("Cancel Pass", role: .destructive) { Task { await model.cancelPass(object.id) } }
+                .accessibilityIdentifier("confirm-cancel-pass")
+            Button("Keep Working", role: .cancel) {}
+        } message: { Text("Counterpart stops the current design pass. Your scan, photos and earlier designs are kept.") }
     }
 
     private var printingCard: some View {
