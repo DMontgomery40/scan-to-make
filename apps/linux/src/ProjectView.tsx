@@ -467,14 +467,25 @@ function InheritedHistoryView({ project, projects, onOpen }: { project: Project;
     </div>
   );
 }
-function IncompleteCapture({ p, supported, mutate }: { p: Project; supported: boolean; mutate: Mutate }) {
-  const [confirm, setConfirm] = useState(false);
+function incompleteCapture(p: Project) {
   const declared = p.captureDeclared;
-  const frames = p.capture ?? [];
-  if (!declared || declared.source !== "object-capture" || !Array.isArray(declared.images)) return null;
+  if (p.state !== "new" || p.progress?.trim() || declared?.source !== "object-capture") return null;
+  const frames = p.capture;
+  if (!Array.isArray(frames) || !frames.length || !Array.isArray(declared.images)) return null;
   const received = frames.length, total = declared.images.length;
   const names = new Set(declared.images);
-  if (received >= total || new Set(frames).size !== received || frames.some(name => !names.has(name))) return null;
+  if (received >= total || names.size !== total || new Set(frames).size !== received || frames.some(name => !names.has(name))) return null;
+  return { id: p.id, received, total, run: declared.run, canStart: declared.canStartIncomplete === true };
+}
+
+function IncompleteCapture({ capture, supported, loaded, mutate }: {
+  capture: NonNullable<ReturnType<typeof incompleteCapture>>;
+  supported: boolean;
+  loaded: boolean;
+  mutate: Mutate;
+}) {
+  const [confirm, setConfirm] = useState(false);
+  const { id, received, total, run, canStart } = capture;
   const summary = `${received} of ${total} scan photos arrived.`;
   const label = `Start with ${received} photos`;
   return (
@@ -482,20 +493,22 @@ function IncompleteCapture({ p, supported, mutate }: { p: Project; supported: bo
       <p>{summary} Finish sending from the phone that recorded the scan.</p>
       {received < 20 ? (
         <p>At least 20 photos are needed to skip missing photos. Retry the upload.</p>
-      ) : !supported ? (
+      ) : !loaded ? null : !supported ? (
         <p>To start with these photos, update Counterpart on a Mac that supports Object Capture.</p>
+      ) : !canStart ? (
+        <p>Start with the received photos on the phone that recorded the scan or on your Mac.</p>
       ) : (
         <button onClick={() => setConfirm(true)}>{label}</button>
       )}
-      {confirm && supported && received >= 20 && (
+      {confirm && canStart && supported && received >= 20 && (
         <Modal title={label + "?"} onClose={() => setConfirm(false)}>
           <p>{summary} The remaining {total - received} will be skipped. The model may have gaps.</p>
           <div className="actions">
             <button onClick={() => setConfirm(false)}>Cancel</button>
             <Action run={async () => {
               await mutate("objects.start", {
-                id: p.id, allowIncompleteCapture: true,
-                expectedCapture: { received, total, run: declared.run },
+                id, allowIncompleteCapture: true,
+                expectedCapture: { received, total, run },
               });
               setConfirm(false);
             }}>Skip remaining photos and start</Action>
@@ -577,7 +590,7 @@ export function ProjectPage({
   const queue = changes.queue.filter((q) => q.projectId === p.id);
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
-  const incomplete = p.state === "new" && p.captureDeclared && (p.capture?.length ?? 0) < p.captureDeclared.images?.length;
+  const incomplete = incompleteCapture(p);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
   const savedTarget = p.printerDestinationId ? resolvedPrinter(printers, p.printerDestinationId) : undefined;
   const missingTarget = !!p.printerDestinationId && !savedTarget;
@@ -800,10 +813,11 @@ export function ProjectPage({
               )}
             </section>
           )}
-          {incomplete && p.captureDeclared && !earlier && (
+          {incomplete && !earlier && (
             <IncompleteCapture
-              key={JSON.stringify([p.id, p.captureDeclared.run, p.captureDeclared.images?.length, p.capture?.length])}
-              p={p} supported={capabilities?.allowIncompleteCapture === true} mutate={mutate}
+              key={JSON.stringify(incomplete)}
+              capture={incomplete} loaded={capabilities !== undefined}
+              supported={capabilities?.allowIncompleteCapture === true} mutate={mutate}
             />
           )}
           <footer className="project-bar">
@@ -817,7 +831,7 @@ export function ProjectPage({
             {p.state === "new" && !incomplete && (
               <Action
                 className="primary"
-                disabled={!!earlier}
+                disabled={!!earlier || !!p.progress?.trim()}
                 run={() => mutate("objects.start", { id: p.id })}
               >
                 Start making

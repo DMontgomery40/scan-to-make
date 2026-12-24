@@ -2152,6 +2152,26 @@ class HomeLayoutTests {
         compose.onNodeWithTag("sending-counts").performScrollTo().assertTextEquals("53 of 105")
     }
 
+    @Test fun anotherPhoneSeesOnlyGuidanceForAnInterruptedCapture() {
+        val original = parseObject(kitFixture("partial-capture.json").readText())!!
+        val declaration = original.getValue("captureDeclared").jsonObject
+        val data = JsonObject(original + ("captureDeclared" to JsonObject(declaration + ("canStartIncomplete" to JsonPrimitive(false)))))
+        val draft = requireNotNull(Project.decode(data))
+        val fake = answerProject(data)
+        state.projects.value = listOf(draft)
+        state.loaded.value = true
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.capabilitiesLoaded.value = true
+        state.capabilities.value = setOf("allowIncompleteCapture")
+        compose.setContent { WithApp {
+            com.scantomake.counterpart.ui.ProjectScreen(draft.id, back = {}, print = {}, printing = {}, scan = {})
+        } }
+        compose.onNodeWithTag("draft-uploaded-count").performScrollTo().assertTextContains("on that phone or your Mac", substring = true)
+        compose.onNodeWithTag("start-partial-capture").assertDoesNotExist()
+        compose.onNodeWithTag("finish-sending").assertDoesNotExist()
+        assertTrue(fake.paths.none { it.endsWith("/start") })
+    }
+
     @Test fun interruptedCaptureNeedsCapabilityAndConfirmationBeforeStarting() {
         val data = parseObject(kitFixture("partial-capture.json").readText())!!
         val draft = requireNotNull(Project.decode(data))

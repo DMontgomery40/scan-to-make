@@ -190,7 +190,7 @@ export interface Project {
   pendingFollowup?: string;
   photos: string[];
   capture?: string[];
-  captureDeclared?: { source: string; images: string[]; run?: string };
+  captureDeclared?: { source: string; images: string[]; run?: string; canStartIncomplete?: boolean };
   requestPhotos?: string[];
   messages?: { id: string; text: string; atMs: number; photos: string[] }[];
   passes: Pass[];

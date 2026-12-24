@@ -22,9 +22,11 @@ inline fun <reified T> JsonObject.opt(key: String): T? {
 }
 
 @Serializable
-data class CaptureDeclaration(val source: String, val images: List<String>, val run: String? = null)
+data class CaptureDeclaration(
+    val source: String, val images: List<String>, val run: String? = null, val canStartIncomplete: Boolean? = null,
+)
 
-data class IncompleteCapture(val received: Int, val total: Int, val run: String?) {
+data class IncompleteCapture(val received: Int, val total: Int, val run: String?, val canStart: Boolean) {
     val enough get() = received >= 20
     val action get() = "Start with $received photos"
     val summary get() = "$received of $total scan photos arrived."
@@ -84,10 +86,10 @@ data class Project(
     val incompleteCapture: IncompleteCapture? get() {
         val declared = captureDeclared ?: return null
         val frames = capture.orEmpty()
-        if (state != State.New || declared.source != "object-capture" || frames.size >= declared.images.size) return null
+        if (state != State.New || declared.source != "object-capture" || frames.isEmpty() || frames.size >= declared.images.size) return null
         val names = declared.images.toSet()
         if (frames.distinct().size != frames.size || !names.containsAll(frames)) return null
-        return IncompleteCapture(frames.size, declared.images.size, declared.run)
+        return IncompleteCapture(frames.size, declared.images.size, declared.run, declared.canStartIncomplete == true)
     }
 
     val hasScan: Boolean get() = scan != null || !capture.isNullOrEmpty()

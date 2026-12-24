@@ -1278,3 +1278,25 @@ test('missing, empty, foreign and untracked files cannot enter a partial reconst
   await store.update(id, o => ({...o, capture: [...o.capture, '9999.heic']}));
   await refuse();
 });
+
+test('a resumed upload blocks a partial start even if it begins during preflight', async () => {
+  const {id, service, store, builds} = await interrupted(20);
+  const start = () => service.start(id, undefined, 'phone', partial);
+  await service.receive(id, async () => {
+    await assert.rejects(start(), /Wait for the upload to pause or finish/);
+  });
+  const update = store.update.bind(store);
+  store.update = (key, change) => service.receive(key, () => update(key, change));
+  try {
+    await assert.rejects(start(), /Wait for the upload to pause or finish/);
+  } finally {
+    store.update = update;
+  }
+  assert.equal(builds.length, 0);
+  const kept = await store.get(id);
+  assert.equal(kept.state, 'new');
+  assert.equal(kept.captureDeclared.run, RUN_A);
+  assert.equal(kept.captureCompletion, undefined);
+  await start();
+  assert.equal((await service.settled(id)).state, 'ready');
+});

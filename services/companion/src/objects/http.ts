@@ -12,7 +12,7 @@ import {basename, join, isAbsolute, sep} from 'node:path';
 import type {RemoteScope} from '../remote-auth.js';
 import {InvalidAnswerError, InvalidCaptureCameraError, InvalidCaptureManifestError, InvalidStateError, passKind, projectStatus, type ObjectService} from './service.js';
 import {CameraUnavailableError, type CameraFrame} from '../printing/camera.js';
-import {CompanionSettingsPatchSchema, FitSchema, SizesAnswerSchema, type ObjectStatus, type ProjectStatus} from '@scan-to-make/contracts/counterpart';
+import {CompanionSettingsPatchSchema, FitSchema, SizesAnswerSchema, type CaptureDeclaration, type ObjectStatus, type ProjectStatus} from '@scan-to-make/contracts/counterpart';
 import {z} from 'zod';
 import {fitRequest} from './fit.js';
 import {askKind, closedByPrint} from './asks.js';
@@ -139,7 +139,7 @@ async function json<T>(request: IncomingMessage, limit = MAX_JSON): Promise<T> {
   try { return JSON.parse(bytes.toString('utf8')) as T; } catch { throw new HttpFailure(400, 'invalid-request'); }
 }
 
-export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current'> & {current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; printCheckId?: string; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
+export type PublicObject = Omit<StmObject, 'passes' | 'title' | 'failedPass' | 'pageDesign' | 'current' | 'captureDeclared'> & {captureDeclared?: CaptureDeclaration; current?: NonNullable<StmObject['current']> & {designId?: string}; plates?: ProjectPlate[]; printCheckId?: string; title: string; canRetryCleanup: boolean; status: ObjectStatus; settings: ReturnType<typeof projectSettingsView>; passes: (Omit<ObjectPass, 'dir' | 'activity' | 'sessionId' | 'resumable' | 'checkpoints' | 'resume' | 'sessionCwd'> & {activityCount: number; words?: string})[]};
 
 // Earlier generic failures asserted a capture mistake without evidence. Correct the displayed
 // advice for those retained attempts too, leaving their original stored records intact.
@@ -163,7 +163,7 @@ function withoutLonePlate(result: Result): Result {
   return rest;
 }
 
-export function publicObject(stored: StmObject): PublicObject {
+export function publicObject(stored: StmObject, caller: 'local' | {deviceId?: string} = {}): PublicObject {
   // What the person typed, and the fit choice as fields: never the brief a client once appended to the request.
   const {typed, fit} = fitRequest(stored);
   // A note sent again before any result came back is shown once (`withNotesOnce`); the stored record keeps them all.
@@ -179,11 +179,13 @@ export function publicObject(stored: StmObject): PublicObject {
   // Never null: until a title is generated (or backfilled for an older project), the request's first words.
   // The companion's decision (copy, new design or published), so neither app re-derives it.
   // Local bookkeeping, like the passes' recovery fields below.
-  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, pageDesign: _pageDesign, ...shown} = object;
-  if (shown.captureDeclared) {
-    const {deviceId: _sender, atMs: _activity, ...declared} = shown.captureDeclared;
-    shown.captureDeclared = declared;
-  }
+  const {colourPrinterKey: _colourPrinterKey, historicalFeed: _historicalFeed, failedPass: _failedPass, checkedSizes: _checkedSizes, partsChecked: _partsChecked, pageDesign: _pageDesign, captureDeclared, ...shown} = object;
+  // Derive this for each response. Never persist the permission or expose a phone's identity or lease.
+  const declared = captureDeclared && {
+    source: captureDeclared.source, images: captureDeclared.images,
+    ...(captureDeclared.run ? {run: captureDeclared.run} : {}),
+    canStartIncomplete: caller === 'local' || !captureDeclared.deviceId || caller.deviceId === captureDeclared.deviceId,
+  };
   const plates = keptFile(object) || severalPlates(object.current) ? projectPlates(object) : undefined;
   const designId = recordedDesign(object);
   if (shown.current) shown.current = {...withoutLonePlate(shown.current), ...(designId ? {designId} : {})};
@@ -196,7 +198,7 @@ export function publicObject(stored: StmObject): PublicObject {
     shown.versions = shown.versions.map(version => version.result.parts
       ? {...version, result: {...version.result, parts: sealedParts(object, version, plates ?? [])}} : version);
   const check = printCheckId(object);
-  return {...shown, ...(check ? {printCheckId: check} : {}), ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
+  return {...shown, ...(declared ? {captureDeclared: declared} : {}), ...(check ? {printCheckId: check} : {}), ...(plates ? {plates} : {}), kind: passKind(object), title: projectTitle(object), failure, canRetryCleanup, status: objectStatus({...object, ...(failure !== undefined ? {failure} : {})}, object.updatedAtMs),
     settings: projectSettingsView(object),
     // The sender's own id for a message is how a repeat is recognised here; no client reads it back.
     ...(object.messages ? {messages: object.messages.map(({clientId: _clientId, ...message}) => message)} : {}),
@@ -273,13 +275,13 @@ function send(response: ServerResponse, status: number, value: unknown): void {
 /** Phone-facing objects: start something, send its scan and photos, follow it, correct it, print it. */
 export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>; scanThumbnail?: ScanThumbnail} = {}) {
   const previews = new ScanThumbnails(options.scanThumbnail);
-  // Every project a client reads names its printer as the catalog does now, never an older build's "Printer at <address>".
-  const shown = (object: StmObject) => publicObject(service.named(object));
   return {
     close: () => previews.close(),
     async handle(request: IncomingMessage, response: ServerResponse, authorize: (scope: RemoteScope) => Promise<void>, header: (name: string) => string | undefined): Promise<void> {
       const url = new URL(request.url ?? '/', 'http://localhost');
       const match = PATH.exec(url.pathname);
+      // Use the same identity as the authorized upload and start routes, including for list responses.
+      const shown = (object: StmObject) => publicObject(service.named(object), {deviceId: header('x-scan-device')});
       try {
         if (url.pathname === '/v1/objects/printers') {
           if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');

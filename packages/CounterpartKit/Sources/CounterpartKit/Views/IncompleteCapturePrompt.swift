@@ -19,12 +19,15 @@ public struct IncompleteCapturePrompt: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(capture.summary).font(.subheadline.weight(.semibold))
-            Text("Finish sending from the phone that recorded the scan to include all photos.")
-                .font(.footnote).foregroundStyle(.secondary)
             if !capture.enough {
-                Text("At least 20 photos are needed to skip missing photos. Retry the upload.")
+                Text("At least 20 photos are needed to skip missing photos. Retry the upload from the phone that recorded the scan.")
                     .font(.footnote)
+            } else if supported && !capture.canStart {
+                Text("Finish sending from the phone that recorded the scan. You can start with the received photos on that phone or your Mac.")
+                    .font(.footnote).foregroundStyle(.secondary)
             } else if supported {
+                Text("Finish sending from the phone that recorded the scan to include all photos.")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Button(capture.action) { confirming = true }
                     .accessibilityIdentifier("draft.start-partial")
                     .alert(capture.action + "?", isPresented: $confirming) {

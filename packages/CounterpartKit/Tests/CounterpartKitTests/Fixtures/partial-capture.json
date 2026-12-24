@@ -27,6 +27,7 @@
     "0020.heic"
   ],
   "captureDeclared": {
+    "canStartIncomplete": true,
     "source": "object-capture",
     "images": [
       "0001.heic",

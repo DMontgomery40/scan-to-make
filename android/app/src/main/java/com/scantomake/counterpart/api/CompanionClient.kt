@@ -281,7 +281,7 @@ class CompanionClient(
         one(request("PATCH", "/v1/objects/$id", draftBody(instructions, kind, fit)))
 
     suspend fun startIncompleteCapture(id: String, capture: IncompleteCapture): Project {
-        require(capture.enough && capture.received < capture.total)
+        require(capture.canStart && capture.enough && capture.received < capture.total)
         val expected = jsonOf("received" to capture.received, "total" to capture.total, "run" to capture.run)
         return one(request("POST", "/v1/objects/$id/start", jsonOf("allowIncompleteCapture" to true, "expectedCapture" to expected)))
     }

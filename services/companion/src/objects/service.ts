@@ -2189,10 +2189,11 @@ export class ObjectService {
       else { this.#receiving.delete(id); await this.#draftChanged(id); }
     }
   }
-  /** The apps re-read on any event: say so when a new project with no files starts or stops receiving one. */
+  /** Refresh draft controls when a transfer begins or ends, including a resumed walk-around. */
   async #draftChanged(id: string): Promise<void> {
     const object = await this.#deps.store.get(id).catch(() => undefined);
-    if (object?.state === 'new' && !hasFiles(object)) await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['receiving']}});
+    if (object?.state === 'new' && (!hasFiles(object) || (object.captureDeclared && (object.capture?.length ?? 0) < object.captureDeclared.images.length)))
+      await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['receiving']}});
   }
 
   /** `preview`: the phone's own on-device model, kept as a preview of a capture, never mistaken for a full scan. */
@@ -2395,11 +2396,16 @@ export class ObjectService {
     return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
   }
 
+  #requireUploadIdle(id: string): void {
+    if (this.receiving(id)) throw new InvalidStateError('Wait for the upload to pause or finish before skipping remaining photos.');
+  }
+
   /** Normal starts still require every declared frame. Only an explicit confirmation can seal a subset. */
   start(id: string, captureManifest?: unknown, sender?: string, options: StartOptions = {}): Promise<StmObject> {
     return this.#gate(id, async () => {
       if (options.allowIncompleteCapture !== true) return this.#start(id, captureManifest, sender);
       if (captureManifest !== undefined) throw new InvalidCaptureManifestError();
+      this.#requireUploadIdle(id);
       const object = await this.get(id), declared = object.captureDeclared, images = object.capture ?? [];
       if (object.state !== 'new' || !declared || images.length >= declared.images.length)
         throw new InvalidStateError('Only a draft with missing scan photos can start this way. Refresh the project.');
@@ -4321,15 +4327,19 @@ export class ObjectService {
     // started the pass (`SUPERSEDES_A_QUESTION`): after one of those nobody can answer the old question, and a
     // project that then finishes must not keep it "open". A locate takes nothing's place and leaves it as it was.
     const supersedes = SUPERSEDES_A_QUESTION.has(opts.trigger ?? 'new');
-    const running = await store.update(object.id, o => ({...o, state: 'touching-up', question: undefined, failure: undefined, pendingFollowup: undefined, pendingMessageId: undefined,
-      ...(opts.partialCapture ? {kind, captureDeclared: undefined, captureCompletion: opts.partialCapture} : {}),
-      ...(supersedes && o.ask?.status === 'open' ? {ask: {...o.ask, status: 'answered' as const}} : {}),
-      // A locate pass changes nothing: Marked Done stays marked, and what it clears for the run comes back at its end.
-      ...(o.completion && !opts.locate ? {completion: {...o.completion, undone: true}} : {}),
-      ...(build ? {progress: 'Building the model from your photos.'} : {progress: undefined}),
-      passes: [...o.passes, {startedAtMs, resumable: false, ...(opts.messageId ? {messageId: opts.messageId, photos: opts.photos ?? []} : {}), trigger: opts.trigger ?? 'new', stages: [first], estimate: passEstimate([first], plan, typical, startedAtMs),
-        ...(opts.locate ? {before: locateSnapshot(o)} : {}),
-        ...(opts.note ? {note: opts.note} : {})}]}));
+    const running = await store.update(object.id, o => {
+      // Upload bodies can begin outside the gate while we verify files or wait for the store.
+      if (opts.partialCapture) this.#requireUploadIdle(object.id);
+      return {...o, state: 'touching-up', question: undefined, failure: undefined, pendingFollowup: undefined, pendingMessageId: undefined,
+        ...(opts.partialCapture ? {kind, captureDeclared: undefined, captureCompletion: opts.partialCapture} : {}),
+        ...(supersedes && o.ask?.status === 'open' ? {ask: {...o.ask, status: 'answered' as const}} : {}),
+        // A locate pass changes nothing: Marked Done stays marked, and what it clears for the run comes back at its end.
+        ...(o.completion && !opts.locate ? {completion: {...o.completion, undone: true}} : {}),
+        ...(build ? {progress: 'Building the model from your photos.'} : {progress: undefined}),
+        passes: [...o.passes, {startedAtMs, resumable: false, ...(opts.messageId ? {messageId: opts.messageId, photos: opts.photos ?? []} : {}), trigger: opts.trigger ?? 'new', stages: [first], estimate: passEstimate([first], plan, typical, startedAtMs),
+          ...(opts.locate ? {before: locateSnapshot(o)} : {}),
+          ...(opts.note ? {note: opts.note} : {})}]};
+    });
     this.#changed(running);
     await this.#emit({id: randomUUID(), type: 'pass.started', projectId: object.id, data: {stage: first.words, estimateSec: passEstimate([first], plan, typical, startedAtMs).remainingSec}});
     // A published model's title is its own name, set when the file arrives.

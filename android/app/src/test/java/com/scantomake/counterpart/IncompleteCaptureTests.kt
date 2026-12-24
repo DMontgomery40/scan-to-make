@@ -18,11 +18,19 @@ class IncompleteCaptureTests {
     @Test fun onlyAnIncompleteDraftWithTwentyReceivedPhotosCanStart() {
         val partial = draft.incompleteCapture!!
         assertTrue(partial.enough)
+        assertTrue(partial.canStart)
+        assertNull(draft.copy(capture = null).incompleteCapture)
+        assertNull(draft.copy(capture = emptyList()).incompleteCapture)
+        val declared = requireNotNull(draft.captureDeclared)
+        for (allowed in listOf(false, null)) {
+            val other = draft.copy(captureDeclared = declared.copy(canStartIncomplete = allowed))
+            assertFalse(other.incompleteCapture!!.canStart)
+        }
         assertEquals("Start with 20 photos", partial.action)
         assertTrue(partial.confirmation.contains("20 of 23"))
         assertTrue(partial.confirmation.contains("remaining 3 will be skipped"))
         assertFalse(draft.copy(capture = draft.capture!!.take(19)).incompleteCapture!!.enough)
-        assertNull(draft.copy(capture = draft.captureDeclared!!.images).incompleteCapture)
+        assertNull(draft.copy(capture = declared.images).incompleteCapture)
         assertNull(draft.copy(captureDeclared = null).incompleteCapture)
         assertNull(draft.copy(state = Project.State.Failed).incompleteCapture)
         assertNull(draft.copy(capture = listOf("other.heic")).incompleteCapture)

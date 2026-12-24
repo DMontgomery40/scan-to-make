@@ -1225,21 +1225,40 @@ test("partial capture needs capability, 20 photos, and a fresh confirmation", as
   const calls: unknown[] = [];
   const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
   await withDesktop(() => ({}), async (page, show) => {
-    const render = (count: number, supported: boolean, state = "new") => show(
+    const render = (count: number, supported: boolean | undefined, overrides: Partial<Project> = {}) => show(
       <ProjectView
-        project={{ ...stl, current: undefined, state, capture: images.slice(0, count),
-          captureDeclared: { source: "object-capture", images, run: "scan-1" } }}
-        printers={[]} capabilities={{ allowIncompleteCapture: supported }} changes={changes}
+        project={{ ...stl, current: undefined, state: "new", capture: images.slice(0, count),
+          captureDeclared: { source: "object-capture", images, run: "scan-1", canStartIncomplete: true }, ...overrides }}
+        printers={[]} capabilities={supported === undefined ? undefined : { allowIncompleteCapture: supported }} changes={changes}
         apply={() => {}} onBack={() => {}} mutate={async (method, params) => { calls.push({ method, params }); return {}; }}
       />,
     );
+    await render(0, true);
+    expect(page.textContent).not.toContain("scan photos arrived");
+    expect(page.textContent).toContain("Start making");
+    await render(20, true, { progress: "Receiving files from your iPhone" });
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    expect(page.textContent).not.toContain("scan photos arrived");
+    expect(desktopButton(page, "Start making").disabled).toBe(true);
+    await render(20, true, { capture: Array(20).fill(images[0]) });
+    expect(page.textContent).toContain("Start making");
+    expect(page.textContent).not.toContain("scan photos arrived");
+    await render(20, undefined);
+    expect(page.textContent).toContain("20 of 24 scan photos arrived");
+    expect(page.textContent).not.toContain("update Counterpart");
+    expect(page.textContent).not.toContain("Start making");
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    await render(20, true, { captureDeclared: { source: "object-capture", images, canStartIncomplete: false } });
+    expect(page.textContent).not.toContain("Start with 20 photos");
+    expect(page.textContent).toContain("or on your Mac");
     await render(19, true);
     expect(page.textContent).toContain("At least 20 photos");
     expect(page.textContent).not.toContain("Start with 19 photos");
     await render(20, false);
     expect(page.textContent).toContain("update Counterpart");
     expect(page.textContent).not.toContain("Start with 20 photos");
-    await render(20, true);
+    await render(20, true, { progress: "  " });
+    expect(page.textContent).not.toContain("Start making");
     await press(page, "Start with 20 photos");
     expect(page.querySelector("dialog")?.textContent).toContain("20 of 24 scan photos arrived. The remaining 4 will be skipped");
     await press(page, "Cancel");
@@ -1254,7 +1273,7 @@ test("partial capture needs capability, 20 photos, and a fresh confirmation", as
     } }]);
     await render(24, true);
     expect(page.textContent).not.toContain("Start with 24 photos");
-    await render(20, true, "failed");
+    await render(20, true, { state: "failed" });
     expect(page.textContent).not.toContain("Start with 20 photos");
   });
 });

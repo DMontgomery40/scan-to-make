@@ -41,12 +41,19 @@ final class ObjectsClientTests: XCTestCase {
         let run = "6b1f5a52-6a8f-4d43-9a4e-0f6f6f2a1c01"
         let draft: [String: Any] = [
             "id": id, "state": "new", "createdAtMs": 1, "updatedAtMs": 2, "capture": Array(names.prefix(20)),
-            "captureDeclared": ["source": "object-capture", "images": names, "run": run]
+            "captureDeclared": ["source": "object-capture", "images": names, "run": run, "canStartIncomplete": true]
         ]
         let project = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: draft))
         XCTAssertTrue(ObjectWords.isDraft(project))
         XCTAssertEqual(ObjectWords(project).status, "20 of 24 scan photos arrived.")
+        var uploading = project
+        uploading.progress = "Receiving files from your iPhone"
+        XCTAssertFalse(ObjectWords.isDraft(uploading))
+        XCTAssertEqual(ObjectWords(uploading).stage, .sending)
+        uploading.progress = " "
+        XCTAssertEqual(ObjectWords(uploading).stage, .draft)
         let capture = try XCTUnwrap(project.incompleteCapture)
+        XCTAssertTrue(capture.canStart)
         let server = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.start")
             let params = try XCTUnwrap(request["params"] as? [String: Any])

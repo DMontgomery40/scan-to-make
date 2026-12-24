@@ -395,6 +395,7 @@ final class CompanionClientTests: XCTestCase {
         var draft = try JSONDecoder().decode(Project.self, from: data)
         let partial = try XCTUnwrap(draft.incompleteCapture)
         XCTAssertTrue(partial.enough)
+        XCTAssertTrue(partial.canStart)
         XCTAssertEqual(partial.action, "Start with 20 photos")
         XCTAssertTrue(partial.confirmation.contains("20 of 23"))
         XCTAssertTrue(partial.confirmation.contains("remaining 3 will be skipped"))
@@ -424,10 +425,35 @@ final class CompanionClientTests: XCTestCase {
         draft.state = .new
         draft.capture = draft.captureDeclared?.images
         XCTAssertNil(draft.incompleteCapture)
+        draft.capture = []
+        XCTAssertNil(draft.incompleteCapture)
+        draft.capture = nil
+        XCTAssertNil(draft.incompleteCapture)
         draft.capture = ["foreign.heic"]
         XCTAssertNil(draft.incompleteCapture)
         draft.captureDeclared = nil
         XCTAssertNil(draft.incompleteCapture)
+    }
+
+    func testAnotherDeviceCanReadTheCountsButCannotStartAnIncompleteCapture() async throws {
+        let data = try fixture("partial-capture.json")
+        var body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var declared = try XCTUnwrap(body["captureDeclared"] as? [String: Any])
+        let fake = FakeTransport { _, _ in XCTFail("A read-only phone sent a start"); return json(409, [:]) }
+        let mac = try client(fake)
+        for allowed: Bool? in [false, nil] {
+            declared["canStartIncomplete"] = allowed
+            body["captureDeclared"] = declared
+            let draft = project(body)
+            let capture = try XCTUnwrap(draft.incompleteCapture)
+            XCTAssertEqual(capture.received, 20)
+            XCTAssertFalse(capture.canStart)
+            do {
+                _ = try await mac.startIncompleteCapture(draft.id, capture: capture)
+                XCTFail("A read-only phone cannot confirm")
+            } catch let failure as CompanionError { XCTAssertEqual(failure.code, "conflict") }
+        }
+        XCTAssertTrue(fake.calls.isEmpty)
     }
 
     func testCapabilityFlagsFromHealth() async throws {

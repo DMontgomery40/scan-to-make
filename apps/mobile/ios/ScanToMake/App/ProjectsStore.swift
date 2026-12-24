@@ -620,7 +620,7 @@ import CounterpartKit
     }
 
     func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project? {
-        guard macCapabilities.contains("allowIncompleteCapture"), capture.enough,
+        guard macCapabilities.contains("allowIncompleteCapture"), capture.enough, capture.canStart,
               project(id)?.incompleteCapture == capture, sending.insert(id).inserted else { return nil }
         defer { sending.remove(id) }
         sendFailures[id] = nil

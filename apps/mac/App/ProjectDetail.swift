@@ -426,7 +426,7 @@ struct ProjectDetail: View {
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
         }
-        if let partial = object.incompleteCapture {
+        if words.stage == .draft, let partial = object.incompleteCapture {
             IncompleteCapturePrompt(capture: partial, supported: model.capabilities?.allowIncompleteCapture == true,
                                     loaded: model.capabilities != nil) {
                 Task { await model.startIncompleteCapture(object.id, capture: partial) }

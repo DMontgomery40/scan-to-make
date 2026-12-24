@@ -1045,8 +1045,9 @@ struct SocketObjects: ObjectsCompanion {
     }
 
     func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async {
-        guard capabilities?.allowIncompleteCapture == true, capture.enough, !working.contains(id),
-              objects.first(where: { $0.id == id })?.incompleteCapture == capture else { return }
+        guard capabilities?.allowIncompleteCapture == true, capture.enough, capture.canStart, !working.contains(id),
+              let project = objects.first(where: { $0.id == id }), ObjectWords.isDraft(project),
+              project.incompleteCapture == capture else { return }
         operations.insert(id)
         defer { operations.remove(id) }
         if problem?.id == id { problem = nil }

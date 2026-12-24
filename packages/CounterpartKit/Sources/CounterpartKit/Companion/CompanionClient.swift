@@ -335,6 +335,9 @@ public final class CompanionClient: @unchecked Sendable {
     /// Separate from normal starts and upload retries. Only the confirmation button uses this path.
     public func startIncompleteCapture(_ id: String, capture: Project.IncompleteCapture) async throws -> Project {
         guard capture.enough else { throw CompanionError(code: "conflict", message: "At least 20 scan photos are needed.") }
+        guard capture.canStart else {
+            throw CompanionError(code: "conflict", message: "Start this scan on the phone that recorded it or on your Mac.")
+        }
         var expected: [String: Any] = ["received": capture.received, "total": capture.total]
         expected["run"] = capture.run
         return try await request("POST", "/v1/objects/\(id)/start",

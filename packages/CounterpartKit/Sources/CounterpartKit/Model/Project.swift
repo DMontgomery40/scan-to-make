@@ -84,6 +84,8 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public let source: String
         public let images: [String]
         public let run: String?
+        /// Per caller. An older companion doesn't identify the sending phone.
+        public let canStartIncomplete: Bool?
     }
     public var captureDeclared: CaptureDeclaration?
 
@@ -92,6 +94,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public let received: Int
         public let total: Int
         public let run: String?
+        public let canStart: Bool
         public var enough: Bool { received >= 20 }
         public var action: String { "Start with \(received) photos" }
         public var summary: String { "\(received) of \(total) scan photos arrived." }
@@ -100,9 +103,10 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public var incompleteCapture: IncompleteCapture? {
         guard state == .new, let declared = captureDeclared, declared.source == "object-capture" else { return nil }
         let frames = capture ?? []
-        guard frames.count < declared.images.count, Set(frames).count == frames.count,
+        guard !frames.isEmpty, frames.count < declared.images.count, Set(frames).count == frames.count,
               Set(declared.images).isSuperset(of: frames) else { return nil }
-        return IncompleteCapture(received: frames.count, total: declared.images.count, run: declared.run)
+        return IncompleteCapture(received: frames.count, total: declared.images.count, run: declared.run,
+                                 canStart: declared.canStartIncomplete == true)
     }
 
     /// Depth files that go with `capture`, kept apart from the viewable images.

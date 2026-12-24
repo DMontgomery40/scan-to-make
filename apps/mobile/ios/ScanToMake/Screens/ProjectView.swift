@@ -874,8 +874,15 @@ struct ProjectView: View {
                             openConfirmation: { confirming = object.printConfirmation.map { IdentifiedProject(id: $0.id) } })
         case .needsYou: askCard(object)
         case .failed: failedCard(object, words)
-        case .draft where store.stoppedScanWords(object) != nil: stoppedScanCard(object)
-        case .draft: draftCard(object, words)
+        case .draft:
+            if object.captureDeclared?.canStartIncomplete == false, let partial = object.incompleteCapture {
+                incompleteCapturePrompt(object, partial)
+                    .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
+            } else if store.stoppedScanWords(object) != nil {
+                stoppedScanCard(object)
+            } else {
+                draftCard(object, words)
+            }
         case .sent: sentCard(words)
         // After a finished print, on a Mac that keeps the answer.
         case .printed where words.actions.contains(.itWorks) && store.projectSettings: didItFitCard(object)
