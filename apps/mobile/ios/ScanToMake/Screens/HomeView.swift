@@ -231,10 +231,10 @@ struct NowPrintingCard: View {
                 Text(project.status?.text.isEmpty == false ? words.line : detail(live)).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 if words.phase == .printing, let progress = live?.job?.progress { ProgressView(value: progress, total: 100).tint(.okGreen) }
                 else if !store.away { ProgressView().progressViewStyle(.linear).tint(words.phase.color) }
-                if let filament = live?.activeFilament, let material = filament.material {
+                if let filament = live?.activeFilament, let spool = filament.spoolName {
                     HStack(spacing: 6) {
-                        SpoolDot(color: hexColor(filament.color) ?? .gray, size: 14)
-                        Text([material, ColourName.of(filament.color)].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
+                        if let color = hexColor(filament.color) { SpoolDot(color: color, size: 14) }
+                        Text(spool).font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }

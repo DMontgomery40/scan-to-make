@@ -986,7 +986,23 @@ public struct PrintLive: Codable, Equatable, Sendable {
     }
     public struct Temperature: Codable, Equatable, Sendable { public var actual: Double; public var target: Double }
     public struct Temps: Codable, Equatable, Sendable { public var nozzle: Temperature?; public var bed: Temperature?; public var chamber: Double? }
-    public struct Filament: Codable, Equatable, Sendable { public var slot: String?; public var material: String?; public var color: String? }
+    public struct Filament: Codable, Equatable, Sendable {
+        public var slot: String?
+        public var material: String?
+        public var color: String?
+        public var label: String?
+        public var name: String?
+        public var nameSource: String?
+
+        /// The display swatch is independent of the spool identity.
+        public var spoolName: String? {
+            if let name, !name.isEmpty, nameSource == "manual" || nameSource == "rfid" { return name }
+            return material
+        }
+        public var displayText: String {
+            [label ?? slot, spoolName].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
     public struct Problem: Codable, Equatable, Sendable {
         public var code: String; public var severity: String; public var message: String; public var url: String?
     }

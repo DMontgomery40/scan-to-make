@@ -10,6 +10,7 @@ import {
   MAKE_FROM_SCAN, FIT_CHOICE, COPY_CHOICE, USE_EXISTING_SCAN, canMakeFromScan, scanLineage, scansToReuse, scannedLine,
   FIT_SIZE_SOURCES, fitSizeDetail, fitMissing, makeFromScanParams, newFitChoice, newProjectParams,
   pageActions,
+  activeSpoolText,
   projectPage,
   codeEngineRow,
   passEnding,
@@ -283,6 +284,14 @@ test("search includes conversation but excludes paths and identifiers", () => {
     true,
   );
 });
+test("an active spool uses a declared or tagged name and keeps the location and swatch separate", () => {
+  const slot = {slot: "34", material: "PETG", color: "#F9C1BD"};
+  assert.equal(activeSpoolText(slot), "34 · PETG");
+  assert.equal(activeSpoolText({...slot, name: "Beige"}), "34 · PETG");
+  assert.equal(activeSpoolText({...slot, label: "AMS-3H 7", name: "Translucent Pink PETG", nameSource: "rfid"}), "AMS-3H 7 · Translucent Pink PETG");
+  assert.equal(activeSpoolText({...slot, name: "My pink", nameSource: "manual"}), "34 · My pink");
+});
+
 test("layer pauses use exact integers within the estimate, unique and sorted", () => {
   assert.deepEqual(parseLayers("5, 2, 5", 6), [2, 5]);
   for (const s of ["1", "2.5", "2oops", "9", "-4"])

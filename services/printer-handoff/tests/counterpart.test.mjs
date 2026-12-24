@@ -73,6 +73,18 @@ function sessionWith(tools, results) {
 }
 const json = value => ({content: [{type: 'text', text: JSON.stringify(value)}]});
 
+test('progress keeps a named spool and its source together, independently of its swatch', async () => {
+  const plain = {slot: '34', label: 'AMS-3H 7', material: 'PETG', color: '#F9C1BD'};
+  for (const [name, nameSource] of [['Translucent Pink PETG', 'rfid'], ['My pink', 'manual'], ['Beige', 'palette'], ['Beige'], []]) {
+    const activeFilament = {...plain, name, nameSource};
+    const {session} = sessionWith([tool('counterpart_print_progress')], {counterpart_print_progress: json({
+      contract: 'counterpart/1', observedAt: at.toISOString(), state: 'printing', activeFilament, problems: [],
+    })});
+    const report = await readPrintReport(session);
+    assert.deepEqual(report.activeFilament, ['manual','rfid'].includes(nameSource) ? activeFilament : plain);
+  }
+});
+
 test('reports come from counterpart_print_progress when present and are validated', async () => {
   const progress = {contract: 'counterpart/1', observedAt: at.toISOString(), state: 'printing', job: {name: 'part.gcode', progress: 12.5, remainingSec: 900, extra: 1},
     problems: [], futureField: true};

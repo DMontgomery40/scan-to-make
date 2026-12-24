@@ -1333,6 +1333,18 @@ final class CompanionClientTests: XCTestCase {
 }
 
 final class DecodingTests: XCTestCase {
+    func testActiveSpoolNamesRequireAnExplicitSource() throws {
+        func spool(_ extra: String = "") throws -> PrintLive.Filament {
+            let json = ##"{"slot":"34","material":"PETG","color":"#F9C1BD"\##(extra)}"##
+            return try JSONDecoder().decode(PrintLive.Filament.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(try spool().displayText, "34 · PETG")
+        XCTAssertEqual(try spool(#","name":"Beige""#).spoolName, "PETG")
+        XCTAssertEqual(try spool(#","label":"AMS-3H 7","name":"Translucent Pink PETG","nameSource":"rfid""#).displayText,
+                       "AMS-3H 7 · Translucent Pink PETG")
+        XCTAssertEqual(try spool(#","name":"Deveyn’s pink","nameSource":"manual""#).spoolName, "Deveyn’s pink")
+    }
+
     func testObjectsFromTheCompanion() throws {
         struct List: Decodable { var objects: [Project] }
         let objects = try JSONDecoder().decode(List.self, from: fixture("objects.json")).objects

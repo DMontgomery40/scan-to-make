@@ -160,24 +160,6 @@ struct FillImage: View {
     }
 }
 
-/// A spool colour in a word ("Black", "Yellow"), from its hex, for a filament chip when the printer
-/// reports the colour but not a name.
-enum ColourName {
-    static let palette: [(String, Double, Double, Double)] = [
-        ("Black", 0.08, 0.08, 0.08), ("White", 0.96, 0.96, 0.96), ("Grey", 0.55, 0.55, 0.57), ("Red", 0.85, 0.12, 0.12),
-        ("Orange", 1.0, 0.5, 0.1), ("Yellow", 0.98, 0.8, 0.1), ("Green", 0.15, 0.65, 0.25), ("Blue", 0.12, 0.35, 0.85),
-        ("Purple", 0.5, 0.25, 0.7), ("Pink", 0.95, 0.5, 0.7), ("Brown", 0.45, 0.3, 0.18), ("Beige", 0.85, 0.78, 0.62),
-    ]
-    static func of(_ hex: String?) -> String? {
-        guard let hex else { return nil }
-        let digits = hex.hasPrefix("#") ? String(hex.dropFirst()) : hex
-        guard digits.count >= 6, let value = Int(digits.prefix(6), radix: 16) else { return nil }
-        let r = Double((value >> 16) & 255) / 255, g = Double((value >> 8) & 255) / 255, b = Double(value & 255) / 255
-        return palette.min { ($0.1 - r) * ($0.1 - r) + ($0.2 - g) * ($0.2 - g) + ($0.3 - b) * ($0.3 - b)
-                               < ($1.1 - r) * ($1.1 - r) + ($1.2 - g) * ($1.2 - g) + ($1.3 - b) * ($1.3 - b) }?.0
-    }
-}
-
 /// Work a view starts from `body` when a value it draws changes, not only from `.task(id:)` or `.onAppear` (#769).
 /// On David's iPhone a project page pushed from Home can show an instance that SwiftUI has already sent `onDisappear`
 /// (its stage logs `stage.appear` and `stage.disappear` in the same millisecond). That instance's `body` still follows

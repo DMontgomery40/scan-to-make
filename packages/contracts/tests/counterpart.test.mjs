@@ -6,6 +6,15 @@ import * as c from '../dist/counterpart.js';
 
 const fixture = JSON.parse(await readFile(new URL('../fixtures/counterpart-v1.json', import.meta.url), 'utf8'));
 
+test('live print records round-trip tray location and spool identity including older readings', () => {
+  const live = {source: 'counterpart', observedAt: '2026-12-24T01:00:00Z', state:'printing', problems: []};
+  const legacy = {slot:'34', material:'PETG', color:'#F9C1BD'};
+  for (const activeFilament of [legacy, {...legacy, nameSource:'manual', name:'My pink'},
+    {...legacy, label:'AMS-3H 7', nameSource:'rfid', name:'Translucent Pink PETG'}]) {
+    assert.deepEqual(c.PrintLiveSchema.parse({...live, activeFilament}), {...live, activeFilament});
+  }
+});
+
 test('the wire fixtures cover every event type once, in order, and each one validates', () => {
   // `events` keeps the 20 samples the apps' decode tests count; later types are in their own keys,
   // and `macEvents` have no projectId (PRD §8.10).

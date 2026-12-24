@@ -116,7 +116,11 @@ export const counterpartPrintProgressSchema = z.object({
   }).optional(),
   temps: z.object({nozzle: temp.optional(), bed: temp.optional(), chamber: z.number().finite().optional()}).optional(),
   activeFilament: z.object({slot: z.string().max(32).optional(), material: z.string().max(64).optional(),
-    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional()}).optional(),
+    label: z.string().trim().min(1).max(64).optional().catch(undefined),
+    name: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).optional().catch(undefined),
+    nameSource: z.enum(['rfid', 'manual']).optional().catch(undefined),
+    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional()})
+    .transform(({name, nameSource, ...filament}) => name && nameSource ? {...filament, name, nameSource} : filament).optional(),
   problems: z.array(z.object({
     code: z.string().max(64), severity: z.enum(['fatal', 'error', 'warning', 'info']),
     message: z.string().max(500), url: z.url().optional(),

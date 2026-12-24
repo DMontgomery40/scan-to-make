@@ -156,7 +156,11 @@ export const PrintLiveSchema = z.strictObject({
     bed: z.strictObject({ actual: z.number(), target: z.number() }).optional(),
     chamber: z.number().optional(),
   }).optional(),
-  activeFilament: z.strictObject({ slot: text(32).optional(), material: text(64).optional(), color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional() }).optional(),
+  activeFilament: z.strictObject({
+    slot: text(32).optional(), label: text(64).optional(), material: text(64).optional(),
+    name: text(128).optional(), nameSource: z.enum(['rfid', 'manual']).optional(),
+    color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  }).optional(),
   problems: z.array(PrintProblemSchema).max(32),
 });
 export type PrintLive = z.infer<typeof PrintLiveSchema>;

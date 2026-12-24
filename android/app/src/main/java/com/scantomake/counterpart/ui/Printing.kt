@@ -660,6 +660,12 @@ fun PrintingScreen(id: String, back: () -> Unit, project: () -> Unit) {
                 InfoTile("Layer", job?.layer?.let { l -> job.totalLayers?.let { "$l of $it" } ?: "$l" } ?: "–", CIcons.Layers, Modifier.weight(1f))
             }
             if (!printEnded && !away) Iso.parse(live?.endsAt)?.let { Text("Ends about ${Format.clock(it)}", color = Palette.secondary) }
+            if (!printEnded) live?.activeFilament?.takeIf { it.displayText.isNotEmpty() }?.let { spool ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    spool.color?.let { Box(Modifier.size(16.dp).clip(CircleShape).background(hexColor(it)).border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)) }
+                    Text(spool.displayText, color = Palette.secondary, fontSize = 14.sp)
+                }
+            }
             if (!printEnded) live?.temps?.let { t ->
                 Text(listOfNotNull(t.nozzle?.let { "Nozzle ${Format.temperature(it.actual)}" }, t.bed?.let { "Bed ${Format.temperature(it.actual)}" }, if (away) asOf else null).joinToString(" · "), color = Palette.secondary, fontSize = 13.sp)
             }

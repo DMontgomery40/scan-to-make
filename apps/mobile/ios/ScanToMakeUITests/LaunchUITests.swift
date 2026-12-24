@@ -41,6 +41,7 @@ final class ProjectScreensUITests: XCTestCase {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Now"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.staticTexts["Cable clip"].exists, "the print is in Now")
+        XCTAssertTrue(app.staticTexts["Translucent Pink PETG"].exists)
         XCTAssertTrue(app.staticTexts["Crochet potato"].exists, "the running pass is in Now")
         XCTAssertTrue(app.staticTexts["Needs you"].exists)
         XCTAssertTrue(app.buttons["Camera"].exists && app.buttons["Best guess"].exists, "the ask card answers in place")
@@ -404,6 +405,7 @@ final class PrintScreensUITests: XCTestCase {
     func testPrintingShowsProgressAndAsksBeforeStopping() {
         let app = launch("printing")
         XCTAssertTrue(app.staticTexts["Layer 84 of 212"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["A1 · Translucent Pink PETG"].exists)
         let stop = app.buttons["Stop"]
         XCTAssertTrue(stop.exists)
         stop.tap()

@@ -4,6 +4,7 @@ import {
   resolvedPrinter,
   AFTER_PRINTING,
   activePrint,
+  activeSpoolText,
   askCaption,
   askAnswerable,
   sizesCarried,
@@ -523,6 +524,8 @@ export function ProjectPage({
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
+  const spool = p.print?.live?.activeFilament;
+  const spoolText = activeSpoolText(spool);
 
   return (
     <>
@@ -1035,6 +1038,12 @@ export function ProjectPage({
                   ? duration(p.print.live.job.remainingSec) + " left"
                   : ""}
               </p>
+              {spoolText && (
+                <p className="live-spool">
+                  {spool?.color && <span className="swatch" aria-hidden="true" style={{backgroundColor: spool.color}} />}
+                  {spoolText}
+                </p>
+              )}
               {p.print?.live?.problems.map((problem) => (
                 <p className="notice" key={problem.code}>
                   {problem.message}

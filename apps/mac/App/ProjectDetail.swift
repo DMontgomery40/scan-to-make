@@ -435,6 +435,12 @@ struct ProjectDetail: View {
                 Spacer()
             }
             if let progress = words.progress { ProgressView(value: progress).tint(.okGreen) }
+            if let spool = object.print?.live?.activeFilament, !spool.displayText.isEmpty {
+                HStack(spacing: 6) {
+                    if let hex = spool.color { SpoolDot(hex: hex, size: 14) }
+                    Text(spool.displayText).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if model.capabilities?.printControl == true { printControls }
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)

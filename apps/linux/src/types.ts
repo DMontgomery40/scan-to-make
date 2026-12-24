@@ -157,6 +157,15 @@ export interface PrintOptions {
     material?: string;
   };
 }
+export interface ActiveFilament {
+  slot?: string;
+  label?: string;
+  name?: string;
+  nameSource?: "rfid" | "manual";
+  material?: string;
+  color?: string;
+}
+
 export interface Project {
   /**
    * Client-only (#691): how many times an event said this project's design files changed in place (`project.updated`
@@ -272,7 +281,7 @@ export interface Project {
         stage?: string;
       };
       problems: { code: string; message: string }[];
-      activeFilament?: { slot?: string; material?: string; color?: string };
+      activeFilament?: ActiveFilament;
     };
     events?: { atMs: number; message: string }[];
     /** The spools this print uses (PRD §5.4). */

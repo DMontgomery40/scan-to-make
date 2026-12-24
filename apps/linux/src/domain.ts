@@ -1,6 +1,7 @@
 import { twoTruthsLine } from "./designs";
 import { filePath, picturePath } from "./gallery";
 import type {
+  ActiveFilament,
   Estimate,
   Field,
   Plate,
@@ -22,6 +23,13 @@ import type {
   Pass,
   Ask,
 } from "./types";
+
+export function activeSpoolText(spool?: ActiveFilament): string {
+  if (!spool) return "";
+  const named = spool.nameSource === "manual" || spool.nameSource === "rfid";
+  return [spool.label ?? spool.slot, (named && spool.name) || spool.material].filter(Boolean).join(" · ");
+}
+
 /** Issue tickets before reads AND mutations. Late reads cannot roll the UI back. */
 export class ReadOrder {
   private issued = 0;

@@ -244,7 +244,15 @@ data class PrintLive(
     val state: String, val job: Job? = null, val observedAt: String? = null, val endsAt: String? = null, val temps: Temps? = null,
     val problems: List<Problem>? = null, val activeFilament: ActiveFilament? = null,
 ) {
-    @Serializable data class ActiveFilament(val slot: String? = null, val material: String? = null, val color: String? = null)
+    @Serializable data class ActiveFilament(
+        val slot: String? = null, val material: String? = null, val color: String? = null,
+        val label: String? = null, val name: String? = null, val nameSource: String? = null,
+    ) {
+        val displayText: String get() {
+            val spool = name?.takeIf { it.isNotBlank() && (nameSource == "rfid" || nameSource == "manual") } ?: material
+            return listOfNotNull(label ?: slot, spool).joinToString(" · ")
+        }
+    }
     @Serializable data class Job(val name: String = "", val progress: Double? = null, val elapsedSec: Double? = null, val remainingSec: Double? = null,
                                  val layer: Int? = null, val totalLayers: Int? = null, val stage: String? = null)
     @Serializable data class Temperature(val actual: Double, val target: Double)

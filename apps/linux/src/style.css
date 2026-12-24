@@ -952,6 +952,15 @@ dialog::backdrop {
   border: 1px solid #ccd8c4;
   border-radius: 20px;
 }
+.live-spool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.live-spool .swatch {
+  flex: 0 0 18px;
+}
 .settings-layout {
   display: grid;
   grid-template-columns: 150px 1fr;
