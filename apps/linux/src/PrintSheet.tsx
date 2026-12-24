@@ -832,6 +832,15 @@ function ProjectPrint({
               ))}
             </select>
           </label>
+          {printer?.printAdvisory && (
+            <p className="print-advisory" role="note">
+              {printer.printAdvisory.code === "authorization-control-active"
+                ? "Authorization Control is active. This connection can’t start prints. " +
+                  "To keep Bambu Cloud and Handy, open the 3MF in Bambu Studio or Bambu Connect. " +
+                  "To print directly, enable LAN Only Mode and Developer Mode on the printer under Settings → WLAN."
+                : printer.printAdvisory.message}
+            </p>
+          )}
           {!monitoring && !offline && <>
           <div className="two-columns">
             <label className="field">

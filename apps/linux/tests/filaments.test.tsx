@@ -27,6 +27,7 @@ import {
   shortSpoolCaption,
   slicerSummary,
 } from "../src/domain";
+import advisoryCatalog from "../../../packages/contracts/fixtures/print-advisory.json";
 import fields from "../src/filament-fields.json";
 import type { FilamentPreset, Project } from "../src/types";
 
@@ -354,6 +355,39 @@ for (const multiple of [false, true])
       );
     },
   );
+
+test("the selected printer’s advisory is a note and a rejected command still shows its own alert", async () => {
+  const project = { ...stl, printerDestinationId: "previous" };
+  const sha = "a".repeat(64);
+  const refusal = "printer-command-rejected: native_print result=-26";
+  await withDesktop(
+    (method) => {
+      if (method === "objects.filaments") return { filaments: [] };
+      if (method === "objects.colourMapping") return { trays: [], filaments: [] };
+      if (method === "objects.estimate")
+        return { destinationId: "current", sliceSha256: sha, preview: { sha256: sha,
+          views: [{ name: "top", label: "Top", png: "", width: 1, height: 1 }] } };
+      if (method === "objects.print") throw new Error(refusal);
+      return { object: project };
+    },
+    async (page, show) => {
+      const render = (selected: Project) => show(
+        <PrintSheet project={selected} printers={advisoryCatalog.destinations} apply={() => {}} onClose={() => {}} />,
+      );
+      await render(project);
+      const note = () => page.querySelector('[role="note"]');
+      for (const words of ["Authorization Control is active", "LAN Only Mode", "Developer Mode", "Bambu Studio", "Bambu Connect"])
+        expect(note()?.textContent).toContain(words);
+      expect(page.querySelector('[role="alert"]')).toBeNull();
+      await sliceNow(page);
+      await press(page, "Print on Workshop");
+      expect(page.querySelector('[role="alert"]')?.textContent).toContain(refusal);
+      expect(note()).not.toBeNull();
+      await render({ ...project, printerDestinationId: "other" });
+      expect(note()).toBeNull();
+    },
+  );
+});
 
 test("PrintSheet never auto-slices, shows concise spool chip captions with full header, keeps preview on color swap, and sends explicit copies = 1 on estimate and print", async () => {
   const estimates: Record<string, unknown>[] = [];

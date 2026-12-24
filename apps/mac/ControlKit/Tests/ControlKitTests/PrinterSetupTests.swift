@@ -4,6 +4,20 @@ import Foundation
 import func CounterpartKit.obtainSetupValue
 
 final class PrinterSetupTests: XCTestCase {
+    func testPrintAdvisoryDecodesOnlyOnTheSelectedDestination() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let data = try Data(contentsOf: root.appending(path: "packages/contracts/fixtures/print-advisory.json"))
+        let catalog = try JSONDecoder().decode(PrinterCatalog.self, from: data)
+        let printer = try XCTUnwrap(catalog.resolved("previous"))
+        XCTAssertEqual(printer.displayState, "ready")
+        XCTAssertTrue(printer.canPreparePrint)
+        let advisory = try XCTUnwrap(printer.printAdvisory)
+        XCTAssertEqual(advisory.code, "authorization-control-active")
+        XCTAssertTrue(advisory.displayText.contains("Bambu Connect"))
+        XCTAssertNil(catalog.resolved("other")?.printAdvisory)
+    }
+
     func testCatalogResolvesRecordedAliasesFromTheWireAndKeepsOtherPrintersSeparate() throws {
         let catalog = try JSONDecoder().decode(PrinterCatalog.self, from: Data("""
         {"defaultDestinationId":"winner","destinations":[

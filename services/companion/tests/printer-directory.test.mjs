@@ -35,6 +35,26 @@ function destination({id = 'current', tools, status, failing = () => false, info
 const catalog = {defaultDestinationId: 'current', destinations: [{id: 'current', aliases: ['old-duplicate'], name: 'Bambu Lab P1S', backend: 'bambu-printer-mcp', source: 'current', origin: 'printer-handoff'}],
   resolve: () => undefined, canonical: id => id === 'current' || id === 'old-duplicate' ? 'current' : undefined};
 
+test('the catalog carries only the latest route advisory for that printer, including while idle', async t => {
+  const printAdvisory = {code: 'authorization-control-active', message: 'Authorization Control is active.'};
+  const d = destination({tools: CONTRACT, status: () => ({...progress('idle'), printAdvisory})});
+  t.after(() => d.session.close());
+  const printers = {...catalog, destinations: [...catalog.destinations, {...catalog.destinations[0], id: 'second'}]};
+  const directory = new PrinterDirectory(printers, id => id === 'current' ? d.session : undefined);
+  d.set(directory);
+  await directory.refresh('current');
+  const [first, second] = directory.list().destinations;
+  assert.equal(first.state, 'ready');
+  assert.deepEqual(PrinterDestinationSchema.parse(first).printAdvisory, printAdvisory);
+  assert.deepEqual(directory.lastReport('current').problems, []);
+  assert.equal(second.printAdvisory, undefined);
+  directory.record('current', progress('idle'));
+  assert.equal('printAdvisory' in directory.list().destinations[0], false);
+  directory.record('current', {...progress('idle'), printAdvisory});
+  directory.record('current', undefined, true);
+  assert.equal('printAdvisory' in directory.list().destinations[0], false);
+});
+
 test('a new project can choose the sole ready printer from fresh reports without starting a refresh', async t => {
   let now = 1000;
   const progress = (state, at = now) => ({contract:'counterpart/1', state, observedAt:new Date(at).toISOString(), problems:[]});

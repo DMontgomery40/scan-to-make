@@ -435,6 +435,7 @@ export interface Printer {
   model?: string;
   address?: string;
   state?: string;
+  printAdvisory?: { code: string; message: string };
   origin?: string;
   folder?: string;
   mcpId?: string;

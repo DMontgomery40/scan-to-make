@@ -2465,6 +2465,27 @@ class HomeLayoutTests {
         compose.onAllNodesWithTag("print-together").assertCountEquals(0)
     }
 
+    @Test fun printAdvisoryFollowsTheSelectedPrinterWithoutChangingReadiness() {
+        val wire = contractFixture("print-advisory.json").readText()
+        val catalog = WireJson.decodeFromString<PrinterCatalog>(wire)
+        val printer = catalog.resolved("previous")!!
+        assertTrue(printer.canPreparePrint)
+        assertEquals("Ready", printer.stateWords)
+        assertEquals("authorization-control-active", printer.printAdvisory?.code)
+        assertEquals(null, catalog.resolved("other")?.printAdvisory)
+        val transport = SuspendingTransport { json(404, mapOf("error" to mapOf("code" to "not-found", "message" to "unavailable"))) }
+        useCompanion(transport)
+        state.projects.value = listOf(stl(PROJECT, "Caliper card"))
+        state.loaded.value = true
+        state.catalog.value = catalog
+        compose.setContent { WithApp { PrintSheetScreen(PROJECT, close = {}, printing = {}) } }
+        for (words in listOf("Authorization Control is active", "Bambu Studio", "Bambu Connect", "LAN Only Mode", "Developer Mode")) {
+            compose.onNodeWithTag("print-advisory").assertTextContains(words, substring = true)
+        }
+        state.catalog.value = catalog.copy(defaultDestinationId = "other")
+        compose.onAllNodesWithTag("print-advisory").assertCountEquals(0)
+    }
+
     /** A pinned offline printer stays chosen and says so; nothing is read there. Another printer is told to the computer first. */
     @Test fun aPinnedOfflinePrinterSaysSoAndReadsNothingUntilAnotherIsChosenWithProjectsPresent() {
         val transport = SuspendingTransport { request ->

@@ -17,6 +17,22 @@ final class DefaultPrinterTests: XCTestCase {
                                                           ["id": "h3c", "name": "H3C", "backend": "bambu-printer-mcp", "source": "mcp-profile", "state": "offline"]]]
     }
 
+    func testAdvisoryFollowsTheListedPrinterAndKeepsItsReadyState() throws {
+        let data = try Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/print-advisory.json"))
+        let printers = try JSONDecoder().decode(PrinterCatalog.self, from: data)
+        let printer = try XCTUnwrap(printers.resolved("previous"))
+        XCTAssertEqual(printer.isReady, true)
+        XCTAssertTrue(printer.canPreparePrint)
+        XCTAssertNil(printers.resolved("other")?.printAdvisory)
+        let advisory = try XCTUnwrap(printer.printAdvisory)
+        XCTAssertEqual(advisory.code, "authorization-control-active")
+        XCTAssertTrue(advisory.message.contains("LAN MQTT"))
+        for words in ["Authorization Control is active", "LAN Only Mode", "Developer Mode", "Bambu Studio", "Bambu Connect"] {
+            XCTAssertTrue(advisory.displayText.contains(words))
+        }
+        XCTAssertEqual(PrintAdvisory(code: "future", message: "Printer guidance").displayText, "Printer guidance")
+    }
+
     func testSavingSendsOnlyThePrinterAndReturnsThePrinters() async throws {
         let fake = FakeTransport { [self] _, _ in json(200, catalog("h3c")) }
         let saved = try await client(fake).setDefaultPrinter("h3c")

@@ -1,5 +1,18 @@
 import Foundation
 
+/// Pre-print guidance from the latest progress report for this connection.
+public struct PrintAdvisory: Codable, Hashable, Sendable {
+    public let code: String
+    public let message: String
+
+    public var displayText: String {
+        guard code == "authorization-control-active" else { return message }
+        return "Authorization Control is active. This connection can’t start prints. "
+            + "To keep Bambu Cloud and Handy, open the 3MF in Bambu Studio or Bambu Connect. "
+            + "To print directly, enable LAN Only Mode and Developer Mode on the printer under Settings → WLAN."
+    }
+}
+
 /// A printer configured in the user's MCPs on the Mac (`GET /v1/objects/printers`). These are
 /// configured destinations, not claims about live connectivity. Settings are never duplicated in the app.
 public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Sendable {
@@ -16,6 +29,7 @@ public struct PrinterDestination: Codable, Identifiable, Equatable, Hashable, Se
     /// ready, monitoring, busy, offline, unknown. Absent on older Macs.
     public var state: String?
     public var stateCheckedAt: String?
+    public var printAdvisory: PrintAdvisory?
     /// What its installed MCP can do. Absent until the MCP has connected once since the Mac started (PR 1).
     public var capabilities: Capabilities?
     /// The MCP install that serves it, for `POST /v1/printers/mcp/<mcpId>/update`.

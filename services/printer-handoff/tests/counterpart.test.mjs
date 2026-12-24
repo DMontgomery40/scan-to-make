@@ -85,6 +85,24 @@ test('progress keeps a named spool and its source together, independently of its
   }
 });
 
+test('optional route guidance never changes readiness or displaces a real problem', async () => {
+  const read = (printAdvisory, problems = []) => {
+    const report = {contract: 'counterpart/1', observedAt: at.toISOString(), state: 'idle', problems, printAdvisory};
+    return readPrintReport(sessionWith([tool('counterpart_print_progress')], {counterpart_print_progress: json(report)}).session);
+  };
+  const advisory = {code: 'authorization-control-active', message: 'Authorization Control is active.'};
+  const idle = await read({...advisory, future: true});
+  assert.deepEqual(idle.printAdvisory, advisory);
+  assert.deepEqual(idle.problems, []);
+  assert.equal(readiness(idle), 'ready');
+  const problems = [{code: 'printer-command-rejected', message: 'native_print result=-26', severity: 'error'}];
+  for (const value of [advisory, undefined, null, 'bad', {code: 'missing'}, {...advisory, message: ' '}, {...advisory, message: 'x'.repeat(2001)}]) {
+    const report = await read(value, problems);
+    assert.deepEqual(report.problems, problems);
+    assert.deepEqual(report.printAdvisory, value === advisory ? advisory : undefined);
+  }
+});
+
 test('reports come from counterpart_print_progress when present and are validated', async () => {
   const progress = {contract: 'counterpart/1', observedAt: at.toISOString(), state: 'printing', job: {name: 'part.gcode', progress: 12.5, remainingSec: 900, extra: 1},
     problems: [], futureField: true};

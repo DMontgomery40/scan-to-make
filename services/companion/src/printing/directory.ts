@@ -13,6 +13,7 @@ export type Readiness = ReturnType<typeof readiness> | 'monitoring';
 export interface PublicMcpChoice {backend: PrinterBackend; destinationId: string; mcpId?: string; label?: string; version?: string; latestVersion?: string}
 export interface PublicDestination extends Omit<PrinterDestination, 'mcps'> {
   state?: Readiness;
+  printAdvisory?: PrintReport['printAdvisory'];
   stateCheckedAt?: string;
   capabilities?: PrinterCapabilities;
   mcpId?: string;
@@ -272,6 +273,7 @@ export class PrinterDirectory {
       const known = this.#reports.get(destination.id), capabilities = this.#capabilities.get(destination.id);
       const mcpId = this.#versions?.mcpId(destination.id);
       return {...destination, ...this.#named(destination), state: this.#readiness(destination.id) ?? 'unknown',
+        ...(known?.report?.printAdvisory ? {printAdvisory: {...known.report.printAdvisory}} : {}),
         ...(known ? {stateCheckedAt: new Date(known.checkedAt).toISOString()} : {}),
         ...(capabilities ? {capabilities: this.#withLatest(structuredClone(capabilities), destination.backend)} : {}),
         ...(mcpId ? {mcpId} : {}),

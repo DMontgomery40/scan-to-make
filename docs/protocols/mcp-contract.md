@@ -84,10 +84,16 @@ Keys of the `z.object` schemas in `services/printer-handoff/src/counterpart.ts`.
 |---|
 | `designPrompts` `design` `slicing` `cad` `onDemandTool` `onDemand` `when` |
 | `contract` `live` `server` `name` `version` `printer` `kind` `model` `displayName` `serial` `host` `id` `capabilities` `progress` `layers` `camera` `cameraStream` `filaments` `pause` `resume` `cancel` `print3mf` `gcode` `slicing` `supports` `copies` `orient` `controls` `route` `mode` `choices` `options` `label` `available` `reason` `type` `url` `savedTo` |
-| `observedAt` `state` `job` `elapsedSec` `remainingSec` `layer` `totalLayers` `stage` `temps` `nozzle` `bed` `chamber` `actual` `target` `activeFilament` `slot` `label` `material` `color` `name` `nameSource` `problems` `code` `severity` `message` |
+| `observedAt` `state` `job` `elapsedSec` `remainingSec` `layer` `totalLayers` `stage` `temps` `nozzle` `bed` `chamber` `actual` `target` `activeFilament` `slot` `label` `material` `color` `name` `nameSource` `printAdvisory` `problems` `code` `severity` `message` |
 | `physical` `status` `evidence` `assessment` `required` `frameId` `referenceFrameIds` `expectedHeightMm` `expectedFootprintMm` `record` `dispatch` `sha256` `frames` `role` `imageContentIndex` |
 | `diagnostics` `partMeshes` `plateLayout` `plateFilamentLimit` `filamentPresets` `customFilaments` `package` `files` `content` `truncated` `notes` |
 | `inventory` `volumeMm` `maxC` `mixedNozzleDiameters` `sameFlowRequired` `mixedAmsAndExternal` `amsSlots` `externalHolders` `tools` `diameterMm` `flow` `dock` `loaded` `feed` `colour` `opacity` |
+
+### Pre-print guidance
+
+Both MCPs can include `printAdvisory` with a `code` and `message` in `counterpart_print_progress`, even while idle.
+The MCP decides whether the current connection needs guidance. The companion forwards it on the printer destination
+for the print sheet. Only `problems` carries printer faults.
 
 ### Spool decisions
 

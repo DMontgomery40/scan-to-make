@@ -531,6 +531,9 @@ private struct ProjectPrintSheet: View {
                 .font(.headline).fixedSize()
             }
             printers
+            if let advisory = printer?.printAdvisory {
+                NaturalHeightScroll(max: 100) { PrintAdvisoryBanner(advisory) }
+            }
             if printer == nil, model.printerCatalog?.destinations.isEmpty == false {
                 Label("Choose a printer to preview this project. Its previous printer is unavailable.", systemImage: "info.circle")
             } else if monitoring {
