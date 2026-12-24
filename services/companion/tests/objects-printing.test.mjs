@@ -2855,3 +2855,37 @@ test('a legacy pre-1.1.128 design receipt with non-PLA purpose.material enforces
   assert.equal(seen.length, 1);
   assert.equal(seen[0].single?.material, 'tpu 90a', 'legacy non-PLA purpose.material must be enforced');
 });
+
+test('setPrinterSlot rejects mismatch and unconfirmed MCP reports with the MCP explanation', async t => {
+  const f = await setup(t, {sliceArgs: true});
+  const runner = f.deps.print.services.runner;
+  f.deps.print.destinations = new Map([['current', f.deps.print.services]]);
+  f.deps.printerCatalog = {canonical: id => id, defaultDestinationId: 'current'};
+  let reply = {status: 'mismatch', message: 'AMS 32 tray 0 still reports PLA after the command; the printer may have rejected it.'};
+  runner.setAmsSlot = async () => reply;
+  await assert.rejects(
+    f.service.setPrinterSlot({destinationId: 'current', amsId: 32, trayId: 0, clear: true}),
+    {name: 'InvalidStateError', message: /still reports PLA/}
+  );
+  reply = {status: 'unconfirmed', message: 'AMS 32 tray 0 was not in a fresh report within 8 s; the command was sent but not confirmed.'};
+  await assert.rejects(
+    f.service.setPrinterSlot({destinationId: 'current', amsId: 32, trayId: 0, clear: true}),
+    {name: 'InvalidStateError', message: /not confirmed/}
+  );
+  reply = {status: 'applied', message: 'AMS 32 tray 0 now reports no filament (cleared).'};
+  const ok = await f.service.setPrinterSlot({destinationId: 'current', amsId: 32, trayId: 0, clear: true});
+  assert.equal(ok.result.status, 'applied');
+});
+
+test('physics cache invalidates when bedType or nozzleType changes on the printer selection', async t => {
+  const f = await setup(t, {sliceArgs: true});
+  f.deps.print.services.selection = {model: 'h3c', bedType: 'Textured PEI Plate', nozzleType: 'hardened_steel'};
+  await f.service.estimate(f.object.id);
+  assert.equal(f.runs.filter(r => r.estimate).length, 1);
+  f.deps.print.services.selection = {model: 'h3c', bedType: 'Smooth PEI Plate', nozzleType: 'hardened_steel'};
+  await f.service.estimate(f.object.id);
+  assert.equal(f.runs.filter(r => r.estimate).length, 2, 'bedType change must reslice');
+  f.deps.print.services.selection = {model: 'h3c', bedType: 'Smooth PEI Plate', nozzleType: 'stainless_steel'};
+  await f.service.estimate(f.object.id);
+  assert.equal(f.runs.filter(r => r.estimate).length, 3, 'nozzleType change must reslice');
+});

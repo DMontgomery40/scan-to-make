@@ -562,6 +562,7 @@ export const DesignPartSchema = z.object({
   id: z.string().min(1).max(64),
   name: z.string().max(128).optional(),
   colour: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+  filament: z.number().int().min(1).max(64).optional(),
   plate: z.number().int().min(0).max(999).optional(),
   painted: z.literal(true).optional(),
   mesh: relativePath,

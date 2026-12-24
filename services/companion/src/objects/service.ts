@@ -391,7 +391,13 @@ type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['n
 interface JobColour {
   selection?: PrinterSelection;
   slicer?: PrinterSlicer;
-  multipart?: {identities: ReturnType<typeof expectedSpool>[]; loading?: {index:number; note:string}[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
+  multipart?: {
+    identities: ReturnType<typeof expectedSpool>[];
+    loading?: {index:number; note:string}[];
+    spools?: PrintSpool[];
+    physicsSlots?: {material?: string; feed?: string; profile?: string; nozzle?: {diameter: number; flow: string}}[];
+    recheck: () => Promise<void>;
+  };
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
 function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour'], designMaterial?: string): NonNullable<FilamentProposalInput['single']> {
@@ -602,11 +608,17 @@ function slicePhysicsKey(destinationId: string, recipe: {selected?: PrinterSelec
         : undefined;
   const feeds = recipe.single?.tray
     ? [recipe.single.tray.feed ?? (recipe.single.tray.slot >= 247 ? 'external' : 'ams')]
-    : rawSlots?.map((slot: number) => slot >= 247 ? 'external' : 'ams');
+    : recipe.multipart?.physicsSlots
+      ? recipe.multipart.physicsSlots.map(slot => slot.feed)
+      : rawSlots?.map((slot: number) => slot >= 247 ? 'external' : 'ams');
   const selectionPhysics = sel ? {
+    model: sel.model,
+    printerType: sel.printerType,
     plateIndex: sel.plateIndex,
     material: sel.material,
     nozzleDiameterMm: sel.nozzleDiameterMm,
+    nozzleType: sel.nozzleType,
+    bedType: sel.bedType,
     useAms: sel.useAms,
     slotPattern: slotEquivalencePattern(rawSlots),
     feeds,
@@ -616,6 +628,7 @@ function slicePhysicsKey(destinationId: string, recipe: {selected?: PrinterSelec
     design,
     destinationId,
     selection: selectionPhysics,
+    ...(recipe.multipart?.physicsSlots ? {multipartSlots: recipe.multipart.physicsSlots} : {}),
     slicer: {...slicerPhysics, ...(physicsCustom ? {customFilaments: physicsCustom} : {})},
     useSlicerDefault: recipe.single?.useSlicerDefault,
   }))).digest('hex');
@@ -1026,6 +1039,16 @@ export class ObjectService {
         throw new InvalidStateError('Update your printer service in Settings → Printers to assign filaments to slots.');
       }
       throw new InvalidStateError(error instanceof PrinterMcpError && error.detail ? error.detail : error instanceof Error ? error.message : 'Couldn’t update that filament slot.');
+    }
+    if (result && typeof result === 'object' && !Array.isArray(result)) {
+      const report = result as Record<string, unknown>;
+      const status = typeof report.status === 'string' ? report.status.toLowerCase() : undefined;
+      const explanation = typeof report.message === 'string' && report.message.trim() ? report.message.trim() : undefined;
+      if (status === 'mismatch' || status === 'unconfirmed' || status === 'rejected' || status === 'error' || report.ok === false || report.confirmed === false) {
+        throw new InvalidStateError(explanation ?? (status === 'mismatch'
+          ? 'The printer still reports a different filament for that slot. Check the printer and try again.'
+          : 'The printer did not confirm the filament slot change. Check the printer and try again.'));
+      }
     }
     const spools = await this.printerFilaments(canonical).catch(() => undefined);
     return {result, ...(spools ? {spools} : {})};
@@ -2062,12 +2085,18 @@ export class ObjectService {
                 tray.nozzle?.diameter !== expected.nozzle?.diameter || tray.nozzle?.flow !== expected.nozzle?.flow));
           })) throw new InvalidStateError('A chosen spool or profile changed before printing started. Nothing was sent. Reopen the print sheet and check the colours.');
     };
-    const multipart = {identities, recheck, ...(loading.length ? {loading} : {}), spools:spools(model.map(({index}) => spool(at(index), index)))};
+    const ordered = Array.from({length: slots}, (_, i) => at(i + 1));
+    const physicsSlots = ordered.map(tray => ({
+      material: tray.material,
+      feed: feeds.get(tray.slot) ?? tray.feed,
+      profile: tray.profile,
+      ...(tray.nozzle ? {nozzle: tray.nozzle} : {}),
+    }));
+    const multipart = {identities, recheck, physicsSlots, ...(loading.length ? {loading} : {}), spools:spools(model.map(({index}) => spool(at(index), index)))};
     const mapped: PrinterSelection = {...selection,
       useAms: model.some(filament => feeds.get(at(filament.index).slot) === 'ams'),
       amsMapping, amsSlots: undefined, autoMatchAms: false};
     if (sliced) return {selection: mapped, multipart};
-    const ordered = Array.from({length: slots}, (_, i) => at(i + 1));
     if (ordered.some(tray => !tray.profile))
       throw new InvalidStateError('A chosen spool has no slicing profile on this Mac. Choose another spool.');
     const filamentNozzles = ordered.flatMap(tray => tray.nozzle ? [tray.nozzle] : []);
@@ -3655,7 +3684,7 @@ export class ObjectService {
           : declaredFilaments(filaments, listed.parts.map(({name, filament}) => ({name, index: filament})), 0);
         return listed.parts.map((part, index) => {
           const colour = lookup(part.name, part.filament)?.colour ?? part.colour;
-          return {id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
+          return {id: part.id, ...(part.name ? {name: part.name} : {}), ...(colour ? {colour} : {}), ...(part.filament !== undefined ? {filament: part.filament} : {}), ...(part.plate !== undefined ? {plate: part.plate} : {}),
             ...(part.painted ? {painted: true} : {}), mesh: join('current', 'parts', `part-${index + 1}.stl`)};
         });
       };

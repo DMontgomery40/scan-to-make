@@ -793,3 +793,22 @@ test('a saved code design keeps the script\'s own extension from the receipt', a
   assert.equal(copy.script, join(root, 'saved', 'touched.cad'));
   assert.equal(copy.parameters, join(root, 'saved', 'touched.parameters.json'));
 });
+
+test('a broken multipart 3MF never downgrades to a printable single-colour STL on failed, capped, or needs_closeup passes', async () => {
+  const root = await tempDir('touchup-broken-3mf-');
+  const stl = 'solid x\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid x\n';
+  for (const ending of [
+    {name: 'failed', answer: {status: 'failed', summary: 'Could not finish.'}, expected: 'failed'},
+    {name: 'needs_closeup', answer: {status: 'needs_closeup', summary: 'Need a photo.', closeup: 'the latch'}, expected: 'needs_closeup'},
+    {name: 'capped', answer: undefined, extra: {stopReason: 'Stopped at the 120 tool-call limit'}, expected: 'failed'},
+  ]) {
+    const pass = await prepareTouchupPass({root, objectId: ending.name, scan: [], photos: [], requirePhotos: false});
+    await writeFile(join(pass.outDir, 'touched.stl'), stl);
+    // Corrupt 3MF beside a valid STL must fail closed and drop the STL model on every return path.
+    await writeFile(join(pass.outDir, 'touched.3mf'), Buffer.from('not-a-valid-zip-3mf'));
+    const result = await runTouchupWorker(codeInv(pass, codeWorker(ending.answer, ending.extra)), pass);
+    assert.equal(result.status, ending.expected, `${ending.name}: status`);
+    assert.equal(result.model, undefined, `${ending.name}: must not leak fallback STL model`);
+    assert.equal(result.parts, undefined, `${ending.name}: must not leak broken 3MF`);
+  }
+});

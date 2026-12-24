@@ -252,7 +252,7 @@ export interface StmObject {
      * the part carries painting (its colour is then the base filament's). Absent when the MCP doesn't mesh parts:
      * the design is then drawn as its merged mesh, in the neutral material.
      */
-    parts?: {id: string; name?: string; colour?: string; plate?: number; painted?: true; mesh: string}[];
+    parts?: {id: string; name?: string; colour?: string; filament?: number; plate?: number; painted?: true; mesh: string}[];
 
     /** What changed, each tagged (PRD §4 Result). */
     changes?: TouchupChange[];

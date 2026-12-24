@@ -1,4 +1,4 @@
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {basename, dirname, extname, isAbsolute, join} from 'node:path';
 import type {ElicitResult, Tool} from '@modelcontextprotocol/sdk/types.js';
@@ -327,18 +327,49 @@ export class PrinterHandoffRunner {
       const properties = session.hasTool(tool) && session.getTool(tool).inputSchema.properties;
       if (!properties || !['parts','layout','out_path'].every(key => Object.hasOwn(properties, key)) || !session.hasTool('list_3mf_plates'))
         throw new PrinterMcpError('plates-unsupported', undefined, 'This printer cannot arrange projects on one plate.');
-      const parts = input.parts.map(({path, name, filament}) => ({stl_path:path, name, filament}));
-      const result = await call(session, tool, {parts, layout:'plate', out_path:input.outPath}, options);
-      const receipt = plateReceipt.safeParse(result.structuredContent);
-      const count = Math.max(...parts.map(p => p.filament));
-      const invalid = () => new PrinterMcpError('plate-layout-invalid', undefined, 'The arranged plate did not match all the selected projects and spool choices. Nothing was saved.');
-      if (!receipt.success || receipt.data.path !== input.outPath || receipt.data.objects !== parts.length ||
-          receipt.data.filaments !== count || receipt.data.parts.length !== parts.length ||
-          receipt.data.parts.some((part, i) => part.name !== parts[i]!.name || part.stl_path !== parts[i]!.stl_path || part.filament !== parts[i]!.filament))
-        throw invalid();
-      const listed = arrangedParts(await listPlates(session, input.outPath, this.#config.backend, options), count);
-      if (listed?.length !== parts.length ||
-          listed.some((part,i) => part.name !== parts[i]!.name || part.filament !== parts[i]!.filament)) throw invalid();
+      const has3mf = input.parts.some(p => p.path.toLowerCase().endsWith('.3mf'));
+      if (has3mf && !session.hasTool(PART_MESHES_TOOL))
+        throw new PrinterMcpError('plates-unsupported', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to arrange 3MF projects on one plate.`);
+      const extractWork = has3mf ? await mkdtemp(join(tmpdir(), 'counterpart-plate-3mf-')) : undefined;
+      try {
+        const extractedBySource = new Map<string, string>();
+        const parts: {stl_path: string; name: string; filament: number}[] = [];
+        for (const [i, part] of input.parts.entries()) {
+          let stlPath = part.path;
+          if (part.path.toLowerCase().endsWith('.3mf')) {
+            const cached = extractedBySource.get(part.path);
+            if (cached) {
+              stlPath = cached;
+            } else {
+              const outDir = join(extractWork!, `part-${i + 1}`);
+              await mkdir(outDir, {recursive: true, mode: 0o700});
+              const extractedResult = await call(session, PART_MESHES_TOOL, {three_mf_path: part.path, out_dir: outDir}, options);
+              const read = modelPartsFrom(extractedResult.structuredContent, outDir);
+              const extracted = read && await confinedParts(read.parts, read.folder, outDir);
+              if (!read || !extracted || read.skipped.length > 0 || extracted.length === 0)
+                throw new PrinterMcpError('plate-layout-invalid', undefined, `Couldn’t read printable geometry from ${part.name}. Check its 3MF file and try again.`);
+              if (extracted.length > 1)
+                throw new PrinterMcpError('plate-layout-invalid', undefined, `${part.name} has multiple parts. Print Together supports single-part 3MF and STL models.`);
+              stlPath = extracted[0]!.stlPath;
+              extractedBySource.set(part.path, stlPath);
+            }
+          }
+          parts.push({stl_path: stlPath, name: part.name, filament: part.filament});
+        }
+        const result = await call(session, tool, {parts, layout:'plate', out_path:input.outPath}, options);
+        const receipt = plateReceipt.safeParse(result.structuredContent);
+        const count = Math.max(...parts.map(p => p.filament));
+        const invalid = () => new PrinterMcpError('plate-layout-invalid', undefined, 'The arranged plate did not match all the selected projects and spool choices. Nothing was saved.');
+        if (!receipt.success || receipt.data.path !== input.outPath || receipt.data.objects !== parts.length ||
+            receipt.data.filaments !== count || receipt.data.parts.length !== parts.length ||
+            receipt.data.parts.some((part, i) => part.name !== parts[i]!.name || part.stl_path !== parts[i]!.stl_path || part.filament !== parts[i]!.filament))
+          throw invalid();
+        const listed = arrangedParts(await listPlates(session, input.outPath, this.#config.backend, options), count);
+        if (listed?.length !== parts.length ||
+            listed.some((part,i) => part.name !== parts[i]!.name || part.filament !== parts[i]!.filament)) throw invalid();
+      } finally {
+        if (extractWork) await rm(extractWork, {recursive: true, force: true});
+      }
     });
   }
 

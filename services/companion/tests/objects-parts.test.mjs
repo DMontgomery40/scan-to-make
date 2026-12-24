@@ -142,8 +142,8 @@ test('a published 3MF yields its parts, with their plates', async t => {
   assert.equal(done.current.model, done.files.original[0]);
   assert.deepEqual(tool.asked, [join(f.store.dir(object.id), done.files.original[0])], 'the designer\'s own file is meshed, as it is');
   assert.deepEqual(done.current.parts, [
-    {id: '1/1', name: 'Body', colour: '#FF0000', plate: 0, mesh: 'current/parts/part-1.stl'},
-    {id: '2/1', name: 'Depth gauge', colour: '#FFFFFF', plate: 1, mesh: 'current/parts/part-2.stl'},
+    {id: '1/1', name: 'Body', colour: '#FF0000', filament: 1, plate: 0, mesh: 'current/parts/part-1.stl'},
+    {id: '2/1', name: 'Depth gauge', colour: '#FFFFFF', filament: 2, plate: 1, mesh: 'current/parts/part-2.stl'},
   ]);
   assert.ok(existsSync(join(f.store.dir(object.id), 'current', 'parts', 'part-2.stl')));
 });

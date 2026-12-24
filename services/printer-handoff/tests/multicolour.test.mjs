@@ -145,3 +145,56 @@ test('Print Together is opt-in, preserves every group and rejects incomplete or 
   await assert.rejects(runner.makePlate(request),{code:'plates-unsupported'});
   assert.deepEqual(calls,[]);
 });
+
+test('Print Together extracts single-part 3MF inputs via counterpart_part_meshes and deduplicates repeated copies', async () => {
+  const {mkdir, writeFile} = await import('node:fs/promises');
+  const {join} = await import('node:path');
+  const outPath = '/private/plate-3mf.3mf';
+  const parts = [
+    {name: 'Flexy Triangle', path: '/private/flexy_triangle.3mf', filament: 1},
+    {name: 'Flexy Triangle (2)', path: '/private/flexy_triangle.3mf', filament: 2},
+  ];
+  const tools = new Map([
+    ['counterpart_make_3mf', {layout: {}, parts: {}, out_path: {}}],
+    ['list_3mf_plates', {three_mf_path: {}}],
+    ['counterpart_part_meshes', {three_mf_path: {}, out_dir: {}}],
+  ]);
+  let extractCalls = 0;
+  let seenMakeParts = [];
+  const session = {
+    hold: () => () => {},
+    connect: async () => ({tools: []}),
+    hasTool: name => tools.has(name),
+    getTool: name => ({name, inputSchema: {type: 'object', properties: tools.get(name)}}),
+    call: async (name, args) => {
+      if (name === 'counterpart_part_meshes') {
+        extractCalls++;
+        const folder = join(args.out_dir, 'extracted');
+        await mkdir(folder, {recursive: true});
+        const stlPath = join(folder, 'part-1.stl');
+        await writeFile(stlPath, 'solid x\nendsolid x\n');
+        return {structuredContent: {contract: 'counterpart/1', units: 'mm', folder, parts: [{id: '1/1', name: 'flexy_triangle.stl', filament: 1, stl_path: stlPath, triangles: 12, size_mm: [10, 10, 10]}]}};
+      }
+      if (name === 'counterpart_make_3mf') {
+        seenMakeParts = args.parts;
+        return {structuredContent: {contract: 'counterpart/1', path: outPath, objects: 2, filaments: 2, parts: args.parts.map(p => ({...p, triangles: 12}))}};
+      }
+      if (name === 'list_3mf_plates') {
+        return {structuredContent: {plates: [{index: 0, sliced: false, filaments: [{index: 1}, {index: 2}], parts: [
+          {name: 'Flexy Triangle', filament: 1, build_object_id: 1},
+          {name: 'Flexy Triangle (2)', filament: 2, build_object_id: 2},
+        ]}], project_filaments: []}};
+      }
+      throw new Error(`unexpected tool ${name}`);
+    },
+  };
+  const runner = new PrinterHandoffRunner({backend: 'bambu-printer-mcp', process: {command: '/unused'}}, {session});
+  await runner.makePlate({outPath, parts});
+  assert.equal(extractCalls, 1, 'same 3MF path repeated for two copies extracts once');
+  assert.equal(seenMakeParts.length, 2);
+  assert.ok(seenMakeParts[0].stl_path.endsWith('.stl') && seenMakeParts[1].stl_path === seenMakeParts[0].stl_path);
+
+  // Without counterpart_part_meshes, 3MF input fails cleanly with plates-unsupported.
+  tools.delete('counterpart_part_meshes');
+  await assert.rejects(runner.makePlate({outPath, parts}), {code: 'plates-unsupported'});
+});

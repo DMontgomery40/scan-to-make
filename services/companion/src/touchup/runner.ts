@@ -394,6 +394,16 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
     return {...kept, status: 'failed', reason: publicText(`Counterpart couldn't keep this pass's design: ${collectFailed}`)};
   }
+  // Never silently downgrade a broken or declared multi-part 3MF to a single-colour STL on any return path
+  // (capped, failed, needs_closeup, unchanged, or done).
+  if (!opts.locate && (partsFailure !== undefined || (!parts && declaredParts && declaredParts.length > 0))) {
+    const reason = partsFailure ?? 'Counterpart couldn’t keep the multi-part 3MF file this pass declared because none was saved.';
+    if (partsFailure === undefined) say(reason);
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
+    if (stopReason === 'cancelled') return {...kept, status: 'failed', reason: 'cancelled'};
+    if (answer?.status === 'needs_closeup') return {...kept, ...summary, status: 'needs_closeup', closeup: publicText(answer.closeup ?? 'a part of the object')};
+    return {...kept, ...summary, status: 'failed', reason: publicText(reason)};
+  }
   if (ended.error) {
     const reason = ended.error.code === 'ENOENT' ? `Claude Code wasn't found at ${inv.command}. Install it or sign in.` : `Claude Code couldn't start: ${ended.error.message}`;
     return {status: 'failed', reason: publicText(reason), ...withModel, ...base};
@@ -408,13 +418,6 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   if (answer.status === 'needs_closeup') return {status: 'needs_closeup', closeup: publicText(answer.closeup ?? 'a part of the object'), ...summary, ...withModel, ...base};
   if (!model) return opts.locate ? {status: 'done', ...summary, ...base} : {status: 'failed', reason: 'no model was saved', ...summary, ...base};
   if (opts.locate) return {status: 'done', ...summary, model, ...base};
-  // Never silently downgrade a broken or declared multi-part 3MF to a single-colour STL.
-  if (partsFailure !== undefined || (!parts && declaredParts && declaredParts.length > 0)) {
-    const reason = partsFailure ?? 'Counterpart couldn’t keep the multi-part 3MF file this pass declared because none was saved.';
-    if (partsFailure === undefined) say(reason);
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
-    return {...kept, ...summary, status: 'failed', reason: publicText(reason)};
-  }
   // The rules require a checkpoint after every fix: a touch-up of a scan with none saved fixed nothing.
   // A make job (no scan) has nothing to be unchanged.
   if (pass.scanPaths.length > 0 && validCheckpoints.length === 0) return {status: 'unchanged', ...summary, model, ...base};
