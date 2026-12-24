@@ -12,6 +12,12 @@ struct ProjectsRoot: View {
     /// The open project, the column a collapsed split shows and the one sheet that may be up: one value, whose
     /// transitions are unit-tested in CounterpartKit (`ProjectsNavigationTests`). Views say what happened.
     @State private var nav = ProjectsNavigation()
+    /// A sheet of the iPhone and iPad app's own, up only while `nav` has none.
+    @State private var extra: ExtraSheet?
+    /// The page Printers opens on, for the next time it is presented.
+    @State private var printersPage: PrinterLink?
+    /// A plate Print Together just made from Home: its print sheet says so.
+    @State private var madePlate: String?
     @Environment(\.projectBarEdge) private var barEdge
     @Environment(\.dynamicTypeSize) private var typeSize
     // One search field across the two presentations. Recreating it on resize discarded the query,
@@ -29,8 +35,16 @@ struct ProjectsRoot: View {
         .preferredColorScheme(.dark)
         // One sheet at a time. A route's sheet takes the place of Settings or Printers, never of New or Print
         // (`ProjectsNavigation.apply`).
-        .sheet(item: Binding(get: { nav.presented }, set: { if $0 == nil { nav.dismissSheet() } })) { presented in
-            switch presented.sheet {
+        .sheet(item: Binding(get: { shown }, set: { if $0 == nil { dismissSheet() } })) { shown in
+            switch shown {
+            case .extra(.whatsNew): WhatsNewView(store: store) { dismissSheet() }.presentationSizing(.page)
+            case .extra(.printTogether(let plan)):
+                PrintTogetherView(plan: plan, store: store) { created in
+                    dismissSheet()
+                    if let created { madePlate = created.id; nav.open(created.id); nav.present(.print(created.id)) }
+                }
+                .presentationSizing(.page)
+            case .app(let presented): switch presented.sheet {
             case .new(let job):
                 NewObjectView(store: store, job: job.flatMap(NewProjectJob.init(rawValue:))) { project in
                     nav.dismissSheet()
@@ -48,13 +62,14 @@ struct ProjectsRoot: View {
                 }
                 .presentationDetents([.large])
                 .presentationSizing(.page)
-            case .print(let id): PrintSheet(store: store, projectId: id)
+            case .print(let id): PrintSheet(store: store, projectId: id, createdPlate: madePlate == id)
             case .settings: SettingsView(store: store)
-            case .printers: NavigationStack { PrintersView(store: store) }
-            }
+            // It has a navigation stack of its own: inside another, its pages opened in the wrong one.
+            case .printers: PrintersView(store: store, opening: printersPage)
+            } }
         }
         // A page under a sheet stays "appeared"; its notifications show while the sheet is up (F7).
-        .onChange(of: nav.sheet != nil, initial: true) { _, up in app.sheetUp = up }
+        .onChange(of: shown != nil, initial: true) { _, up in app.sheetUp = up }
         .task(id: pairingKey) {
             store.reset()
             HandheldCapture.previewIfAsked()
@@ -64,7 +79,6 @@ struct ProjectsRoot: View {
             if Fixtures.folder != nil { store.canScan = true }
             #endif
             await store.loadPrinters()
-            await store.loadCapabilities()
         }
         .task(id: "\(pairingKey)#\(scenePhase)") {
             guard scenePhase == .active else { return }
@@ -72,13 +86,37 @@ struct ProjectsRoot: View {
             await store.load()
             await store.follow()
         }
+        // What the Mac can do may have changed with an update there: its new features show on coming back, not on the next
+        // launch. Beside the task above, which should wait for nothing more.
+        .task(id: "\(pairingKey)#\(scenePhase)#capabilities") {
+            guard scenePhase == .active else { return }
+            await store.loadCapabilities()
+        }
         #if DEBUG
         .task { if app.debugSettings != nil { nav.present(.settings) } }
         #endif
         .onChange(of: app.route, initial: true) { _, route in
             guard let route else { return }
             app.route = nil
+            // What's New gives way to a notification or link. A plate being put together keeps its sheet, as New and Print
+            // do: the page behind it still changes.
+            if extra == .whatsNew { extra = nil }
             nav.apply(route)
+            if extra != nil { nav.dismissSheet() }
+        }
+        .onChange(of: app.jump, initial: true) { _, jump in
+            guard let jump else { return }
+            app.jump = nil
+            open(jump)
+        }
+        .task(id: mayShowNews) {
+            guard mayShowNews else { return }
+            // A notification that opened the app brings its own screen moments later.
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, mayShowNews else { return }
+            app.whatsNewDue = false
+            WhatsNew.markSeen()
+            extra = .whatsNew
         }
         .onChange(of: nav.project) { searching = false }
         .onChange(of: nav.column) {
@@ -88,6 +126,34 @@ struct ProjectsRoot: View {
         }
     }
 
+    /// Only over the project list at rest: never over a sheet (a scan is one), a project or its print's question, or typing.
+    private var mayShowNews: Bool {
+        app.whatsNewDue && scenePhase == .active && shown == nil && nav.project == nil && app.route == nil && !app.showPairing && !searching
+    }
+
+    /// The one sheet that is up.
+    private var shown: ShownSheet? { nav.presented.map(ShownSheet.app) ?? extra.map(ShownSheet.extra) }
+    private func dismissSheet() {
+        if nav.presented != nil { nav.dismissSheet() } else { extra = nil }
+        printersPage = nil
+    }
+    private func present(_ sheet: ProjectsNavigation.Sheet) { extra = nil; nav.present(sheet) }
+
+    private func open(_ jump: AppJump) {
+        printersPage = jump == .filamentLibrary ? .filamentLibrary : nil
+        switch jump {
+        case .filamentLibrary, .printers: present(.printers)
+        case .printTogether: printTogether()
+        }
+    }
+
+    private var offersTogether: Bool { MobilePlatePlan.isOffered(capabilities: store.macCapabilities, projects: store.projects, catalog: store.catalog) }
+    private func printTogether() {
+        guard let printer = MobilePlatePlan.startingPrinter(store.catalog, preferred: store.savedDefaultPrinter) else { return }
+        nav.dismissSheet()
+        extra = .printTogether(MobilePlatePlan(printer: printer, library: store.projects))
+    }
+
     private func newProject(_ job: NewProjectJob?) { nav.present(.new(job: job?.rawValue)) }
 
     @ToolbarContentBuilder private var railButtons: some ToolbarContent {
@@ -95,7 +161,7 @@ struct ProjectsRoot: View {
             // A separate bottom bar can disappear when a split collapses, even when explicitly
             // visible. Keep both groups on the detail's navigation bar so overflow includes both.
             PrintersAndSettingsButtons(store: store,
-                                       openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) })
+                                       openPrinters: { present(.printers) }, openSettings: { present(.settings) })
             ToolbarSpacer(.flexible, placement: .topBarTrailing)
         }
     }
@@ -145,15 +211,15 @@ struct ProjectsRoot: View {
                 // A list can clear its own selection during collapse. Only Back or Close leaves the project.
                 SidebarList(store: store, selection: Binding(get: { nav.project }, set: { nav.select($0) }),
                             newProject: { newProject(nil) }, addStarter: addStarter,
-                            openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) },
+                            openPrinters: { present(.printers) }, openSettings: { present(.settings) },
                             showsToolbarButtons: barEdge == nil, query: query, searching: searching,
-                            showArchived: $showArchived, matches: matches)
+                            showArchived: $showArchived, matches: matches, printTogether: offersTogether ? printTogether : nil)
             } else {
                 HomeView(store: store, openProject: { value in
                     if let id = Page.printingId(value) { nav.openPrinting(id) }
                     else { nav.open(value) }
-                }, newProject: newProject, openPrinters: { nav.present(.printers) }, openSettings: { nav.present(.settings) },
-                         query: query, showArchived: $showArchived, searched: matches)
+                }, newProject: newProject, openPrinters: { present(.printers) }, openSettings: { present(.settings) },
+                         query: query, showArchived: $showArchived, searched: matches, printTogether: offersTogether ? printTogether : nil)
             }
         }
         .background { Button("Search") { searching = true }.keyboardShortcut("f", modifiers: .command).hidden() }
@@ -187,6 +253,33 @@ enum Page {
 }
 
 struct IdentifiedProject: Identifiable { let id: String }
+
+/// The sheets only this app has. The rest, and every rule about them, are CounterpartKit's `ProjectsNavigation`.
+private enum ExtraSheet: Equatable {
+    case whatsNew, printTogether(MobilePlatePlan)
+    static func == (a: Self, b: Self) -> Bool { a.id == b.id }
+    var id: String { switch self { case .whatsNew: "whats-new"; case .printTogether: "print-together" } }
+}
+private enum ShownSheet: Identifiable {
+    case app(ProjectsNavigation.Presented), extra(ExtraSheet)
+    var id: String { switch self { case .app(let presented): "app-\(presented.id)"; case .extra(let sheet): sheet.id } }
+}
+
+/// Print Together from the project list: several finished models on one plate.
+struct PrintTogetherLabel: View {
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "square.stack.3d.up.fill").font(.title3).foregroundStyle(Color.filament).frame(width: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Print Together").font(.headline).foregroundStyle(.white)
+                Text("Put several finished models on one plate").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+        }
+        .contentShape(.rect)
+    }
+}
 
 /// Bar placement depends on the window. An open Duo in portrait has horizontal bars.
 extension EnvironmentValues {
@@ -274,6 +367,8 @@ struct SidebarList: View {
     let searching: Bool
     @Binding var showArchived: Bool
     let matches: [Project]
+    /// Nil where there is nothing to combine, or no printer that can.
+    var printTogether: (() -> Void)?
     @Environment(\.projectReference) private var reference
     @State private var openedStarter: StarterProject?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -321,6 +416,10 @@ struct SidebarList: View {
             }
             section("Now", group([.printing, .preparing, .working, .sending]))
             section("Needs you", group([.needsYou, .failed]))
+            if let printTogether, query.isEmpty {
+                Button(action: printTogether) { PrintTogetherLabel() }
+                    .selectionDisabled().accessibilityIdentifier("home-print-together")
+            }
             section("Ready", group([.ready]))
             section("Done", group([.confirmed]))
             section("Printed", group([.printed, .sent]))

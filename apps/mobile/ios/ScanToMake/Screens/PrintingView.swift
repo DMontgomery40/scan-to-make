@@ -183,7 +183,7 @@ struct PrintingView: View {
                 }
                 if let filament = live?.activeFilament {
                     HStack(spacing: 6) {
-                        SpoolDot(color: hexColor(filament.color) ?? .gray, size: 14)
+                        SpoolDot(hex: filament.color, name: filament.material, size: 14)
                         Text([filament.slot, filament.material, ColourName.of(filament.color)].compactMap { $0 }.joined(separator: " ")).font(.caption).foregroundStyle(.secondary)
                     }
                 }

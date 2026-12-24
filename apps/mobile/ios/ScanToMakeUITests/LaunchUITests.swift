@@ -2613,6 +2613,232 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["plate-created-note"].waitForExistence(timeout: 15))
     }
 
+    // MARK: - The real Filament Library, nine docks, Print Together and What's New
+
+    private func any(_ id: String, in app: XCUIApplication) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+    /// Kept with the run's results, to look at.
+    private func picture(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name; shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    func testNineDocksTheirExternalSpoolAndTheOneInUseNeverOverlapWithProjectsPresent() {
+        let app = launch(set: "h3c-docks", screen: "printer")
+        let last = any("spool-place-36", in: app)
+        XCTAssertTrue(any("printer-rack", in: app).waitForExistence(timeout: 20))
+        XCTAssertTrue(scroll(app, to: last), "the ninth dock can be reached")
+        picture(app, "nine-docks")
+        let docks = (28...36).map { any("spool-place-\($0)", in: app) }
+        for dock in docks { XCTAssertTrue(dock.exists, dock.debugDescription) }
+        /// How many separate columns or rows these middles fall in.
+        func lines(_ middles: [CGFloat]) -> Int { let sorted = middles.sorted(); return 1 + zip(sorted, sorted.dropFirst()).filter { $1 - $0 > 20 }.count }
+        XCTAssertEqual(lines(docks.map(\.frame.midX)), 3, "three across")
+        XCTAssertEqual(lines(docks.map(\.frame.midY)), 3, "three down")
+        for (index, dock) in docks.enumerated() {
+            for other in docks[(index + 1)...] { XCTAssertFalse(dock.frame.intersects(other.frame), "\(dock.label) and \(other.label)") }
+        }
+        let pill = any("spool-in-use", in: app)
+        XCTAssertTrue(pill.exists)
+        XCTAssertEqual(pill.label, "In use: AMS-3H 7")
+        for dock in docks { XCTAssertFalse(pill.frame.intersects(dock.frame), "over \(dock.label)") }
+        XCTAssertTrue(docks[6].label.hasSuffix("in use"), docks[6].label)
+        XCTAssertTrue(docks[4].label.contains("clear"), docks[4].label)
+        XCTAssertTrue(docks[2].label.contains("translucent"), docks[2].label)
+        XCTAssertTrue(docks[7].label.contains("not available"), "a dock that can't be used now keeps its place: \(docks[7].label)")
+
+        let external = any("spool-place-248", in: app)
+        XCTAssertTrue(scroll(app, to: external), "the external spool has a place of its own")
+        XCTAssertTrue(external.label.hasPrefix("8-Ext"), external.label)
+        XCTAssertGreaterThanOrEqual(external.frame.minY, any("printer-rack", in: app).frame.maxY, "under the rack, not in it")
+        picture(app, "external-spool")
+    }
+
+    func testASlotIsSetFromTheFilamentLibraryAndARefusalSaysWhyWithProjectsPresent() {
+        let app = launch(set: "h3c-docks", screen: "printer")
+        let dock = any("spool-place-29", in: app)
+        XCTAssertTrue(any("printer-rack", in: app).waitForExistence(timeout: 20))
+        XCTAssertTrue(scroll(app, to: dock))
+        XCTAssertFalse(app.buttons["spool-place-34"].exists, "never the spool a print is using")
+        dock.tap()
+        let rose = app.buttons["slot-filament-22222222-2222-4222-8222-222222222222"]
+        XCTAssertTrue(rose.waitForExistence(timeout: 10))
+        picture(app, "slot")
+        rose.tap()
+        XCTAssertTrue(rose.waitForNonExistence(timeout: 10), "the sheet closes once the printer has it")
+        let set = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Rose Glass"), object: dock)
+        XCTAssertEqual(XCTWaiter().wait(for: [set], timeout: 10), .completed, dock.label)
+
+        let tagged = any("spool-place-28", in: app)
+        XCTAssertTrue(tagged.isHittable)
+        tagged.tap()
+        XCTAssertTrue(rose.waitForExistence(timeout: 10))
+        rose.tap()
+        let problem = any("slot-problem", in: app)
+        XCTAssertTrue(problem.waitForExistence(timeout: 10))
+        XCTAssertTrue(problem.label.contains("with a tag"), problem.label)
+        XCTAssertTrue(rose.exists, "still open, to choose something else")
+    }
+
+    /// The row's name is as good a place to tap as its value.
+    func testTheWholeDefaultPrinterRowOpensItsMenuWithProjectsPresent() {
+        let app = launch(screen: "printers")
+        XCTAssertTrue(app.staticTexts["P1S"].firstMatch.waitForExistence(timeout: 20))
+        let control = any("default-printer", in: app)
+        XCTAssertTrue(scroll(app, to: control))
+        // Its name, its middle, its value, and out to every edge: a list's own margins were dead ground around the menu.
+        let places = [(0.5, 0.5), (0.02, 0.5), (0.5, 0.08), (0.5, 0.92), (0.98, 0.5)]
+        for (index, place) in places.enumerated() {
+            control.coordinate(withNormalizedOffset: CGVector(dx: place.0, dy: place.1)).tap()
+            let row = app.buttons.matching(NSPredicate(format: "label == %@", "Garage MK4")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "tapped at \(place)")
+            if index == places.count - 1 { row.tap() }
+            else {
+                app.buttons.matching(NSPredicate(format: "label == %@", "P1S")).firstMatch.tap()
+                XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+            }
+        }
+        XCTAssertTrue(defaultWords(app, say: "Garage MK4"))
+    }
+
+    private func openLibrary() -> XCUIApplication {
+        let app = launch(screen: "printers")
+        let library = any("printers-filament-library", in: app)
+        XCTAssertTrue(app.staticTexts["P1S"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(scroll(app, to: library), "Printers leads to the Filament Library")
+        library.tap()
+        XCTAssertTrue(app.staticTexts["Walnut"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    func testASlicerPresetFillsAFilamentWhoseSettingsAreKeptWithProjectsPresent() {
+        let app = openLibrary()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "248°C / 72°C · 6 mm³/s")).firstMatch.exists, "its settings in the list")
+        picture(app, "library")
+        app.buttons["add-spare-filament"].tap()
+        let start = any("spare-start-preset", in: app)
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
+        start.tap()
+        let teal = app.buttons["preset-My Teal PETG @H3C"], system = app.buttons["preset-Bambu PLA Basic @BBL H3C"]
+        XCTAssertTrue(teal.waitForExistence(timeout: 10))
+        XCTAssertLessThan(teal.frame.minY, system.frame.minY, "yours come first")
+        picture(app, "presets")
+        teal.tap()
+        let name = app.textFields["spare-name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, "My Teal PETG")
+        XCTAssertEqual(app.textFields["spare-material"].value as? String, "PETG")
+        picture(app, "editor")
+        let group = any("spare-group-temperatures", in: app), nozzle = app.textFields["spare-setting-nozzleTemp"]
+        if !nozzle.exists { XCTAssertTrue(scroll(app, to: group)); group.tap() }
+        XCTAssertTrue(scroll(app, to: nozzle))
+        XCTAssertEqual(nozzle.value as? String, "248")
+        /// Types over what is there; a tap at the field's end puts the cursor after its last digit.
+        func retype(_ value: String) {
+            nozzle.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+            nozzle.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 5) + value)
+        }
+        retype("999")
+        let issue = any("spare-editor-issue", in: app)
+        XCTAssertTrue(issue.waitForExistence(timeout: 5), "said in the sheet")
+        XCTAssertFalse(app.buttons["save-spare-filament"].isEnabled)
+        let clear = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in nozzle.frame.maxY <= issue.frame.minY }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [clear], timeout: 5), .completed, "the words don't cover the setting they are about: \(nozzle.frame) \(issue.frame)")
+        picture(app, "editor-problem")
+        retype("251")
+        let save = app.buttons["save-spare-filament"]
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        let row = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS %@", "spare-filament-", "My Teal PETG")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(row.label.contains("251°C / 72°C · 6 mm³/s"), row.label)
+        XCTAssertTrue(scroll(app, to: row))
+        row.tap()
+        if !nozzle.waitForExistence(timeout: 3) { XCTAssertTrue(scroll(app, to: group)); group.tap() }
+        XCTAssertTrue(scroll(app, to: nozzle))
+        XCTAssertEqual(nozzle.value as? String, "251", "opened again with what was saved")
+    }
+
+    func testSlicerFilamentsAreImportedWithACountWithProjectsPresent() {
+        let app = openLibrary()
+        let bringIn = app.buttons["import-slicer-filaments"]
+        XCTAssertTrue(bringIn.waitForExistence(timeout: 10))
+        bringIn.tap()
+        let result = any("import-result", in: app)
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        XCTAssertTrue(result.label.contains("Imported 1 filament"), result.label)
+        bringIn.tap()
+        let nothing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "Nothing new"), object: result)
+        XCTAssertEqual(XCTWaiter().wait(for: [nothing], timeout: 10), .completed, result.label)
+        XCTAssertTrue(scroll(app, to: app.staticTexts["My Teal PETG"]), "in the list")
+    }
+
+    func testAPrintUsesAFilamentLibraryProfileWithProjectsPresent() {
+        let app = launch(screen: "print-one")
+        XCTAssertTrue(printable(app, true))
+        let profile = any("print-library-filament", in: app)
+        XCTAssertTrue(scroll(app, to: profile))
+        profile.tap()
+        let blue = app.buttons["print-profile-44444444-4444-4444-8444-444444444444"]
+        XCTAssertTrue(blue.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["print-profile-22222222-2222-4222-8222-222222222222"].exists, "no PETG settings for a PLA spool")
+        picture(app, "profiles")
+        blue.tap()
+        XCTAssertTrue(printable(app, true), "sliced again with its settings")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "225°C")).firstMatch.exists, "its settings are shown")
+        picture(app, "print-profile")
+    }
+
+    func testPrintTogetherOpensFromTheProjectsWhileTheDefaultPrinterIsOfflineWithProjectsPresent() {
+        let app = launch(set: "plate-offline-default")
+        let together = any("home-print-together", in: app)
+        XCTAssertTrue(together.waitForExistence(timeout: 20))
+        XCTAssertTrue(scroll(app, to: together))
+        picture(app, "home-print-together")
+        together.tap()
+        let create = app.buttons["create-plate"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        XCTAssertFalse(create.isEnabled, "nothing chosen yet")
+        XCTAssertTrue(any("plate-printer-mcp-garage", in: app).exists, "the printer is chosen here")
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND isEnabled == true", "plate-project-"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(rows.count, 2)
+        for index in 0..<2 { let row = rows.element(boundBy: index); XCTAssertTrue(scroll(app, to: row)); row.tap() }
+        picture(app, "print-together")
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: create)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 5), .completed)
+        create.tap()
+        XCTAssertTrue(app.staticTexts["plate-created-note"].waitForExistence(timeout: 15), "its print sheet, with nothing sent")
+    }
+
+    func testWhatsNewOpensAfterAnUpdateAndAgainFromAboutWithProjectsPresent() {
+        var app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "all", "-CounterpartWhatsNew", "YES"]
+        app.launch()
+        let done = app.buttons["whats-new-continue"]
+        XCTAssertTrue(done.waitForExistence(timeout: 20))
+        picture(app, "whats-new")
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(done.waitForExistence(timeout: 3), "once")
+        app.terminate()
+
+        // Never over something already open; and there again in Settings → About.
+        app = XCUIApplication()
+        app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "all", "-CounterpartWhatsNew", "YES", "-CounterpartScreen", "about"]
+        app.launch()
+        let row = any("whats-new-row", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        XCTAssertFalse(app.buttons["whats-new-continue"].waitForExistence(timeout: 3), "not over Settings")
+        XCTAssertTrue(scroll(app, to: row))
+        row.tap()
+        let library = app.buttons["whats-new-filamentLibrary"]
+        XCTAssertTrue(library.waitForExistence(timeout: 5))
+        library.tap()
+        XCTAssertTrue(app.staticTexts["Walnut"].waitForExistence(timeout: 15), "straight to the Filament Library")
+    }
+
     func testAddStatusOnlyPrinterWithProjects() throws {
         let app = try openAddPrinter(fixture: "printer-setup-status.json")
         let found = app.buttons["add-printer-found-ssdp:32XTEST"]

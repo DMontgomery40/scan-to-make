@@ -45,6 +45,11 @@ public struct DefaultPrinterPicker: View {
         return "\(printer.name) · \(detail)"
     }
 
+    /// The row's value: the printer being saved, else the default; words when that printer isn't set up any more.
+    public var shown: String {
+        printers.first { $0.id == selection.wrappedValue }.map(title) ?? "Choose a printer"
+    }
+
     /// What the saved default does now. It changes only when the companion has saved a new one.
     public var words: String {
         guard let printer = printers.first(where: { $0.id == saved }) else {
@@ -58,15 +63,41 @@ public struct DefaultPrinterPicker: View {
 
     public var body: some View {
         if canChange {
-            Picker("Default printer", selection: selection) {
-                ForEach(printers) { printer in
-                    Text(printer.statusOnly ? "\(title(printer)) · Status only" : title(printer)).tag(printer.id)
-                        .selectionDisabled(printer.statusOnly)
+            // The whole row opens the menu, not only the printer's name at its end.
+            Menu {
+                Picker("Default printer", selection: selection) {
+                    ForEach(printers) { printer in
+                        Text(printer.statusOnly ? "\(title(printer)) · Status only" : title(printer)).tag(printer.id)
+                            .selectionDisabled(printer.statusOnly)
+                    }
+                    if !printers.contains(where: { $0.id == saved }) { Text("Choose a printer").tag(saved ?? "") }
                 }
-                if !printers.contains(where: { $0.id == saved }) { Text("Choose a printer").tag(saved ?? "") }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                HStack(spacing: 8) {
+                    Text("Default printer").foregroundStyle(.primary)
+                    Spacer(minLength: 12)
+                    Text(shown).foregroundStyle(.secondary).multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .modifier(WholeRow())
+                .contentShape(Rectangle())
             }
-            .pickerStyle(.menu)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .frame(maxWidth: .infinity)
+            #if os(iOS)
+            // The label brings the row's margins (`WholeRow`). Left to the list, they are dead ground around the menu.
+            .listRowInsets(EdgeInsets())
+            .alignmentGuide(.listRowSeparatorLeading) { _ in WholeRow.margin }
+            .alignmentGuide(.listRowSeparatorTrailing) { $0.width - WholeRow.margin }
+            #endif
             .disabled(change.saving != nil)
+            .accessibilityLabel("Default printer")
+            .accessibilityValue(shown)
             .accessibilityIdentifier("default-printer")
         } else {
             LabeledContent("Default printer", value: printers.first { $0.id == saved }.map(title) ?? "Not set")
@@ -100,6 +131,19 @@ public struct DefaultPrinterTag: View {
             .fixedSize()
             .accessibilityLabel("Default printer")
             .accessibilityIdentifier("default-printer-tag")
+    }
+}
+
+/// The menu's label out to the edges of its list row on iPhone and iPad, with a list row's usual margins inside it. A Mac
+/// form's row has none to take.
+private struct WholeRow: ViewModifier {
+    static let margin: CGFloat = 20
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.padding(.horizontal, Self.margin).padding(.vertical, 11).frame(maxWidth: .infinity, minHeight: 52)
+        #else
+        content.frame(maxWidth: .infinity)
+        #endif
     }
 }
 #endif
