@@ -222,6 +222,8 @@ public enum PrintPreviewPresentation {
     }
 
     /// Resolves the single-spool selection for a loaded spool menu (`SpoolReport` / `FilamentMenu`).
+    /// - `keeping`: when a previously selected spool disappeared, became blocked, or changed identity in its slot,
+    ///   returns `nil` immediately so the user makes a fresh choice instead of silently falling through to `suggested`.
     /// - `userPicked`: `true` only when the user explicitly tapped a spool (manual choice); `false` for automatic suggestions.
     /// - `previousNotice`: the notice shown when the user made their manual choice. If a new or different `menu.notice`
     ///   arrives (e.g. after a redesign requiring an unloaded material), prior choices do not carry over silently.
@@ -235,8 +237,22 @@ public enum PrintPreviewPresentation {
         previousNotice: String? = nil,
         savedSlot: Int? = nil
     ) -> Int? {
-        let keptSlot = previous.flatMap { SpoolReport.slot(keeping: $0, in: menu.filaments, suggested: nil) }
-        if userPicked, let keptSlot, menu.notice == previousNotice {
+        if let previous {
+            guard let keptSlot = SpoolReport.slot(keeping: previous, in: menu.filaments, suggested: nil) else {
+                return nil
+            }
+            if userPicked, menu.notice == previousNotice {
+                return keptSlot
+            }
+            let matches = menu.filaments.filter { spool in
+                spool.suggested == true && (printer == nil || spool.destinationId == printer)
+            }
+            if matches.count == 1, let suggested = matches.first?.slot {
+                return suggested
+            }
+            if menu.notice != nil {
+                return nil
+            }
             return keptSlot
         }
         let matches = menu.filaments.filter { spool in
@@ -247,9 +263,6 @@ public enum PrintPreviewPresentation {
         }
         if menu.notice != nil {
             return nil
-        }
-        if let keptSlot {
-            return keptSlot
         }
         if let savedSlot, menu.filaments.contains(where: { $0.slot == savedSlot }) {
             return savedSlot
@@ -267,7 +280,7 @@ public enum PrintPreviewPresentation {
     }
 }
 
-/// Pure target-printer resolution for New Project and Make From Scan on iOS, iPadOS, and Mac.
+/// Pure target-printer resolution for New Project, Make From Scan, and Project Detail on iOS, iPadOS, and Mac.
 /// Keeps placeholder or removed printer IDs off the wire, omits `destinationId` unless explicitly chosen
 /// with >1 configured printers on a capable companion, and provides safe fallbacks for older companions.
 public enum TargetPrinterSelection {
@@ -293,8 +306,37 @@ public enum TargetPrinterSelection {
         }
     }
 
+    public struct ProjectPill: Equatable, Sendable {
+        public let showsPill: Bool
+        public let isUnavailable: Bool
+        public let label: String
+
+        public init(showsPill: Bool, isUnavailable: Bool, label: String) {
+            self.showsPill = showsPill
+            self.isUnavailable = isUnavailable
+            self.label = label
+        }
+    }
+
     public static let updateForMakeFromScanPrinter =
         "Update Counterpart on your Mac to choose a different target printer when reusing a scan."
+    public static let unavailablePrinterLabel = "Unavailable printer"
+    public static let defaultPrinterLabel = "Default printer"
+
+    /// Resolves whether a project's target-printer pill is shown and its label.
+    /// Shows normally when >1 printer is configured, and also when the project's saved printer is no longer
+    /// listed (even with a single replacement printer) so the user can repair the project.
+    public static func projectPill(
+        savedPrinterId: String?,
+        destinationCount: Int,
+        resolvedActiveName: String?
+    ) -> ProjectPill {
+        let hasSavedPrinter = !(savedPrinterId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let isUnavailable = hasSavedPrinter && resolvedActiveName == nil
+        let showsPill = destinationCount > 1 || (isUnavailable && destinationCount >= 1)
+        let label = resolvedActiveName ?? (isUnavailable ? unavailablePrinterLabel : defaultPrinterLabel)
+        return ProjectPill(showsPill: showsPill, isUnavailable: isUnavailable, label: label)
+    }
 
     public static func resolve(
         destinationIds: [String],
@@ -310,7 +352,11 @@ public enum TargetPrinterSelection {
         }
         let listed = Set(destinationIds)
         let defaultId = resolvedDefaultId.flatMap { listed.contains($0) ? $0 : nil }
-        let seedId = resolvedSeedOrDraftId.flatMap { listed.contains($0) ? $0 : nil }
+        let rawSeedOrDraftId: String? = {
+            guard let raw = resolvedSeedOrDraftId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            return raw
+        }()
+        let seedId = rawSeedOrDraftId.flatMap { listed.contains($0) ? $0 : nil }
         let explicitId = resolvedExplicitId.flatMap { listed.contains($0) ? $0 : nil }
 
         guard destinationIds.count > 1 else {
@@ -319,19 +365,36 @@ public enum TargetPrinterSelection {
                         makeFromScanUnsupportedMessage: nil)
         }
 
-        let inheritedNonDefault: String? = (seedId != nil && seedId != defaultId && (!isMakeFromScan || supportsTargetPrinterOnCreate)) ? seedId : nil
+        if isMakeFromScan {
+            // Reusing a scan without an explicit user pick omits destinationId so companion offline-printer recovery runs.
+            let displayedId = explicitId ?? defaultId ?? destinationIds.first
+            if supportsTargetPrinterOnCreate {
+                return Plan(showsPicker: true, displayedId: displayedId, createDestinationId: explicitId,
+                            fallbackSelectPrinterId: nil, makeFromScanUnsupportedMessage: nil)
+            }
+            let nonDefaultExplicit = (explicitId != nil && explicitId != defaultId) ? explicitId : nil
+            return Plan(showsPicker: true, displayedId: displayedId, createDestinationId: nil,
+                        fallbackSelectPrinterId: nil,
+                        makeFromScanUnsupportedMessage: nonDefaultExplicit != nil ? updateForMakeFromScanPrinter : nil)
+        }
+
+        let inheritedNonDefault = (seedId != nil && seedId != defaultId) ? seedId : nil
         let displayedId = explicitId ?? inheritedNonDefault ?? defaultId ?? destinationIds.first
-        let requestedId = explicitId ?? inheritedNonDefault
 
         if supportsTargetPrinterOnCreate {
+            let requestedId = explicitId ?? inheritedNonDefault
             return Plan(showsPicker: true, displayedId: displayedId, createDestinationId: requestedId,
                         fallbackSelectPrinterId: nil, makeFromScanUnsupportedMessage: nil)
         }
 
-        let nonDefaultExplicit = (explicitId != nil && explicitId != defaultId) ? explicitId : nil
-        let fallbackSelect = isMakeFromScan ? nil : (nonDefaultExplicit ?? inheritedNonDefault)
-        let unsupportedMessage = (isMakeFromScan && nonDefaultExplicit != nil) ? updateForMakeFromScanPrinter : nil
+        let fallbackSelect: String?
+        if let explicitId {
+            let movesExistingDraft = rawSeedOrDraftId != nil && rawSeedOrDraftId != explicitId
+            fallbackSelect = (explicitId != defaultId || movesExistingDraft) ? explicitId : nil
+        } else {
+            fallbackSelect = inheritedNonDefault
+        }
         return Plan(showsPicker: true, displayedId: displayedId, createDestinationId: nil,
-                    fallbackSelectPrinterId: fallbackSelect, makeFromScanUnsupportedMessage: unsupportedMessage)
+                    fallbackSelectPrinterId: fallbackSelect, makeFromScanUnsupportedMessage: nil)
     }
 }

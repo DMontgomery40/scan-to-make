@@ -273,6 +273,45 @@ final class PrintPreviewPresentationTests: XCTestCase {
         XCTAssertEqual(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 1), 1)
         XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c", savedSlot: 99))
         XCTAssertNil(PrintPreviewPresentation.initialSingleSpoolSlot(menu: quietMenu, for: "h3c"))
+
+        // Fresh-choice safety: when a previously kept spool disappears or changes identity in its slot,
+        // return nil immediately instead of falling through to a suggested spool or savedSlot.
+        let blockedMenu = FilamentMenu(filaments: [plaSuggested])
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: blockedMenu,
+                for: "h3c",
+                keeping: petg,
+                userPicked: true,
+                previousNotice: nil,
+                savedSlot: 0
+            ),
+            "disappeared/blocked spool must require a fresh choice, never fall through to suggested"
+        )
+        let swappedInSameSlot = PrinterFilament(slot: 1, colour: "#FFFFFF", material: "PETG", name: "White PETG",
+                                                filamentId: "GFG02", destinationId: "h3c", suggested: true, label: "Dock 2", feed: "ams")
+        let swappedMenu = FilamentMenu(filaments: [swappedInSameSlot])
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: swappedMenu,
+                for: "h3c",
+                keeping: petg,
+                userPicked: true,
+                previousNotice: nil,
+                savedSlot: 1
+            ),
+            "swapped spool in the same slot must require a fresh choice even when marked suggested"
+        )
+        XCTAssertNil(
+            PrintPreviewPresentation.initialSingleSpoolSlot(
+                menu: swappedMenu,
+                for: "h3c",
+                keeping: petg,
+                userPicked: false,
+                previousNotice: nil
+            ),
+            "even an automatically selected spool that changed identity must require a fresh choice"
+        )
     }
 
     func testTargetPrinterSelectionRespectsEmptyCatalogRemovedSeedAndCapability() {
@@ -324,6 +363,58 @@ final class PrintPreviewPresentationTests: XCTestCase {
         XCTAssertEqual(explicitCapable.createDestinationId, "h3c")
         XCTAssertNil(explicitCapable.fallbackSelectPrinterId)
 
+        // Draft with non-default printer explicitly switched BACK to default honors explicit default on both capable and older companions.
+        let draftBackToDefaultCapable = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: true,
+            isMakeFromScan: false
+        )
+        XCTAssertEqual(draftBackToDefaultCapable.displayedId, "p1s")
+        XCTAssertEqual(draftBackToDefaultCapable.createDestinationId, "p1s")
+        XCTAssertNil(draftBackToDefaultCapable.fallbackSelectPrinterId)
+
+        let draftBackToDefaultOlder = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: "p1s",
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: false
+        )
+        XCTAssertEqual(draftBackToDefaultOlder.displayedId, "p1s")
+        XCTAssertNil(draftBackToDefaultOlder.createDestinationId)
+        XCTAssertEqual(draftBackToDefaultOlder.fallbackSelectPrinterId, "p1s",
+                       "explicitly switching an existing non-default draft back to default must trigger selectPrinter on older companions")
+
+        // Untouched makeFromScan omits destinationId even when the source scan had a non-default printer.
+        let untouchedScanCapable = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: true,
+            isMakeFromScan: true
+        )
+        XCTAssertTrue(untouchedScanCapable.showsPicker)
+        XCTAssertEqual(untouchedScanCapable.displayedId, "p1s")
+        XCTAssertNil(untouchedScanCapable.createDestinationId, "untouched makeFromScan must omit destinationId to preserve offline-printer recovery")
+        XCTAssertNil(untouchedScanCapable.fallbackSelectPrinterId)
+
+        let untouchedScanOlder = TargetPrinterSelection.resolve(
+            destinationIds: ["p1s", "h3c"],
+            resolvedDefaultId: "p1s",
+            resolvedSeedOrDraftId: "h3c",
+            resolvedExplicitId: nil,
+            supportsTargetPrinterOnCreate: false,
+            isMakeFromScan: true
+        )
+        XCTAssertEqual(untouchedScanOlder.displayedId, "p1s")
+        XCTAssertNil(untouchedScanOlder.createDestinationId)
+        XCTAssertNil(untouchedScanOlder.makeFromScanUnsupportedMessage)
+
         // Older companion without targetPrinterOnCreate falls back to selectPrinter for drafts and explains update for makeFromScan.
         let olderDraft = TargetPrinterSelection.resolve(
             destinationIds: ["p1s", "h3c"],
@@ -359,6 +450,55 @@ final class PrintPreviewPresentationTests: XCTestCase {
         )
         XCTAssertNil(olderScanDefault.createDestinationId)
         XCTAssertNil(olderScanDefault.makeFromScanUnsupportedMessage)
+    }
+
+    func testProjectTargetPrinterPillShowsUnavailablePrinterForRepairEvenWithOneReplacement() {
+        // Saved printer removed with 1 replacement printer -> show pill labeled "Unavailable printer" so user can repair.
+        let singleReplacement = TargetPrinterSelection.projectPill(
+            savedPrinterId: "removed-h3c",
+            destinationCount: 1,
+            resolvedActiveName: nil
+        )
+        XCTAssertTrue(singleReplacement.showsPill)
+        XCTAssertTrue(singleReplacement.isUnavailable)
+        XCTAssertEqual(singleReplacement.label, TargetPrinterSelection.unavailablePrinterLabel)
+
+        // Saved printer removed with 2 printers -> still labeled "Unavailable printer", NOT "Default printer".
+        let multiReplacement = TargetPrinterSelection.projectPill(
+            savedPrinterId: "removed-h3c",
+            destinationCount: 2,
+            resolvedActiveName: nil
+        )
+        XCTAssertTrue(multiReplacement.showsPill)
+        XCTAssertTrue(multiReplacement.isUnavailable)
+        XCTAssertEqual(multiReplacement.label, "Unavailable printer")
+
+        // Saved printer removed with 0 replacement printers -> hidden.
+        let noReplacement = TargetPrinterSelection.projectPill(
+            savedPrinterId: "removed-h3c",
+            destinationCount: 0,
+            resolvedActiveName: nil
+        )
+        XCTAssertFalse(noReplacement.showsPill)
+
+        // Single configured printer resolved -> silently assumed (pill hidden).
+        let singleResolved = TargetPrinterSelection.projectPill(
+            savedPrinterId: "p1s",
+            destinationCount: 1,
+            resolvedActiveName: "Bambu P1S"
+        )
+        XCTAssertFalse(singleResolved.showsPill)
+        XCTAssertFalse(singleResolved.isUnavailable)
+
+        // Two configured printers, project has no saved printer and default unresolved -> "Default printer".
+        let multiDefault = TargetPrinterSelection.projectPill(
+            savedPrinterId: nil,
+            destinationCount: 2,
+            resolvedActiveName: nil
+        )
+        XCTAssertTrue(multiDefault.showsPill)
+        XCTAssertFalse(multiDefault.isUnavailable)
+        XCTAssertEqual(multiDefault.label, "Default printer")
     }
 
     func testTargetPrinterLabelShowsModelOnlyWhenDistinctFromName() {

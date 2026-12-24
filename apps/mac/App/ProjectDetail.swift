@@ -80,13 +80,19 @@ struct ProjectDetail: View {
         }
     }
 
-    /// Compact target-printer pill shown only when more than one printer is configured; lets the user retarget before asking for changes.
+    /// Compact target-printer pill shown when >1 printer is configured, or when the project's saved printer
+    /// is no longer listed and at least 1 replacement printer exists so the user can repair it.
     @ViewBuilder private var targetPrinterPill: some View {
         let destinations = model.printerCatalog?.destinations ?? []
-        if destinations.count > 1 {
-            let active = model.printer(for: object)
+        let active = model.printer(for: object)
+        let pill = TargetPrinterSelection.projectPill(
+            savedPrinterId: object.printerDestinationId,
+            destinationCount: destinations.count,
+            resolvedActiveName: active?.name
+        )
+        if pill.showsPill {
             let canSwitch = !blocked && object.state != .touchingUp && object.state != .printing
-            let label = active?.name ?? "Default printer"
+            let label = pill.label
             if canSwitch {
                 Menu {
                     ForEach(destinations) { destination in
@@ -104,10 +110,13 @@ struct ProjectDetail: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "printer.fill").font(.caption)
+                        Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                            .font(.caption)
+                            .foregroundStyle(pill.isUnavailable ? .orange : .primary)
                         Text(label).font(.callout.weight(.semibold)).lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.bold)).foregroundStyle(.secondary)
                     }
+                    .foregroundStyle(pill.isUnavailable ? .orange : .primary)
                     .padding(.horizontal, 11).padding(.vertical, 6)
                     .glassEffect(.regular.interactive(), in: .capsule)
                 }
@@ -117,10 +126,12 @@ struct ProjectDetail: View {
                 .accessibilityLabel("Target printer: \(label)")
             } else {
                 HStack(spacing: 5) {
-                    Image(systemName: "printer.fill").font(.caption)
+                    Image(systemName: pill.isUnavailable ? "exclamationmark.triangle.fill" : "printer.fill")
+                        .font(.caption)
+                        .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
                     Text(label).font(.callout.weight(.semibold)).lineLimit(1)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(pill.isUnavailable ? .orange : .secondary)
                 .padding(.horizontal, 11).padding(.vertical, 6)
                 .glassEffect(.regular, in: .capsule)
                 .accessibilityIdentifier("project-target-printer")

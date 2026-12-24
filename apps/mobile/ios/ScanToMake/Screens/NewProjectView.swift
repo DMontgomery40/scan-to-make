@@ -84,10 +84,11 @@ struct NewObjectView: View {
     /// The kept scan this sheet holds: the page's, or one picked here.
     private var seed: Project? { picked ?? reusing }
     private var configuredPrinters: [PrinterDestination] { store.catalog?.destinations ?? [] }
-    private func targetPrinterPlan(isMakeFromScan: Bool) -> TargetPrinterSelection.Plan {
+    private func targetPrinterPlan(isMakeFromScan: Bool, draftPrinterId: String? = nil) -> TargetPrinterSelection.Plan {
         let catalog = store.catalog
         let defaultId = catalog.flatMap { cat in cat.resolved(cat.defaultDestinationId)?.id }
-        let seedOrDraftId = (seed?.printerDestinationId ?? created?.printerDestinationId).flatMap { catalog?.resolved($0)?.id }
+        let rawDraft = draftPrinterId ?? (isMakeFromScan ? seed?.printerDestinationId : created?.printerDestinationId)
+        let seedOrDraftId = rawDraft.flatMap { catalog?.resolved($0)?.id ?? $0 }
         let explicitId = explicitPrinterId.flatMap { catalog?.resolved($0)?.id }
         return TargetPrinterSelection.resolve(
             destinationIds: configuredPrinters.map(\.id),
@@ -698,6 +699,40 @@ struct NewObjectView: View {
     }
     private func kind(scanning _: Bool) -> String? { chosenKind }
 
+    static func syncDraftPrinter(
+        _ updated: Project,
+        plan: TargetPrinterSelection.Plan,
+        persistDraft: (Project) -> Void,
+        selectPrinter: (String, String) async throws -> Project
+    ) async throws -> Project {
+        persistDraft(updated)
+        if let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId,
+           updated.printerDestinationId != targetPrinter {
+            let reassigned = try await selectPrinter(updated.id, targetPrinter)
+            persistDraft(reassigned)
+            return reassigned
+        }
+        return updated
+    }
+
+    static func createDraft(
+        instructions: String,
+        kind: String?,
+        fit: ProjectFit?,
+        plan: TargetPrinterSelection.Plan,
+        create: (String, String?, ProjectFit?, String?) async throws -> Project,
+        persistDraft: (Project) -> Void,
+        selectPrinter: (String, String) async throws -> Project
+    ) async throws -> Project {
+        var object = try await create(instructions, kind, fit, plan.createDestinationId)
+        persistDraft(object)
+        if let fallbackPrinter = plan.fallbackSelectPrinterId, object.printerDestinationId != fallbackPrinter {
+            object = try await selectPrinter(object.id, fallbackPrinter)
+            persistDraft(object)
+        }
+        return object
+    }
+
     private func object(scanning: Bool = false) async throws -> Project {
         // A sent draft (started elsewhere) opens as it is.
         if let saved = try await savedDraft(), saved.state != .new { return saved }
@@ -710,24 +745,30 @@ struct NewObjectView: View {
                 if let chosenKind, updated.kind != chosenKind {
                     throw CompanionError(code: "needs-update", message: "Update Counterpart on your Mac so a scan can become a fit instead of a copy.")
                 }
-                let plan = targetPrinterPlan(isMakeFromScan: false)
-                if let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId, updated.printerDestinationId != targetPrinter {
-                    return try await store.mac.selectPrinter(created.id, destinationId: targetPrinter)
-                }
-                return updated
+                let plan = targetPrinterPlan(isMakeFromScan: false, draftPrinterId: updated.printerDestinationId)
+                return try await Self.syncDraftPrinter(
+                    updated,
+                    plan: plan,
+                    persistDraft: { self.created = $0; self.draftId = $0.id },
+                    selectPrinter: { id, destinationId in try await store.mac.selectPrinter(id, destinationId: destinationId) }
+                )
             } catch {
                 if let current = try? await store.mac.get(created.id), current.state != .new { return current }
                 throw error
             }
         }
         let plan = targetPrinterPlan(isMakeFromScan: false)
-        var object = try await store.mac.create(typedInstructions, kind: kind(scanning: scanning), fit: fitChoice, destinationId: plan.createDestinationId)
-        if let fallbackPrinter = plan.fallbackSelectPrinterId, object.printerDestinationId != fallbackPrinter {
-            object = try await store.mac.selectPrinter(object.id, destinationId: fallbackPrinter)
-        }
-        created = object
-        draftId = object.id
-        return object
+        return try await Self.createDraft(
+            instructions: typedInstructions,
+            kind: kind(scanning: scanning),
+            fit: fitChoice,
+            plan: plan,
+            create: { instructions, kind, fit, destinationId in
+                try await store.mac.create(instructions, kind: kind, fit: fit, destinationId: destinationId)
+            },
+            persistDraft: { self.created = $0; self.draftId = $0.id },
+            selectPrinter: { id, destinationId in try await store.mac.selectPrinter(id, destinationId: destinationId) }
+        )
     }
 
     /// Send: the project is made at once and its page opens; its files follow while it shows Sending.
