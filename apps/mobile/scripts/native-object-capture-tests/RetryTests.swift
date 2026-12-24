@@ -97,7 +97,7 @@ struct ChosenPhoto: Equatable { var id: String }
         try upload(HandheldCapture.frames)
         return (["images": HandheldCapture.frames], HandheldCapture.frames.count)
     }
-    func sendChosen(_ id: String, _ chosen: [ChosenPhoto], offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
+    func sendChosen(_ id: String, _ chosen: [ChosenPhoto], forMessage: Bool = false, offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
         if !chosen.isEmpty { sendChosenCalls.append((offset, total, reportProgress)) }
         for photo in chosen where !photos.contains(photo.id) {
             events.append("send-photo")
