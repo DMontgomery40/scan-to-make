@@ -39,6 +39,11 @@ async function withDesktop(
     Object.defineProperty(globalThis, key, { value, configurable: true });
   };
   install("window", window);
+  if (!("oninput" in window.document))
+    Object.defineProperty(window.document, "oninput", {
+      value: null,
+      configurable: true,
+    });
   install("document", window.document);
   install("IS_REACT_ACT_ENVIRONMENT", true);
   const dialog = Object.getPrototypeOf(window.document.createElement("dialog"));

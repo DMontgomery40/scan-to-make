@@ -1348,16 +1348,27 @@ export type NewProjectKind = "fit" | "copy" | "published";
  * What New project sends (#867): a kind only when the person chose one. With none chosen the companion decides from
  * the words and files, so "A replica of …" becomes a copy, never a fit the picker happened to start on.
  */
-export function newProjectParams(instructions: string, kind: NewProjectKind | undefined, url: string) {
-  return { instructions, ...(kind ? { kind } : {}), ...(kind === "published" ? { url } : {}) };
+export function newProjectParams(instructions: string, kind: NewProjectKind | undefined, url: string, destinationId?: string) {
+  return {
+    instructions,
+    ...(kind ? { kind } : {}),
+    ...(kind === "published" ? { url } : {}),
+    ...(destinationId ? { destinationId } : {}),
+  };
 }
 
-export function makeFromScanParams(id: string, kind: "fit" | "copy", instructions: string, choice: FitChoice) {
+export function makeFromScanParams(id: string, kind: "fit" | "copy", instructions: string, choice: FitChoice, destinationId?: string) {
   const words = instructions.trim();
   const measured = choice.source === "measured" ? measuredSizes(choice) : [];
   const fit = kind === "fit" && words && !(choice.source === "measured" && !measured.length)
     ? { sizeSource: choice.source, ...(choice.source === "measured" ? { measured } : {}) } : undefined;
-  return { id, kind, ...(words ? { instructions: words } : {}), ...(fit ? { fit } : {}) };
+  return {
+    id,
+    kind,
+    ...(words ? { instructions: words } : {}),
+    ...(fit ? { fit } : {}),
+    ...(destinationId ? { destinationId } : {}),
+  };
 }
 
 export const spoolLabels = {

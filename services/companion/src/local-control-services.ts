@@ -437,8 +437,8 @@ export function createControlDispatcher(services: ControlServices) {
             if (method === 'objects.cancelPass') return {object: local(await objects.cancelPass((parameters[method].parse(raw) as {id: string}).id))};
             if (method === 'objects.delete') { await objects.delete((parameters[method].parse(raw) as {id: string}).id, 'mac'); return {deleted: true}; }
             if (method === 'objects.create') {
-              const {instructions, kind, url} = parameters[method].parse(raw);
-              return {object: local(await objects.create(instructions, kind, url))};
+              const {instructions, kind, url, destinationId} = parameters[method].parse(raw);
+              return {object: local(await objects.create(instructions, kind, url, undefined, destinationId))};
             }
             if (method === 'objects.estimate') {
               const {id, ...request} = parameters[method].parse(raw);

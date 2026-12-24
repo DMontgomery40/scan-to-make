@@ -466,11 +466,17 @@ export interface UnavailableFilament
   feed: string;
   reason: string;
 }
-/** Beside the usable spools in `objects.filaments` and `objects.colourMapping`; both absent on older companions. */
+/** Beside the usable spools in `objects.filaments` and `objects.colourMapping`; absent on older companions. */
 export interface SpoolLimits {
   unavailable?: UnavailableFilament[];
   /** Why this print can't go ahead with what is loaded. No choice in the sheet lifts it. */
   problem?: string;
+  /** Non-blocking notice from the printer MCP (such as a missing required material while other spools are loaded). */
+  notice?: string;
+}
+/** `objects.filaments`: selectable spools for a single-material model, plus any limits or notice. */
+export interface FilamentMenu extends SpoolLimits {
+  filaments: Filament[];
 }
 /** `objects.colourMapping`: a multi-colour model's parts, and the spool the printer MCP proposes for each. */
 export interface ColourMapping extends SpoolLimits {

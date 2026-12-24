@@ -38,7 +38,7 @@ import {
   DRAFT_PRINT_NOTE,
 } from "./domain";
 import { Action, Modal, SpoolRack, Swatch, spoolGroups } from "./ui";
-import type { ColourMapping, Estimate, Filament, Printer, Project, SpareFilament, SpoolLimits } from "./types";
+import type { ColourMapping, Estimate, Filament, FilamentMenu, Printer, Project, SpareFilament, SpoolLimits } from "./types";
 interface PrintProps {
   project: Project;
   projects?: Project[];
@@ -293,7 +293,7 @@ function ProjectPrint({
     setEstimateKey(undefined);
     setRetainedEstimate(undefined);
     if (destination && canRead && !published)
-      void call<{ filaments: Filament[] } & SpoolLimits>("objects.filaments", {
+      void call<FilamentMenu>("objects.filaments", {
         id: project.id,
       }).then(
         (r) => {
@@ -308,7 +308,7 @@ function ProjectPrint({
               return;
             }
             setFilaments(matching);
-            setFeedLimits({unavailable: r.unavailable, problem: r.problem});
+            setFeedLimits({unavailable: r.unavailable, problem: r.problem, notice: r.notice});
             setLoadedFor(source);
             const suggested = matching.filter((f) => f.suggested);
             if (suggested.length === 1) setSlot(String(suggested[0].slot));
@@ -882,6 +882,14 @@ function ProjectPrint({
           )}
           {(mapping || published) && <SpoolNotes {...mappingLimits} readAgain={() => setMappingAttempt((n) => n + 1)} />}
           {!mapping && !published && (<>
+          {feedLimits?.notice && (
+            <div className="notice spool-notice" role="alert" data-testid="spool-notice">
+              <p>{feedLimits.notice}</p>
+              <button type="button" onClick={() => setFeedAttempt((n) => n + 1)}>
+                Read Again
+              </button>
+            </div>
+          )}
           {selectedSpool && (
             <div className="selected-spool-header" data-testid="selected-spool-header">
               <Swatch colour={selectedSpool.colour} opacity={selectedSpool.opacity} />
