@@ -111,7 +111,10 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
     }
     schema.required=Object.keys(schema.properties??{});
     schema.additionalProperties=false;
-    await writeFile(outputSchema,JSON.stringify(schema),{mode:0o600});
+    // Keep the CLI grammar portable. The prompt and local Zod validator retain the full constraints.
+    const omit=new Set(['$schema','minLength','maxLength','pattern','maxItems']);
+    const grammar=JSON.stringify(schema,(key,value)=>omit.has(key)?undefined:value);
+    await writeFile(outputSchema,grammar,{mode:0o600});
    }
    const prompt=`${value(request.args,'--append-system-prompt')??''}\n\n${request.args.at(-1)}\n\nReturn only a JSON object matching this schema: ${JSON.stringify(schema)}`;
    if(plan.cli==='agy'){

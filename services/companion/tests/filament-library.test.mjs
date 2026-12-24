@@ -620,10 +620,14 @@ const answer=${JSON.stringify(label)};
 if(args.includes('exec')){
   assert.equal(value('--sandbox'),'read-only');
   assert.ok(args.includes('features.shell_tool=false'));
-  const schema=JSON.parse(fs.readFileSync(value('--output-schema'),'utf8'));
+  const schema=JSON.parse(fs.readFileSync(value('--output-schema'),'utf8'),(key,value)=>{
+    assert.ok(!['$schema','minLength','maxLength','pattern','maxItems'].includes(key),key);
+    return value;
+  });
   assert.deepEqual(schema.required,Object.keys(schema.properties));
   assert.equal(schema.additionalProperties,false);
   assert.ok(schema.properties.vendor.anyOf.some(s=>s.type==='null'));
+  assert.equal(schema.properties.warnings.anyOf.find(s=>s.type==='array').items.type,'string');
   assert.equal(schema.properties.material.type,'string');
   assert.equal(fs.readFileSync(value('--image')).toString('base64'),'${bytes.toString('base64')}');
   const fence=String.fromCharCode(96).repeat(3);
