@@ -78,6 +78,12 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
     var searching by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
 
+    val plan = remember(capabilities, catalog, projects, sending) {
+        com.scantomake.counterpart.api.PlatePlan.fromHome(capabilities, catalog, projects, sending)
+    }
+    var together by remember { mutableStateOf<com.scantomake.counterpart.api.PlatePlan?>(null) }
+    if (ReleaseActions(state, plan, printers, automatic = true, together = together, setTogether = { together = it })) return
+
     val wordsById = remember(projects, sending, localScans, catalog, capabilities) {
         projects.associate { it.id to state.words(it) }
     }
@@ -147,6 +153,9 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 error?.let { e -> item { ConnectionBanner(e.message, e.needsPairing,
                     retry = { scope.launch { state.load(); state.loadPrinters() } }, connectDifferent = pairAgain) } }
+                if (plan != null) item {
+                    SecondaryButton("Print Together", Modifier.fillMaxWidth().testTag("home-print-together")) { together = plan }
+                }
                 if (query.isBlank()) item { StarterProjects { open(it, false) } }
                 if (loaded && projects.isEmpty() && error == null) {
                     item { EmptyHome(newProject) }

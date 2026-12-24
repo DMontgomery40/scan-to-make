@@ -13,6 +13,13 @@ import com.scantomake.counterpart.api.CompanionException
 import com.scantomake.counterpart.api.CounterpartEvent
 import com.scantomake.counterpart.api.EventsPage
 import com.scantomake.counterpart.api.Format
+import com.scantomake.counterpart.api.FilamentOpacity
+import com.scantomake.counterpart.api.FilamentSlicerSettings
+import com.scantomake.counterpart.api.PlatePlan
+import com.scantomake.counterpart.api.PrinterCatalog
+import com.scantomake.counterpart.api.SpareFilamentForm
+import com.scantomake.counterpart.api.SpareFilament
+import com.scantomake.counterpart.ui.shouldShowWhatsNew
 import com.scantomake.counterpart.api.PrintChoice
 import com.scantomake.counterpart.api.PrintColour
 import com.scantomake.counterpart.api.PrintLive
@@ -1003,6 +1010,120 @@ class H3cParityClientTests {
         assertNull(CompanionClient.scope("GET", "/v1/objects/plate"))
     }
 
+    @Test fun slicerLibraryRoutesAndBothSlotScopes() = runBlocking {
+        val printer = "/v1/objects/printers/h3c"
+        assertEquals("projects:read", CompanionClient.scope("GET", "/v1/filaments/presets"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/filaments/import"))
+        assertEquals("printer-handoff:use", CompanionClient.scope("GET", "$printer/filaments"))
+        assertEquals("projects:write", CompanionClient.scope("POST", "$printer/slot"))
+        assertNull(CompanionClient.scope("POST", "/v1/objects/printers/../slot"))
+        val fake = FakeTransport { request, _ ->
+            val reply = when (request.url.substringAfter(":9077").substringBefore("?")) {
+                "/v1/filaments/presets" -> """{"slicer":"studio","model":"h3c","nozzleDiameter":"0.4",
+                    "fallbackDefaults":{"PLA":{"nozzleTemp":212}},
+                    "presets":[{"id":"Teal","displayName":"Teal PETG","vendor":"Brand","material":"PETG",
+                    "source":"user","defaultColour":"#77EDD780","defaultOpacity":"translucent","filamentId":"G01",
+                    "settings":{"nozzleTemp":248,"bedTempTextured":72,"maxVolumetricSpeed":6,"wipe":true,"zHop":0.4,"fanMinSpeed":10}}]}"""
+                "/v1/filaments/import" -> """{"imported":1,"spools":[{"id":"$spool","material":"PETG","colour":"#77EDD780"}]}"""
+                "/v1/filaments" -> """{"spools":[]}"""
+                "$printer/filaments" -> """{"unavailable":[{"slot":248,"label":"8-Ext","feed":"external","destinationId":"h3c","reason":"Empty","opacity":"clear"}]}"""
+                "$printer/slot" -> """{"result":{"applied":true},"spools":{"filaments":[]}}"""
+                else -> error(request.url)
+            }
+            HttpReply(200, reply.toByteArray())
+        }
+        val c = client(fake)
+        val data = c.filamentPresets("h3c", "PETG", "teal & blue")
+        assertTrue(fake.calls.single().request.url.endsWith("?destinationId=h3c&material=PETG&query=teal%20%26%20blue"))
+        assertEquals(212, data.fallbackDefaults["PLA"]?.nozzleTemp)
+        val form = SpareFilamentForm().applyPreset(data.presets.single()).copy(finish = "Satin", notes = "Try slowly")
+        assertEquals("248°C / 72°C · 6 mm³/s", form.settings.summary)
+        assertEquals("Brand", form.vendor)
+        assertEquals("Teal", form.basePreset)
+        assertEquals("G01", form.filamentId)
+        assertEquals("slicer-import", form.source)
+        assertEquals(FilamentOpacity.TRANSLUCENT, form.opacity)
+        assertEquals("#77EDD780", form.hex)
+        c.saveSpareFilament(form)
+        val saved = WireJson.decodeFromJsonElement<SpareFilament>(JsonObject(
+            WireJson.parseToJsonElement(String(fake.calls.last().request.body!!)).jsonObject + ("id" to JsonPrimitive(spool))))
+        assertEquals(form.copy(id = spool), SpareFilamentForm.editing(saved))
+        assertEquals(1, c.importFilamentPresets("h3c", listOf("Teal")).imported)
+        assertEquals("""{"destinationId":"h3c","presetIds":["Teal"]}""", String(fake.calls.last().request.body!!))
+        val blocked = c.printerFilaments("h3c").unavailable.single()
+        assertTrue(blocked.isExternal)
+        assertEquals(FilamentOpacity.CLEAR, blocked.resolvedOpacity)
+        assertTrue(c.setPrinterSlot("h3c", 32, 1, libraryFilamentId = spool)!!.filaments.isEmpty())
+        assertEquals("""{"amsId":32,"trayId":1,"libraryFilamentId":"$spool"}""", String(fake.calls.last().request.body!!))
+        c.setPrinterSlot("h3c", external = true, nozzle = "main", clear = true)
+        assertEquals("""{"external":true,"nozzle":"main","clear":true}""", String(fake.calls.last().request.body!!))
+        for (missing in listOf("printer-handoff:use", "projects:write")) {
+            val limited = v2Record().with("scopes", com.scantomake.counterpart.core.toJson(SCOPES - missing))
+            try { client(fake, limited).setPrinterSlot("h3c", external = true, clear = true); fail() }
+            catch (e: CompanionException) { assertEquals("scope-denied", e.code) }
+        }
+        assertEquals(6, fake.calls.size)
+    }
+
+    @Test fun opacitySettingsAndPolymerCompatibility() {
+        assertEquals(FilamentOpacity.CLEAR, FilamentOpacity.infer("#00000000"))
+        assertEquals(FilamentOpacity.TRANSLUCENT, FilamentOpacity.infer("#12345680"))
+        assertEquals(FilamentOpacity.OPAQUE, FilamentOpacity.infer("#123456FF"))
+        assertEquals(FilamentOpacity.TRANSLUCENT, FilamentOpacity.infer(null, "Translucent Teal"))
+        assertEquals(FilamentOpacity.CLEAR, FilamentOpacity.infer(null, "Transparent PETG"))
+        val form = SpareFilamentForm(material = "PETG", colour = "ab0080", opacity = FilamentOpacity.TRANSLUCENT)
+        assertEquals("#AB008080", form.hex)
+        assertEquals("#AB008055", form.copy(colour = "#ab008055").hex)
+        assertEquals("#00000000", form.copy(opacity = FilamentOpacity.CLEAR).hex)
+        for (bad in listOf(FilamentSlicerSettings(nozzleTempMin = 250, nozzleTempMax = 240),
+            FilamentSlicerSettings(nozzleTempInitial = 250, nozzleTempMax = 240),
+            FilamentSlicerSettings(fanMinSpeed = 70, fanMaxSpeed = 60))) assertTrue(form.copy(settings = bad).problem != null)
+        assertNull(form.copy(settings = FilamentSlicerSettings(fanMinSpeed = 50, fanMaxSpeed = 50)).problem)
+        val petg = SpareFilament(spool, "PETG Translucent", "#77EDD780")
+        assertTrue(petg.compatibleWith("petg"))
+        assertTrue(petg.compatibleWith(null))
+        assertFalse(petg.compatibleWith("PETG-CF"))
+        assertFalse(petg.compatibleWith("PLA"))
+    }
+
+    @Test fun profilesUseTheSameIdsForEstimatesAndPrints() {
+        val tray = PrinterFilament(248, "#00000000", "PLA", "Clear", "G", "h3c", feed = "external", opacity = FilamentOpacity.CLEAR)
+        val single = PrintChoice(PrintColour.Tray(tray), libraryFilamentId = spool)
+        val multi = PrintChoice(spools = listOf(tray, tray), libraryFilamentIds = listOf(null, spool))
+        for (body in listOf(single.body, single.estimateBody("h3c"))) {
+            assertEquals(spool, body["libraryFilamentId"].str)
+            assertEquals("clear", body["filament"].obj?.get("opacity").str)
+        }
+        for (body in listOf(multi.body, multi.estimateBody("h3c")))
+            assertEquals("""[null,"$spool"]""", body["libraryFilamentIds"].toString())
+        assertNull(multi.copy(libraryFilamentIds = listOf(null, null)).body["libraryFilamentIds"])
+    }
+
+    @Test fun homePlateDoesNotAnchorToOfflineDefaultOrAnyProject() {
+        val caps = setOf("makePlate")
+        val offline = PrinterDestination("one", "First", state = "offline", capabilities = PrinterDestination.Capabilities(plateLayout = true))
+        val ready = offline.copy(id = "two", state = "ready")
+        val catalog = PrinterCatalog(listOf(offline, ready), offline.id)
+        val library = listOf(project(id), project(spool), project("other", model = "current/a.3mf"))
+        val plan = requireNotNull(PlatePlan.fromHome(caps, catalog, library, emptySet()))
+        assertEquals(ready, plan.printer)
+        assertTrue(plan.selected.isEmpty())
+        assertTrue(plan.toggle(spool).toggle(id).canCreate)
+        assertFalse(plan.toggle(spool).toggle(id).copy(printer = offline).canCreate)
+        assertNull(PlatePlan.fromHome(emptySet(), catalog, library, emptySet()))
+        assertNull(PlatePlan.fromHome(caps, catalog, library, setOf(id)))
+        assertNull(PlatePlan.fromHome(caps, PrinterCatalog(), library, emptySet()))
+    }
+
+    @Test fun releaseNotesOnlyOnIdleUpgrades() {
+        assertFalse(shouldShowWhatsNew(null, 1, updated = false, idle = true))
+        assertTrue(shouldShowWhatsNew(null, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(1, 2, updated = true, idle = false))
+        assertTrue(shouldShowWhatsNew(1, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(2, 2, updated = true, idle = true))
+        assertFalse(shouldShowWhatsNew(3, 2, updated = true, idle = true))
+    }
+
     @Test fun theFilamentLibraryReadsAddsEditsAndRemovesSpools() = runBlocking {
         val walnut = mapOf("id" to spool, "material" to "PLA Wood", "colour" to "#7C4F35", "name" to "Walnut")
         val black = mapOf("id" to "1d8f8e2a-5b7c-4f3e-9a1d-2c3b4a5d6e7f", "material" to "PETG", "colour" to "#000000")
@@ -1024,11 +1145,11 @@ class H3cParityClientTests {
         val added = c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm(material = "  PETG ", colour = "000000", name = "   "))
         assertEquals(2, added.size)
         assertNull(added[1].name)
-        assertEquals("""{"material":"PETG","colour":"#000000"}""", String(fake.calls[1].request.body!!))
+        assertEquals("""{"material":"PETG","colour":"#000000","opacity":"opaque","source":"manual"}""", String(fake.calls[1].request.body!!))
         assertEquals("POST", fake.calls[1].request.method)
         // Edited: the spool's id goes with it.
         c.saveSpareFilament(com.scantomake.counterpart.api.SpareFilamentForm.editing(read[0]).copy(colour = "#a0522d"))
-        assertEquals("""{"id":"$spool","material":"PLA Wood","colour":"#A0522D","name":"Walnut"}""", String(fake.calls[2].request.body!!))
+        assertEquals("""{"id":"$spool","material":"PLA Wood","colour":"#A0522D","name":"Walnut","opacity":"opaque","source":"manual"}""", String(fake.calls[2].request.body!!))
 
         val removed = c.removeSpareFilament(spool)
         assertEquals("https://192.168.68.123:9077/v1/filaments/$spool", fake.calls[3].request.url)

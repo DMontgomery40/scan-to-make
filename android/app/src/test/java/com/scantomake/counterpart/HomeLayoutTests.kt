@@ -1663,7 +1663,7 @@ class HomeLayoutTests {
         compose.waitUntil(10_000) { transport.paths.any { it.endsWith("/estimate") } }
         val preview = transport.calls.first { it.request.url.endsWith("/estimate") }.request
         org.junit.Assert.assertTrue(WireJson.parseToJsonElement(String(preview.body!!)).jsonObject.containsKey("filaments"))
-        compose.onNodeWithText("Colours").assertExists()
+        compose.onNodeWithText("Colors").assertExists()
         compose.onNodeWithText("body").assertExists()
         compose.onNodeWithText("A1 · Black PLA Basic").assertExists()
         compose.onNodeWithContentDescription("Spool for body, A1 · Black PLA Basic").assertExists()
@@ -2028,7 +2028,7 @@ class HomeLayoutTests {
         compose.onNodeWithTag("spare-name").performTextInput("Silver")
         compose.onNodeWithTag("save-spare-filament").assertIsEnabled().performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Silver")).fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("""POST {"material":"PLA Silk","colour":"#C0C0C0","name":"Silver"}""", sent.last())
+        assertEquals("""POST {"material":"PLA Silk","colour":"#C0C0C0","name":"Silver","opacity":"opaque","source":"manual"}""", sent.last())
 
         // Edit it: its id goes with the change.
         compose.onNode(hasContentDescription("Edit Silver")).performScrollTo().performClick()
@@ -2104,6 +2104,56 @@ class HomeLayoutTests {
     private val T_CARD = "c0000000-0000-4000-8000-000000000003"
     private val T_PLATE = "d0000000-0000-4000-8000-000000000004"
 
+    @Test fun homePrintTogetherSwitchesPrintersWithAnOfflineDefault() {
+        val first = PrinterDestination("one", "Studio", state = "offline", capabilities = PrinterDestination.Capabilities(plateLayout = true))
+        state.projects.value = listOf(stl(T_CLIP, "Cable clip"), stl(T_HOOK, "Wall hook"))
+        state.loaded.value = true
+        state.capabilities.value = setOf("makePlate")
+        state.catalog.value = PrinterCatalog(listOf(first, first.copy(id = "two", name = "Desk", state = "ready"),
+            first.copy(id = "three", name = "Garage", state = "ready")), first.id)
+        home()
+        compose.onNodeWithTag("home-print-together").performClick()
+        compose.onNodeWithTag("plate-summary").assertTextEquals("0 selected · 0 colors")
+        compose.onNodeWithText("Printer · Desk").performClick()
+        compose.onNodeWithText("Studio · Offline").assertIsNotEnabled()
+        compose.onNodeWithText("Garage · Ready").performClick()
+        compose.onNodeWithText("Printer · Garage").assertExists()
+        compose.onNodeWithTag("plate-project-$T_CLIP").performScrollTo().performClick()
+        compose.onNodeWithTag("plate-project-$T_HOOK").performScrollTo().performClick()
+        compose.onNodeWithTag("create-plate").assertIsEnabled()
+    }
+
+    @Test fun libraryPickerFiltersLiveSpoolsAndReestimatesWithProjectsPresent() {
+        val estimates = java.util.concurrent.CopyOnWriteArrayList<JsonObject>()
+        useCompanion(SuspendingTransport { request ->
+            when (request.url.substringAfter(":9077")) {
+                "/v1/filaments" -> json(200, mapOf("spools" to listOf(
+                    mapOf("id" to T_HOOK, "name" to "Teal", "material" to "PETG", "colour" to "#77EDD780"),
+                    mapOf("id" to T_CARD, "name" to "Silk", "material" to "PLA", "colour" to "#000000"))))
+                "/v1/objects/$T_CLIP/filaments" -> json(200, mapOf("filaments" to listOf(mapOf("slot" to 32,
+                    "name" to "Blue PETG", "material" to "PETG", "colour" to "#77EDD780", "suggested" to true,
+                    "destinationId" to "live", "filamentId" to "P"))))
+                "/v1/objects/$T_CLIP/colour-mapping" -> json(200, emptyMap<String, Any>())
+                "/v1/objects/$T_CLIP/estimate" -> {
+                    estimates.add(WireJson.parseToJsonElement(String(request.body!!)).jsonObject)
+                    json(200, mapOf("destinationId" to "live", "seconds" to 600))
+                }
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        })
+        state.capabilities.value = setOf("filamentLibrary")
+        state.projects.value = listOf(stl(T_CLIP, "Clip"), stl(T_HOOK, "Hook"))
+        state.catalog.value = PrinterCatalog(listOf(PrinterDestination("live", "Desk", state = "ready",
+            capabilities = PrinterDestination.Capabilities(filaments = "ams", customFilaments = true))), "live")
+        compose.setContent { WithApp { PrintSheetScreen(T_CLIP, close = {}, printing = {}) } }
+        compose.waitUntil(10_000) { estimates.size == 1 }
+        compose.onNodeWithText("Printer default").performScrollTo().performClick()
+        compose.onAllNodesWithText("Silk · PLA").assertCountEquals(0)
+        compose.onNodeWithText("Teal · PETG").performClick()
+        compose.waitUntil(10_000) { estimates.size == 2 }
+        assertEquals(T_HOOK, estimates.last().getValue("libraryFilamentId").jsonPrimitive.content)
+    }
+
     private fun printTogether(plate: suspend (com.scantomake.counterpart.net.HttpRequest) -> HttpReply): SuspendingTransport {
         val transport = SuspendingTransport { request ->
             val path = request.url.substringAfter(":9077")
@@ -2142,7 +2192,7 @@ class HomeLayoutTests {
         compose.onNodeWithText("Give each model its own spot on one plate for H3C. The original projects stay unchanged.").assertExists()
         // Only finished STL projects are offered: not the designer's 3MF.
         compose.onAllNodesWithTag("plate-project-e0000000-0000-4000-8000-000000000005").assertCountEquals(0)
-        compose.onNodeWithTag("plate-summary").assertTextEquals("1 selected · 1 colour")
+        compose.onNodeWithTag("plate-summary").assertTextEquals("1 selected · 1 color")
         compose.onNodeWithTag("create-plate").assertIsNotEnabled()
         // Find a project by its title.
         compose.onNodeWithTag("plate-search").performTextInput("hook")
@@ -2151,14 +2201,14 @@ class HomeLayoutTests {
         compose.onNodeWithTag("plate-project-$T_HOOK").performClick()
         compose.onNodeWithTag("plate-search").performTextClearance()
         compose.onNodeWithTag("plate-project-$T_CARD").performScrollTo().performClick()
-        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 3 colours")
+        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 3 colors")
         // Three spools on a two-spool plate: said in orange before Create Plate is offered.
-        compose.onNodeWithTag("plate-spool-limit").assertTextEquals("⚠ This printer supports up to 2 colours on one plate. Share a spool or choose fewer projects.")
+        compose.onNodeWithTag("plate-spool-limit").assertTextEquals("⚠ This printer supports up to 2 colors on one plate. Share a spool or choose fewer projects.")
         compose.onNodeWithTag("create-plate").assertIsNotEnabled()
         // The caliper card shares the hook's spool.
         compose.onNodeWithTag("plate-colour-$T_CARD").performScrollTo().performClick()
         compose.onNodeWithText("Share with Wall hook").performClick()
-        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 2 colours")
+        compose.onNodeWithTag("plate-summary").assertTextEquals("3 selected · 2 colors")
         compose.onAllNodesWithTag("plate-spool-limit").assertCountEquals(0)
         compose.onNodeWithTag("create-plate").assertIsEnabled().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("plate-created").fetchSemanticsNodes().isNotEmpty() }
@@ -2324,6 +2374,18 @@ class HomeLayoutTests {
 
     private fun waitForDefault(printer: String) = compose.waitUntil(5_000) {
         compose.onAllNodes(hasTestTag("default-printer") and androidx.compose.ui.test.hasAnyAncestor(hasTestTag("printer-card-$printer"))).fetchSemanticsNodes().size == 1
+    }
+
+    @Test fun defaultPrinterMenuChangesPrinterFromFullRow() {
+        val computer = DefaultPrinterComputer()
+        computer.connect()
+        compose.setContent { WithApp { PrintersScreen(back = {}) } }
+        waitForDefault(P1S)
+        compose.onNodeWithTag("default-printer-menu").performClick()
+        val other = requireNotNull(computer.catalog.destination(H3C))
+        compose.onNodeWithText("${other.name} · ${other.stateWords}").performClick()
+        waitForDefault(H3C)
+        assertEquals(listOf("POST /v1/objects/printers/$H3C/default"), computer.saves)
     }
 
     /** Home → Printers → Make Default: it waits, moves the badge when the computer has it, and is still there after a reload. */
@@ -2620,6 +2682,20 @@ class HomeLayoutTests {
             compose.onAllNodesWithTag("unavailable-colour-${row.slot}", useUnmergedTree = true).assertCountEquals(if (dots && "colour" in row) 1 else 0)
             node.performClick()
         }
+    }
+
+    @Test fun externalFeedIsSeparateFromAllNineDocksWithProjectsPresent() {
+        val rack = printerSelection("spools", "recovered").unsuggested()
+        val external = JsonObject(rack.rows("filaments").first() + mapOf("label" to JsonPrimitive("8-Ext"),
+            "slot" to JsonPrimitive(248), "feed" to JsonPrimitive("external"), "opacity" to JsonPrimitive("clear"),
+            "colour" to JsonPrimitive("#00000000")))
+        val docks = NineDocks(JsonObject(rack + ("filaments" to JsonArray(listOf(external) + rack.rows("filaments"))))).openPrint()
+        waitForText("Choose a spool to see the preview.")
+        for (dock in 1..9) compose.onNodeWithText("AMS-3H $dock").assertExists()
+        compose.onNodeWithText("External spool").performScrollTo().assertExists()
+        compose.onNodeWithText("8-Ext").performScrollTo().performClick()
+        compose.waitUntil(10_000) { docks.sliced() == 1 }
+        assertEquals(248, docks.estimates.last().getValue("filament").jsonObject.slot)
     }
 
     /** Every one of nine spools can be chosen, the ninth too. The computer sends no blocked list, as an older one does. */
