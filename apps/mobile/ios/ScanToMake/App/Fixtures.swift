@@ -641,7 +641,9 @@ enum Fixtures {
         }
         // `plates-earlier`: the same plates as a design marked Done, with an earlier design kept beside it, and a last send
         // the Mac still names for "I checked the printer".
-        if set == "plates" || set == "plates-earlier" {
+        // `-CounterpartFixtureSet design-checks`: the six plates again, with a newest design whose checks cover the whole
+        // assembly, an earlier one with its own checks on one part, and the first one, which has none.
+        if set == "plates" || set == "plates-earlier" || set == "design-checks" {
             let now = now.timeIntervalSince1970 * 1000
             let sha = String(repeating: "ab", count: 32)
             let plates: [[String: Any]] = (0..<6).map { i in
@@ -663,10 +665,33 @@ enum Fixtures {
                          "result": ["model": "versions/\(design.0)/model.3mf", "renders": []]] as [String: Any]
                     }, "plates": plates]]
             }
-            return [["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "ready",
+            var project: [String: Any] = ["id": ids.mic, "createdAtMs": now - 120_000, "updatedAtMs": now, "state": "ready",
                 "title": "Six-plate UI fixture", "kind": "published", "photos": [], "messages": [], "passes": [],
                 "current": ["model": "original/platform.3mf", "renders": ["renders/plate-\(selectedPlate + 1).png"]],
-                "publishedSelection": ["fileIndex": 0, "plateIndex": selectedPlate, "sliced": false], "plates": plates]]
+                "publishedSelection": ["fileIndex": 0, "plateIndex": selectedPlate, "sliced": false], "plates": plates]
+            if set == "design-checks" {
+                let newest: [String: Any] = ["id": String(repeating: "a1", count: 32), "scope": "assembly",
+                    "conditions": ["PLA at room temperature, with a 2 kg load on the platform."],
+                    "findings": [
+                        ["name": "Arm clearance", "status": "checked", "detail": "The arm clears the base by 0.4 mm through its whole travel."],
+                        ["name": "Hinge pin", "status": "issue", "detail": "The pin overlaps its bore by 0.1 mm."],
+                        ["name": "Clamp grip", "status": "unresolved", "detail": "The desk's thickness wasn't given."],
+                    ],
+                    "limitations": ["Layer adhesion wasn't modelled.", "Wear over time wasn't modelled."]]
+                let earlier: [String: Any] = ["id": String(repeating: "b2", count: 32), "scope": "part", "conditions": [String](),
+                    "findings": [["name": "Base thickness", "status": "checked", "detail": "The base is 4 mm thick everywhere."]],
+                    "limitations": [String]()]
+                func version(_ number: Int, _ summary: String, _ checks: [String: Any]?) -> [String: Any] {
+                    var result: [String: Any] = ["model": "original/platform.3mf", "renders": [String](), "summary": summary]
+                    if let checks { result["designChecks"] = checks }
+                    return ["id": "60000000-0000-4000-8000-00000000000\(number)", "sealedAtMs": now - Double(4 - number) * 86_400_000,
+                            "modelSha256": String(repeating: "\(number)", count: 64), "result": result]
+                }
+                project["current"] = ["model": "original/platform.3mf", "renders": ["renders/plate-\(selectedPlate + 1).png"],
+                                      "summary": "A hinged arm.", "designChecks": newest] as [String: Any]
+                project["versions"] = [version(1, "A flat platform.", nil), version(2, "A thicker base.", earlier), version(3, "A hinged arm.", newest)]
+            }
+            return [project]
         }
         let ms = now.timeIntervalSince1970 * 1000
         func ago(_ minutes: Double) -> Double { ms - minutes * 60_000 }

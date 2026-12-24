@@ -1221,6 +1221,15 @@ fieldset.waits:disabled { opacity: 0.6; }
 .draft-design ul { margin: 0.4rem 0 0.2rem; padding-left: 1.2rem; }
 .draft-design li { margin: 0.2rem 0; }
 .draft-design button { margin-top: 0.2rem; }
+/* The shown design's own checks: a quiet card, so it never reads as another draft warning. */
+.design-checks { flex: none; margin: 10px 24px 4px; padding: 10px 14px; border-radius: 14px; background: #fff; border: 1px solid #e4e8df; font-size: 13px; overflow-wrap: anywhere; }
+.design-checks summary { cursor: pointer; }
+.design-checks summary:focus-visible { outline: 3px solid #79a990; outline-offset: 3px; }
+.design-checks summary span { margin-left: 10px; color: #6b7a69; }
+.design-checks h4 { margin: 10px 0 0; font-size: 13px; }
+.design-checks p { margin: 4px 0 0; }
+.design-checks ul { margin: 4px 0 0; padding-left: 1.2rem; }
+.design-checks li, .design-check p { white-space: pre-wrap; }
 
 .library-list {
   max-height: min(35vh, 300px);

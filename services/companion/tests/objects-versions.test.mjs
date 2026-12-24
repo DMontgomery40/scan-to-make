@@ -1,14 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {objectStatus} from '../dist/events/words.js';
-import {migrateProjectVersions, printedAt} from '../dist/objects/versions.js';
+import {migrateProjectVersions, printedAt, sealVersion} from '../dist/objects/versions.js';
 import {tempDir} from './support/temp.mjs';
 
 const STL = n => `solid design${n}\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex ${n} 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid design${n}\n`;
+test('a damaged or redirected scan manifest cannot contaminate a sealed revision', async t => {
+  const root = await tempDir('sealed-inputs-');
+  t.after(() => rm(root, {recursive:true, force:true}));
+  await mkdir(join(root, 'current', 'design', 'inputs'), {recursive:true});
+  await writeFile(join(root, 'current', 'model.stl'), STL(1));
+  await writeFile(join(root, 'current', 'design', 'part.py'), 'pass');
+  await writeFile(join(root, 'current', 'design', 'part.parameters.json'), '{}');
+  const manifest = 'current/design/part.inputs.json';
+  const current = {model:'current/model.stl', renders:[], engine:'code', design:{script:'current/design/part.py',
+    parameters:'current/design/part.parameters.json', inputs:manifest}};
+  await writeFile(join(root, 'other.stl'), STL(3));
+  const link = join(root, 'current', 'design', 'inputs', 'link.stl');
+  await symlink(join(root, 'other.stl'), link);
+  const broken = ['{', 'null', '[]', JSON.stringify({slot:join(root, 'other.stl')}), JSON.stringify({alias:link})];
+  for (const [i, text] of broken.entries()) {
+    await writeFile(join(root, manifest), text);
+    const version = await sealVersion({id:'project'}, root, current, {id:'r'+i, endedAtMs:i+1});
+    assert.equal(version.result.design.inputs, undefined);
+    assert.equal(await readFile(join(root, version.result.model), 'utf8'), STL(1));
+    await assert.rejects(readFile(join(root, 'versions', version.id, 'design', 'part.inputs.json')), {code:'ENOENT'});
+  }
+});
+
 async function setup(t) {
   const root = await tempDir('objects-versions-'); const store = new ObjectStore(join(root, 'objects'));
   let round = 0; let question = false;

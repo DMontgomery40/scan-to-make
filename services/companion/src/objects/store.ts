@@ -246,6 +246,8 @@ export interface StmObject {
      * A designer's kept file has its plates in `files.receipts` instead, which a design never changes.
      */
     plateFile?: import('../touchup/code-engine.js').DesignPlates;
+    /** The selected MCP run's checks, verified against this revision's stored design and printable files. */
+    designChecks?: import('./design-checks.js').DesignChecks;
     /**
      * #691: a multi-part 3MF's parts as the printer MCP meshed them (`counterpart_part_meshes`), each its own STL in the
      * 3MF's build frame, so they line up drawn together (`current/parts/part-<n>.stl`, or a sealed design's

@@ -176,7 +176,11 @@ data class Project(
                                     /** #788: a draft, never a finished design: the design engine's last valid run of a pass with no final run. */
                                     val draft: Draft? = null,
                                     /** #691: each part of a multi-part design as its own mesh and colour, read leniently ([parts]). */
-                                    @SerialName("parts") val partsRaw: JsonElement? = null) {
+                                    @SerialName("parts") val partsRaw: JsonElement? = null,
+                                    /** What was checked about this design, read all or nothing ([designChecks]). */
+                                    @SerialName("designChecks") val designChecksRaw: JsonElement? = null) {
+        /** This design's own checks: never its [draft] reasons, and never one plate's. */
+        val designChecks: DesignChecks? get() = DesignChecks.of(designChecksRaw)
         /**
          * #691: the parts the printer MCP meshed (`counterpart_part_meshes`, packages/contracts/fixtures/project-parts.json):
          * each mesh a project path in the 3MF's build frame, so all of them line up drawn together. All or nothing (review

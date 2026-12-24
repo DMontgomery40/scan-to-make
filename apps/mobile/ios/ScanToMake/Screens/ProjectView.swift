@@ -384,6 +384,10 @@ struct ProjectView: View {
                 if draftFirst && leadWithPrint && !writing {
                     printAction(object, words, stacked: true).padding(.horizontal, 20)
                 }
+                // The design on the stage's own checks, never the newest one's for an earlier design.
+                if let checks = design.current?.designChecks {
+                    DesignChecksView(checks: checks).id(checks.id).padding(.horizontal, 20)
+                }
 
                 if object.showsPlates(viewing: chosenDesign) {
                     ProjectPlatesView(project: object, busy: working || away, thumbnail: { plate in

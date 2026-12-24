@@ -36,6 +36,7 @@ import type {CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PRINT_LOG, printEndFailure, printLogLine, printedOut, projectTitle, sizeText} from '../events/words.js';
 import {PassTimings, STAGE_DEFAULT_SEC, passEstimate, stageWords, type PassKind, type PassStage, type StageId} from '../touchup/stages.js';
 import type {DesignEngine} from '../touchup/invocation.js';
+import {readDesignChecks} from './design-checks.js';
 import {codeStanding, copyDesign, declaredMaterial, isCodeDesign, redeclared, rejudged, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
 
 type SavedDesign = NonNullable<NonNullable<StmObject['current']>['design']>;
@@ -2726,7 +2727,7 @@ export class ObjectService {
     const modelSha256 = createHash('sha256').update(bytes).digest('hex'), now = await this.#standing(object.id, current.design);
     for (const version of [...object.versions].reverse()) {
       const {draft, filaments, design} = version.result;
-      if (version.modelSha256 !== modelSha256 || !draft !== !current.draft) continue;
+      if (version.modelSha256 !== modelSha256 || !draft !== !current.draft || version.result.designChecks?.id !== current.designChecks?.id) continue;
       if (!await this.#sameColours(object, bytes, filaments, current.filaments)) continue;
       const then = await this.#standing(object.id, design);
       if (!redeclared(then, now) && !rejudged(then, now)) return version;
@@ -5096,28 +5097,9 @@ export class ObjectService {
       if (!recoloured && sealedFilaments) filaments = sealedFilaments;
       const [sealedAs, madeAs] = await Promise.all([this.#standing(id, from?.result.design), codeStanding(result.design)]);
       const declaredAnew = redeclared(sealedAs, madeAs), judgedAnew = rejudged(sealedAs, madeAs);
-      const edited = recoloured || declaredAnew || (sameShape && await colourFileChanged(from, result.parts ? threeMF : undefined));
-      // #788: the MCP's reasons, as given (made safe to show by the runner). A pass that made another design is a draft
-      // when its run is. One that left the mesh alone: a final run clears a draft (#790 (c)), a draft stays one, with this
-      // pass's reasons when it brought any, and a finished design becomes one only when something else was declared, or the
-      // engine now refuses it. A run that just wasn't marked final leaves it finished (the pass keeps the reasons, below).
-      // A designer copy can start from a 3MF with no STL comparison, so a completed pass may still be identical.
-      const unchangedFile = sameShape || (result.status === 'done' && sameSealed && sameFile);
-      const draft = !unchangedFile ? (result.status === 'done' || madeAs.refused ? passDraft : undefined)
-        : result.finalRun ? undefined
-        : passDraft && (before.current?.draft || edited || madeAs.refused) ? passDraft : before.current?.draft;
-      const distinct = !!from && (recoloured || declaredAnew || (judgedAnew && (!!draft || !!result.finalRun)) || !!draft !== !!from.result.draft);
-      if (sameShape && (edited || distinct)) result = {...result, status: 'done'};
-      // A pass that said it changed nothing keeps the design it started from, even when its file was written again.
-      const finished = result.status === 'done' || result.status === 'unchanged', madeSha256 = partsSha256 ?? await fileSha256(join(currentDir, 'model.stl'));
-      const stays = result.status === 'unchanged' || (from?.modelSha256 === madeSha256 && !distinct && (finished || !judgedAnew));
-      // #874 P2-7: the same file in the same colours keeps its parts listed (their files stay) until they're made again.
-      const parts = sameFile && sameFilaments(before.current?.filaments, filaments) ? before.current?.parts : undefined;
-      const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
-        : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
-        : result.summary;
       const engine = result.engine ?? 'blender';
       let design: NonNullable<StmObject['current']>['design'];
+      let designChecks: NonNullable<StmObject['current']>['designChecks'];
       // A new model replaces the design source: a code design's folder only describes the model it made.
       await rm(join(currentDir, 'design'), {recursive: true, force: true});
       if (engine === 'fusion' && result.design && !isCodeDesign(result.design)) {
@@ -5127,16 +5109,40 @@ export class ObjectService {
       }
       if (engine === 'code' && isCodeDesign(result.design)) {
         // The script and its parameters are the project's design source, as design.f3d is for Fusion.
-        design = relativeDesign(dir, await copyDesign(result.design, join(currentDir, 'design')));
+        const saved = await copyDesign(result.design, join(currentDir, 'design'));
+        design = relativeDesign(dir, saved);
+        designChecks = await readDesignChecks(saved, join(currentDir, 'model.stl'), partsSha256);
       }
       // A colour change alone does not move the scanned object inside the part.
+      const checksChanged = !!from && from.result.designChecks?.id !== designChecks?.id;
+      const edited = checksChanged || recoloured || declaredAnew || (sameShape && await colourFileChanged(from, result.parts ? threeMF : undefined));
+      // #788: the MCP's reasons, as given (made safe to show by the runner). A pass that made another design is a draft
+      // when its run is. One that left the mesh alone: a final run clears a draft (#790 (c)), a draft stays one, with this
+      // pass's reasons when it brought any, and a finished design becomes one only when something else was declared, or the
+      // engine now refuses it. A run that just wasn't marked final leaves it finished (the pass keeps the reasons, below).
+      // A designer copy can start from a 3MF with no STL comparison, so a completed pass may still be identical.
+      const unchangedFile = sameShape || (result.status === 'done' && sameSealed && sameFile);
+      const draft = !unchangedFile ? (result.status === 'done' || madeAs.refused ? passDraft : undefined)
+        : result.finalRun ? undefined
+        : passDraft && (before.current?.draft || edited || madeAs.refused) ? passDraft : before.current?.draft;
+      const distinct = !!from && (checksChanged || recoloured || declaredAnew || (judgedAnew && (!!draft || !!result.finalRun)) || !!draft !== !!from.result.draft);
+      if (sameShape && (edited || distinct)) result = {...result, status: 'done'};
+      // A pass that said it changed nothing keeps the design it started from, even when its file was written again.
+      const finished = result.status === 'done' || result.status === 'unchanged', madeSha256 = partsSha256 ?? await fileSha256(join(currentDir, 'model.stl'));
+      const stays = result.status === 'unchanged' || (from?.modelSha256 === madeSha256 && !distinct && (finished || !judgedAnew));
+      // #874 P2-7: the same file in the same colours keeps its parts listed (their files stay) until they're made again.
+      const parts = sameFile && sameFilaments(before.current?.filaments, filaments) ? before.current?.parts : undefined;
+      const summary = result.status === 'unchanged' ? result.summary ?? 'Nothing needed changing.'
+        : result.status === 'capped' ? `${result.limit ? limitWords(result.limit) : result.reason ?? 'Stopped at a limit'}; this is the last saved version.${result.summary ? ' ' + result.summary : ''}`
+        : result.summary;
       if (passKind(before) === 'fit' && before.scan) {
         seats = carriedSeats(before.current?.seats, result.seats, sameShape);
         const problem = result.seats?.length ? await this.#seatsProblem(before, result.seats, join(currentDir, 'model.stl')) : undefined;
         if (problem) { seats = undefined; seatNote = problem; }
       }
       const material = result.material ?? (sameShape && !result.design ? before.current?.material : undefined);
-      current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
+      // An unchanged mesh can have different assumptions, evidence, or inputs. Keep the previous result intact.
+      current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(designChecks ? {designChecks} : {}), ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
         ...(arranged ? {arrangedPlate: true as const, filaments} : result.parts && filaments ? {filaments} : {}),
         ...(material ? {material} : {}),
         ...(plateFile ? {plateFile} : {}), ...(parts ? {parts} : {}),

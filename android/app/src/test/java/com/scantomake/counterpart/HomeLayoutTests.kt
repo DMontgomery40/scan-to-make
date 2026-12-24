@@ -272,6 +272,48 @@ class HomeLayoutTests {
         assertTrue("the size chip ($size) is on the stage ($stage)", size.bottom <= stage.bottom && size.top >= stage.top)
     }
 
+    /** With projects present: the shown design's own checks, collapsed under two lines, apart from the draft's reasons and
+     *  the plates; opened they are plain text; an earlier design shows its own, and one without any adds nothing. */
+    @Test fun theShownDesignsChecksOpenAsPlainTextWithProjectsPresent() {
+        val id = "6f1c1b6e-2d1e-4c3a-9a51-0e7a0b9e1a09"
+        fun version(id: String, at: Int, result: String) = """{"id":"$id","sealedAtMs":$at,"modelSha256":"1","result":$result}"""
+        val newest = """{"model":"current/model.stl","renders":[],"draft":{"reasons":["Model the desk."]},"designChecks":{
+            "id":"${"0a".repeat(32)}","scope":"assembly","conditions":["Phone in the cradle"],"findings":[
+              {"name":"Hinge clearance","status":"checked","detail":"0.4 mm all round"},
+              {"name":"Cable exit","status":"issue","detail":"<b>Blocked</b> by [the clip](https://example.com)"},
+              {"name":"Tape hold","status":"unresolved","detail":""}],"limitations":["Heat was not modelled"]}}"""
+        val part = """{"model":"versions/part/model.stl","renders":[],"designChecks":{"id":"${"1b".repeat(32)}","scope":"part",
+            "conditions":[],"findings":[],"limitations":["Only the clip"]}}"""
+        showPage(id, WireJson.parseToJsonElement(
+            """{"id":"$id","title":"Dash mount","state":"ready","kind":"fit","createdAtMs":1,"updatedAtMs":2,"photos":[],
+               "passes":[{"startedAtMs":1,"endedAtMs":2,"status":"done"}],"current":$newest,
+               "plates":[{"id":"1:1","fileIndex":0,"plateIndex":1,"name":"Plate 1","fileName":"mount.3mf","selected":true,"sliced":false,"status":"ready"}],
+               "versions":[${version("none", 1, """{"model":"versions/none/model.stl","renders":[]}""")},${version("part", 2, part)},${version("newest", 3, newest)}]}""").jsonObject)
+        val toggle = compose.onNode(hasTestTag("design-checks-toggle"))
+        fun state(value: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
+        fun inChecks(text: String) = compose.onAllNodes(hasText(text) and hasAnyAncestor(hasTestTag("design-checks")))
+        toggle.performScrollTo().assert(state("Collapsed")).assertTextContains("Design checks").assertTextContains("Physical testing needed")
+        inChecks("Whole assembly").assertCountEquals(0)
+        fun top(tag: String) = compose.onNode(hasTestTag(tag)).fetchSemanticsNode().positionInRoot.y
+        assertTrue("the checks are their own card under the draft's note", top("design-checks") > top("draft-design"))
+
+        toggle.performClick().assert(state("Expanded")).assertTextContains("Physical testing needed")
+        for (text in listOf("Whole assembly", "Conditions", "•  Phone in the cradle", "Checked · Hinge clearance", "0.4 mm all round", "Issue · Cable exit",
+            "<b>Blocked</b> by [the clip](https://example.com)", "Unresolved · Tape hold", "Limitations", "•  Heat was not modelled"))
+            inChecks(text).assertCountEquals(1)
+        compose.onAllNodes(hasText("Hinge clearance", substring = true)).assertCountEquals(1)
+
+        // An earlier design on the stage: its own checks, collapsed again.
+        compose.onNode(hasTestTag("design-part")).performScrollTo().performClick()
+        toggle.performScrollTo().assert(state("Collapsed")).performClick()
+        inChecks("Part").assertCountEquals(1)
+        inChecks("•  Only the clip").assertCountEquals(1)
+        inChecks("Conditions").assertCountEquals(0)
+        compose.onNode(hasTestTag("design-none")).performScrollTo().performClick()
+        compose.onAllNodes(hasTestTag("design-checks")).assertCountEquals(0)
+        compose.onAllNodes(hasText("Physical testing needed")).assertCountEquals(0)
+    }
+
     /** #691 with projects present: a multi-part design's stage turns its parts, each in its own colour, and shows its
      *  picture until the meshes are here (here they never come, so it says so); a one-colour design keeps its picture. */
     @Test fun aMultiPartDesignsStageDrawsEachPartInItsOwnColourWithProjectsPresent() {

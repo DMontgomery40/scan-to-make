@@ -23,6 +23,7 @@ import type {
   Vec3,
   Pass,
   Ask,
+  DesignChecks,
 } from "./types";
 
 export function activeSpoolText(spool?: ActiveFilament): string {
@@ -339,6 +340,26 @@ export const draftReasons = (draft: { reasons?: unknown }, expanded: boolean): s
   const all = Array.isArray(draft.reasons) ? draft.reasons.filter((r): r is string => typeof r === "string" && !!r.trim()) : [];
   return expanded ? all : all.slice(0, DRAFT_COLLAPSE_AFTER);
 };
+/** The words around a design's checks. The first two show while they are collapsed. */
+export const DESIGN_CHECKS = "Design checks";
+export const PHYSICAL_TESTING = "Physical testing needed";
+export const CHECK_SCOPES = { assembly: "Whole assembly", part: "Part" } as const;
+export const CHECK_STATUSES = { checked: "Checked", issue: "Issue", unresolved: "Unresolved" } as const;
+/**
+ * A design's checks as the computer sent them, or undefined. All or nothing: one entry that can't be read hides them all,
+ * so an issue is never left out of a list that looks complete.
+ */
+export function designChecks(design: { designChecks?: unknown } | undefined): DesignChecks | undefined {
+  const checks = design?.designChecks as Partial<DesignChecks> | null | undefined;
+  const strings = (value: unknown) => Array.isArray(value) && value.every((item) => typeof item === "string");
+  if (!checks || typeof checks !== "object") return undefined;
+  if (typeof checks.id !== "string" || !/^[0-9a-f]{64}$/.test(checks.id)) return undefined;
+  if (typeof checks.scope !== "string" || !Object.hasOwn(CHECK_SCOPES, checks.scope)) return undefined;
+  if (!strings(checks.conditions) || !strings(checks.limitations) || !Array.isArray(checks.findings)) return undefined;
+  const readable = checks.findings.every((finding) => !!finding && typeof finding.name === "string" && typeof finding.detail === "string"
+    && typeof finding.status === "string" && Object.hasOwn(CHECK_STATUSES, finding.status));
+  return readable ? (checks as DesignChecks) : undefined;
+}
 export const words = (p: Project) =>
   p.status?.text ??
   p.progress ??

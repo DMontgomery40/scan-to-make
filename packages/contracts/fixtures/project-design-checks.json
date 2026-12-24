@@ -1,0 +1,127 @@
+{
+  "project": {
+    "id": "c00df1d8-fcfa-4ae4-b06e-fb90c57e8ae3",
+    "kind": "fit",
+    "title": "Desk arm",
+    "instructions": "Make a desk arm.",
+    "state": "ready",
+    "createdAtMs": 1,
+    "updatedAtMs": 8,
+    "photos": [],
+    "passes": [],
+    "current": {
+      "model": "current/model.stl",
+      "renders": [],
+      "designChecks": {
+        "id": "3535353535353535353535353535353535353535353535353535353535353535",
+        "scope": "assembly",
+        "conditions": [
+          "Under 12 N, pushing down."
+        ],
+        "findings": [
+          {
+            "name": "Cable path",
+            "status": "issue",
+            "detail": "The pin crosses the path by 0.2 mm."
+          },
+          {
+            "name": "Clamp retention",
+            "status": "unresolved",
+            "detail": "The grip force is unknown."
+          },
+          {
+            "name": "Hinge",
+            "status": "checked",
+            "detail": "0.4 mm clearance."
+          }
+        ],
+        "limitations": [
+          "Heat was not modelled."
+        ]
+      },
+      "draft": {
+        "reasons": [
+          "Move the pin clear of the cable."
+        ]
+      }
+    },
+    "versions": [
+      {
+        "id": "first",
+        "sealedAtMs": 2,
+        "modelSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "result": {
+          "model": "versions/first/model.stl",
+          "renders": []
+        }
+      },
+      {
+        "id": "second",
+        "sealedAtMs": 3,
+        "modelSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "result": {
+          "designChecks": {
+            "id": "1919191919191919191919191919191919191919191919191919191919191919",
+            "scope": "part",
+            "conditions": [
+              "Under 8 N, pushing down."
+            ],
+            "findings": [
+              {
+                "name": "Tip deflection",
+                "status": "checked",
+                "detail": "0.3 mm under the stated load."
+              }
+            ],
+            "limitations": [
+              "Layer bonding was not tested."
+            ]
+          },
+          "model": "versions/second/model.stl",
+          "renders": []
+        }
+      },
+      {
+        "id": "third",
+        "sealedAtMs": 4,
+        "modelSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "result": {
+          "designChecks": {
+            "id": "3535353535353535353535353535353535353535353535353535353535353535",
+            "scope": "assembly",
+            "conditions": [
+              "Under 12 N, pushing down."
+            ],
+            "findings": [
+              {
+                "name": "Cable path",
+                "status": "issue",
+                "detail": "The pin crosses the path by 0.2 mm."
+              },
+              {
+                "name": "Clamp retention",
+                "status": "unresolved",
+                "detail": "The grip force is unknown."
+              },
+              {
+                "name": "Hinge",
+                "status": "checked",
+                "detail": "0.4 mm clearance."
+              }
+            ],
+            "limitations": [
+              "Heat was not modelled."
+            ]
+          },
+          "draft": {
+            "reasons": [
+              "Move the pin clear of the cable."
+            ]
+          },
+          "model": "versions/third/model.stl",
+          "renders": []
+        }
+      }
+    ]
+  }
+}

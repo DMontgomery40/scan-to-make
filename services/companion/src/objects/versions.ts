@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {createReadStream} from 'node:fs';
-import {cp, mkdir, readdir, rename, rm, stat, statfs} from 'node:fs/promises';
+import {cp, lstat, mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile} from 'node:fs/promises';
 import {basename, dirname, join, relative, resolve} from 'node:path';
 import type {StmObject} from './store.js';
 import {printedOut} from '../events/words.js';
@@ -60,6 +60,30 @@ export function designId(projectId: string, source: string | number, modelSha256
   const h = createHash('sha256').update(`${projectId}\n${source}\n${modelSha256}`).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-${(8 | (parseInt(h[16]!, 16) & 3)).toString(16)}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
+/** Only the editable design's own snapshots belong to this revision. A damaged legacy
+ * manifest must neither strand a printable design nor leave it pointing at a later edit. */
+async function sealInputs(dir: string, path: string, temp: string, prefix: string): Promise<boolean> {
+  const destination = join(temp, 'design'), manifest = join(destination, basename(path));
+  const listed: unknown = await readFile(manifest, 'utf8').then(text => JSON.parse(text)).catch(() => undefined);
+  if (!listed || typeof listed !== 'object' || Array.isArray(listed)) return false;
+  const files = Object.entries(listed);
+  const source = join(dirname(join(dir, path)), 'inputs');
+  if (files.length && !await lstat(source).then(s => s.isDirectory(), () => false)) return false;
+  const saved: Record<string, string> = Object.create(null);
+  const snapshots = new Set<string>();
+  for (const [alias, input] of files) {
+    if (typeof input !== 'string' || !input) return false;
+    const name = basename(input), local = join(source, name);
+    if (resolve(local) !== resolve(input) || !inside(dir, local) || !await lstat(local).then(s => s.isFile(), () => false)) return false;
+    saved[alias] = join(dir, prefix, 'design', 'inputs', name);
+    snapshots.add(name);
+  }
+  if (snapshots.size) await mkdir(join(destination, 'inputs'), {recursive: true});
+  for (const name of snapshots) await cp(join(source, name), join(destination, 'inputs', name));
+  await writeFile(manifest, JSON.stringify(saved, null, 2));
+  return true;
+}
+
 const isFolder = (path: string) => stat(path).then(s => s.isDirectory(), () => false);
 
 /**
@@ -104,8 +128,14 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
     if (design) {
       const saved: Record<string, string> = {};
       for (const [key, path] of Object.entries(design)) {
-        const file = await copy(path, join('design', basename(path))); if (file) saved[key] = file;
-        else if (key === 'inputs') {
+        const file = await copy(path, join('design', basename(path)));
+        if (file) {
+          saved[key] = file;
+          if (key === 'inputs' && !reused && !await sealInputs(dir, path, temp, prefix)) {
+            await rm(join(temp, 'design', basename(path)), {force: true});
+            delete saved[key];
+          }
+        } else if (key === 'inputs') {
           // Code input snapshots are directories; copy the full tree, independently.
           if (inside(dir, join(dir, path)) && await isFolder(join(dir, path))) {
             if (!reused) await cp(join(dir, path), join(temp, 'design', 'inputs'), {recursive: true});
@@ -116,6 +146,11 @@ export async function sealVersion(object: StmObject, dir: string, result: NonNul
       design = saved as typeof design;
     }
     if (!reused) { await rename(temp, join(dir, prefix)); pass.created?.add(id); }
+    if (result.designChecks && result.design && 'inputs' in result.design && result.design.inputs &&
+        !(design && 'inputs' in design && design.inputs)) {
+      const {designChecks: _checks, ...renderable} = result;
+      result = renderable;
+    }
     return {id, sealedAtMs: pass.endedAtMs, ...(pass.startedAtMs !== undefined ? {passStartedAtMs: pass.startedAtMs} : {}), ...(pass.note ? {note: pass.note} : {}), modelSha256,
       // The merged mesh is listed from disk as the project is read, never copied from `current` (its path is current's).
       result: {...withoutParts(withoutMergedMesh(result)), model: paths.get(result.model)!, renders, ...(design ? {design} : {}),

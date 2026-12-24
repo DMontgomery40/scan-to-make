@@ -16,7 +16,7 @@ import {createObjectRoutes, publicObject} from '../dist/objects/http.js';
 import {createControlDispatcher} from '../dist/local-control-services.js';
 import {designPlates} from '../dist/touchup/code-engine.js';
 import {mcpPlates} from './support/shown-print.mjs';
-import {codePasses, onPlates, platedDesign} from './support/plated-design.mjs';
+import {codePasses, onPlates, platedDesign, STL} from './support/plated-design.mjs';
 import {tempDir} from './support/temp.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -58,6 +58,80 @@ async function setup(t, designs, {start = true, modelPlates = mcpPlates, meshing
   return f;
 }
 const chosen = object => object.plates.map(plate => [plate.plateIndex, plate.name, plate.selected, plate.status]);
+
+function checked(two, {stock = 'insert-1', limit = '10 N', change} = {}) {
+  const script = '# edits to this declaration do not have to move a face', parameters = {width: 13};
+  const inputs = {insert: stock, back: 'back of the panel'};
+  const receipt = {role: 'design', lineage_id: sha256(script), parameters_sha256: sha256(JSON.stringify(parameters)),
+    input_hashes: Object.fromEntries(Object.entries(inputs).map(([alias, bytes]) => [alias, sha256(bytes)])),
+    stl_sha256: sha256(STL), ...(two.bytes ? {three_mf_sha256: sha256(two.bytes)} : {})};
+  const report = {scope: two.bytes ? 'assembly' : 'part', conditions: [limit],
+    findings: [{name: 'Side load', status: 'checked', detail: '0.4 mm at the edge.'},
+      {name: 'Clearance', status: 'unresolved', detail: 'No sleeve model.'}], limitations: ['Heat was not modelled.']};
+  const proof = ['design-checks/1', receipt.lineage_id, receipt.parameters_sha256,
+    Object.entries(receipt.input_hashes).sort(([a], [b]) => a < b ? -1 : 1), receipt.stl_sha256, receipt.three_mf_sha256 ?? null,
+    report.scope, report.conditions, report.findings.map(f => [f.name, f.status, f.detail]), report.limitations];
+  receipt.design_checks = {...report, id: sha256(JSON.stringify(proof))};
+  const pass = {...two, script, parameters, inputs, receipt};
+  change?.(pass, receipt, receipt.design_checks);
+  return pass;
+}
+
+test('a changed check or input seals its own revision even when no triangle moves', async t => {
+  const two = platedDesign(['stand', 'pads'], NAMES);
+  const one = checked(two), load = checked(two, {limit:'20 N'}), stock = checked(two, {stock:'insert-2', limit:'20 N'});
+  const f = await setup(t, [one, load, stock, two]);
+  const root = f.store.dir(f.object.id);
+  const shown = await f.shown();
+  assert.deepEqual(shown.current.designChecks, one.receipt.design_checks);
+  assert.deepEqual(shown.versions[0].result.designChecks, shown.current.designChecks);
+  assert.equal(JSON.stringify(shown).includes('insert-1'), false);
+  await f.correct('Use the heavier load.');
+  const third = await f.correct('I measured the insert again.');
+  assert.deepEqual(third.versions.map(v => v.result.designChecks), [one, load, stock].map(x => x.receipt.design_checks));
+  assert.equal(new Set(third.versions.map(v => v.modelSha256)).size, 1);
+  assert.deepEqual(third.current.designChecks, stock.receipt.design_checks);
+  await f.correct('Make one without any checks.');
+  await f.reopen();
+  const last = await f.shown();
+  assert.equal(last.current.designChecks, undefined);
+  assert.equal(last.versions.length, 4);
+  assert.equal(last.versions.at(-1).result.designChecks, undefined);
+  assert.deepEqual(last.versions[0].result.designChecks, one.receipt.design_checks);
+  const kept = [];
+  for (const v of third.versions) {
+    const inputs = JSON.parse(await readFile(join(root, v.result.design.inputs), 'utf8'));
+    assert.equal(inputs.insert.startsWith(join(root, 'versions', v.id) + '/'), true, inputs.insert);
+    kept.push(await readFile(inputs.insert, 'utf8'));
+  }
+  assert.deepEqual(kept, ['insert-1', 'insert-1', 'insert-2']);
+});
+
+test('a record with a changed source, payload or verdict never accompanies the kept design', async t => {
+  for (const [why, change] of Object.entries({
+    'script': d => { d.script += ' changed'; },
+    'parameters': d => { d.parameters.width++; },
+    'scan': d => { d.inputs.insert = 'a different input'; },
+    'alias': d => { d.inputs.front = d.inputs.back; delete d.inputs.back; },
+    'missing scan': d => { delete d.inputs.insert; },
+    'mesh': (_, r) => { r.stl_sha256 = sha256('new stl'); },
+    'plates': (_, r) => { r.three_mf_sha256 = sha256('new 3mf'); },
+    'conditions': (_, r, c) => { c.conditions = ['12 N']; },
+    'status': (_, r, c) => { c.findings[1].status = 'checked'; },
+    'missing issue': (_, r, c) => { c.findings.pop(); },
+    'unsafe text': (_, r, c) => { c.findings[1].detail = 'a\u202eb'; },
+    'scope': (_, r, c) => { c.scope = 'part'; },
+    'identity': (_, r, c) => { c.id = 'a'.repeat(64); },
+  })) {
+    const f = await setup(t, [checked(platedDesign(), {change})]);
+    const saved = await f.shown();
+    assert.ok(saved.current, why);
+    assert.equal(saved.current.designChecks, undefined, why);
+    assert.equal(saved.versions.at(-1).result.designChecks, undefined, why);
+  }
+  const part = checked({}), f = await setup(t, [part]);
+  assert.deepEqual((await f.shown()).current.designChecks, part.receipt.design_checks);
+});
 
 test('a two-plate design is chosen through the same plate controls as a published file, on the Mac socket and over HTTP', async t => {
   const two = platedDesign(['stand', 'pads'], NAMES);

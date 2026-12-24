@@ -209,6 +209,8 @@ export interface Project {
      * `reasons` are the printer MCP's own words, shown as given; none from an MCP before engine round 4.
      */
     draft?: { reasons?: string[] };
+    /** What was checked about this design, in the checker's own words. Read it with `designChecks` (domain.ts), never as is. */
+    designChecks?: DesignChecks;
     sizeMm?: number[];
     summary?: string;
     changes?: { tag: string; text: string }[];
@@ -294,6 +296,15 @@ export interface Project {
     /** The spools this print uses. */
     spools?: { index?: number; colour: string; material?: string; name?: string }[];
   };
+}
+/** One design's own checks: never its draft reasons, and never one plate's. */
+export interface DesignChecks {
+  /** 64 lowercase hex characters. */
+  id: string;
+  scope: "assembly" | "part";
+  conditions: string[];
+  findings: { name: string; status: "checked" | "issue" | "unresolved"; detail: string }[];
+  limitations: string[];
 }
 /** One design a pass finished with, sealed under `versions/<id>/` and never edited (#616). */
 export interface DesignVersion {
