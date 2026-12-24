@@ -32,7 +32,7 @@ async function removeStaleSocket(path: string) {
   await unlink(path);
 }
 
-/** Every refused control request is logged with its method, code, and (for invalid-request) Zod issue paths, so a refusal is never invisible (Nov 6). */
+/** Every refused control request is logged with its method, code, and (for invalid-request) Zod issue paths, so a refusal is never invisible. */
 function logRefusal(method: string | undefined, error: unknown) {
   const {code, message} = controlError(error);
   const diagnostic = error instanceof ControlFailure && error.diagnostic ? ` (${error.diagnostic})` : '';
