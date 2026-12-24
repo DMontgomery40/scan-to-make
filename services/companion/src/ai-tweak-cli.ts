@@ -24,7 +24,12 @@ export async function resolveOptions(env:NodeJS.ProcessEnv=process.env,
  const key=cli==='agy'?'antigravityPath':cli==='claude'?'claudePath':'codexPath';
  const current=options[key];
  if(env[cliPath[cli]]||(current&&!fallbackDirs.has(dirname(current))))return options;
- const found=(path:string)=>findExecutableInPath(cli,path);
+ // If we already have a system fallback binary (e.g. /opt/homebrew/bin or /usr/local/bin), only
+ // upgrade when the login shell exposes a user-managed install (e.g. nvm, volta, ~/.local/bin),
+ // even if /usr/local/bin appears earlier in the shell's PATH.
+ const found=(path:string)=>current
+  ? findExecutableInPath(cli,path,fallbackDirs)
+  : (findExecutableInPath(cli,path,fallbackDirs)??findExecutableInPath(cli,path));
  const path=await shellPath(env,8000,path=>!!found(path));
  const resolved=path?found(path):undefined;
  if(resolved){options[key]=resolved;options.searchPath=path;}

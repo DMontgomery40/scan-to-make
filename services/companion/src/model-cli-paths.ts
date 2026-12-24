@@ -9,9 +9,10 @@ export const cliPath = {claude:'SCAN_TO_MAKE_CLAUDE_PATH',codex:'SCAN_TO_MAKE_CO
 /** System directories that a launchd/service PATH often exposes before a user's login-shell manager (nvm, volta, mise, ~/.local/bin). */
 export const SYSTEM_FALLBACK_DIRS:ReadonlySet<string> = new Set(['/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin']);
 
-export function findExecutableInPath(name:keyof typeof cliPath,pathValue:string|undefined):string|undefined{
+export function findExecutableInPath(name:keyof typeof cliPath,pathValue:string|undefined,
+ excludeDirs?:ReadonlySet<string>):string|undefined{
  for(const dir of (pathValue??'').split(':')){
-  if(!isAbsolute(dir))continue;
+  if(!isAbsolute(dir)||excludeDirs?.has(dir))continue;
   const path=join(dir,name);
   try{if(statSync(path).isFile()){accessSync(path,constants.X_OK);return path;}}catch{/* keep looking */}
  }

@@ -69,13 +69,18 @@ export async function automaticLogin(signal:AbortSignal,source:NodeJS.ProcessEnv
       // A shell can return a valid path that lacks this CLI. Ask the next
       // candidate and cache successful paths for other providers too.
       lookup??=AbortSignal.any([signal,AbortSignal.timeout(1200)]);
-      const providesCli=(path:string)=>useDefaultLookup ? !!findExecutableInPath(name,path) : !!find(name,{...source,PATH:path});
+      const resolveInShell=(path:string)=>useDefaultLookup
+        ? (cli
+          ? findExecutableInPath(name,path,fallbackDirs)
+          : (findExecutableInPath(name,path,fallbackDirs)??findExecutableInPath(name,path)))
+        : find(name,{...source,PATH:path});
+      const providesCli=(path:string)=>!!resolveInShell(path);
       const path=paths.find(providesCli)??await loginShellPath(source,1200,path=>{
         paths.push(path);
         return providesCli(path);
       },lookup).catch(()=>undefined);
       if(path){
-        const shellCli=useDefaultLookup ? findExecutableInPath(name,path) : find(name,{...source,PATH:path});
+        const shellCli=resolveInShell(path);
         if(shellCli){
           envSource={...source,PATH:path};
           cli=shellCli;
