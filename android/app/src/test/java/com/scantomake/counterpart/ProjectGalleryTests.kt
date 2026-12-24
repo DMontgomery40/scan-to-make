@@ -16,7 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** PRD §5.4 Pictures: the same entries as CounterpartKit and Linux, from packages/contracts/fixtures/project-gallery.json. */
+/** Pictures: the same entries as CounterpartKit and Linux, from packages/contracts/fixtures/project-gallery.json. */
 class ProjectGalleryTests {
     private val doc = parseObject(contractFixture("project-gallery.json").readText())!!
 
@@ -184,7 +184,7 @@ class ProjectGalleryTests {
         assertTrue(com.scantomake.counterpart.api.stageRgb(ProjectGallery.Colour.Neutral).contentEquals(rgb(com.scantomake.counterpart.api.NEUTRAL_MATERIAL)))
     }
 
-    /** The stage stays dark for every colour (David, Nov 11): a dark part is floored in its material, not by lightening the backdrop. */
+    /** The stage stays dark for every colour: a dark part is floored in its material, not by lightening the backdrop. */
     @Test fun everyFilamentColourStaysReadableOnTheDarkStage() {
         val drawn = doc["stage"]!!.jsonObject["drawnColours"]!!.jsonObject
         for ((spool, want) in drawn) if (spool.startsWith("#")) assertEquals(spool, want.jsonPrimitive.content, drawnColour(spool))
@@ -199,7 +199,7 @@ class ProjectGalleryTests {
         assertEquals(20L, p.mediaVersion)
     }
 
-    /** David, Nov 10: "the photograph including everything in it is by far the worst". Never a photo or a scan frame. */
+    /** Never a photo or a scan frame. */
     @Test fun aProjectPictureIsTheObjectAloneNeverAPhotoOfTheRoom() {
         fun project(extra: String) = Project.decode(parseObject("""{"id":"p","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":["bottle.jpg"],"capture":["0001.heic"]$extra}""")!!)!!
         assertNull(project("").picturePath())

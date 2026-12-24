@@ -231,8 +231,8 @@ test('no printer name a read-only client can read carries a host, port or serial
   assert.equal((await f.store.get(kept)).print.destination.name, 'Printer at 192.0.2.1', 'what was stored is not rewritten');
 });
 
-// Add printer… on the phone (PRD §6.1): the Mac's own printers.* methods behind HTTP, with the shared answers the
-// iPhone and Android tests also read (packages/contracts/fixtures/printer-setup-phone.json).
+// Add printer… on the phone: the Mac's own printers.* methods behind HTTP, with the shared answers the iPhone and
+// Android tests also read (packages/contracts/fixtures/printer-setup-phone.json).
 test('a paired phone adds a printer through the same discover, check, obtain and add calls as the Mac', async t => {
   const f = await fixture(t);
   const answers = JSON.parse(await readFile(new URL('../../../packages/contracts/fixtures/printer-setup-phone.json', import.meta.url), 'utf8'));

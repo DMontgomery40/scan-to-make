@@ -6,10 +6,10 @@ import CounterpartKit
 import ControlKit
 #endif
 
-// The print sheet (PRD §7.3, screens/mac-print.jpg): the same choices as the phone's (§5.5) laid out as a
-// sheet. Printer cards, the model's preview, colours, quality and strength, and Print on *printer*. The printer MCP's
-// own confirmation is what the person answers. The printer MCP slices and prints; the companion gives the estimate and
-// carries the settings.
+// The print sheet (screens/mac-print.jpg): the same choices as the phone's (§5.5) laid out as a sheet. Printer cards,
+// the model's preview, colours, quality and strength, and Print on *printer*. The printer MCP's own confirmation is
+// what the person answers. The printer MCP slices and prints; the companion gives the estimate and carries the
+// settings.
 
 /// A snapshot of the library when Print Together opens. Colours follow the order models are picked; the same project can
 /// appear more than once to arrange repeated copies on one plate.
@@ -542,7 +542,7 @@ private struct ProjectPrintSheet: View {
                 printOptions
             }
             if canPrepare, let check = printerCheck {
-                // Why Print waits (Nov 2–3 review: the toggle blocked Print and nothing said why).
+                // Why Print waits.
                 Label { Text(object.uncertainPrintWords).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
                     .font(.callout).foregroundStyle(.orange)
                 // The tick is for the check drawn here, whatever the companion says by the time it is clicked.
@@ -584,7 +584,7 @@ private struct ProjectPrintSheet: View {
         .padding(24)
         .frame(width: 720)
         .tint(.filament)
-        // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
+        // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates.
         .latestTask(id: inventory) { await loadFilaments(inventory) }
         .task { await loadLibrary() }
         .onReceive(NotificationCenter.default.publisher(for: SpareFilamentLibrary.settingsChangedNotification)) { _ in Task { await loadLibrary() } }
@@ -620,8 +620,7 @@ private struct ProjectPrintSheet: View {
 
     private var printOptions: some View {
         HStack(alignment: .top, spacing: 16) {
-            // What will print (Nov 5): the printer MCP's pictures of the exact sliced file Print sends, never a
-            // design render or a thumbnail the file carried along.
+            // Live 3D preview and on-demand sliced preview for the selected spools and settings.
             whatWillPrint.frame(width: 300)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -690,7 +689,7 @@ private struct ProjectPrintSheet: View {
         .frame(minHeight: 72)
     }
 
-    // MARK: Colours (v1: one colour, PRD §5.5)
+    // MARK: Colours (v1: one colour)
 
     @ViewBuilder private var colours: some View {
         switch filamentState {

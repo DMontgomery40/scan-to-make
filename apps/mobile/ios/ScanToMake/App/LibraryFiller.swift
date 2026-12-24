@@ -2,11 +2,10 @@ import SwiftUI
 import Network
 import CounterpartKit
 
-/// Fills the phone's own library (`OnDeviceLibrary`, docs/design/overhaul/on-device-library.md) without being asked: when
-/// the project list loads or changes, every project's picture comes in the background, a few at a time, on any link; the
-/// models of opened and recent projects come on an unmetered link (and on a metered one only when known to be small); a
-/// scan only when the person keeps everything. A page's own request still fetches anything it needs, on any link.
-/// David, Nov 11: "Just keep the latest versions on the phone? ... Or ... just let them ... choose? Doesn't seem hard."
+/// Fills the phone's own library (`OnDeviceLibrary`) without being asked: when the project list loads or changes,
+/// every project's picture comes in the background, a few at a time, on any link; the models of opened and recent
+/// projects come on an unmetered link (and on a metered one only when known to be small); a scan only when the person
+/// keeps everything. A page's own request still fetches anything it needs, on any link.
 @MainActor @Observable final class LibraryFiller {
     private let client: CompanionClient
     var library: OnDeviceLibrary { client.library }

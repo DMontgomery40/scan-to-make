@@ -2,8 +2,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 import CounterpartKit
 
-/// Home (PRD §5.1, screens/phone-home.jpg): what's running now, what needs you, and every project as a
-/// real render. New sits at the bottom trailing edge, the only prominent control.
+/// Home (screens/phone-home.jpg): what's running now, what needs you, and every project as a real render. New sits at
+/// the bottom trailing edge, the only prominent control.
 struct HomeView: View {
     @Environment(AppModel.self) private var app
     @Bindable var store: ProjectsStore
@@ -22,7 +22,7 @@ struct HomeView: View {
     private func reason(_ project: Project) -> SearchSnippet? {
         query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : project.searchSnippet(query, additional: [store.printerName(project) ?? ""])
     }
-    /// Archived projects stay out of every section but their own (PRD §5.4).
+    /// Archived projects stay out of every section but their own.
     private var filtered: [Project] { searched.filter { !$0.isArchived } }
     private var archived: [Project] { searched.filter(\.isArchived).sorted { $0.updatedAtMs > $1.updatedAtMs } }
     /// Works: the ones you said came out right.
@@ -399,8 +399,8 @@ struct AskButtons: View {
                         }.buttonStyle(.glass)
                     }
                 }
-                // Inline, as PRD §5.1 has it: three compact answers in one row, not three full-width
-                // slabs the floating New button lands on (F13).
+                // Inline, as has it: three compact answers in one row, not three full-width slabs the floating New
+                // button lands on (F13).
                 HStack(alignment: .top, spacing: 8) {
                     if answers.contains("camera") {
                         // A size question's obvious action is Confirm; the camera is there for a caliper photo.

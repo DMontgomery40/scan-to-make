@@ -5,8 +5,8 @@ import {mcpPackageName} from './printing/print-settings.js';
 type Client = Pick<PrinterMcpClient, 'connect' | 'hasTool' | 'callTool' | 'close'>;
 
 /**
- * The Mac's Fusion Set Up and its "is it working?" check (PRD §8.9), both on the printer MCP as the companion runs it:
- * `running()` is the profile after any Update or Move override, never printer-handoff.json's own route. Each answer is
+ * The Mac's Fusion Set Up and its "is it working?" check, both on the printer MCP as the companion runs it:
+ * `running` is the profile after any Update or Move override, never printer-handoff.json's own route. Each answer is
  * the tool's structured result, passed to the Mac as the MCP gives it; nothing here reads the MCP's wording.
  */
 export function fusionCalls(running: () => PrinterHandoffConfig, client: (config: PrinterHandoffConfig) => Client = config => new PrinterMcpClient(config)) {

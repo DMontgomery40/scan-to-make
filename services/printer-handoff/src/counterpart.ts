@@ -6,10 +6,9 @@ import {PrinterMcpError, toolResultJson, type PrinterMcpClient, type PrinterTool
 import type {PrinterSession, SessionCallOptions} from './session.js';
 
 /**
- * The consumer side of the `counterpart/1` tool contract (PRD §8.4) that both
- * printer MCPs add. The contract is required (PRD §8.0): an install without it
- * says "Update <MCP>". Results are validated here; unknown extra fields from a
- * newer MCP are dropped.
+ * The consumer side of the `counterpart/1` tool contract that both printer MCPs add. The contract is required: an
+ * install without it says "Update <MCP>". Results are validated here; unknown extra fields from a newer MCP are
+ * dropped.
  */
 
 const promptName = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/);
@@ -41,7 +40,7 @@ export const counterpartPrinterInfoSchema = z.object({
     cameraStream: z.boolean().optional(),
     filaments: z.enum(['ams', 'single', 'none']),
     pause: z.boolean(), resume: z.boolean(), cancel: z.boolean(), print3mf: z.boolean(), gcode: z.boolean(),
-    /** What slice_stl can apply with the MCP's slicer for this printer (PRD §8.0): the app never knows slicers. */
+    /** What slice_stl can apply with the MCP's slicer for this printer: the app never knows slicers. */
     slicing: z.object({supports: z.boolean(), copies: z.boolean(), orient: z.boolean()}).optional(),
     /** `counterpart_diagnostics` is there: the MCP hands over its own redacted bundle for Export Diagnostics (#799). */
     diagnostics: z.boolean().optional().catch(undefined),
@@ -404,7 +403,7 @@ export interface PrinterCapabilities {
   layerPauses: boolean;
   materialChoice: boolean;
   missing: CapabilityFeature[];
-  /** `latestVersion` (PRD §8.10) is added by the companion from `npm view`. */
+  /** `latestVersion` is added by the companion from `npm view`. */
   update?: {message: string; package: PrinterBackend; command?: string[]; latestVersion?: string};
   detectedAt: string;
 }
@@ -435,9 +434,9 @@ function sentence(items: string[]): string {
 }
 
 /**
- * Capabilities from the server's `initialize` reply and tool list, and its `counterpart_printer_info` (PRD §8.2).
- * What the printer can do comes only from `counterpart_printer_info`: without it (an MCP older than the contract,
- * or before its first answer) nothing lights up and Printers says to update the MCP.
+ * Capabilities from the server's `initialize` reply and tool list, and its `counterpart_printer_info`. What the
+ * printer can do comes only from `counterpart_printer_info`: without it (an MCP older than the contract, or before
+ * its first answer) nothing lights up and Printers says to update the MCP.
  */
 export function detectCapabilities(config: PrinterHandoffConfig, catalog: PrinterToolCatalog, info?: CounterpartPrinterInfo, at = new Date()): PrinterCapabilities {
   const has = (tool: string) => catalog.tools.some(item => item.name === tool);
@@ -449,11 +448,11 @@ export function detectCapabilities(config: PrinterHandoffConfig, catalog: Printe
   const pause = has('pause_print') && info?.capabilities.pause === true;
   const resume = has('resume_print') && info?.capabilities.resume === true;
   const cancel = has('cancel_print') && info?.capabilities.cancel === true;
-  // The MCP turns quality and strength into its slicer's numbers (PRD §8.0); older versions say Update.
+  // The MCP turns quality and strength into its slicer's numbers; older versions say Update.
   const quality = hasArgs(catalog, 'slice_stl', ['quality']);
   const strength = hasArgs(catalog, 'slice_stl', ['strength']);
   const multiColour = has('counterpart_make_3mf');
-  // Copies only where the MCP says its slice makes them (capabilities.slicing, PRD §8.0); older versions say Update.
+  // Copies only where the MCP says its slice makes them (capabilities.slicing); older versions say Update.
   const copies = hasArgs(catalog, 'slice_stl', ['repetitions']) && info?.capabilities.slicing?.copies === true;
   const layerPauses = hasArgs(catalog, 'slice_stl', ['pause_at_layers']);
   // Missing means this version lacks the tool, not that the printer lacks the hardware.

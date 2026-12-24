@@ -74,10 +74,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Add a printer (PRD §5.8, §6.1): the computer's Add printer… on Android. What the MCPs found comes first, one tap
- * each and filled in from discovery; the form asks only what discovery can't know (an access code or API key). Every
- * brand, field, label and hint is the printer MCPs' own; Check and Add are the companion's `printers.check` and
- * `printers.add`, the same calls the Mac and Linux make.
+ * Add a printer: the computer's Add printer… on Android. What the MCPs found comes first, one tap each and filled in
+ * from discovery; the form asks only what discovery can't know (an access code or API key). Every brand, field,
+ * label and hint is the printer MCPs' own; Check and Add are the companion's `printers.check` and `printers.add`,
+ * the same calls the Mac and Linux make.
  */
 @Composable
 fun AddPrinterScreen(back: () -> Unit, added: () -> Unit) {

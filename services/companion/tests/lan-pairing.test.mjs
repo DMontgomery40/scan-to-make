@@ -68,7 +68,7 @@ test('installer certificate and init-lan CLI agree with the persisted registry a
  await assert.rejects(()=>RemoteAuthStore.open(join(f.root,'mismatch')));
 });
 
-test('PRD §5.10: a phone enrols with the Mac\'s iCloud token: once, while current, for this Mac only, replacing its own install', async t => {
+test('a phone enrols with the Mac\'s iCloud token: once, while current, for this Mac only, replacing its own install', async t => {
  const {IcloudEnrolment, ENROLMENT_TOKEN_LIFETIME_MS, ENROLMENT_TOKEN_REPLACE_MS} = await import('../dist/icloud-enrolment.js');
  const {DevicePresence} = await import('../dist/devices/presence.js');
  const f = await fixture(t);

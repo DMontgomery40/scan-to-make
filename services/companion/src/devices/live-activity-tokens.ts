@@ -16,9 +16,8 @@ const stateSchema = z.object({
 type State = z.infer<typeof stateSchema>;
 
 /**
- * Live Activity push tokens from the phones (PRD §8.8), kept only for the Mac
- * app to read (`liveActivity.tokens`). The companion never sends them anywhere.
- * `<data root>/live-activity-tokens.json`, mode 0600.
+ * Live Activity push tokens from the phones, kept only for the Mac app to read (`liveActivity.tokens`). The
+ * companion never sends them anywhere. `<data root>/live-activity-tokens.json`, mode 0600.
  */
 export class LiveActivityTokenStore {
   readonly #path: string;

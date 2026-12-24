@@ -11,7 +11,7 @@ import type {PrinterCatalog} from '../objects/printers.js';
 import {appInstall, appMcpId, autoUpdateKind, autoUpdateReason, findNpm, installedVersion, npmCli, mcpIdFor, resolveMcpInstall, type InstallEnvironment, type McpInstall, type ResolvedMcpInstall} from './mcp-install.js';
 
 export const MCP_UPDATE_TIMEOUT_MS = 10 * 60_000;
-/** PRD §8.10: the latest version is checked once a day, and when Settings opens (a list read after an hour). */
+/** The latest version is checked once a day, and when Settings opens (a list read after an hour). */
 export const LATEST_EVERY_MS = 24 * 60 * 60_000;
 /** Settings opening asks npm again after this long: a release from minutes ago shows up the next time it opens. */
 export const LATEST_ON_VIEW_MS = 5 * 60_000;
@@ -166,9 +166,8 @@ export const runCommand: CommandRunner = (command, args, options) => new Promise
 });
 
 /**
- * What may hold an MCP update back: Counterpart's own work on that printer's MCP now (a send, a slice, a design pass,
- * each held in PrintGate), never the printer's state. David, Nov 6: "the printer being busy has nothing to do with a
- * update for an mcp, and also, that print has nothing to do with counterpart right now it was printed by studio".
+ * What may hold an MCP update back: Counterpart's own work on that printer's MCP now (a send, a slice, a design
+ * pass, each held in PrintGate), never the printer's state.
  */
 export function inFlight(gate: Pick<PrintGate, 'held'>, canonical?: (id: string) => string | undefined): (destinationId: string) => Promise<boolean> {
   return async id => gate.held(id) || gate.held(canonical?.(id) ?? id);
@@ -421,8 +420,8 @@ export function nodeTooOldSentence(output: string, node?: string): string | unde
 }
 
 /**
- * PRD §8.10: Update actually updates the installation the companion runs, between jobs,
- * then restarts that MCP's sessions so the new version (and its capabilities) are used.
+ * Update actually updates the installation the companion runs, between jobs, then restarts that MCP's sessions so
+ * the new version (and its capabilities) are used.
  */
 export class McpUpdater {
   readonly #deps: McpUpdaterDeps;
@@ -711,8 +710,8 @@ export class McpUpdater {
     if (unused && !this.#members(mcpId).length) return this.download(unused, {update: true});
     const running = this.#active.get(mcpId);
     if (running) {
-      // Waiting for a print: asking again asks npm again, so the update that runs after it is the latest one (Nov 6:
-      // an update parked at 12:32 for 1.1.75 would have installed 1.1.75 after 1.1.76 was out). Never waits for npm.
+      // Waiting for a print: asking again asks npm again, so the update that runs after it is the latest one. Never
+      // waits for npm.
       if (running.state === 'waiting') this.#raiseTarget(mcpId, running);
       return Promise.resolve({...running});
     }
@@ -855,9 +854,9 @@ export class McpUpdater {
       // npx inside a wrapper: the version is in a command Counterpart doesn't own.
       : first.install.type === 'npx' && first.install.via ? `${first.install.spec} run through ssh, whose command Counterpart can't change` : undefined;
     if (found && !options.fresh) return {mcpId, state: 'unresolved', found, ...(fromVersion ? {fromVersion} : {})};
-    // Update is the person asking now, so npm is asked now: a version published minutes ago is the one installed
-    // (Nov 4: a cached answer installed 1.1.55 half an hour after 1.1.56 was out). Answer within the Mac app's 10 s:
-    // when npm is slow, an answer from the last hour is used; with none, a slow npm is asked again on the next tap.
+    // Update is the person asking now, so npm is asked now: a version published minutes ago is the one installed.
+    // Answer within the Mac app's 10 s: when npm is slow, an answer from the last hour is used; with none, a slow npm
+    // is asked again on the next tap.
     const cached = this.#latest.get(pkg);
     const recent = cached?.version && this.#now() - cached.atMs < RECENT_ANSWER_MS ? cached.version : undefined;
     const asking = this.checkLatest(pkg).catch(() => undefined);
@@ -1247,7 +1246,7 @@ export class McpUpdater {
     return {...process.env, PATH: [...dirs, this.#deps.path ?? process.env.PATH ?? '/usr/bin:/bin'].join(':')};
   }
 
-  /** What Update runs for each install type (PRD §8.10's table). */
+  /** What Update runs for each install type ('s table). */
   #plan(install: McpInstall, _latest: string):
     | {kind: 'none'} | {fail: string}
     | {kind: 'npm'; prefix: string; command: string; args: string[]; env: NodeJS.ProcessEnv}

@@ -91,7 +91,6 @@ const project = {
   plates: [{ id: "a:1", selected: true }],
   directory: "/private/needle",
 } as unknown as Project;
-// David, Nov 10: "of ALL THE OPTIONS ... the photograph including everything in it is by far the worst".
 test("a project's picture is the object alone on the stage, never a photo of the room", () => {
   const rendered = { ...project, plates: undefined, current: { model: "current/model.stl", renders: ["current/renders/overview.png"] } } as unknown as Project;
   assert.equal(projectThumbnail({ ...rendered, photos: ["bottle.jpg"], capture: ["0001.heic"] }), "current/renders/overview.png", "until the computer draws it: the render");
@@ -99,7 +98,7 @@ test("a project's picture is the object alone on the stage, never a photo of the
   assert.equal(projectThumbnail({ ...project, plates: undefined, photos: ["bottle.jpg"], capture: ["0001.heic"] } as unknown as Project), undefined, "the placeholder, never the room");
 });
 
-// PRD §5.4 Pictures: the same entries as CounterpartKit and Android, from the shared cases.
+// Pictures: the same entries as CounterpartKit and Android, from the shared cases.
 test("every client derives the same pictures from the shared gallery cases", () => {
   const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
   assert.ok(doc.cases.length >= 8);
@@ -245,9 +244,8 @@ test("a print sheet rejects a changed plate and never adopts it", () => {
   );
   assert.equal(frozen, "a:1");
 });
-// David, Nov 6, on his six-plate rig: "i can't select which plate to print in the app i can see them but i can't click
-// on them". Plate 1's start couldn't be confirmed; every plate stays choosable, on the project and in Print, and only
-// the plate that may have started asks for the printer check.
+// Plate 1's start couldn't be confirmed; every plate stays choosable, on the project and in Print, and only the plate
+// that may have started asks for the printer check.
 test("after an unconfirmed start every plate stays choosable, and only its plate asks for a printer check", () => {
   // The shared fixture the companion's own tests check: David's rig after plate 1's start timed out.
   const rig = JSON.parse(
@@ -520,8 +518,8 @@ test("the print sheet sends only the choices the printer's MCP offers, so its es
   );
 });
 
-// David, Nov 5: "where did the 'start with these things' thing go". The starters follow the view, not how many
-// projects there are: the Projects view lists them with or without projects.
+// The starters follow the view, not how many projects there are: the Projects view lists them with or without
+// projects.
 test("Home lists the starters in the Projects view whatever projects exist", () => {
   assert.equal(startersShown({ search: "", filter: "all" }), true);
   assert.equal(startersShown({ search: "   ", filter: "all" }), true);
@@ -592,7 +590,7 @@ test("Update's answer is a sentence, and waiting says what for", async () => {
   for (const state of ["waiting", "started", "current", "unresolved"]) assert.notEqual(mcpUpdateNotice({update: {state}}), state);
 });
 
-test("a designer's file starts at its own settings, never the saved quality and strength (Nov 5)", () => {
+test("a designer's file starts at its own settings, never the saved quality and strength", () => {
   const settings = { printDefaults: { quality: "draft", strength: "strong", copies: 2 } };
   const designer = { settings, current: { model: "current/model.3mf", renders: [], ownSettings: true } } as unknown as Project;
   assert.deepEqual(startingChoices(designer), { copies: 2 });
@@ -666,7 +664,7 @@ test("Add a printer offers the chosen MCP's own slicer choice and paths, and sen
   assert.equal(slicerControls(undefined, "mcp-3d-printer-server"), undefined);
 });
 
-test("Add a printer offers the MCP's own approval button for its key, and the approved key fills the form (Nov 6)", async () => {
+test("Add a printer offers the MCP's own approval button for its key, and the approved key fills the form", async () => {
   // The options `printers.discover` returns from mcp-3d-printer-server 1.2.53's counterpart_setup_fields.
   const options = {
     types: [
@@ -818,8 +816,8 @@ test("all three shared limit reasons survive project words with projects present
   }
 });
 
-// PRD §8.9, §6.1: the code design engine's row is in Settings → Model access → Design engine, from the companion's
-// cad.status (the printer MCP's cad_status), with Set Up (cad.setup) when the companion offers it.
+// The code design engine's row is in Settings → Model access → Design engine, from the companion's cad.status (the
+// printer MCP's cad_status), with Set Up (cad.setup) when the companion offers it.
 test("the code design engine row is reachable in Settings and shows the companion's words and Set Up", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
   const models = settings.slice(settings.indexOf("<h3>Design engine</h3>"));
@@ -845,8 +843,8 @@ test("the code design engine row is reachable in Settings and shows the companio
   assert.deepEqual(codeEngineRow(undefined), { message: "Checking…", working: true });
 });
 
-// Q9, PRD §6.1: "Keep printer software up to date" is in Settings → Printers → Printer software, on unless turned off,
-// and writes the companion's own setting (general.autoUpdateMcps) through settings.set.
+// Q9, "Keep printer software up to date" is in Settings → Printers → Printer software, on unless turned off, and
+// writes the companion's own setting (general.autoUpdateMcps) through settings.set.
 test("Keep printer software up to date is reachable in Settings → Printers and reads and writes the companion's setting", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
   const printers = settings.slice(settings.indexOf("function Printers("));
@@ -873,7 +871,7 @@ test("Keep printer software up to date is reachable in Settings → Printers and
   assert.match(tauri, /"settings\.get"/); assert.match(tauri, /"settings\.set"/);
 });
 
-test("David's Nov 9 bottle: the question's caption is true for any question, and the scan is five frames and the count", async () => {
+test("bottle question: the question's caption is true for any question, and the scan is five frames and the count", async () => {
   const { askCaption, clampRegion, scanSample, scanWords } = await import("../src/domain");
   const region = { x: 0.42, y: 0.3, width: 0.28, height: 0.34 };
   assert.equal(askCaption({ photo: "asks/a.jpg", region }), "The outlined part is what this question is about.");
@@ -909,8 +907,8 @@ test("a search result whose title lacks the words says where it matched (first l
   assert.equal(searchSnippet(hanger, "  "), undefined);
 });
 
-// The stage stays dark for every colour (David, Nov 11): a dark part is floored in its material, the same
-// values as CounterpartKit StageMaterial and the Mac's still pictures, from the shared fixture.
+// The stage stays dark for every colour: a dark part is floored in its material, the same values as CounterpartKit
+// StageMaterial and the Mac's still pictures, from the shared fixture.
 test("every filament colour stays readable on the dark stage", () => {
   const doc = JSON.parse(readFileSync(new URL("../../../packages/contracts/fixtures/project-gallery.json", import.meta.url), "utf8"));
   for (const [spool, want] of Object.entries<string>(doc.stage.drawnColours)) assert.equal(drawnColour(spool), want, spool);
@@ -1132,9 +1130,9 @@ test("a fit made from a kept scan sends how its size is settled, starting on Use
   assert.equal(makeFromScanParams(id, "fit", "  ", choice).fit, undefined);
 });
 
-// PRD §8.10: an update the companion said waits or started, whose finishing event never came (a restart), says so
-// instead of "waiting" forever; any word about that install first stops its clock. The Mac's and phones' clocks.
-// The useWorkspace wiring of the sentence has no component harness here and is untested.
+// An update the companion said waits or started, whose finishing event never came (a restart), says so instead of
+// "waiting" forever; any word about that install first stops its clock. The Mac's and phones' clocks. The
+// useWorkspace wiring of the sentence has no component harness here and is untested.
 test("a wait or a start that never hears back says so, and any other word stops its clock", async () => {
   const { mcpPhase, mcpWaitClock, MCP_UNHEARD, MCP_WAIT_LIMIT_MS, MCP_STARTED_LIMIT_MS, mcpUpdateNotice } = await import("../src/domain.ts");
   assert.equal(MCP_WAIT_LIMIT_MS, 120_000);
@@ -1491,7 +1489,7 @@ test("the stage's clock: coming for 20 s, then the reason with Try again; Try ag
   assert.equal(woke, 3, "after an unmount the same wait is timed again");
 });
 
-// #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row per MCP.
+// #775: one quiet row per MCP.
 test("#778: with a saved project, retry an unanswered version lookup in Settings without installing", async () => {
   const { act } = await import("react");
   const { App } = await import("../src/App.tsx");
@@ -1623,8 +1621,8 @@ test("project-draft.json: a draft says it isn't finished, with the engine's reas
   assert.ok(!sheet(draftDoc.projects.finished.project).includes(draftDoc.printNote.replaceAll("'", "&#x27;")));
 });
 
-// #799, PRD §6.1: Export Diagnostics is in Settings → About on Linux, as Settings → Advanced on the Mac. The native
-// side (not the window) reads the companion's diagnostics.bundle, asks where to save and writes the ZIP.
+// #799, Export Diagnostics is in Settings → About on Linux, as Settings → Advanced on the Mac. The native side (not
+// the window) reads the companion's diagnostics.bundle, asks where to save and writes the ZIP.
 test("Export Diagnostics is reachable in Settings → About and runs the native export", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
   const about = settings.slice(settings.indexOf('{tab === "About" && ('));
@@ -2529,7 +2527,7 @@ test("Print Together keeps the starting project and stops at 64 selections", asy
   });
 });
 
-// #913: David, Dec 23: "it won't let me change default printer".
+// #913:
 const DEFAULT_PRINTER = 'select[aria-label="Default printer"]';
 const readyP1S = {...offlinePrinter,state:"ready"};
 const statusOnly = {id:"wall",name:"Wall",backend:"test",state:"ready",capabilities:{statusOnly:true}};
@@ -2730,7 +2728,7 @@ test("#913: Print names the printer its preview was sliced for, only to a compan
   }
 });
 
-// #912: David, Dec 23: "it only listed 4 slots of ams for the h3c even though it USED to list them all".
+// #912:
 const amsPrinter = {...livePrinter,capabilities:{filaments:"ams"}};
 const loadedSpool = (slot: number, destinationId = "h3c") => ({destinationId,slot,material:"PLA",name:`Spool ${slot + 1}`,
   colour:"#112233",filamentId:"F" + slot,label:`${slot < 4 ? "A" : "B"}${slot % 4 + 1}`,feed:slot < 4 ? "a" : "b"});

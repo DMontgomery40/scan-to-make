@@ -39,8 +39,10 @@ export interface ObjectPrintConfirmation {
 export interface CheckedSize { label: string; mm: number; certainty: 'accepted' | 'measured' | 'confirmed';
   from?: SizeFrom; product?: string; reference?: string; asked?: number }
 export interface ObjectMessage { id: string; text: string; atMs: number; photos: string[];
-  /** The sending client's own id for this message. A second request carrying it is the same message arriving again,
-   *  never a new one (Nov 10: a note whose reply was lost was sent again and started a second design pass). */
+  /**
+   * The sending client's own id for this message. A second request carrying it is the same message arriving again,
+   * never a new one.
+   */
   clientId?: string }
 
 /**
@@ -90,7 +92,7 @@ export interface ObjectPass {
   activity?: TouchupActivity[];
   /** What started it: a new project, Ask for changes, a late photo, an answered Ask. */
   trigger?: 'new' | 'changes' | 'late-photos' | 'ask-answer' | 'locate';
-  /** Stages with real start and end times and this Mac's typical duration for each (PRD §4). */
+  /** Stages with real start and end times and this Mac's typical duration for each. */
   stages?: PassStage[];
   /** While it runs: time left from the stages' typical durations. */
   estimate?: {remainingSec: number; endsAtMs: number};
@@ -124,7 +126,7 @@ export interface StmObject {
   /** A configured destination id; process settings and credentials stay in the companion. */
   printerDestinationId?: string;
   state: ObjectState;
-  /** PRD §5.4 Status set by hand: `works` (state `confirmed`), `needs-changes`, `archived` (hidden, everything kept). */
+  /** Status set by hand: `works` (state `confirmed`), `needs-changes`, `archived` (hidden, everything kept). */
   outcome?: 'works' | 'needs-changes';
   /** A message held for retry when intent classification was unavailable or uncertain. */
   pendingFollowup?: string;
@@ -139,17 +141,17 @@ export interface StmObject {
   title?: string;
   /** Curated starter identity; never inherited by Duplicate. */
   starterId?: string;
-  /** Make something that fits, or copy an object (PRD §1). */
+  /** Make something that fits, or copy an object. */
   kind?: 'fit' | 'copy' | 'published';
-  /** PRD §8.11: the published model this project prints, credited on the project page (`thumbnail` relative to its folder). */
+  /** The published model this project prints, credited on the project page (`thumbnail` relative to its folder). */
   credit?: {url: string; designer?: string; site?: string; title?: string; licence?: string; thumbnail?: string};
-  /** PRD §8.11: the designer's files as published, and the one that prints. Relative to the project's folder. */
+  /** The designer's files as published, and the one that prints. Relative to the project's folder. */
   files?: {original: string[]; current: string; receipts?: (import('@scan-to-make/printer-handoff').ModelFileInfo & {path: string; name: string; credit?: NonNullable<StmObject['credit']>;
     /** false: a 3MF kept before a printer MCP could list its plates (list_3mf_plates); they are listed when one can. */
     platesListed?: false})[]};
   plateProgress?: Record<string, import('./plates.js').PlateProgress>;
   publishedSelection?: {fileIndex: number; plateIndex: number; sliced: boolean};
-  /** The Mac's open (or last) question, with its picture and allowed answers (PRD §4 Ask). */
+  /** The Mac's open (or last) question, with its picture and allowed answers (Ask). */
   ask?: Ask;
   /** File name under scan/. */
   scan?: string;
@@ -167,12 +169,12 @@ export interface StmObject {
   /**
    * What was asked and answered for the project this one was made from (Make something else from this scan, or
    * Duplicate), snapshotted when it was made (`inheritHistory`): every later pass's worker reads it, and deleting or
-   * changing the source never changes it. David, Nov 11: "you're basically 'forking' the project".
+   * changing the source never changes it.
    */
   inherited?: import('@scan-to-make/contracts/counterpart').InheritedHistory;
   /**
-   * The project's picture (PRD §5.1): the object alone on the stage, drawn by the companion (`pictures/…png`), and
-   * each of its gallery pictures for clients that show pictures (`part`, `scan`, `together`, `photo`).
+   * The project's picture: the object alone on the stage, drawn by the companion (`pictures/…png`), and each of its
+   * gallery pictures for clients that show pictures (`part`, `scan`, `together`, `photo`).
    */
   picture?: string;
   pictures?: import('./pictures.js').ProjectPictureNames;
@@ -185,10 +187,10 @@ export interface StmObject {
    */
   scanSource?: 'phone-preview' | 'mac';
   /**
-   * The scan files a client may fetch, with their sizes, kept by the companion as it reads the project (PRD §5.4): the
-   * scan itself, and the phone's own model (`phone-preview.usdz`) kept beside a Mac rebuild. A phone draws what it can
+   * The scan files a client may fetch, with their sizes, kept by the companion as it reads the project: the scan
+   * itself, and the phone's own model (`phone-preview.usdz`) kept beside a Mac rebuild. A phone draws what it can
    * take (its own model for What you scanned; the scan, whose frame the seats are in, for Together) and never asks
-   * for a file over its limit (Nov 10: a 192 MB rebuild was refused and the page stayed blank).
+   * for a file over its limit.
    */
   scanFiles?: {name: string; bytes: number}[];
   /** File names under photos/, in upload order. */
@@ -254,7 +256,7 @@ export interface StmObject {
      */
     parts?: {id: string; name?: string; colour?: string; filament?: number; plate?: number; painted?: true; mesh: string}[];
 
-    /** What changed, each tagged (PRD §4 Result). */
+    /** What changed, each tagged (Result). */
     changes?: TouchupChange[];
     /**
      * A fit's places for the scanned object: each a rigid placement of the scan in this model's frame, as the pass that
@@ -265,8 +267,8 @@ export interface StmObject {
     supports?: import('../touchup/runner.js').TouchupSupports;
     engine?: DesignEngine;
     /**
-     * The design source a pass keeps for the next "Ask for changes" (PRD §8.9), relative paths: Fusion's
-     * `design.f3d` and `parameters.json`, or a code design's script, parameters, input snapshots and STEP.
+     * The design source a pass keeps for the next "Ask for changes", relative paths: Fusion's `design.f3d` and
+     * `parameters.json`, or a code design's script, parameters, input snapshots and STEP.
      */
     design?: {f3d: string; parameters?: string} | {script: string; parameters: string; inputs?: string; step?: string; result?: string};
     /**
@@ -293,7 +295,7 @@ export interface StmObject {
     byFile?: Record<string, NonNullable<NonNullable<StmObject['current']>['parts']>>};
   /** The last print; `uncertain` when it may have reached the printer and must not be sent again by itself. */
   print?: {versionId?: string; plate?: import('./plates.js').PlateIdentity; bundleId: string; uncertain?: boolean; destination?: {id: string; name: string}; printerStatus?: {state: string; job?: string; checkedAtMs: number; percent?: number; remainingMinutes?: number}; sliced?: boolean; estimate?: {seconds?: number; grams?: number}; events?: {atMs: number; message: string}[];
-    /** PRD §8.5: one uuid per print, from Print. */
+    /** One uuid per print, from Print. */
     printId?: string;
     destinationId?: string;
     /** When the printer MCP accepted it (ISO). */
@@ -312,7 +314,7 @@ export interface StmObject {
     spools?: import('./service.js').PrintSpool[];
     /** The printer service’s proposal and the resulting job choice, without local paths. */
     spoolDecision?: import('./filament-proposal.js').SpoolDecision;
-    /** The latest report of this print's job (PRD §8.6). */
+    /** The latest report of this print's job. */
     live?: PrintLive;
     monitor?: PrintMonitor;
   };
@@ -343,7 +345,7 @@ function immutable(value: unknown) {
 
 function parse(text: string): StmObject {
   const object = JSON.parse(text) as StmObject & {plate?: unknown};
-  // PRD §5.6: legacy plate observations are never shown again.
+  // Legacy plate observations are never shown again.
   if ('plate' in object) delete object.plate;
   return object;
 }
@@ -507,7 +509,7 @@ export class ObjectStore {
   /** After a restart nothing is still running: record interruption, never successful completion. */
   async recoverInterrupted(options: {keepPrinting?: boolean} = {}): Promise<void> {
     for (const object of await this.list({snapshots:true})) {
-      // A dispatched print keeps going on the printer: its monitor resumes (PRD §8.6).
+      // A dispatched print keeps going on the printer: its monitor resumes.
       if (object.state === 'printing' && (options.keepPrinting || object.print?.monitor?.phase === 'starting' || object.print?.monitor?.phase === 'watching')) continue;
       if (object.state === 'touching-up' || object.state === 'printing') {
         const atMs = Date.now(), failure = 'interrupted when your Mac restarted the app';

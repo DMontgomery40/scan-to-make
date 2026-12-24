@@ -4,8 +4,8 @@ import CounterpartKit
 import ControlKit
 #endif
 
-// PRD §10: one warm accent, used only for the primary action, selection and Ready. Status colours are
-// fixed and always paired with a symbol and words.
+// One warm accent, used only for the primary action, selection and Ready. Status colours are fixed and always paired
+// with a symbol and words.
 extension Color {
     /// Filament orange, the app's accent.
     static let filament = Color(red: 1.0, green: 0.45, blue: 0.18)
@@ -32,7 +32,7 @@ extension ProjectStage {
 struct StatusCapsule: View {
     let stage: ProjectStage
     var text: String? = nil
-    /// Done (PRD §5.4): the green ✓.
+    /// Done: the green ✓.
     var done = false
     /// It opens the status menu: a chevron says so.
     var menu = false

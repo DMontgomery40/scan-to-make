@@ -1,6 +1,6 @@
 import Foundation
 
-/// Open in Blender's own Blender (PRD §9.6). It is never reached through the Blender MCP port: that port (9876) is the
+/// Open in Blender's own Blender. It is never reached through the Blender MCP port: that port (9876) is the
 /// companion's touch-up Blender during a pass, and a model sent there would land in the pass's scene.
 enum BlenderBridge {
     /// The folder the Blender Counterpart starts watches: every STL put here is imported into its scene, then removed.

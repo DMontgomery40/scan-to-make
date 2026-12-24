@@ -244,7 +244,7 @@ test('chosen live filament sets slicing profile and AMS slot; a changed spool is
     display_name:'PLA Basic PLA #FEC600', spool_name:'Sunflower Yellow PLA Basic', label:'A2', resolved_profile_path:'/profiles/yellow-pla.json'};
   const {service, object, runs, bundles} = await setup({inventory:{trays:[tray]}});
   const [choice] = await service.filaments(object.id);
-  // The spool in the MCP's words (spool_name, label), never its raw display string (Nov 2–3 review: "A1 · PLA PLA Basic PLA #000000").
+  // The spool in the MCP's words (spool_name, label), never its raw display string.
   assert.deepEqual(choice, {slot:1, colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic', label:'A2', filamentId:'GFA00', destinationId:'default', feed:'ams', suggested:true,
     suggestion:'A2 · Sunflower Yellow PLA Basic is the first loaded spool with a slicing profile.'});
   delete tray.spool_name; delete tray.label;
@@ -260,7 +260,7 @@ test('chosen live filament sets slicing profile and AMS slot; a changed spool is
   const bundle = await bundles.read(started.print.bundleId);
   assert.deepEqual(bundle.selection, {material:'PLA', useAms:true, amsSlots:[1], autoMatchAms:false});
   assert.deepEqual(runs[0].options.slicer, {loadFilaments:'/profiles/yellow-pla.json', filamentColours:'#FEC600'});
-  // The spool it prints from stays with the print once it is sent, as the MCP reported it then (PRD §5.4).
+  // The spool it prints from stays with the print once it is sent, as the MCP reported it then.
   assert.equal(started.print.spools, undefined, 'nothing is recorded before the print is sent');
   await approve(service, object.id);
   assert.deepEqual((await service.settled(object.id)).print.spools, [{colour:'#FEC600', material:'PLA', name:'Sunflower Yellow PLA Basic'}]);
@@ -516,7 +516,7 @@ test('an existing failed attempt shows the estimate saved with its print, and th
   const bundle=await bundles.create({stl:STL,prompt:'',backend:'bambu-printer-mcp'});
   await bundles.recordArtifact(bundle.id,'sliced','sliced.3mf',Buffer.from('PK\x03\x04 a sliced file the MCP read when it was printed'));
   await bundles.setStatus(bundle.id,'uncertain','dispatch-uncertain');
-  // From before the MCP read it (PRD §8.0 item 9): no estimate rather than Counterpart parsing slice_info.config.
+  // From before the MCP read it: no estimate rather than Counterpart parsing slice_info.config.
   await store.update(object.id,o=>({...o,state:'failed',failure:'old saved warning',print:{bundleId:bundle.id,uncertain:true}}));
   let loaded=await service.get(object.id);
   assert.equal(loaded.print.estimate,undefined);

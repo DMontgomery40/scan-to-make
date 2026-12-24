@@ -275,7 +275,7 @@ public final class CompanionClient: @unchecked Sendable {
             return CompanionError(code: "no-camera", message: "This printer has no camera Counterpart can use.")
         case 404 where newer || code == "method-not-allowed": return .unsupported
         case 405: return .unsupported
-        // The Mac's own sentence, whatever the status, when it says the message is written for the person (Nov 6).
+        // The Mac's own sentence, whatever the status, when it says the message is written for the person.
         case _ where !(error?["sentence"]?.string ?? "").isEmpty: return CompanionError(code: code ?? "refused", message: error!["sentence"]!.string!)
         // Offered only with `defaultPrinter`, so a 404 is about the printer, not an older companion.
         case 404 where path.hasPrefix("/v1/objects/printers/") && path.hasSuffix("/default"):
@@ -387,8 +387,8 @@ public final class CompanionClient: @unchecked Sendable {
         return try JSONDecoder().decode(One.self, from: response.body).object
     }
     private struct MaybeOne: Decodable { var object: Project? }
-    /// Sets the project's status (PRD §5.4): It works, Needs changes, Archived… Returns the project when the
-    /// Mac sends it back; otherwise read it again. An older Mac answers `not-supported`.
+    /// Sets the project's status: It works, Needs changes, Archived… Returns the project when the Mac sends it back;
+    /// otherwise read it again. An older Mac answers `not-supported`.
     public func setStatus(_ id: String, _ status: ProjectStatus, versionId: String? = nil) async throws -> Project? {
         var patch = ["status": status.rawValue]
         if let versionId { patch["versionId"] = versionId }
@@ -695,8 +695,8 @@ public final class CompanionClient: @unchecked Sendable {
     public func testAI(revision: String) async throws { _ = try await send("POST", "/v1/settings/ai/test", body: try JSONSerialization.data(withJSONObject: ["revision": revision])).checked(path: "/v1/settings/ai/test") }
     /// Asks the Mac to set up Fusion (it installs an add-in there).
     public func setUpFusion() async throws { _ = try await send("POST", "/v1/settings/fusion/setup", body: Data("{}".utf8)).checked(path: "/v1/settings/fusion/setup") }
-    /// The code design engine's row (PRD §8.9): its own fresh read (the plain settings read never starts the printer
-    /// MCP), or Set Up, which the computer starts and returns from at once. Nil when the companion predates the engine.
+    /// The code design engine's row: its own fresh read (the plain settings read never starts the printer MCP), or
+    /// Set Up, which the computer starts and returns from at once. Nil when the companion predates the engine.
     public func codeEngine(_ action: CodeEngineStatus.Action = .status) async throws -> CodeEngineStatus? {
         if action == .status {
             struct Reply: Decodable { let cad: CodeEngineStatus? }
@@ -720,7 +720,7 @@ public final class CompanionClient: @unchecked Sendable {
     }
 
     private struct UpdateReply: Decodable { var update: MCPUpdate }
-    /// Updates a printer MCP on the Mac (PRD §8.10). `fresh` installs a fresh copy when the install couldn't be told.
+    /// Updates a printer MCP on the Mac. `fresh` installs a fresh copy when the install couldn't be told.
     public func blenderAddon(_ action: BlenderAddonStatus.Action = .status) async throws -> BlenderAddonStatus {
         struct Reply: Decodable { let blender: BlenderAddonStatus }
         let path = action == .status ? "/v1/blender" : "/v1/blender/" + action.rawValue

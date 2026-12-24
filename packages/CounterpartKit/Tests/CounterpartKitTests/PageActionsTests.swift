@@ -1,8 +1,8 @@
 import XCTest
 @testable import CounterpartKit
 
-/// PRD §5.4 One main action (board U17). The table is `Fixtures/main-actions.json`, read by the Android and Linux
-/// suites too: the same decision on every layout.
+/// One main action (board U17). The table is `Fixtures/main-actions.json`, read by the Android and Linux suites too:
+/// the same decision on every layout.
 final class PageActionsTests: XCTestCase {
     private struct Row { let number: Int; let name: String; let sending: Bool; let projectSettings: Bool; let project: Project; let main: String?; let others: [String]; let printWords: String?; let printPlace: String?; let printNote: String? }
 

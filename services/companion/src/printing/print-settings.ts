@@ -1,8 +1,10 @@
 import type {PrinterSlicer} from '@scan-to-make/printer-handoff';
 import type {PrintSettings} from '@scan-to-make/contracts/counterpart';
 
-/** The print sheet's choices for slice_stl. Quality and strength go as chosen; the MCP turns them into its slicer's
- * numbers (PRD §8.0). Standard sends nothing, so the MCP's own preset decides. */
+/**
+ * The print sheet's choices for slice_stl. Quality and strength go as chosen; the MCP turns them into its slicer's
+ * numbers. Standard sends nothing, so the MCP's own preset decides.
+ */
 export function sliceOverrides(settings: Pick<PrintSettings, 'quality' | 'strength' | 'copies' | 'pauseBeforeLayers'>): Pick<PrinterSlicer, 'quality' | 'strength' | 'repetitions' | 'pauseAtLayers'> {
   const quality = settings.quality ?? 'standard', strength = settings.strength ?? 'standard';
   return {
@@ -28,7 +30,7 @@ export function settingsUnsupported(backend: keyof typeof PACKAGE_NAMES, setting
 }
 
 /** The sentence when the installed MCP can't propose each colour's spool (counterpart_propose_filaments). */
-/** An MCP that doesn't list each plate's own filaments (list_3mf_plates `filaments`): it needs its update (PRD §8.0). */
+/** An MCP that doesn't list each plate's own filaments (list_3mf_plates `filaments`): it needs its update. */
 export function plateFilamentsUnavailable(backend: keyof typeof PACKAGE_NAMES): string {
   return `Update ${PACKAGE_NAMES[backend]} in Settings → Printers to choose colours for this plate. Nothing was sent to the printer.`;
 }

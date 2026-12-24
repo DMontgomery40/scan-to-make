@@ -108,8 +108,8 @@ import CounterpartKit
         XCTAssertEqual(app.route, .print("p"))
     }
 
-    /// David, Nov 10: "of ALL THE OPTIONS ... the photograph including everything in it is by far the worst". A project's
-    /// picture is the object alone on the stage, as the Mac drew it, else a render; never a photo or a scan frame.
+    /// A project's picture is the object alone on the stage, as the Mac drew it, else a render; never a photo or a
+    /// scan frame.
     func testAProjectPictureIsTheObjectAloneNeverAPhotoOfTheRoom() {
         var project = Project(id: "p", createdAtMs: 1, updatedAtMs: 2, state: .ready,
                               photos: ["bottle.jpg"], capture: ["0001.heic"],
@@ -128,7 +128,7 @@ import CounterpartKit
         let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: transport)
         let mac = MacConnection(client: CompanionClient(pairing: pairing, transport: transport))
         let pictures = ActivityPictures(store: PrintActivityThumbnails(folder: folder))
-        // A print's picture is the project's own: the object alone, as the Mac drew it (PRD §5.1), never a photo.
+        // A print's picture is the project's own: the object alone, as the Mac drew it, never a photo.
         var project = Project(id: UUID().uuidString.lowercased(), createdAtMs: 1, updatedAtMs: 2, state: .printing,
                               photos: ["bottle.jpg"], current: Project.Result(model: "current/model.stl", renders: []))
         project.picture = "pictures/part-0123456789abcdef.png"
@@ -147,7 +147,7 @@ import CounterpartKit
 
     /// A print whose project has only photos and nothing the Mac drew or rendered (in practice it can't print yet: a
     /// print has a model, so a render or the Mac's picture). Decided, not discovered: the Live Activity shows the
-    /// Counterpart mark and asks the Mac for nothing; never the photo with its room (David, Nov 10).
+    /// Counterpart mark and asks the Mac for nothing; never the photo with its room.
     func testAPrintWithOnlyPhotosShowsTheMarkAndFetchesNothing() async {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -166,9 +166,8 @@ import CounterpartKit
         XCTAssertEqual(PrintActivityThumbnails(folder: folder).artwork(for: project.id), .mark)
     }
 
-    /// Nov 10, the Wall holder: its 15 MB scan took four minutes to reach David's phone and the stage stayed empty. The
-    /// download belongs to the store: the page leaving doesn't stop it, coming back doesn't start a second one, and it
-    /// lands for whoever looks next.
+    /// A model download belongs to the store: leaving the page doesn't cancel it, coming back doesn't start a second
+    /// one, and it lands for whoever looks next.
     func testAModelDownloadOutlivesThePageThatAskedAndRunsOnce() async throws {
         let gate = DownloadGate()
         let files = ModelFiles { _, _ in try await gate.wait() }
@@ -773,8 +772,8 @@ import CounterpartKit
         try? FileManager.default.removeItem(at: library.base)
     }
 
-    /// PRD §8.10: an update the Mac said waits, whose finishing event never came, stops claiming to wait and lets Update
-    /// and Move be pressed again; word from the Mac before then (it started) is kept as it is.
+    /// An update the Mac said waits, whose finishing event never came, stops claiming to wait and lets Update and
+    /// Move be pressed again; word from the Mac before then (it started) is kept as it is.
     func testAWaitThatNeverHearsBackBecomesASentenceAndUpdateComesBack() async throws {
         let mac = SettingsMac()
         let pairing = PairingClient(store: PairingStore(store: Fixtures.store()), transport: mac)
@@ -1162,8 +1161,7 @@ private actor WaitingPictureMac: HTTPTransport {
     }
 }
 
-/// Every wait in this file ends (Nov 10: one waited 41 minutes on a download that never started and held the lane):
-/// a wrong assumption fails in seconds.
+/// Every wait in this file ends: a wrong assumption fails in seconds.
 private let patience: Double = 5
 
 /// Checks `condition` every 10 ms until it holds or `seconds` pass; whether it held.
@@ -1236,7 +1234,7 @@ private actor HeldDownload {
     func open(_ url: URL) { continuation?.resume(returning: url); continuation = nil }
 }
 
-/// Nov 11 (David: AR "doesn't work on non-scanned items, never has"): the part's AR file was a Reality file named `.usdz`.
+/// Non-scanned parts must produce a valid USDZ AR file rather than a Reality file renamed to `.usdz`.
 @MainActor final class ARModelTests: XCTestCase {
     /// A binary STL box, millimetres, Z up, its corner at the origin.
     static func boxSTL(_ size: SIMD3<Float> = [146, 40, 20]) -> Data {
@@ -1424,8 +1422,8 @@ private actor HeldDownload {
         XCTAssertTrue(PartUSDZ.isUSDZ(url), "a USD layer first in the zip, by its bytes")
         XCTAssertEqual(UTType(filenameExtension: url.pathExtension), .usdz)
         #if targetEnvironment(simulator)
-        // The iOS 27.2 simulator answered false here for this file (Nov 11, iPhone 17 Pro and iPad Pro 13): not yet known
-        // whether the simulator's Quick Look has no 3D previewer or the file is refused. A real device must answer true.
+        // The iOS 27.2 simulator answered false here for this file: not yet known whether the simulator's Quick Look
+        // has no 3D previewer or the file is refused. A real device must answer true.
         print("ar.canPreview simulator:", QLPreviewController.canPreview(url as NSURL))
         #else
         XCTAssertTrue(QLPreviewController.canPreview(url as NSURL))
@@ -1566,8 +1564,7 @@ private actor HeldDownload {
         ["runID": run, "status": status, "origin": ["projectId": project]]
     }
 
-    /// David, Nov 14: 68 photos, Done never enabled (only 2 from above), Stop, and the Mac got a project with no scan:
-    /// "where the fuck is the scan then ?". A stopped run that kept photos is the project's scan, to send.
+    /// A stopped run that kept photos is the project's scan, to send.
     func testAStoppedScanThatKeptPhotosIsTheProjectsScanToSend() {
         let stopped = "3b072103-c190-41b9-8158-03177424d0c5"
         let kept = MacConnection.keptScan(for: "dad", drafts: [draft(stopped, "stopped")], active: nil) { _ in 68 }
@@ -1715,8 +1712,8 @@ private actor HeldDownload {
     }
 
     /// A new scan clears a stopped one's line and its Remove (regression watcher on e8de25fe): a 12-photo stop offers
-    /// Remove; once a scan finishes in its place, `scan-use-remove` is gone and the line with it. 20 or more offer it too
-    /// (David, Nov 15).
+    /// Remove; once a scan finishes in its place, `scan-use-remove` is gone and the line with it. 20 or more offer it
+    /// too.
     func testANewScanClearsAStoppedScansRemove() {
         var stop = NewObjectView.ScanStop()
         XCTAssertNil(stop.removableRun, "no scan, no Remove")
@@ -1731,9 +1728,8 @@ private actor HeldDownload {
         XCTAssertEqual(stop.photos, 68)
     }
 
-    /// David, Nov 15 ("are you kidding me"): a 68-photo stop the Mac was told about could never be taken off. Remove now
-    /// takes it off the phone at once, and the Mac forgets it: then, or when it next answers (review of #819, F1). Only
-    /// a Mac too old to forget a scan it was told about keeps it, and says to update (F5).
+    /// Remove now takes it off the phone at once, and the Mac forgets it: then, or when it next answers (review of
+    /// #819, F1). Only a Mac too old to forget a scan it was told about keeps it, and says to update (F5).
     func testRemoveTakesAStoppedScanOffAndTheMacForgetsIt() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "remove-\(UUID().uuidString)"))
         let run = "3b072103-c190-41b9-8158-03177424d0c5"
@@ -2030,10 +2026,9 @@ extension AppTests {
         return project
     }
 
-    /// David, Nov 15: "i sent it once why would i send it again?" His 68-photo DAD scan stopped on the phone; the build
-    /// before #795 started its project from the words alone, and the project now asks for photos with no model. On the
-    /// next contact the phone sends that scan by itself and the Mac starts from it, once: never again, whatever the Mac
-    /// later says it holds.
+    /// His 68-photo DAD scan stopped on the phone; the build before #795 started its project from the words alone,
+    /// and the project now asks for photos with no model. On the next contact the phone sends that scan by itself and
+    /// the Mac starts from it, once: never again, whatever the Mac later says it holds.
     func testAStrandedStopIsSentOnceToTheProjectAskingForIt() async throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "stranded-\(UUID().uuidString)"))
         let dad = "b8158144-d1c2-41e7-a356-9948167964ea", run = "3b072103-c190-41b9-8158-03177424d0c5"

@@ -3,20 +3,20 @@ import Foundation
 /// Identifiers shared by the app and the extensions a later milestone adds (widgets, the Live Activity,
 /// the notification service extension). Internal ids keep the `scantomake` name.
 public enum CounterpartIdentifiers {
-    /// The App Group the app and its extensions will share (PRD §9.5). The entitlement is added with the
-    /// first extension that needs it.
+    /// The App Group the app and its extensions will share. The entitlement is added with the first extension that
+    /// needs it.
     public static let appGroup = "group.com.scantomake.counterpart"
-    /// The private CloudKit container the Mac mirrors projects into (PRD §8.8).
+    /// The private CloudKit container the Mac mirrors projects into.
     public static let cloudKitContainer = "iCloud.com.scantomake.counterpart"
     public static let cloudKitZone = "Counterpart"
     public static let docsSite = URL(string: "https://counterpart.dtmont.com/")!
     public static let helpPage = docsSite.appendingPathComponent("help")
-    /// Kass 3D's 360° scan rig on MakerWorld (PRD §11.1, §15). Counterpart links to it and never re-hosts it.
+    /// Kass 3D's 360° scan rig on MakerWorld. Counterpart links to it and never re-hosts it.
     public static let scanRig = URL(string: "https://makerworld.com/en/models/1531561")!
 }
 
-/// The CloudKit record types (PRD §8.8, §9.2, §9.3). Space for the records the Mac writes and the phone
-/// reads; the CloudKit code itself arrives with the notifications milestone.
+/// The CloudKit record types. Space for the records the Mac writes and the phone reads; the CloudKit code itself
+/// arrives with the notifications milestone.
 public enum CloudKitRecords {
     public static let event = "CounterpartEvent"
     public static let project = "CounterpartProject"
@@ -26,7 +26,7 @@ public enum CloudKitRecords {
     public static func projectState(_ phase: ProjectPhase) -> String { phase.rawValue }
     public static let device = "CounterpartDevice"
 
-    /// The phone's fixed subscription ids and their notification categories (PRD §9.2).
+    /// The phone's fixed subscription ids and their notification categories.
     public static let subscriptions: [(id: String, types: [String], category: String)] = [
         ("ev-ready", ["pass.ready"], "READY"),
         ("ev-ask", ["pass.ask"], "ASK"),

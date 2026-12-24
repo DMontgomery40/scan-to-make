@@ -5,9 +5,10 @@ import {resolve, sep} from 'node:path';
  * #691: a 3MF's parts as the printer MCP meshes them (counterpart/1 `counterpart_part_meshes`, bambu-printer-mcp
  * 1.1.97 and mcp-3d-printer-server 1.2.79, schema on #691): one STL per printable part per copy, in the 3MF's build
  * frame in millimetres, so every part lines up when drawn together, each with its name, plate, filament and colour.
- * The MCP advertises it as `capabilities.partMeshes` in `counterpart_printer_info`, and the tool exists exactly when it
- * does; the tool being listed is the gate, so drawing parts never waits on the printer answering. Counterpart reads no
- * 3MF geometry itself (PRD §8.0): without the tool the design is drawn as today, its merged mesh in the neutral material.
+ * The MCP advertises it as `capabilities.partMeshes` in `counterpart_printer_info`, and the tool exists exactly when
+ * it does; the tool being listed is the gate, so drawing parts never waits on the printer answering. Counterpart
+ * reads no 3MF geometry itself: without the tool the design is drawn as today, its merged mesh in the neutral
+ * material.
  */
 export const PART_MESHES_TOOL = 'counterpart_part_meshes';
 

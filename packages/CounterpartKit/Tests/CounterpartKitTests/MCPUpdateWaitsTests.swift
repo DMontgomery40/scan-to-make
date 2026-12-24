@@ -1,8 +1,8 @@
 import XCTest
 @testable import CounterpartKit
 
-/// PRD §8.10: an update the companion never finishes (its event went missing) expires on every Apple layout, waiting or
-/// started, so Update comes back instead of staying disabled. Any other word about that install first stops the clock.
+/// An update the companion never finishes (its event went missing) expires on every Apple layout, waiting or started,
+/// so Update comes back instead of staying disabled. Any other word about that install first stops the clock.
 @MainActor final class MCPUpdateWaitsTests: XCTestCase {
     func testAWaitThatHearsNothingExpiresAndAnyOtherWordStopsItsClock() async throws {
         let waits = MCPUpdateWaits(waitingLimit: .milliseconds(50), startedLimit: .seconds(60))

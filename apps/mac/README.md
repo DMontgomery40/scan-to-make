@@ -59,12 +59,12 @@ contract; multi-address invitations and certificate renewal are separate follow-
 
 `ScanToMake.xcodeproj` is checked in. `project.yml` is its XcodeGen source.
 
-Design QA (Debug builds only): `--design-fixtures <assets>` runs the real app on screen with the mockup's projects
-(`docs/design/overhaul/mockup-app`), reading the uncommitted mockup assets from `<assets>`, without registering,
+Design QA (Debug builds only): `--design-fixtures <assets>` runs the real app on screen with canned fixture projects,
+reading the uncommitted fixture assets from `<assets>`, without registering,
 pairing or probing the network. `--design-select 1…6`, `--design-tab request|activity|print` and
 `--design-screen main|popover|settings` choose what shows; `--design-snapshot <folder>` writes a PNG of each of the
-app's own windows (through ScreenCaptureKit's `currentProcess`, which needs no Screen Recording grant) for the
-side-by-side comparison with `docs/design/overhaul/screens/mac-*.jpg`. Build a design run with
+app's own windows (through ScreenCaptureKit's `currentProcess`, which needs no Screen Recording grant) for visual
+inspection. Build a design run with
 `STM_VARIANT=.design STM_USE_LEGACY_COMPANION=NO` so it never shares the installed app's identity.
 Without fixtures, `--design-project <id> [--design-screen print]` opens one real project (and its print sheet, which
 asks the real printer for an estimate and never prints) for the same snapshot against the running companion.

@@ -1,8 +1,8 @@
 import Foundation
 import os
 
-/// One user-visible change (PRD §8.7, docs/protocols/events.md). The companion writes every event's words,
-/// so the phone, the Mac, the Lock Screen and the menu bar say the same thing. Show `title` and `body` as is.
+/// One user-visible change (docs/protocols/events.md). The companion writes every event's words, so the phone, the
+/// Mac, the Lock Screen and the menu bar say the same thing. Show `title` and `body` as is.
 public struct CounterpartEvent: Codable, Equatable, Identifiable, Sendable {
     public enum Notify: String, Codable, Sendable {
         case none, passive, active, timeSensitive
@@ -25,7 +25,7 @@ public struct CounterpartEvent: Codable, Equatable, Identifiable, Sendable {
         public var askId: String?
         public var confirmationId: String?
         public var expiresAt: String?
-        /// `mcp.update.*` (PRD §8.10): which printer MCP, from and to which version, and its install log.
+        /// `mcp.update.*`: which printer MCP, from and to which version, and its install log.
         public var mcpId: String?
         public var fromVersion: String?
         public var toVersion: String?

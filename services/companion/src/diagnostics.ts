@@ -4,8 +4,8 @@ import {packageLabel, readDiagnostics, type PrinterBackend, type PrinterSession}
 /**
  * Export Diagnostics' companion part (#799): what the app itself knows, redacted, and each printer MCP's own bundle
  * (`counterpart_diagnostics`), in the same `{files, notes}` shape the MCPs use. The Mac adds it to its ZIP as the
- * `companion/` folder; Linux saves it as its ZIP. The app names no MCP file or path (PRD §8.0): an MCP's files are
- * added under `mcp/<printer>-<package>/` exactly as the MCP named them, and an MCP without the tool gets one line.
+ * `companion/` folder; Linux saves it as its ZIP. The app names no MCP file or path: an MCP's files are added under
+ * `mcp/<printer>-<package>/` exactly as the MCP named them, and an MCP without the tool gets one line.
  */
 export interface BundleFile {name: string; content: string; truncated: boolean}
 export interface DiagnosticsBundle {files: BundleFile[]; notes: string[]}

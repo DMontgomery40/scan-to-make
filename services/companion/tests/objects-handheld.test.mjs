@@ -63,7 +63,7 @@ async function sendWalkAround(service, id, names = APPLE) {
 }
 
 test('a handheld scan is rebuilt on the Mac from its photos, and kept as the model until a touch-up is asked for', async () => {
-  // Changed with PRD §5.3 (Nov 8): this used to start the touch-up by itself after the rebuild.
+  // Changed with this used to start the touch-up by itself after the rebuild.
   const {service, object, touchups, builds, changes, converted} = await setup();
   await service.addCapturePhoto(object.id, '0001.heic', Buffer.from('a'));
   await service.addCapturePhoto(object.id, '0002.heic', Buffer.from('b'));
@@ -179,9 +179,8 @@ test('a declared walk-around never starts on part of its images, from any client
 });
 
 test('a draft whose scan is still on the phone never starts from its words alone, and says where the scan is (#791)', async () => {
-  // David, Nov 14: a 68-photo scan stopped on the phone, the project started from "A replica of this DAD desk thing"
-  // alone, and the Mac asked for photos it already should have had. The phone now declares a kept scan as soon as
-  // it's attached; until any of it arrives, a start without it is refused in plain words.
+  // The phone now declares a kept scan as soon as it's attached; until any of it arrives, a start without it is
+  // refused in plain words.
   const {service, object, builds, touchups} = await setup();
   await service.updateInstructions(object.id, 'A replica of this DAD desk thing');
   const sixtyEight = Array.from({length: 68}, (_, i) => `${String(i + 1).padStart(4, '0')}.heic`);
@@ -213,8 +212,8 @@ async function stranded(service, words = 'A replica of this DAD desk thing') {
 }
 
 test('a scan stranded on the phone joins its project that asks for photos and has no model, and starts it (#825)', async () => {
-  // David, Nov 15: "i sent it once why would i send it again?" His 68-photo scan stopped on the phone; the build before
-  // #795 started the project from its words alone, the pass asked for photos, and the Mac refused the scan for good.
+  // His 68-photo scan stopped on the phone; the build before #795 started the project from its words alone, the pass
+  // asked for photos, and the Mac refused the scan for good.
   const {service, builds, touchups} = await setup({outcomes: [ASKS_FOR_PHOTOS]});
   const asking = await stranded(service);
   const askId = asking.ask.id;
@@ -398,7 +397,6 @@ test('a new project takes a scan exactly as before (#825)', async () => {
 });
 
 test('a scan taken off before its touch-up starts is forgotten with its frames, and a newer one never meets them (Remove, #791)', async () => {
-  // David, Nov 15: a stopped scan of 20 or more photos was named to the Mac at once and could never be taken off.
   // Remove now tells the Mac to forget it. The phone also forgets a run before naming a different one: runs share
   // frame names (0001.heic…) and a send skips frames the Mac already has, so an older run's frames would be rebuilt.
   const {service, object, builds} = await setup();
@@ -680,7 +678,7 @@ test("the companion rebuilds an Object Capture session from Apple's images folde
 });
 
 test('a stopped scan sent as photos alone is rebuilt on the Mac, and too few photos are said plainly', async () => {
-  // David, Nov 9: the unicorn's scan was stopped with 9 photos and no phone model. Send to your Mac sends the photos.
+  // Send to your Mac sends the photos.
   let fail = true;
   const {service, object, converted} = await setup({reconstruct: async input => {
     if (fail) throw new Error(RECONSTRUCTION_FAILED);
@@ -808,7 +806,7 @@ test('a complete-pair prefix stays uploadable until its source commits the full 
 
 test('a repeated completion manifest preserves the close-up question until it is explicitly answered', async () => {
   const {service, object, store, touchups} = await setup();
-  // A close-up question comes from a touch-up, which runs when the person asks for one (PRD §5.3).
+  // A close-up question comes from a touch-up, which runs when the person asks for one.
   await service.updateInstructions(object.id, 'Copy this.');
   await service.addCaptureDepth(object.id, '0000.depth.plist', Buffer.from('bplist00'));
   await service.addCapturePhoto(object.id, '0000.heic', Buffer.from('rgb'));

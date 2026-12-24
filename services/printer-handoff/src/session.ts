@@ -19,9 +19,9 @@ export const systemClock: SessionClock = {
   clearTimeout: handle => clearTimeout(handle as NodeJS.Timeout),
 };
 
-/** PRD §8.3: the session closes this long after its last holder and call. */
+/** The session closes this long after its last holder and call. */
 export const SESSION_IDLE_CLOSE_MS = 120_000;
-/** PRD §8.3: waits before reconnecting after the 1st, 2nd, … consecutive failure. */
+/** Waits before reconnecting after the 1st, 2nd, … consecutive failure. */
 export const SESSION_BACKOFF_MS = [1000, 2000, 5000, 15000, 30000] as const;
 
 /**
@@ -103,10 +103,9 @@ function sleep(clock: SessionClock, ms: number, signal?: AbortSignal): Promise<v
 }
 
 /**
- * One long-lived MCP connection to one destination (PRD §8.3), shared by every
- * call to that printer. Holders (the print monitor, open screens) keep it
- * open; it closes `idleCloseMs` after the last holder and call are gone. A
- * lost connection is reopened by the next call after the backoff.
+ * One long-lived MCP connection to one destination, shared by every call to that printer. Holders (the print
+ * monitor, open screens) keep it open; it closes `idleCloseMs` after the last holder and call are gone. A lost
+ * connection is reopened by the next call after the backoff.
  */
 export class PrinterSession {
   readonly id: string;
@@ -269,13 +268,13 @@ export class PrinterSession {
   }
 
   /**
-   * PRD §8.10: after an update, the next call starts the MCP afresh (optionally with a new process config).
-   * Waits for the mutex, so no mutating call is cut off; the session stays usable and keeps its holders.
+   * After an update, the next call starts the MCP afresh (optionally with a new process config). Waits for the
+   * mutex, so no mutating call is cut off; the session stays usable and keeps its holders.
    */
   async restart(config?: PrinterHandoffConfig, options: {signal?: AbortSignal} = {}): Promise<void> {
     if (this.#closed) throw new PrinterMcpError('session-closed');
     // With a signal (an MCP update's deadline): a call still holding the session past it ends this restart with
-    // `cancelled`, and nothing is changed, so whoever asked can say so instead of waiting on it (Nov 6).
+    // `cancelled`, and nothing is changed, so whoever asked can say so instead of waiting on it.
     const unlock = await this.#lock(options.signal);
     try {
       await this.#settled(this.#connecting?.catch(() => undefined), options.signal);
@@ -370,7 +369,7 @@ export class PrinterSession {
         const catalog = await client.connect();
         if (this.#closed) { await client.close().catch(() => undefined); throw new PrinterMcpError('session-closed'); }
         // A restart while it opened (an MCP update gave up waiting for it): it runs the previous config, so it never
-        // becomes the session's client (Nov 6 review: a switch back could otherwise end on the version it undid).
+        // becomes the session's client.
         if (this.#generation !== generation) { await client.close().catch(() => undefined); throw new PrinterMcpError('cancelled'); }
         this.#client = client;
         this.#lastCatalog = catalog;
@@ -421,7 +420,7 @@ export class PrinterSession {
   }
 }
 
-/** One session per destination id, created on first use (PRD §8.3). */
+/** One session per destination id, created on first use. */
 export class PrinterSessionPool {
   readonly #sessions = new Map<string, PrinterSession>();
   readonly #options: Omit<PrinterSessionOptions, 'relay' | 'onStderr' | 'onConnect'>;

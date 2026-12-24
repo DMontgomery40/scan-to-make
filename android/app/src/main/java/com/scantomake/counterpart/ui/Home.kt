@@ -58,7 +58,7 @@ import com.scantomake.counterpart.api.rowLine
 import com.scantomake.counterpart.app.AppState
 import kotlinx.coroutines.launch
 
-/** Home (PRD §5.1): what's running now, what needs you, and every project as a real render. */
+/** Home: what's running now, what needs you, and every project as a real render. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, printers: () -> Unit, settings: () -> Unit, pairAgain: () -> Unit = settings) {

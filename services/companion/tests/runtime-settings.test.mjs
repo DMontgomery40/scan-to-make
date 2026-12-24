@@ -167,7 +167,7 @@ test('fusion.status asks the printer MCP as the companion runs it (with its Move
   const {tmpdir}=await import('node:os');
   const {join}=await import('node:path');
   const root=await tempDir('fusion-status-');t.after(()=>rm(root,{recursive:true,force:true}));
-  // printer-handoff.json's own route is ssh to an older copy; the Move left an override to Counterpart's copy (Nov 6).
+  // printer-handoff.json's own route is ssh to an older copy; the Move left an override to Counterpart's copy.
   const profile={backend:'bambu-printer-mcp',process:{command:'/usr/bin/ssh',args:['-i','/k','me@127.0.0.1']}};
   const overrides=new McpOverrides(join(root,'overrides.json'));await overrides.load();
   await overrides.set('current',{command:'/node',args:['/app/printers/bambu/lib/node_modules/bambu-printer-mcp/dist/index.js']},profile);
@@ -223,7 +223,7 @@ test('a lost Fusion claim reply can be replayed only by the same claimant until 
   await service.requestFusion();assert.ok(service.claimFusion(other).requestId,'explicit retry after expiry can use a new app instance');
 });
 
-// Settings → the code design engine (PRD §8.9): the printer MCP's cad_status and cad_setup, as every layout shows them.
+// Settings → the code design engine: the printer MCP's cad_status and cad_setup, as every layout shows them.
 test('the code design engine row: from cad_status, Set Up runs cad_setup in the background with progress, and its failure is the MCP\'s own words', async () => {
   const {CadSettings, CadSetupRefused} = await import('../dist/cad-settings.js');
   const events = [];

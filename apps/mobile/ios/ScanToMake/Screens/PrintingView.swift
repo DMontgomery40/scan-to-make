@@ -1,9 +1,9 @@
 import SwiftUI
 import CounterpartKit
 
-/// A print in progress (PRD §5.7, screens/phone-printing.jpg): the printer camera as a still refreshed every
-/// 10 s (3 s full-screen) with when it was taken, progress, time left, layer, filament and temperatures, and Pause / Stop when the
-/// printer's MCP has them. Stop asks first. Never called video.
+/// A print in progress (screens/phone-printing.jpg): the printer camera as a still refreshed every 10 s (3 s
+/// full-screen) with when it was taken, progress, time left, layer, filament and temperatures, and Pause / Stop when
+/// the printer's MCP has them. Stop asks first. Never called video.
 ///
 /// Guards: one control at a time (`working`); the camera loop and polling are tied to the screen.
 struct PrintingView: View {

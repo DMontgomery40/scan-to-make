@@ -13,9 +13,9 @@ final class ProjectPlateTests: XCTestCase {
         var busy = project; busy.state = .printing
         XCTAssertFalse(busy.canSelectPlate)
     }
-    /// David, Nov 6: "i can't select which plate to print in the app i can see them but i can't click on them". Plate 1's
-    /// start timed out (print.uncertain), and that locked all six plates. The doubt stays on plate 1 alone. The projects
-    /// are the shared fixture the companion's own tests check (packages/contracts/fixtures/six-plate-unconfirmed.json).
+    /// Plate 1's start timed out (print.uncertain), and that locked all six plates. The doubt stays on plate 1 alone.
+    /// The projects are the shared fixture the companion's own tests check
+    /// (packages/contracts/fixtures/six-plate-unconfirmed.json).
     func testAnUnconfirmedSendLeavesEveryPlateChoosableAndOnlyItsPlateAsksForACheck() throws {
         struct Rig: Decodable { let unconfirmed, switched, back, cancelled: Project }
         let rig = try JSONDecoder().decode(Rig.self, from: Data(contentsOf: repoRoot.appending(path: "packages/contracts/fixtures/six-plate-unconfirmed.json")))

@@ -6,8 +6,8 @@ import Foundation
 /// (`ProjectsNavigationTests`) and not only on a hinge.
 ///
 /// It replaces seven separate `@State` values in `ProjectsRoot`. Those could say two sheets at once, or a Printing
-/// page for a project that wasn't selected, and each fix was a patch in a view callback (Nov 8–9: a starter added
-/// from the sidebar landed on the old project's Printing screen; the iPad dropped a notification's push).
+/// page for a project that wasn't selected, and each fix was a patch in a view callback (the iPad dropped a
+/// notification's push).
 public struct ProjectsNavigation: Equatable, Sendable {
     /// A project's own page, or its Printing screen pushed on top of it.
     public enum Page: Equatable, Sendable { case project, printing }

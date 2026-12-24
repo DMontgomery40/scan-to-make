@@ -4,8 +4,8 @@ import Metal
 import simd
 import CounterpartKit
 
-/// A real model on the dark stage (PRD §2.1): the project's `model.stl` (or a USDZ scan), rendered by
-/// RealityKit and turned by dragging. Ported from the mockups' ModelStage.
+/// A real model on the dark stage: the project's `model.stl` (or a USDZ scan), rendered by RealityKit and turned by
+/// dragging. Ported from the mockups' ModelStage.
 struct ModelStage: View {
     /// A local STL or USDZ file; nil shows the empty stage.
     var url: URL?

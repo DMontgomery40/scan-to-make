@@ -5,7 +5,7 @@ import enum CounterpartKit.Format
 import struct CounterpartKit.Project
 @testable import ControlKit
 
-/// PRD §4's state table, as the Mac says it: CounterpartKit's shared words, plus the Mac's sections and actions.
+/// The state table, as the Mac says it: CounterpartKit's shared words, plus the Mac's sections and actions.
 private func object(_ fields: [String: Any]) -> Project {
     var json: [String: Any] = ["id": "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11", "createdAtMs": 1, "updatedAtMs": 1,
                                "state": "new", "photos": [], "passes": [], "directory": "/tmp/object"]
@@ -68,8 +68,8 @@ final class ObjectWordsTests: XCTestCase {
         XCTAssertEqual(asking("colour").words.question, "Which colour is the cap?", "the question is still shown")
     }
 
-    /// PRD §5.4 One main action: the Mac's detail view draws its one filled control from the shared decision
-    /// (CounterpartKit `PageActions`, held to `main-actions.json` there). Here: that the Mac's words carry it.
+    /// One main action: the Mac's detail view draws its one filled control from the shared decision (CounterpartKit
+    /// `PageActions`, held to `main-actions.json` there). Here: that the Mac's words carry it.
     func testTheMacsWordsCarryThePagesOneMainAction() {
         let stopped = ready(["state": "failed", "canRetryCleanup": true, "failure": "Stopped at the step limit. Try again."])
         XCTAssertEqual(stopped.words.page.main, .retry)
@@ -307,7 +307,7 @@ final class PrintSettingsTests: XCTestCase {
         XCTAssertEqual(PrintSettings(designId: "v1").params, [:])
     }
 
-    /// Print Another (PRD §5.4) opens with what the last print was sent with.
+    /// Print Another opens with what the last print was sent with.
     func testPrintAnotherStartsFromTheLastPrintsSettings() throws {
         let last = try JSONDecoder().decode(Project.Print.self, from: Data("""
         {"bundleId":"b","destinationId":"x1c","settings":{"quality":"fine","strength":"max","colour":{"amsSlot":3},"copies":1}}

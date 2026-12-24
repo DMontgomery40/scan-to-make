@@ -91,8 +91,8 @@ check("flat, screen up, looks straight down", near(Flow.lookDownDegrees(gravityX
 check("tilted 40° down", near(Flow.lookDownDegrees(gravityX: 0, y: -cos(40 * .pi / 180), z: -sin(40 * .pi / 180)), 40))
 check("tilted up is negative", Flow.lookDownDegrees(gravityX: 0, y: -0.9, z: 0.3) < 0)
 
-// David's Nov 9 rescan (project 4df6eb64): the gravity Apple stored in each of the 28 HEICs (device frame, g).
-// All from one low height, 5–8° down: Done stays off and the line asks for photos from above.
+// The rescan (project 4df6eb64): the gravity Apple stored in each of the 28 HEICs (device frame, g). All from one low
+// height, 5–8° down: Done stays off and the line asks for photos from above.
 let rescan: [(Double, Double, Double)] = [
     (0.00, -1.00, -0.09), (-0.01, -0.99, -0.11), (0.02, -0.99, -0.12), (0.03, -0.99, -0.11), (0.01, -1.00, -0.09),
     (0.01, -1.00, -0.09), (0.00, -1.00, -0.08), (-0.00, -1.00, -0.08), (-0.00, -1.00, -0.09), (-0.01, -1.00, -0.10),

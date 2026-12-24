@@ -67,8 +67,8 @@ import CounterpartKit
 
 extension Project {
     /// The picture that stands for a project everywhere (Projects, sidebar, Home cards, Printers, the Live Activity):
-    /// the object alone on the stage, the project page's first picture (CounterpartKit `picturePath`, PRD §5.1).
-    /// Never a photo with its room in it (David, Nov 10). Nil shows the neutral placeholder.
+    /// the object alone on the stage, the project page's first picture (CounterpartKit `picturePath`). Never a photo
+    /// with its room in it. Nil shows the neutral placeholder.
     var thumbnailPath: String? { picturePath }
 }
 
@@ -136,7 +136,7 @@ extension ImageMemory {
     /// Downloads one of the project's pictures and decodes it at `maxPixelSize`. Nil when it can't be had.
     static func load(_ app: AppModel, _ project: Project, _ path: String, maxPixelSize size: Int) async -> UIImage? {
         guard let url = try? await app.projects.mac.download(project, path, grid: size <= 384) else { return nil }
-        // A few at a time: a grid of scan frames decoding two dozen HEICs at once got nothing back (Nov 10).
+        // A few at a time: a grid of scan frames decoding two dozen HEICs at once got nothing back.
         var decoded: UIImage?
         for _ in 0..<2 where decoded == nil && !Task.isCancelled {
             // CounterpartKit's lane: three at a time, and a cell that scrolled away leaves the queue (review F4).
@@ -341,8 +341,8 @@ private extension StagePicture.Shows {
 }
 
 
-/// The printer camera as a refreshing photo (PRD §5.7, §8.6): a new still every `every` seconds while
-/// shown, with when it was taken. Not video, and never called video.
+/// The printer camera as a refreshing photo: a new still every `every` seconds while shown, with when it was taken.
+/// Not video, and never called video.
 @MainActor @Observable final class CameraFeed {
     var image: UIImage?
     var capturedAt: Date?
@@ -394,9 +394,9 @@ private extension StagePicture.Shows {
 
 // MARK: The question's picture
 
-/// The picture under a question from the Mac (David, Nov 9, on his iPad: "the area it's highlighting is almost impossible to
-/// see"): the card's width, the whole photo at its own aspect ratio, the rest dimmed and the asked-about part outlined.
-/// Tapping it zooms it full screen (`navigationTransition(.zoom)`), where it pinches and double-taps to zoom.
+/// The picture under a question from the Mac: the card's width, the whole photo at its own aspect ratio, the rest
+/// dimmed and the asked-about part outlined. Tapping it zooms it full screen (`navigationTransition(.zoom)`), where
+/// it pinches and double-taps to zoom.
 struct AskPhoto: View {
     @Environment(AppModel.self) private var app
     let project: Project
@@ -464,7 +464,7 @@ struct AskPhoto: View {
         guard !Task.isCancelled else { return }
         load.downloaded(url, for: key)
         guard let url, load.picture == nil else { return }
-        // Sharp at the card's width on a 3x iPhone and a 2x iPad, never the camera's full size (PRD §9.6).
+        // Sharp at the card's width on a 3x iPhone and a 2x iPad, never the camera's full size.
         let decoded = await Task.detached { ImageMemory.thumbnail(at: url, maxPixelSize: 1600) }.value
         guard !Task.isCancelled else { return }
         if let decoded { ImageMemory.shared.store(decoded, key) }
@@ -573,8 +573,7 @@ struct ZoomableImage: UIViewRepresentable {
 
 // MARK: A scan, as one thing
 
-/// A scan's frames as one thing (David, Nov 9: "highly unnecessary to show every single one of these (and thus load every
-/// single one of these) images"): five round the orbit and the count. Only these five are fetched until it's opened.
+/// A scan's frames as one thing: five round the orbit and the count. Only these five are fetched until it's opened.
 struct ScanStrip: View {
     let project: Project
     let scan: ScanPhotos

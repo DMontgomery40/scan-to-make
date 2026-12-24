@@ -192,8 +192,8 @@ public struct PinnedTransport: HTTPTransport {
         do {
             // A cancel must never invalidate the session before the task has been made. URLSession raises an
             // Objective-C exception for a task made on an invalidated session; no Swift `catch` sees it and the app
-            // dies. A camera view that went away as its stream started did exactly that (Nov 10: 24 simulator crash
-            // reports, all here). So a cancel stops the task, and the session stays valid until this returns.
+            // dies. A camera view that went away as its stream started did exactly that. So a cancel stops the task,
+            // and the session stays valid until this returns.
             try Task.checkCancellation()
             let configuration = URLSessionConfiguration.ephemeral
             configuration.urlCache = nil

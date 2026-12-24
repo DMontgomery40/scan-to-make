@@ -10,7 +10,7 @@
 <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
-<!-- H1 (Nov 11): the models New Project takes (ObjectsModel.modelExtensions; ObjectsModelTests checks this list against it).
+<!-- Models accepted by New Project (ObjectsModel.modelExtensions; ObjectsModelTests checks this list against it).
      Viewer and Alternate: Counterpart is offered in Open With and takes a drop on its Dock icon, never the default app for these files. -->
 <key>CFBundleDocumentTypes</key><array>
 <dict><key>CFBundleTypeName</key><string>STL Model</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Alternate</string>

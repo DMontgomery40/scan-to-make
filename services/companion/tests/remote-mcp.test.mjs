@@ -105,7 +105,7 @@ test('classes come only from what the MCP declares (_meta["counterpart/remote"])
   const declared = (scope, extra = {}) => ({_meta: {'counterpart/remote': {scope, ...extra}}});
   assert.equal(toolClass({name: 'get_printer_status', ...declared('read')}), 'read');
   assert.equal(toolClass({name: 'print_3mf', ...declared('print')}), 'print');
-  // No tool name or annotation is read: a tool's name never makes it more trusted or less (PRD §8.0 item 5).
+  // No tool name or annotation is read: a tool's name never makes it more trusted or less.
   assert.equal(toolClass({name: 'get_printer_status'}), 'raw', 'an MCP from before the declarations');
   assert.equal(toolClass({name: 'peek', annotations: {readOnlyHint: true}}), 'raw', 'annotations are hints, not scopes');
   assert.equal(toolClass({name: 'peek', ...declared('everything')}), 'raw', 'an unknown scope is raw');

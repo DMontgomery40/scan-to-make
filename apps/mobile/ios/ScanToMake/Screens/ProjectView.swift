@@ -7,8 +7,8 @@ import CounterpartKit
 
 enum ProjectSection: String, CaseIterable { case result = "Result", inputs = "What you sent", activity = "Activity" }
 
-/// A project (PRD §5.4, screens/phone-ready.jpg, phone-working.jpg, phone-ask.jpg, phone-inputs.jpg,
-/// phone-failed.jpg): the model on its stage, what's happening in words, and what you sent.
+/// A project (screens/phone-ready.jpg, phone-working.jpg, phone-ask.jpg, phone-inputs.jpg, phone-failed.jpg): the
+/// model on its stage, what's happening in words, and what you sent.
 ///
 /// Guards: actions run through `act`, single flight (`working`), released when they settle. A saved capture
 /// is resumed once per page (`resumed`). Polling is tied to the page and stops when it closes.
@@ -121,7 +121,7 @@ struct ProjectView: View {
         }
         .onAppear { app.showing(id, true) }
         .onDisappear { app.showing(id, false) }
-        // Photos dropped from Files or Safari join the project; the Mac uses them in its next pass (PRD §6).
+        // Photos dropped from Files or Safari join the project; the Mac uses them in its next pass.
         .dropDestination(for: Data.self) { items, _ in
             // One action at a time: a drop while something runs is refused, not quietly lost.
             guard let object, !working, !away else { return false }
@@ -565,8 +565,8 @@ struct ProjectView: View {
 
     private func demandKey(_ object: Project) -> String { "\(object.id)#\(object.mediaVersion)#\(object.current?.model ?? "")#\(scenePhase)" }
 
-    /// The store fetches the page's model, so leaving the page never stops the download (Nov 10); back in the app, one
-    /// that failed meanwhile starts again.
+    /// The store fetches the page's model, so leaving the page never stops the download; back in the app, one that
+    /// failed meanwhile starts again.
     private func demandModel(_ object: Project) {
         store.models.setActive(scenePhase == .active)
         if object.current != nil, scenePhase == .active { store.models.want(object, "model.stl") }
@@ -716,9 +716,9 @@ struct ProjectView: View {
 
     // MARK: Hero
 
-    /// The project's pictures (PRD §5.4): what will print, the two together, what was scanned (`ProjectGalleryView`).
-    /// Under What you scanned (design §3.3): the way to make something else from this scan, on any project the Mac has a
-    /// scan for, whatever its kind (a "copy" of a Leatherman whose scan was really meant for a case); where this one's
+    /// The project's pictures: what will print, the two together, what was scanned (`ProjectGalleryView`). Under What
+    /// you scanned (design §3.3): the way to make something else from this scan, on any project the Mac has a scan
+    /// for, whatever its kind (a "copy" of a Leatherman whose scan was really meant for a case); where this one's
     /// scan came from; and what else was made from it. Each line that names a project opens it.
     @ViewBuilder private func scanLineage(_ object: Project) -> some View {
         let lineage = ScanLineage(object, in: store.projects)
@@ -808,7 +808,7 @@ struct ProjectView: View {
         case .draft where store.stoppedScanWords(object) != nil: stoppedScanCard(object)
         case .draft: draftCard(object, words)
         case .sent: sentCard(words)
-        // After a finished print (PRD §5.4), on a Mac that keeps the answer.
+        // After a finished print, on a Mac that keeps the answer.
         case .printed where words.actions.contains(.itWorks) && store.projectSettings: didItFitCard(object)
         case .preparing, .printing: PrintStatusCard(store: store, project: object, working: $working, openPrinting: { openPrinting(object.id) },
                                                     openConfirmation: { confirming = object.printConfirmation.map { IdentifiedProject(id: $0.id) } })
@@ -816,7 +816,7 @@ struct ProjectView: View {
         }
     }
 
-    /// "Did it fit?" (PRD §5.4): It works moves it to Done; Needs changes opens Ask for changes, started for you.
+    /// "Did it fit?": It works moves it to Done; Needs changes opens Ask for changes, started for you.
     private func didItFitCard(_ object: Project) -> some View {
         DidItFitCard(project: object, macName: store.macName, working: working,
                      itWorks: { act { try await store.mac.client.setStatus(object.id, .works) } },
@@ -1059,7 +1059,7 @@ struct ProjectView: View {
         }
     }
 
-    /// What happened and what to do, in plain words; the raw record stays under Details (PRD §2.6).
+    /// What happened and what to do, in plain words; the raw record stays under Details.
     private func failedCard(_ object: Project, _ words: ProjectWords) -> some View {
         let (happened, todo) = Self.split(object.failure)
         return VStack(alignment: .leading, spacing: 12) {
@@ -1273,7 +1273,7 @@ struct ProjectView: View {
                                 .submitLabel(.send)
                                 .onSubmit { sendNote(object) }
                                 .accessibilityIdentifier("ask-for-changes")
-                            // A photo of the part where it goes (PRD §5.4 Needs changes) goes with the next change.
+                            // A photo of the part where it goes (Needs changes) goes with the next change.
                             Menu {
                                 Button("Take Photo", systemImage: "camera") { attach(object, camera: true) }
                                 Button("Choose Photos", systemImage: "photo.on.rectangle") { attach(object, camera: false) }
@@ -1929,7 +1929,7 @@ private struct PhoneProjectSettings: View {
     }
 }
 
-/// "Did it fit?" after a finished print (PRD §5.4), on the project page and the finished Printing screen alike.
+/// "Did it fit?" after a finished print, on the project page and the finished Printing screen alike.
 struct DidItFitCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let project: Project
@@ -1978,8 +1978,8 @@ extension View {
     }
 }
 
-/// A size question's fields (PRD §5.4): one row per size the Mac asked about, in its words, prefilled with its
-/// number, and one button. The rules for what is sent are `AskSizesForm`'s (CounterpartKit).
+/// A size question's fields: one row per size the Mac asked about, in its words, prefilled with its number, and one
+/// button. The rules for what is sent are `AskSizesForm`'s (CounterpartKit).
 struct AskSizesFields: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State var form: AskSizesForm

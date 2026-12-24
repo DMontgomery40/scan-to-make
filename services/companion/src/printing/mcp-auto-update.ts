@@ -7,9 +7,9 @@ import {readMcpSetup} from './mcp-setup.js';
 import type {AutoUpdateOutcome, AutoUpdateTarget} from './mcp-updates.js';
 
 /**
- * Q9, "Keep printer software up to date" (David, Nov 10: "there should be an 'auto update' toggle and ours should
- * default to on"). The printer MCPs are the back end and publish as often as every six hours; the app can't ship that
- * often, so the companion installs a newer MCP by itself, between jobs, and says what it did afterwards.
+ * Q9, "Keep printer software up to date". The printer MCPs are the back end and publish as often as every six hours;
+ * the app can't ship that often, so the companion installs a newer MCP by itself, between jobs, and says what it did
+ * afterwards.
  *
  * This is only the schedule and the record of what failed. The install, its journal, the proof that the new copy
  * answers `counterpart/1`, putting the previous copy back, and the event are McpUpdater's (`autoUpdate`), the same

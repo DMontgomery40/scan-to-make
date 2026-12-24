@@ -110,9 +110,9 @@ fun designerSettingsWords(project: Project, quality: PrintQuality, strength: Pri
     else "Changes the designer’s settings saved in this file."
 
 /**
- * The print sheet (PRD §5.5): printer, quality, strength, filament, estimate, Print. [printing] is told which project
- * went to the printer: Print Together opens the plate it made in a fresh sheet of its own (its own preview, model and
- * spool choices), as on the Mac.
+ * The print sheet: printer, quality, strength, filament, estimate, Print. [printing] is told which project went to
+ * the printer: Print Together opens the plate it made in a fresh sheet of its own (its own preview, model and spool
+ * choices), as on the Mac.
  */
 @Composable
 fun PrintSheetScreen(id: String, close: () -> Unit, printing: (String) -> Unit) {
@@ -213,8 +213,8 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     val selectedStrength = if (offersStrength) strength else PrintStrength.Standard
     val selectedCopies = PrintPreview.effectiveCopies(project.slicedOriginal, offersCopies, copies)
     val pauseLayers = if (offersPauses) PrintPauses.parse(pauseText, estimate?.layers) else emptyList()
-    // Every choice Print makes: the estimate slices exactly these, and Print sends that file (Nov 5). Pauses are
-    // checked against the layer count only at Print, so a new count never re-slices.
+    // Every choice Print makes: the estimate slices exactly these, and Print sends that file. Pauses are checked
+    // against the layer count only at Print, so a new count never re-slices.
     val estimatePauses = if (offersPauses) PrintPauses.parse(pauseText, null) else emptyList()
     val partSpools = mapping?.spools(mappingSlots)
     val mixedFeeds = mapping?.mixesFeeds(mappingSlots) == true
@@ -277,7 +277,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     LaunchedEffect(project.printerDestinationId) { picked = null }
     // An offline printer is read again until it reconnects; its spools are read only then.
     LaunchedEffect(offline) { while (offline) { delay(10_000); state.loadPrinters() } }
-    // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates (Nov 6).
+    // The plate too: each plate of a 3MF has its own colours, and the sheet can change plates.
     LaunchedEffect(destinationId, plateId, project.current?.model, canPrepare, feedAttempt) {
         val read = spoolReads.start(destinationId, plateId, project.mediaVersion)
         val target = destination?.id
@@ -477,7 +477,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 SectionTitle("Strength")
                 Segmented(PrintStrength.entries.map { it.title }, PrintStrength.entries.indexOf(strength), enabled = !working) { strength = PrintStrength.entries[it] }
             }
-            // A designer's file (its printer's MCP says it carries its own settings): Standard sends nothing (Nov 5).
+            // A designer's file (its printer's MCP says it carries its own settings): Standard sends nothing.
             if (offersQuality || offersStrength) designerSettingsWords(project, quality, strength)?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
             estimate?.ownSettingsUpdate?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
             if (offersQuality || offersStrength) estimate?.let { e ->
@@ -1047,7 +1047,7 @@ fun PrintingScreen(id: String, back: () -> Unit, project: () -> Unit) {
     LaunchedEffect(id, printEnded) { if (printEnded) confirmStop = false }
     DisposableEffect(id) { state.showing(id, true); onDispose { state.showing(id, false) } }
 
-    /** "Did it fit?" answered here, as on the project (PRD §5.4). Needs Changes goes on to the project to say what. */
+    /** "Did it fit?" answered here, as on the project. Needs Changes goes on to the project to say what. */
     fun answer(status: ProjectStatus, then: () -> Unit = {}) {
         if (working) return
         working = true; problem = null

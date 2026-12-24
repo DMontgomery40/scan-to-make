@@ -1,6 +1,6 @@
-// The relay's only state (PRD §8.8): rate-limit counters, the deny list, and the APNs provider token.
-// One SQLite-backed Durable Object instance holds all of it, so each push costs one Durable Object
-// request and the check-and-count runs atomically.
+// The relay's only state: rate-limit counters, the deny list, and the APNs provider token. One SQLite-backed Durable
+// Object instance holds all of it, so each push costs one Durable Object request and the check-and-count runs
+// atomically.
 //
 // Stored: SHA-256 token hashes, keyed HMACs of client IPs, counts and times, and the current
 // provider token (a JWT that expires within the hour). Never push tokens, payloads or user data.

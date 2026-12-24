@@ -1,10 +1,10 @@
 import Foundation
 import UserNotifications
 
-/// The buttons on Counterpart's notifications (PRD §9.1, §9.2), shared by the iPhone, its notification service
-/// extension and the Mac. One category per kind of moment, chosen from the event's `type`, so a cancelled print
-/// never offers It Works and a failure never offers Resume. The CloudKit subscriptions carry one category for
-/// several types (`ev-problem`, `ev-stopped`); the service extension sets the right one from `type` (`category(for:)`).
+/// The buttons on Counterpart's notifications, shared by the iPhone, its notification service extension and the Mac.
+/// One category per kind of moment, chosen from the event's `type`, so a cancelled print never offers It Works and a
+/// failure never offers Resume. The CloudKit subscriptions carry one category for several types (`ev-problem`,
+/// `ev-stopped`); the service extension sets the right one from `type` (`category(for:)`).
 public enum NotificationActions {
     public enum Category: String, CaseIterable, Sendable {
         case ready = "READY", ask = "ASK", confirm = "CONFIRM", progress = "PROGRESS", paused = "PAUSED"
@@ -17,7 +17,7 @@ public enum NotificationActions {
         case openProject = "OPEN", openPrint = "OPEN_PRINT", pause = "PAUSE", resume = "RESUME"
         case itWorks = "IT_WORKS", needsChanges = "NEEDS_CHANGES", tryAgain = "TRY_AGAIN"
 
-        /// Runs without opening the app (PRD §9.2): its answer goes to the Mac and nothing needs the screen.
+        /// Runs without opening the app: its answer goes to the Mac and nothing needs the screen.
         public var background: Bool { [.askForChanges, .bestGuess, .pause, .resume, .itWorks, .needsChanges].contains(self) }
         public var title: String {
             switch self {
@@ -70,7 +70,7 @@ public enum NotificationActions {
         }
     }
 
-    /// The buttons in each category, in the order they show (PRD §9.1).
+    /// The buttons in each category, in the order they show.
     public static func actions(in category: Category) -> [Action] {
         switch category {
         case .ready: [.print, .askForChanges]
@@ -85,7 +85,7 @@ public enum NotificationActions {
         }
     }
 
-    /// What `needsChanges` puts before the person's words, as the project page's Needs Changes does (PRD §5.4).
+    /// What `needsChanges` puts before the person's words, as the project page's Needs Changes does.
     public static let afterPrinting = "After printing: "
 
     /// A background action's request to the Mac.
@@ -117,8 +117,8 @@ public enum NotificationActions {
             }
         }
 
-        /// The `CounterpartCommand` records (PRD §9.3) that do the same through iCloud, in order, when the phone
-        /// can't reach the Mac: `type` and its JSON `payload`.
+        /// The `CounterpartCommand` records that do the same through iCloud, in order, when the phone can't reach the
+        /// Mac: `type` and its JSON `payload`.
         public var cloudCommands: [(type: String, payload: [String: JSONValue])] {
             switch self {
             case .status(_, let status): [("status", ["status": .string(status.rawValue)])]

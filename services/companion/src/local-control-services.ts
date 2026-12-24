@@ -52,9 +52,9 @@ export interface ControlServices {
   printHandoff?: PrintHandoffServices;
   /** The running server's v2 details (pairing link v2, MAC-5). Without them pairing.create mints v1. */
   pairingLink?: () => {addresses: string[]; publicKeySha256: string; name?: string};
-  /** PRD §5.10: the enrolment token and this Mac's addresses, for the CloudKit `CounterpartMac` record. */
+  /** The enrolment token and this Mac's addresses, for the CloudKit `CounterpartMac` record. */
   icloudToken?: () => Promise<{token: string; expiresAt: string; macId: string; spkiSha256: string; addresses: {kind: 'lan' | 'mdns' | 'tailscale'; host: string; port: number}[]}>;
-  /** The event log (PRD §8.7). */
+  /** The event log. */
   events?: import('./events/log.js').EventLog;
   liveActivityTokens?: import('./devices/live-activity-tokens.js').LiveActivityTokenStore;
   presence?: import('./devices/presence.js').DevicePresence;

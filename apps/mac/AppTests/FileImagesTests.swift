@@ -27,7 +27,7 @@ private final class DecodeGate: @unchecked Sendable {
     }
 }
 
-/// PRD §9.6: pictures are decoded at the size they are shown, upright, and the cache is limited by bytes.
+/// Pictures are decoded at the size they are shown, upright, and the cache is limited by bytes.
 final class FileImagesTests: XCTestCase {
     @MainActor func testFixedStageShowsCachedPixelsAtOnceAndOnlyRetriesTheCurrentRevision() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")

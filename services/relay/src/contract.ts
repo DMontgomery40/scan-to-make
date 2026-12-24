@@ -1,9 +1,8 @@
-// The request the Mac app's EventRelay sends to POST /relay/v1/live-activity (PRD §8.8, §9.4).
-// Validation is strict: every object rejects unknown keys, every string and number is bounded,
-// and the result is rebuilt field by field, so nothing the caller sends reaches APNs unchecked.
-// docs.md is the human-readable version of this file; keep them in step.
+// The request the Mac app's EventRelay sends to POST /relay/v1/live-activity. Validation is strict: every object
+// rejects unknown keys, every string and number is bounded, and the result is rebuilt field by field, so nothing the
+// caller sends reaches APNs unchecked. docs.md is the human-readable version of this file; keep them in step.
 
-/** `state` values from the counterpart/1 `counterpart_print_progress` result (PRD §8.4). */
+/** `state` values from the counterpart/1 `counterpart_print_progress` result. */
 export const PRINT_STATES = [
   "idle",
   "preparing",

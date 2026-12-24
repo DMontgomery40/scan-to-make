@@ -1,12 +1,11 @@
 import Foundation
 import CounterpartKit
 
-// The words for a project (PRD §4) come from CounterpartKit's `ProjectWords`, the one source the phone, the Lock
-// Screen and this Mac share; the companion's own `status` wins inside it. This file only adds what is the Mac's
-// alone: the sidebar's sections, the capsule, the window subtitle, live print progress and the actions this Mac
-// offers.
+// The words for a project come from CounterpartKit's `ProjectWords`, the one source the phone, the Lock Screen and
+// this Mac share; the companion's own `status` wins inside it. This file only adds what is the Mac's alone: the
+// sidebar's sections, the capsule, the window subtitle, live print progress and the actions this Mac offers.
 
-/// PRD §4's stages, shared with the phone (`needs-you` on the wire and in CloudKit).
+/// The stages, shared with the phone (`needs-you` on the wire and in CloudKit).
 public typealias ProjectStage = ProjectPhase
 
 /// What the user can do with a project on this Mac.
@@ -32,10 +31,10 @@ public enum ObjectAction: Sendable, Equatable {
     }
 }
 
-/// The sidebar's sections (PRD §7.2), in order. Every stage belongs to exactly one.
+/// The sidebar's sections, in order. Every stage belongs to exactly one.
 public enum ProjectGroup: Int, Sendable, Equatable, CaseIterable, Comparable {
-    /// Done: the person said it works (PRD §5.4). Drafts: started on the phone or this Mac, nothing added yet.
-    /// Archived: hidden from the others, collapsed, everything kept.
+    /// Done: the person said it works. Drafts: started on the phone or this Mac, nothing added yet. Archived: hidden
+    /// from the others, collapsed, everything kept.
     case now, needsYou, ready, done, printed, drafts, archived
     public var title: String {
         switch self {
@@ -76,7 +75,7 @@ public struct ObjectWords: Sendable, Equatable {
     /// The page's one main action and where printing goes (CounterpartKit `PageActions`): the detail view draws its
     /// one filled control from this and decides nothing itself.
     public let page: PageActions
-    /// The person said it works (`confirmed`, PRD §5.4): it shows under Done with the ✓, and can be printed again.
+    /// The person said it works (`confirmed`): it shows under Done with the ✓, and can be printed again.
     public let done: Bool
     /// A print the printer has: printing, or dispatched and still getting ready (`preparing`, with `print.dispatchedAt`
     /// and the monitor `starting` or `watching`; a `printId` alone is set at the tap, while it still slices and sends).
@@ -86,7 +85,7 @@ public struct ObjectWords: Sendable, Equatable {
     /// "38 min", "1 h 12 min".
     public static func formatMinutes(_ minutes: Double) -> String { Format.duration(max(0, minutes) * 60) ?? "0 min" }
 
-    /// The window's subtitle: the state, then the first sentence of what was asked for (PRD §7.2).
+    /// The window's subtitle: the state, then the first sentence of what was asked for.
     public func subtitle(request: String?) -> String {
         var asked = (request ?? "").trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")[0]
         if let end = asked.range(of: #"[.!?](\s|$)"#, options: .regularExpression) { asked = String(asked[..<end.lowerBound]) }
@@ -194,7 +193,7 @@ public extension Project {
 public struct CapsuleWords: Equatable, Sendable {
     public let stage: ProjectStage
     public let text: String
-    /// Done (PRD §5.4): the green ✓.
+    /// Done: the green ✓.
     public let done: Bool
     /// A symbol in place of the stage's: a ready draft's warning triangle.
     public let symbol: String?

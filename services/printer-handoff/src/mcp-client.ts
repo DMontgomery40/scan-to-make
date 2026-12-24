@@ -93,9 +93,11 @@ export interface PassthroughOptions {
   context?: ElicitationContext;
 }
 
-/** One `notifications/progress` from the printer MCP during a tool call. `stage` is the MCP's
- * `_meta["counterpart/stage"]` (counterpart/1): "upload" while print_3mf sends the file, progress and
- * total in bytes. The app reads the stage, never the message's words (PRD §8.0). */
+/**
+ * One `notifications/progress` from the printer MCP during a tool call. `stage` is the MCP's
+ * `_meta["counterpart/stage"]` (counterpart/1): "upload" while print_3mf sends the file, progress and total in
+ * bytes. The app reads the stage, never the message's words.
+ */
 export interface McpProgress {progress: number; total?: number; message?: string; stage?: string}
 
 export interface PrinterToolCallOptions {
@@ -386,7 +388,7 @@ export class PrinterMcpClient {
       return structuredClone(result);
     }
     // A printer refusal names itself with a stable code in the MCP's structured error (both MCPs, src/refusal.ts):
-    // keep the actionable refusal instead of inventing uncertainty. The app never reads the words (PRD §8.0).
+    // keep the actionable refusal instead of inventing uncertainty. The app never reads the words.
     // printer-upload-failed: the file never reached the printer and no command was sent (bambu-printer-mcp 1.1.74).
     if (result.isError && (name === 'print_3mf' || name === 'upload_gcode')) {
       const {code, tool, status, printOutcome} = result.structuredContent ?? {};

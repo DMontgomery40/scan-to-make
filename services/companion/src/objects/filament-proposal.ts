@@ -3,8 +3,8 @@ import {filamentNozzleSchema, filamentOpacitySchema, nozzleDiameterSchema} from 
 
 /**
  * The printer MCP's `counterpart_propose_filaments` result (docs/protocols/mcp-contract.md): which loaded spool
- * prints each of a model's colours, in the MCP's own words. The companion renders and passes it through; it keeps
- * no colour matching, tray naming or feed rules of its own (PRD §8.0 item 7).
+ * prints each of a model's colours, in the MCP's own words. The companion renders and passes it through; it keeps no
+ * colour matching, tray naming or feed rules of its own.
  */
 const colour = z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/);
 export const ProposalTraySchema = z.object({

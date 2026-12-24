@@ -1,8 +1,8 @@
 import XCTest
 import Darwin
 
-/// Settings → AI → Design with Fusion → Set Up (PRD §8.9), on fixtures: a fake printer MCP that answers
-/// fusion_mcp_setup and a fake Fusion behind it. The MCP owns the install (PRD §8.0 item 11). Nothing on this Mac changes.
+/// Settings → AI → Design with Fusion → Set Up, on fixtures: a fake printer MCP that answers fusion_mcp_setup and a
+/// fake Fusion behind it. The MCP owns the install. Nothing on this Mac changes.
 final class FusionSetUpFlowTests: XCTestCase {
     private var root: URL!
     override func setUpWithError() throws {
@@ -64,7 +64,7 @@ final class FusionSetUpFlowTests: XCTestCase {
     }
 
     /// The answer comes from `fusion_mcp_status`'s structured result through the companion (the same copy Settings →
-    /// Printers runs), never from its wording (Settings → Printers follow-up, Nov 6; PRD §8.0's boundary).
+    /// Printers runs), never from its wording (Settings → Printers follow-up, Nov 6's boundary).
     func testFusionsAnswerIsSaidPlainlyFromItsStructuredResult() {
         func status(_ json: String?, error: String? = nil) -> FusionSetup.Status {
             let value = json.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }

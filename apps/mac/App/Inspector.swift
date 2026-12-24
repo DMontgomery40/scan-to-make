@@ -6,8 +6,8 @@ import CounterpartKit
 import ControlKit
 #endif
 
-/// The inspector (PRD §7.2): Request (what you asked for, your photos, what changed), Activity (each pass,
-/// its stages and tool lines) and Print (printer, settings, colours and the last print's events).
+/// The inspector: Request (what you asked for, your photos, what changed), Activity (each pass, its stages and tool
+/// lines) and Print (printer, settings, colours and the last print's events).
 struct InspectorView: View {
     let object: Project
     @ObservedObject var model: ObjectsModel
@@ -55,7 +55,7 @@ private struct RequestTab: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            // PRD §8.11: a published model credits its designer and links back to the page.
+            // A published model credits its designer and links back to the page.
             if let credit = model.extras[object.id]?.credit {
                 SectionHeading("Model")
                 VStack(alignment: .leading, spacing: 4) {
@@ -376,8 +376,8 @@ private struct PrintTab: View {
     }
 }
 
-/// A scan as one thing in the Request tab (David, Nov 9): five frames round the orbit and the count. Show All opens every
-/// frame in a sheet, decoded only as each scrolls into view.
+/// A scan as one thing in the Request tab: five frames round the orbit and the count. Show All opens every frame in a
+/// sheet, decoded only as each scrolls into view.
 struct MacScanStrip: View {
     let object: Project
     let scan: ScanPhotos

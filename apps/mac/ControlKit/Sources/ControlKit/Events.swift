@@ -1,7 +1,7 @@
 import Foundation
 
-/// One user-visible change on the Mac (PRD §8.7, docs/protocols/events.md). `title` and `body` are written once
-/// by the companion for every surface. Unknown keys are ignored and an unknown `type` still decodes.
+/// One user-visible change on the Mac (docs/protocols/events.md). `title` and `body` are written once by the
+/// companion for every surface. Unknown keys are ignored and an unknown `type` still decodes.
 public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
     public struct Problem: Codable, Sendable, Equatable { public let code: String; public let message: String }
     public struct Data: Codable, Sendable, Equatable {
@@ -22,7 +22,7 @@ public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
         public let keys: [String]?
         public let by: String?
         public let action: String?
-        /// `mcp.update.*` (PRD §8.10): which install, the versions, and the log's tail on failure.
+        /// `mcp.update.*`: which install, the versions, and the log's tail on failure.
         public let mcpId: String?
         public let fromVersion: String?
         public let toVersion: String?
@@ -40,7 +40,7 @@ public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
     /// ISO 8601 with an offset.
     public let at: String
     public let type: String
-    /// Absent for an event that isn't about one project (`mcp.update.*`, PRD §8.10).
+    /// Absent for an event that isn't about one project (`mcp.update.*`).
     public let projectId: String?
     public let printId: String?
     public let destinationId: String?
@@ -103,7 +103,7 @@ public struct EventsPage: Decodable, Sendable, Equatable {
     }
 }
 
-/// The phones' Live Activity push tokens, kept by the companion for the relay (PRD §8.8).
+/// The phones' Live Activity push tokens, kept by the companion for the relay.
 public struct LiveActivityTokens: Codable, Sendable, Equatable {
     public struct PushToStart: Codable, Sendable, Equatable {
         public let deviceId: String; public let token: String; public let updatedAt: String
@@ -145,7 +145,7 @@ public extension ControlClient {
     }
     func liveActivityTokens() async throws -> LiveActivityTokens { try await call("liveActivity.tokens") }
 
-    /// The print monitor's milestones (PRD §8.6), shared by every device: "off", "50", "25-50-75" or "every-10".
+    /// The print monitor's milestones, shared by every device: "off", "50", "25-50-75" or "every-10".
     func milestones() async throws -> String {
         struct Reply: Decodable { struct Settings: Decodable { let milestones: String }; let settings: Settings }
         let reply: Reply = try await call("settings.get")
@@ -156,8 +156,8 @@ public extension ControlClient {
         let _: Reply = try await call("settings.set", ["milestones": .string(value)])
     }
 
-    /// Every setting the companion keeps (docs/protocols/settings.md, PRD §5.9): the phone and the Mac read and write
-    /// the same values. Sections an older companion doesn't send are nil, and the Mac keeps its own then.
+    /// Every setting the companion keeps (docs/protocols/settings.md): the phone and the Mac read and write the same
+    /// values. Sections an older companion doesn't send are nil, and the Mac keeps its own then.
     func companionSettings() async throws -> CompanionSettings {
         struct Reply: Decodable { let settings: CompanionSettings }
         let reply: Reply = try await call("settings.get")
@@ -194,12 +194,12 @@ public extension ControlClient {
         let _: Reply = try await call("fusion.setupDone", params)
     }
 
-    /// Runs one control method by name with JSON parameters: commands from the phone (PRD §9.3) name existing methods.
+    /// Runs one control method by name with JSON parameters: commands from the phone name existing methods.
     func run(_ method: String, _ params: [String: JSONValue]) async throws -> JSONValue { try await call(method, params) }
 }
 
-/// `pairing.icloudToken` (PRD §5.10): what this Mac publishes in its `CounterpartMac` record so a phone on the same
-/// Apple Account enrols by itself. The token is single-use, valid for 10 minutes, and replaced every 5.
+/// `pairing.icloudToken`: what this Mac publishes in its `CounterpartMac` record so a phone on the same Apple Account
+/// enrols by itself. The token is single-use, valid for 10 minutes, and replaced every 5.
 public struct ICloudEnrolment: Decodable, Sendable, Equatable {
     public struct Address: Codable, Sendable, Equatable, Hashable {
         /// `lan`, `mdns` or `tailscale`.

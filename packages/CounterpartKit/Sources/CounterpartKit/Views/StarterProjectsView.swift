@@ -63,8 +63,8 @@ public struct StarterProjectsView: View {
     }
 }
 
-/// One starter as a sidebar row (iPad and Mac): its picture, title and designer. The sidebars list the starters
-/// in a "Start with these" section, so they stay one click away while projects exist (PRD §5.11, "Every layout").
+/// One starter as a sidebar row (iPad and Mac): its picture, title and designer. The sidebars list the starters in a
+/// "Start with these" section, so they stay one click away while projects exist ("Every layout").
 @available(iOS 26.0, macOS 26.0, *)
 public struct StarterRow: View {
     let project: StarterProject

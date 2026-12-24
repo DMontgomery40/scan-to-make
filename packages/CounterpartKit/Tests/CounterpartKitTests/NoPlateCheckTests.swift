@@ -1,7 +1,6 @@
 import XCTest
 
-/// David, 2026-11-01: plate and bed checks are not a thing in this app or either MCP. Nothing in the app or in
-/// CounterpartKit asks about, rewords into, photographs or notifies about the build plate.
+/// Nothing in the app or in CounterpartKit asks about, rewords into, photographs or notifies about the build plate.
 final class NoPlateCheckTests: XCTestCase {
     /// Each spelling is split so this file never matches itself.
     private let forbidden: [(text: String, ignoreCase: Bool)] = [

@@ -49,8 +49,7 @@ export function methodDeadlineMs(method: ControlMethod, params: unknown): number
   if (method === 'objects.estimate') return 630_000;
   // npm lookup is bounded to 7 s, then admission waits at most 250 ms; longer printer checks continue under the update reservation.
   if (method === 'printers.updateMcp' || method === 'printers.installMcp' || method === 'printers.discover') return 15_000;
-  // It looks for copies in the home folder and waits up to 3 s for npm: inside the Mac's 15 s, past the usual 10 s
-  // (Nov 6, 14:43: a busy Mac missed 10 s, and Settings lost a printer MCP's row).
+  // It looks for copies in the home folder and waits up to 3 s for npm: inside the Mac's 15 s, past the usual 10 s.
   if (method === 'printers.mcps') return 13_000;
   // Check starts the MCP (up to 25 s), then status (20 s) and the camera (12 s).
   if (method === 'printers.check') return 60_000;
@@ -94,8 +93,7 @@ export async function startLocalControl(options: {
   const active = new Set<Promise<void>>();
   const server = createServer({allowHalfOpen:true}, socket => {
     socket.on('error', () => {});
-    // Past the limit the request is answered `busy`, so the app can say so (Nov 6: a silent close read as
-    // "Something went wrong on your Mac.").
+    // Past the limit the request is answered `busy`, so the app can say so.
     if (clients.size >= 16 || active.size >= 16) {
       logRefusal(undefined, new ControlFailure('busy'));
       socket.resume(); // its request is never read; draining lets the client's end close the socket

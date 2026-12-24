@@ -7,8 +7,7 @@ import SceneKit
 import SceneKit.ModelIO
 import Vision
 
-/// A project's picture (PRD §5.1, §5.4; David, Nov 10: "of ALL THE OPTIONS ... the photograph including everything in it
-/// is by far the worst"): the object alone on the apps' dark stage, the way the mockups draw it. Drawn once on the Mac
+/// A project's picture: the object alone on the apps' dark stage, the way the mockups draw it. Drawn once on the Mac
 /// so every client, notification and Live Activity shows the same picture.
 public struct PictureSpec {
     /// A model: a project STL (millimetres, Z up) or a scan (USDZ, Y up, its own textures).

@@ -168,16 +168,16 @@ export async function startCompanionServer(
     remoteMcp?: RemoteMcpServices;
     /** Objects (scan or instructions → touch-up → print), when touch-ups are set up. */
     objects?: ObjectService;
-    /** The event log behind GET /v1/events (PRD §8.7). */
+    /** The event log behind GET /v1/events. */
     events?: EventLog;
-    /** Live Activity tokens from phones, for the Mac app (PRD §8.8). */
+    /** Live Activity tokens from phones, for the Mac app. */
     liveActivityTokens?: LiveActivityTokenStore;
     /** Last seen and model per device. */
     presence?: DevicePresence;
-    /** PRD §8.10: Update for the printer MCPs. */
+    /** Update for the printer MCPs. */
     blenderAddon?: import('./touchup/addon-repair.js').BlenderAddonRepair;
     mcpUpdates?: McpUpdater;
-    /** PRD §5.10: enrolment through the owner's iCloud (LAN mode only). */
+    /** Enrolment through the owner's iCloud (LAN mode only). */
     icloud?: IcloudEnrolment;
     /** Extra addresses to bind beside the configured one; looked up again every `rediscoverMs`. */
     lanAddresses?: () => LanAddresses;
@@ -200,7 +200,7 @@ export async function startCompanionServer(
   close(): Promise<void>;
   /** Pairing link v2 origins in the order to try: only addresses this server is bound to. */
   addresses(): string[];
-  /** The same addresses with their kind, for the CloudKit `CounterpartMac` record (PRD §5.10). */
+  /** The same addresses with their kind, for the CloudKit `CounterpartMac` record. */
   addressList(): {kind: 'lan' | 'mdns' | 'tailscale'; host: string; port: number}[];
   /** The SHA-256 of the TLS public key (v2 `k=`), in LAN mode. */
   publicKeySha256?: string;
@@ -522,7 +522,7 @@ export async function startCompanionServer(
         return;
       }
       if (auth && lan && options.icloud && request.url === '/v1/pair/icloud') {
-        // PRD §5.10: no credential beyond the enrolment token from the owner's iCloud, over the pinned TLS.
+        // No credential beyond the enrolment token from the owner's iCloud, over the pinned TLS.
         if (request.method !== 'POST') throw new ServerFailure('method-not-allowed');
         await auth.reservePairAttempt(login);
         const parsed = IcloudEnrolSchema.safeParse(await pairBody());

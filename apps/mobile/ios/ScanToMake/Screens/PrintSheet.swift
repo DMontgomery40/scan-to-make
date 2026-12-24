@@ -389,10 +389,10 @@ struct PrintTogetherView: View {
     }
 }
 
-/// The print sheet (PRD §5.5, screens/phone-print-one.jpg, phone-print-noams.jpg, phone-print-loaded.jpg): pick
-/// the printer, see the model and its sliced estimate, choose the filament the printer reports (or the material,
-/// when it doesn't say), quality and strength when its MCP takes them, then Print. The printer's own
-/// confirmation follows on the project page.
+/// The print sheet (screens/phone-print-one.jpg, phone-print-noams.jpg, phone-print-loaded.jpg): pick the printer,
+/// see the model and its sliced estimate, choose the filament the printer reports (or the material, when it doesn't
+/// say), quality and strength when its MCP takes them, then Print. The printer's own confirmation follows on the
+/// project page.
 ///
 /// Guards: one load or print at a time (`busy`); a printer change, here or on another device, starts the spools and the
 /// estimate again (`destinationId`) and a stale estimate never lands (`estimateKey`). Print is single flight, and names the
@@ -639,7 +639,7 @@ private struct ProjectPrintSheet: View {
             sliceTask?.cancel()
             sliceTask = nil
         }
-        // The printer's MCP can say while the sheet is open that this file prints with its own settings (Nov 5).
+        // The printer's MCP can say while the sheet is open that this file prints with its own settings.
         .onChange(of: project?.printsWithOwnSettings == true) { _, own in
             if own && !qualityPicked { quality = .standard }
             if own && !strengthPicked { strength = .standard }
@@ -1403,8 +1403,8 @@ private struct ProjectPrintSheet: View {
         return "Draft, Fine and Strength need a newer \(printer?.via ?? "printer MCP") on your Mac. Until then the printer's preset is used."
     }
 
-    /// "0.20 mm layers · 2 walls · 15% infill · Bambu PLA Basic profile": the slice's own settings, as the printer MCP
-    /// reported them, once it's back. The app never guesses slicer numbers (PRD §8.0).
+    /// "0.20 mm layers · 2 walls · 15% infill · Bambu PLA Basic profile": the slice's own settings, as the printer
+    /// MCP reported them, once it's back. The app never guesses slicer numbers.
     private var profileLine: String {
         var parts: [String] = []
         if let layer = estimate?.layerHeightMm { parts.append(String(format: "%.2f mm layers", layer)) }

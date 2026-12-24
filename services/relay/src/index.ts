@@ -1,4 +1,4 @@
-// Counterpart Live Activity relay Worker (PRD §8.8). See README.md and docs.md.
+// Counterpart Live Activity relay Worker. See README.md and docs.md.
 
 import type { Env } from "./env";
 import { handleRelay } from "./relay";

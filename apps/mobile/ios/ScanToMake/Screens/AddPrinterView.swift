@@ -1,9 +1,9 @@
 import SwiftUI
 import CounterpartKit
 
-/// Add Printer (PRD §5.8, §6.1): the Mac's Add printer… on the iPhone and iPad. The printers the MCPs found come first,
-/// one tap each and filled in from discovery; the form asks only what discovery can't know (an access code or API key).
-/// Every brand, field, label and hint is the printer MCPs' own (`counterpart_setup_fields`); Check and Add are the
+/// Add Printer: the Mac's Add printer… on the iPhone and iPad. The printers the MCPs found come first, one tap each
+/// and filled in from discovery; the form asks only what discovery can't know (an access code or API key). Every
+/// brand, field, label and hint is the printer MCPs' own (`counterpart_setup_fields`); Check and Add are the
 /// companion's `printers.check` and `printers.add`, the same calls the Mac and Linux make.
 struct AddPrinterView: View {
     let store: ProjectsStore

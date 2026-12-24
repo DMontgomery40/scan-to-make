@@ -22,9 +22,8 @@ import HandheldKit
 //       --remove-support cuts away the surface the object stood on (a rig's plate, a patch of table) when there is
 //       one, closes the cut with a flat bottom so the model stays watertight, stands the object where it stood, and
 //       draws the cut model; {"done":…} then carries "support" (with "capTriangles" and the "openEdges" left, 0 when
-//       the scan was closed). Apple's own Request.Geometry box was tried for this on Nov 9 and doesn't do it: with
-//       its floor just above David's plate, the DAD sign came back clipped at the floor and open (3,302 open edges),
-//       with the plate's scraps above the floor still on it.
+//       the scan was closed). Apple's Request.Geometry box leaves clipped floors open and retains scraps above the floor,
+//       so planar support cutting and ear-clipping capping are used instead.
 //   mac-reconstruct samples <images-folder> <output.usdz> [reduced|medium|full|raw]
 //                   [--masks <dir> | --no-masks] [--save-masks <dir> [--masks-only]]
 //       Handheld photos: the camera stays still and the object turns in the hand. Each photo becomes a
@@ -63,11 +62,11 @@ if args == ["thumbnail"] {
     try FileHandle.standardOutput.write(contentsOf: jpeg)
     exit(0)
 }
-// mac-reconstruct picture <output.png> [--model <file> [--z-up] [--tint RRGGBB]] [--object <scan.usdz> --seat m00,…,m33 …]
-//                         [--photo <file>] [--pixels N]
-//     A project's picture (PRD §5.1): the object alone on the apps' stage. A project STL (--z-up) in its spool's colour
-//     (--tint) or the neutral material; a scan in its own textures; a part with the scan at each seat (row-major 4×4 in
-//     the part's millimetre frame, docs/protocols/seats.md); or, with no model, a photo's subject cut out by Vision.
+// mac-reconstruct picture <output.png> [--model <file> [--z-up] [--tint RRGGBB]] [--object <scan.usdz> --seat
+// m00,…,m33 …] [--photo <file>] [--pixels N] A project's picture: the object alone on the apps' stage. A project STL
+// (--z-up) in its spool's colour (--tint) or the neutral material; a scan in its own textures; a part with the scan
+// at each seat (row-major 4×4 in the part's millimetre frame, docs/protocols/seats.md); or, with no model, a photo's
+// subject cut out by Vision.
 if args.first == "picture" {
     var spec = PictureSpec()
     var rest = Array(args.dropFirst())

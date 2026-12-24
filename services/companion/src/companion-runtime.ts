@@ -141,11 +141,11 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   let mcpUpdates:McpUpdater|undefined;
   let blenderAddon:BlenderAddonRepair|undefined;
   /**
-   * PRD §8.10: every process started from the Mac's own profile runs the version an Update installed. While `current` is
-   * only the placeholder (#834), design passes, the code engine, Fusion, the Blender check and STL sizes run through the
-   * listed default printer's MCP; with no printer listed, through Counterpart's own copy (the placeholder) when it is
-   * installed, since none of them needs a printer; with neither, there is none (they say to download printer software).
-   * Printing needs a listed printer whatever this returns (ObjectService.printerListed).
+   * Every process started from the Mac's own profile runs the version an Update installed. While `current` is only
+   * the placeholder (#834), design passes, the code engine, Fusion, the Blender check and STL sizes run through the
+   * listed default printer's MCP; with no printer listed, through Counterpart's own copy (the placeholder) when it
+   * is installed, since none of them needs a printer; with neither, there is none (they say to download printer
+   * software). Printing needs a listed printer whatever this returns (ObjectService.printerListed).
    */
   const runningHandoff=():import('@scan-to-make/printer-handoff').PrinterHandoffConfig|undefined=>{
     if(!handoffConfig)return undefined;
@@ -159,12 +159,12 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     return mcpUpdates?mcpUpdates.effective('current',handoffConfig):handoffConfig;
   };
   const printerCheck=handoffConfig===undefined?undefined:createPrinterCheck(()=>runningHandoff()??handoffConfig);
-  // PRD §8.3: one long-lived MCP session per printer destination, shared by every call to it.
+  // One long-lived MCP session per printer destination, shared by every call to it.
   own(() => printerCheck?.close());
   let printerDirectory:PrinterDirectory|undefined;
   const onConnect=(destinationId:string)=>(catalog:import('@scan-to-make/printer-handoff').PrinterToolCatalog)=>printerDirectory?.connected(destinationId,catalog);
   const printHandoff=handoffConfig===undefined?undefined:createPrintHandoffServices(handoffConfig,handoffDirectory!,{pool:printerPool,destinationId:'current',onConnect:onConnect('current')});
-  // PRD §8.10: a print and an update of its printer's MCP never overlap (the phone's handoff route prints on `current`).
+  // A print and an update of its printer's MCP never overlap (the phone's handoff route prints on `current`).
   const printGate=new PrintGate();
   if(printHandoff)printHandoff.admit=()=>printGate.hold('current');
   // #827: with no printer listed, the phone's handoff route and `/v1/mcp` say so instead of reaching the placeholder MCP
@@ -189,7 +189,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   // The app's data root (~/Library/Application Support/Scan to Make), the parent of the auth directory.
   const dataRoot=remoteAuth?dirname(remoteAuth.directory):join(process.cwd(),'.counterpart');
   const companionSettings=new CompanionSettingsStore(join(dataRoot,'settings.json'));
-  // PRD §8.7: every user-visible change is one event, with its words, in <data root>/events.ndjson.
+  // Every user-visible change is one event, with its words, in <data root>/events.ndjson.
   let objectStoreForEvents:ObjectStore|undefined;
   const eventLog=remoteAuth?await new EventLog(join(dataRoot,'events.ndjson'),{context:async draft=>{
     // An event about the Mac (mcp.update.*) has no project; its words come from the draft.
@@ -203,9 +203,9 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   own(() => eventLog?.close());
   signal.throwIfAborted();
   const runtimeSettings=remoteAuth&&eventLog?new RuntimeSettings({modelAccess,emit:async draft=>{await eventLog.append(draft);}}):undefined;
-  // Settings → the code design engine (PRD §8.9): cad_status and cad_setup on the printer MCP as it runs. Set Up takes
-  // the same turn as a code pass, so it never starts while one runs.
-  // #827: with no printer yet the row is there and says to add one (it comes with the printer MCP); nothing is started.
+  // Settings → the code design engine: cad_status and cad_setup on the printer MCP as it runs. Set Up takes the same
+  // turn as a code pass, so it never starts while one runs. #827: with no printer yet the row is there and says to
+  // add one (it comes with the printer MCP); nothing is started.
   const cadSettings=eventLog?new CadSettings({calls:cadCalls(()=>runningHandoff()!),emit:async draft=>{await eventLog.append(draft);},
     lock:waitMs=>acquireBlenderLock(CODE_LOCK_PATH,{signal:AbortSignal.timeout(waitMs)}),
     unavailable:()=>runningHandoff()===undefined?NO_SOFTWARE_FOR_CODE_ENGINE:undefined}):undefined;
@@ -219,8 +219,8 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     const periodic = setInterval(prune,6*60*60*1000).unref();
     own(() => clearInterval(periodic));
   }
-  // PRD §8.10 and Settings → Printers: the updater (Update, Download) and printer setup are there with or without a
-  // printer yet; the catalog, its sessions and the busy check join them once printing is set up below.
+  // And Settings → Printers: the updater (Update, Download) and printer setup are there with or without a printer
+  // yet; the catalog, its sessions and the busy check join them once printing is set up below.
   let printerCatalog:PrinterCatalog|undefined;
   let printerDestinations:Map<string,ReturnType<typeof createPrintHandoffServices>>|undefined;
   let printerBusy:((id:string)=>Promise<boolean>)|undefined;
@@ -241,8 +241,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
       return services.get(id)?.runner.session;
     },
     // Only Counterpart's own work on that MCP right now (a send, a slice, a design pass: PrintGate holds), never the
-    // printer's state. David, Nov 6: "the printer being busy has nothing to do with a update for an mcp, and also, that
-    // print has nothing to do with counterpart right now it was printed by studio". A running print lives on the printer.
+    // printer's state. A running print lives on the printer.
     busy:inFlight(printGate,id=>printerCatalog?.canonical(id)),
     runningVersion:id=>printerDirectory?.capabilities(id)?.server.version,node:process.execPath,gate:printGate,
     // Q9: an automatic update keeps a new copy only once it starts on its own and answers counterpart/1, as Add printer… starts one.
@@ -301,8 +300,8 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
       const config=catalog.resolve(destination.id)!;
       return [destination.id,destination.id==='current'?services:createPrintHandoffServices(config,handoffDirectory!,{pool:printerPool,destinationId:destination.id,onConnect:onConnect(destination.id)})] as const;
     }));
-    // PRD §8.10: Update updates the install each printer runs, between prints. The physical printer's own report is
-    // checked with or without objects (a remote `/v1/mcp` print has no project); objects add their project check below.
+    // Update updates the install each printer runs, between prints. The physical printer's own report is checked with
+    // or without objects (a remote `/v1/mcp` print has no project); objects add their project check below.
     const live=printerDestinations, directory=new PrinterDirectory(catalog,id=>live.get(id)?.runner.session);
     printerDirectory=directory;
     printerBusy=id=>directory.printing(id);
@@ -416,7 +415,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const macName = allAddresses === '1' ? computerName() ?? (process.platform === 'linux' ? macDisplayName() : undefined) : undefined;
   // The Mac's name for people ("Mac mini"): /healthz and status.get.
   const displayName = macDisplayName();
-  // PRD §5.10: a phone on the owner's Apple Account enrols with a token the Mac app publishes to their private CloudKit.
+  // A phone on the owner's Apple Account enrols with a token the Mac app publishes to their private CloudKit.
   // CloudKit enrolment needs the signed Mac app to publish the token; no other host offers it.
   const icloud = remoteAuth?.transport === 'lan' && process.platform === 'darwin' ? new IcloudEnrolment(join(remoteAuth.directory, 'mac-id')) : undefined;
   signal.throwIfAborted();

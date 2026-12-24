@@ -105,7 +105,7 @@ struct LiveActivityPush: Encodable {
 
 ## When to send
 
-Which token to use, from PRD §8.8:
+Which token to use:
 - **`start`** uses the phone's push-to-start token, from `Activity<PrintAttributes>.pushToStartTokenUpdates`.
 - **`update` and `end`** use that activity's own token, from `activity.pushTokenUpdates`.
   - The relay adds `"input-push-token": 1` to every start. On iOS 18 and later, that's what gives a push-started activity an update token.
@@ -115,15 +115,15 @@ Which token to use, from PRD §8.8:
 |---|---|---|---|
 | `print.started` | `start` | 10 | required, e.g. "*Title* is printing" |
 | `print.status` | `update` | 5 | none |
-| `print.first-layer` / `print.milestone` | `update` | 10 when every known paired device has this print's activity (then no CloudKit event unless all recipients fail); otherwise 5 with no alert, and CloudKit alerts | the notification's own title and body; `sound: "default"` except the passive first layer (PRD §9.1, David, Nov 8) |
+| `print.first-layer` / `print.milestone` | `update` | 10 when every known paired device has this print's activity (then no CloudKit event unless all recipients fail); otherwise 5 with no alert, and CloudKit alerts | the notification's own title and body; `sound: "default"` except the passive first layer |
 | `print.resumed` | `update` | 5 | none |
 | `print.paused` | `update` | 10 | none; CloudKit owns the alert |
 | `print.done` | `end` | 10 | none; CloudKit owns the alert |
 | `print.failed` / `print.not-started` | `end` | 10 | none; CloudKit owns the alert |
-| `print.cancelled` | `end` | 10 (§8.8 doesn't name it; 10 matches the other ends) | none; CloudKit owns the alert |
+| `print.cancelled` | `end` | 10 | none; CloudKit owns the alert |
 
 The Mac leaves update/end alerts out for pauses, ends and problems: the phone's CloudKit subscription
-delivers the event with its camera frame. Progress milestones are the exception (PRD §9.1): while the
+delivers the event with its camera frame. Progress milestones are the exception: while the
 activity runs on every known paired recipient, they alert on it. The Mac persists the recipient
 decision before sending, respects saved phone choices, and retains distinct milestone alerts through
 retries and restart. Network failures and short 429/503 waits retain the alert for up to three attempts; unconfigured relays and long waits resolve the recipient as failed. A missing registration resolves after a 30-second grace period on recovery.
@@ -134,7 +134,7 @@ still accepts optional update/end alerts as part of its wire contract. If an act
 after an event, the Mac recovers the latest saved state on its next poll; a retry ends the earlier
 activity for the same project, including when that earlier token arrives late.
 
-PRD §9.1 specifies a Live Activity for `print.started`, without a separate notification banner. When
+`print.started` starts a Live Activity without a separate notification banner. When
 the relay is off, the foreground phone can start its activity locally. If activities are disabled or
 unavailable, there is no standalone start alert; first-layer, milestone, completion and problem alerts
 still use CloudKit. A remote start must contain Apple's required `alert` with a title and body, and may
@@ -164,7 +164,7 @@ Every response is JSON. Every response that tells the caller to wait carries a `
 | `410` | `{error: "token_inactive", reason}` | The token is dead (APNs `410`, or `400 BadDeviceToken`; `reason: "denied"` when it's already on the 30-day deny list). Forget it. Stop pushing to that activity and let the phone update it itself. For a push-to-start token, wait for a new one from the phone. |
 | `429` | `{error: "rate_limited", scope, retryAfterSec}` | Wait `Retry-After`, then send the **newest** state. **Never drop an `end` or a paused update**: resend it after the wait. |
 | `502` | `{error: "apns_rejected", status, reason}` | APNs refused the push for a reason retrying won't fix. For example, `DeviceTokenNotForTopic` is a token from another app or environment. Log it and drop this push. |
-| `503` | `{error: "not_configured", retryAfterSec: 3600}` | The relay has no APNs key yet. Use the phone-driven mode (§8.8, "Without the relay") and try again after an hour. |
+| `503` | `{error: "not_configured", retryAfterSec: 3600}` | The relay has no APNs key yet. Use the phone-driven mode and try again after an hour. |
 | `503` | `{error: "apns_unavailable" \| "apns_unreachable" \| "apns_auth" \| "relay_unavailable", …}` | Wait `Retry-After` (60 s, or 900 s after an APNs 5xx as Apple advises), then send the newest state. |
 
 `429` scopes:
@@ -238,16 +238,15 @@ End, sent on `print.done`. The relay adds `"dismissal-date"`, 4 hours after its 
 }
 ```
 
-## Where this goes beyond the PRD's text
+## Implementation notes
 
-Each item is either Apple's requirement or the most literal workable reading of the PRD.
 - **`input-push-token: 1` on `start`.** Apple: on iOS 18 and later, add it "to start a Live Activity and receive a new push token". Without it the Mac couldn't update a push-started activity.
 - **`alert` is required on `start`.** Apple's start requirements: "Include an `alert` in the JSON payload."
 - **`staleDate` is optional on `end`,** so an ended activity isn't marked stale.
-- **0 and `""` for data a printer doesn't report.** §9.4 lists `layer`, `totalLayers` and `stage` as always present, while §8.4 says some firmwares omit them. Non-optional Swift fields with 0 and `""` satisfy both.
+- **0 and `""` for data a printer doesn't report.** `layer`, `totalLayers`, and `stage` are non-optional Swift fields, defaulting to `0` and `""` when a firmware omits them.
 - **The 10 s spacing applies to every push on a token,** `end` included. The caller resends after `Retry-After`.
-- **The caller's `priority` is sent as is.** The relay checks that it is 5 or 10 but doesn't derive it from the event. The table above gives the PRD's mapping, plus 10 for `print.cancelled`, which the PRD doesn't name.
-- **The provider token is stored.** PRD §8.8 says the relay's "only state is rate-limit counters". The Durable Object also keeps the current APNs provider JWT, which expires within an hour.
+- **The caller's `priority` is sent as is.** The relay checks that it is 5 or 10 but doesn't derive it from the event; the table above lists the caller's mapping.
+- **The provider token is stored.** In addition to rate-limit counters, the Durable Object keeps the current APNs provider JWT, which expires within an hour.
   - That way every isolate shares one token, and a restart doesn't mint a new one sooner than Apple's 20-minute rule allows.
   - It is a credential the relay signs itself, not user data.
 - **`APNS_ORIGIN` var.** It is unset in production. It allows only the APNs sandbox host or a loopback origin, for the smoke test.

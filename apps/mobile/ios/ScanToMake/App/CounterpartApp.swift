@@ -47,7 +47,7 @@ extension EnvironmentValues {
     @Entry var powerBudget: PowerBudget = .normal
 }
 
-/// Counterpart for iPhone and iPad: a SwiftUI app, no other runtime (PRD §3).
+/// Counterpart for iPhone and iPad: a SwiftUI app, no other runtime.
 @main
 struct CounterpartApp: App {
     @UIApplicationDelegateAdaptor(MobileNotifications.self) private var notifications
@@ -124,9 +124,9 @@ struct CounterpartApp: App {
     }
 }
 
-/// Which first-run step shows (PRD §5.10). A paired phone always shows Home, whatever else is undecided:
-/// Welcome is only for an unpaired first launch, and the notifications question only comes straight after
-/// pairing on this phone. Nothing here waits on the system, so no state can leave the window empty.
+/// Which first-run step shows. A paired phone always shows Home, whatever else is undecided: Welcome is only for an
+/// unpaired first launch, and the notifications question only comes straight after pairing on this phone. Nothing
+/// here waits on the system, so no state can leave the window empty.
 enum FirstRunStep: Equatable {
     case loading, welcome, pair, notify, home
 

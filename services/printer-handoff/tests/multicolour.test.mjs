@@ -27,8 +27,8 @@ const designed = Buffer.from(zipSync({
     <part id="2" subtype="normal_part"><metadata key="name" value="letters"/><metadata key="extruder" value="2"/></part></object></config>`),
 }));
 
-// Which filaments a plate prints is the MCP's to say (list_3mf_plates `filaments`, PRD §8.0): Counterpart reads no
-// project filament metadata itself. The answer is checked field by field; an MCP without it is older, not wrong.
+// Which filaments a plate prints is the MCP's to say (list_3mf_plates `filaments`): Counterpart reads no project
+// filament metadata itself. The answer is checked field by field; an MCP without it is older, not wrong.
 test('the MCP\u2019s per-plate filaments are read as it gives them, and a malformed list is no answer', () => {
   const listed = modelPlatesFrom({plates: [
     {index: 0, name: 'Screws', objects: [], sliced: false, filaments: [{index: 3, colour: '#ff0000', material: 'PLA', filament_id: 'GFA00', name: 'Gear'}]},

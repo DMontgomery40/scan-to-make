@@ -20,8 +20,9 @@ final class PrinterSetupTests: XCTestCase {
         XCTAssertNil(catalog.destination(for: "Printer"), "A matching display name is not identity evidence")
     }
 
-    /// Review F2 (Nov 10): a project's printer saved under its other MCP's id is the same printer. The Mac app's
-    /// `ObjectsModel.printer(for:)` calls this; only the Xcode scheme compiles that file, so the member is tested here.
+    /// Review F2: a project's printer saved under its other MCP's id is the same printer. The Mac app's
+    /// `ObjectsModel.printer(for:)` calls this; only the Xcode scheme compiles that file, so the member is tested
+    /// here.
     func testCatalogResolvesAPrinterSavedUnderItsOtherMCPsId() throws {
         let catalog = try JSONDecoder().decode(PrinterCatalog.self, from: Data("""
         {"defaultDestinationId":"other","destinations":[
@@ -136,7 +137,8 @@ final class PrinterSetupTests: XCTestCase {
         XCTAssertEqual(ControlClient.timeout(for: "printers.check"), 70, "Check runs for up to 60 s on the companion")
     }
 
-    /// PRD §8.0 item 6: the slicer settings and update notes come from the MCPs (`counterpart_setup_fields`), and the form sends them.
+    /// Item 6: the slicer settings and update notes come from the MCPs (`counterpart_setup_fields`), and the form
+    /// sends them.
     func testTheSlicerSettingsTheMCPDeclaresReachTheForm() throws {
         let options = try JSONDecoder().decode(PrinterSetupOptions.self, from: Data("""
         {"types":[],"models":{},"serialModels":{"01P":"p1s"},"updates":[{"package":"mcp-3d-printer-server","message":"Update mcp-3D-printer-server in Settings → Printers so Counterpart can set up printers with it."}],

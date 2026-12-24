@@ -6,9 +6,9 @@ import CounterpartKit
 /// Owns notification registration and routing, including a tap that launched the app before SwiftUI
 /// attached its model. The system permission is requested by the existing onboarding/settings UI.
 ///
-/// The buttons (PRD §9.1, §9.2) come from `NotificationActions`. Background ones (It Works, Needs Changes…,
-/// Ask for Changes…, Best Guess, Pause, Resume) make the same companion call as the app's own buttons, or, when
-/// the Mac can't be reached at all, write the same command to iCloud (§9.3). The others open the app.
+/// The buttons come from `NotificationActions`. Background ones (It Works, Needs Changes…, Ask for Changes…, Best
+/// Guess, Pause, Resume) make the same companion call as the app's own buttons, or, when the Mac can't be reached at
+/// all, write the same command to iCloud (§9.3). The others open the app.
 @MainActor final class MobileNotifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     private weak var app: AppModel?
     private var pending: AppRoute?
@@ -88,9 +88,9 @@ import CounterpartKit
         }
     }
 
-    /// While the app is open, a notification shows unless the screen already shows its project: that project's
-    /// page or its Printing screen (PRD §9.2: suppress only what the app already showed). Anywhere else (Home,
-    /// Settings, another project's Print sheet) it shows as a banner.
+    /// While the app is open, a notification shows unless the screen already shows its project: that project's page
+    /// or its Printing screen (suppress only what the app already showed). Anywhere else (Home, Settings, another
+    /// project's Print sheet) it shows as a banner.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,

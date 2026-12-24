@@ -1,9 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// Settings → Keep on this iPhone (on-device-library.md): what the phone keeps of the Mac's projects so it shows them with
-/// the Mac away, how much space that takes, and Clear. David, Nov 11: "maybe just let them (and iPhone people all people)
-/// just choose? Doesn't seem hard."
+/// Settings → Keep on this iPhone (on-device-library.md): what the phone keeps of the Mac's projects so it shows them
+/// with the Mac away, how much space that takes, and Clear.
 struct LibrarySettingsSection: View {
     @Environment(AppModel.self) private var app
     @State private var confirmClear = false

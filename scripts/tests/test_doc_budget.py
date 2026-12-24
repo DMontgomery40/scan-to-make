@@ -1,4 +1,4 @@
-"""Verify doc_budget catches size bloat, retired PRDs, dated quotes, expiring model names, duplicate labels, and added dated rule comments."""
+"""Verify doc_budget enforces full-tree doc caps, retired PRDs, dated quotes, model names, duplicate labels, and code comments."""
 import lane_isolation  # noqa: F401
 import pathlib
 import shutil
@@ -66,37 +66,39 @@ class DocBudgetTests(unittest.TestCase):
         bad = doc_budget.check('HEAD', cwd=repo)
         self.assertTrue(any('no ai attribution' in b for b in bad), bad)
 
-    def test_diff_blocks_newly_added_dated_rule_and_prd_comments_in_code(self):
+    def test_full_tree_blocks_dated_rule_and_prd_comments_in_code(self):
         repo = make_repo(self, {
             'AGENTS.md': '# Repo\n',
-            'apps/mobile/ios/PrintSheet.swift': '// Existing legacy comment (Nov 5): old\nstruct PrintSheet {}\n',
-        })
-        base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-        commit_files(repo, {
             'apps/mobile/ios/PrintSheet.swift': (
-                '// Existing legacy comment (Nov 5): old\n'
                 '// What will print (Nov 5): never show a design render\n'
                 '// Matches PRD §5.4 and David, Nov 9 guidance\n'
+                '// Nov 11, David: avoid duplicate AR controls\n'
+                '// Broken ref: docs/design/overhaul/on-device-library.md\n'
+                '// David,\n'
+                '// Nov 15: wrapped quote\n'
                 'struct PrintSheet {}\n'
             ),
-        }, 'add rule comments')
-        bad = doc_budget.check('HEAD', base=base, cwd=repo)
-        self.assertTrue(any('dated rule comment' in b and 'PrintSheet.swift:2' in b for b in bad), bad)
-        self.assertTrue(any('retired PRD' in b and 'PrintSheet.swift:3' in b for b in bad), bad)
+            'packages/contracts/fixtures/sample.json': '{"about": "David, Nov 11: dark stage"}\n',
+        })
+        bad = doc_budget.check('HEAD', cwd=repo)
+        self.assertTrue(any('dated rule comment' in b and 'PrintSheet.swift:1' in b for b in bad), bad)
+        self.assertTrue(any('retired PRD' in b and 'PrintSheet.swift:2' in b for b in bad), bad)
+        self.assertTrue(any('dated David quote' in b and 'PrintSheet.swift:2' in b for b in bad), bad)
         self.assertTrue(any('dated David quote' in b and 'PrintSheet.swift:3' in b for b in bad), bad)
-        # Untouched legacy line 1 is not blamed on unrelated PRs
-        self.assertFalse(any('PrintSheet.swift:1' in b for b in bad), bad)
+        self.assertTrue(any('docs/design/overhaul' in b and 'PrintSheet.swift:4' in b for b in bad), bad)
+        self.assertTrue(any('dated David quote across lines' in b and 'PrintSheet.swift:5' in b for b in bad), bad)
+        self.assertTrue(any('dated David quote in fixture' in b and 'sample.json:1' in b for b in bad), bad)
 
-    def test_diff_allows_normal_code_comments_and_dates_in_strings(self):
-        repo = make_repo(self, {'AGENTS.md': '# Repo\n', 'apps/mac/View.swift': 'let x = 1\n'})
-        base = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
-        commit_files(repo, {
+    def test_allows_normal_code_comments_and_dates_in_strings(self):
+        repo = make_repo(self, {
+            'AGENTS.md': '# Repo\n',
             'apps/mac/View.swift': (
                 '// Render the preview with the selected spool tint.\n'
                 'let sampleLabel = "Printed (Nov 5)"\n'
+                'let fixture = ["deviceName": "David\'s iPad", "lastSeenAt": "2026-10-31T09:00:00Z"]\n'
             ),
-        }, 'normal comment and string')
-        self.assertEqual(doc_budget.check('HEAD', base=base, cwd=repo), [])
+        })
+        self.assertEqual(doc_budget.check('HEAD', cwd=repo), [])
 
 
 if __name__ == '__main__':

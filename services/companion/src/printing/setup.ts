@@ -15,7 +15,7 @@ import {CHOSEN_NAME_MARKER, changeProfiles, findBambuRoute, newProfileId, readPr
 
 /**
  * Settings → Printers: both printer MCPs, whether this Mac has each, and Download for one it hasn't. The MCPs are
- * the backend: Counterpart only finds and installs them (PRD §8.10's npm staging and swap, through McpUpdater).
+ * the backend: Counterpart only finds and installs them ('s npm staging and swap, through McpUpdater).
  */
 export const MCP_PACKAGES: readonly {package: PrinterBackend; label: string; description: string}[] = [
   {package: 'bambu-printer-mcp', label: 'bambu-printer-mcp', description: 'Bambu Lab printers'},
@@ -658,7 +658,7 @@ export class PrinterSetup {
   /**
    * `printers.discover`: configured MCP folders on this Mac, and the printers each MCP finds on the network itself
    * (`counterpart_discover_printers`), asked one MCP at a time so two never listen on the same port. A printer both
-   * MCPs find is listed once, with the MCP listed first for its kind (PRD §8.2). About 4 s per MCP.
+   * MCPs find is listed once, with the MCP listed first for its kind. About 4 s per MCP.
    */
   discover(): Promise<{found: SetupCandidate[]; network: DiscoveryNetwork; options: SetupOptions}> { return this.#tracked(() => this.#discover()); }
   async #discover(): Promise<{found: SetupCandidate[]; network: DiscoveryNetwork; options: SetupOptions}> {

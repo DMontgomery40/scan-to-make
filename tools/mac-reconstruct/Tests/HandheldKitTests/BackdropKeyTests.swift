@@ -3,7 +3,7 @@ import CoreGraphics
 import AppKit
 @testable import HandheldKit
 
-/// The rig backdrop key (BackdropKey): David's lime panel on the Nov 14 DAD scan, and the cases that must not be keyed.
+/// Tests for the rig backdrop key (`BackdropKey`).
 final class BackdropKeyTests: XCTestCase {
     /// A 120×80 photo: the panel's colour on the right half, a black letter and the wood base on the left, measured
     /// colours from the Nov 14 photos. Depth (60×40): the letter and base at 0.17 m, the panel at `panelDepth`.
@@ -86,8 +86,8 @@ final class BackdropKeyTests: XCTestCase {
         XCTAssertTrue(kept(frame, 65, 40), "the letter")
     }
 
-    /// The panel seen through a letter's counter reads at the letter's depth (the LiDAR can't resolve a hole a few cells
-    /// wide; per-pixel depth closed the A's counters on David's Nov 8 scan). A region of the colour that small is keyed.
+    /// The panel seen through a letter's counter reads at the letter's depth (the LiDAR can't resolve a hole a few
+    /// cells wide). A region of the colour that small is keyed.
     func testThePanelSeenThroughACounterTooSmallForTheDepthIsStillKeyed() throws {
         let (image, depth) = try scene(panel: (160, 147, 31), panelDepth: 0.41, counter: true)
         let frame = try BackdropKey.key(image: image, depth: depth)

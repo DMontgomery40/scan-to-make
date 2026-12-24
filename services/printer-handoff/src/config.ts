@@ -118,7 +118,7 @@ export const printerSlicerSchema = z.strictObject({
   /** One `#RRGGBB` or `#RRGGBBAA` per filament in order, `;`-separated — `slice_stl`'s `filament_colours` shape. */
   filamentColours: z.string().regex(/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?(;#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?){0,63}$/).optional(),
   templateName: z.string().trim().min(1).max(256).optional(),
-  /** The print sheet's quality and strength (PRD §8.5), passed to slice_stl as chosen: the MCP owns the numbers (PRD §8.0). */
+  /** The print sheet's quality and strength, passed to slice_stl as chosen: the MCP owns the numbers. */
   quality: z.enum(['draft', 'standard', 'fine']).optional(),
   strength: z.enum(['standard', 'strong', 'max']).optional(),
   /** A printer config's own explicit process values, passed through unchanged. */
@@ -163,7 +163,7 @@ export const printerHandoffConfigSchema = z.strictObject({
   selection: printerSelectionSchema.optional(),
   slicer: printerSlicerSchema.optional(),
   print: printerPrintOptionsSchema.optional(),
-  /** Whether the Mac app's printer check tests the camera. Never used to check the bed (PRD §5.6). */
+  /** Whether the Mac app's printer check tests the camera. Never used to check the bed. */
   cameraSnapshot: z.boolean().optional(),
   timeouts: printerTimeoutsSchema.optional(),
 });

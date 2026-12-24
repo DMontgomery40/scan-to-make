@@ -7,8 +7,8 @@ import CounterpartKit
 import ControlKit
 #endif
 
-/// New Project on the Mac (PRD §7.2): the detail becomes the drop target. Drop photos, an STL, 3MF or USDZ, or
-/// just say what you need. It shows on the phone too, because the phone reads the same projects.
+/// New Project on the Mac: the detail becomes the drop target. Drop photos, an STL, 3MF or USDZ, or just say what you
+/// need. It shows on the phone too, because the phone reads the same projects.
 struct NewProjectPane: View {
     @ObservedObject var model: ObjectsModel
     let close: () -> Void
@@ -40,7 +40,7 @@ struct NewProjectPane: View {
 
     private var available: Bool { model.capabilities?.objectsCreate == true }
     private var empty: Bool { request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && files.isEmpty }
-    /// PRD §8.11: a model page's link in the request. The project prints what the designer published.
+    /// A model page's link in the request. The project prints what the designer published.
     private var link: URL? { ModelLink.find(in: request) }
 
     var body: some View {
@@ -82,8 +82,8 @@ struct NewProjectPane: View {
                             .buttonStyle(.glassProminent).controlSize(.extraLarge).keyboardShortcut(.defaultAction)
                             .disabled(!available || starting || (seed == nil ? empty : scanUse == nil || (scanUse == "fit" && (wordless || fitChoice.missing != nil))))
                     }
-                    // Or start from a starter: New Project is where a Mac with projects goes to start something
-                    // (PRD §5.11). Adding one opens it, which closes this pane.
+                    // Or start from a starter: New Project is where a Mac with projects goes to start something.
+                    // Adding one opens it, which closes this pane.
                     Divider().padding(.vertical, 6)
                     StarterProjectsView { try await model.addStarter($0) }
                 }

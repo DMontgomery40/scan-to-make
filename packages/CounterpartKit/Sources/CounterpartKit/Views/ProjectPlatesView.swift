@@ -63,8 +63,8 @@ public struct ProjectPlatesView<Thumbnail: View>: View {
     }
 }
 
-/// The plate a Print sheet prints, and the way to change it there (David, Nov 6: the sheet opened on plate 1 and he
-/// couldn't switch it). Choosing selects that plate in the companion; the estimate, pictures and colours follow it.
+/// The plate a Print sheet prints, and the way to change it there. Choosing selects that plate in the companion; the
+/// estimate, pictures and colours follow it.
 @available(iOS 26.0, macOS 26.0, *)
 public struct ProjectPlatePicker: View {
     let project: Project

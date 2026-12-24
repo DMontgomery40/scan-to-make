@@ -1,8 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// The projects and printers the paired Mac has, kept current while they're on screen: the event long poll
-/// when the Mac serves it (PRD §8.7), and a refresh every few seconds while anything runs otherwise.
+/// The projects and printers the paired Mac has, kept current while they're on screen: the event long poll when the
+/// Mac serves it, and a refresh every few seconds while anything runs otherwise.
 @MainActor @Observable final class ProjectsStore {
     let mac: MacConnection
     let pairingClient: PairingClient
@@ -148,8 +148,9 @@ import CounterpartKit
         #endif
     }
 
-    /// Every change of an MCP update's state, from an event or an Update reply. A wait or an update under way that hears
-    /// nothing more becomes a sentence and Update and Move are offered again (PRD §8.10: nothing in an update waits forever).
+    /// Every change of an MCP update's state, from an event or an Update reply. A wait or an update under way that
+    /// hears nothing more becomes a sentence and Update and Move are offered again (nothing in an update waits
+    /// forever).
     func recordMCPUpdate(_ mcpId: String, _ progress: MCPUpdateProgress?) {
         mcpUpdates[mcpId] = progress
         let phase: MCPUpdateWaits.Phase? = progress?.state == "waiting" ? .waiting : progress?.state == "started" ? .started : nil
@@ -395,7 +396,7 @@ import CounterpartKit
         }
     }
 
-    /// The Mac keeps Project Settings (PRD §5.4): status, Did it fit?, Done.
+    /// The Mac keeps Project Settings: status, Did it fit?, Done.
     var projectSettings: Bool { macCapabilities.contains("projectSettings") }
     var projectRename: Bool { macCapabilities.contains("projectRename") }
 
@@ -712,7 +713,7 @@ import CounterpartKit
     nonisolated static let macNameKey = "CounterpartMacName"
 }
 
-/// A printer MCP's update, in words (PRD §8.10).
+/// A printer MCP's update, in words.
 struct MCPUpdateProgress: Equatable {
     /// started, waiting, done, failed, current, unresolved, and unheard (a wait that heard nothing more)
     var state: String
@@ -744,15 +745,13 @@ struct MCPUpdateProgress: Equatable {
         }
     }
     var isRunning: Bool { state == "started" || state == "waiting" }
-    /// Work under way now, shown with a spinner. Waiting for a print can take hours: that is the sentence alone (Nov 6).
+    /// Work under way now, shown with a spinner. Waiting for a print can take hours: that is the sentence alone.
     var isWorking: Bool { state == "started" }
 }
 
-/// The 3D models a project page draws (its result, its scan), fetched by the store rather than the page. Nov 10: every
-/// "What you scanned" on David's phone was blank: the download belonged to the page, so leaving it cancelled a transfer
-/// that buffered the whole file first, a failure was swallowed, and nothing tried again. Here a download outlives the
-/// page that asked for it, runs once per file and project version (the files are cached per version, as before), starts
-/// again by itself after a dropped link, and says how it ended, so the page keeps the Mac's picture and says why.
+/// The 3D models a project page draws (its result, its scan), fetched by the store rather than the page.
+/// A download outlives the page that asked for it, runs once per file and project version (the files are cached per
+/// version), retries after a dropped link, and reports how it ended so the page keeps the Mac's picture and says why.
 @MainActor @Observable final class ModelFiles {
     /// `failed`: it didn't come (a dropped link, a timeout), tried again by itself when the link returns. `refused`: the Mac
     /// answered and would not give it (not found, not allowed, any refusal but size). `tooLarge`: too large for a phone.

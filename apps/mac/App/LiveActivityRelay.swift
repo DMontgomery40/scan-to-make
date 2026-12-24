@@ -6,11 +6,10 @@ import enum CounterpartKit.SettingsSchema
 import ControlKit
 #endif
 
-/// The Live Activity relay client (PRD §8.8, services/relay/docs.md). On by default in production-signed builds
-/// (David, Nov 8); a choice made in Settings wins. One push in flight per token.
-/// Statuses coalesce; distinct milestone alerts wait in order and their decisions survive a restart.
-/// An end or a pause is never dropped: after a 429 it is sent again once the wait is over, and when the relay can't be
-/// reached it is sent again with a growing wait (`RelayRetry`).
+/// The Live Activity relay client (services/relay/docs.md). On by default in production-signed builds; a choice made
+/// in Settings wins. One push in flight per token. Statuses coalesce; distinct milestone alerts wait in order and
+/// their decisions survive a restart. An end or a pause is never dropped: after a 429 it is sent again once the wait
+/// is over, and when the relay can't be reached it is sent again with a growing wait (`RelayRetry`).
 @MainActor final class LiveActivityRelay {
     static let enabledKey = "relay.enabled"
     static let urlKey = "relay.url"

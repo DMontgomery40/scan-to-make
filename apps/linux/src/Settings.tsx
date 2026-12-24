@@ -163,7 +163,7 @@ export function Settings({
     </Modal>
   );
 }
-/** #799, PRD §6.1: Export Diagnostics on Linux, beside the guide; the same companion part the Mac's ZIP holds. */
+/** #799, Export Diagnostics on Linux, beside the guide; the same companion part the Mac's ZIP holds. */
 function Diagnostics() {
   const [saved, setSaved] = useState("");
   return (
@@ -527,7 +527,7 @@ export function ModelAccess() {
     </>
   );
 }
-/** The printer MCP's code design engine (PRD §8.9): its cad_status, and Set Up (cad_setup), run by the companion. */
+/** The printer MCP's code design engine: its cad_status, and Set Up (cad_setup), run by the companion. */
 function CodeEngine() {
   const [view, setView] = useState<CodeEngineView>();
   const [error, setError] = useState("");
@@ -878,8 +878,8 @@ function Printers({
                   const r = await call<{
                     update?: { state: string; found?: string };
                   }>("printers.installMcp", { package: pkg.package });
-                  // A download that waits or starts gets the same clock as Update and Move: one that never hears
-                  // back says so instead of "started" forever (PRD §8.10).
+                  // A download that waits or starts gets the same clock as Update and Move: one that never hears back
+                  // says so instead of "started" forever.
                   setNotice(
                     pkg.appMcpId,
                     r.update?.found ?? r.update?.state ?? "Already installed.",

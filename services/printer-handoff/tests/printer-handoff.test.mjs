@@ -266,7 +266,7 @@ test('bambu sequence slices, inspects and prints after phone confirmation, with 
   assert.equal(result.inspection.tool, 'inspect_print_file');
   assert.equal(result.print.dispatch, 'started');
   const calls = (await f.calls()).filter(entry => entry.tool);
-  // PRD §5.6: no camera_snapshot of the plate before printing; Bambu's own bed levelling finds a full plate.
+  // No camera_snapshot of the plate before printing; Bambu's own bed levelling finds a full plate.
   assert.deepEqual(calls.map(entry => entry.tool), ['slice_stl', 'inspect_print_file', 'print_3mf']);
   assert.deepEqual(calls[0].arguments, {
     stl_path: f.stlPath, bambu_model: 'p1s', nozzle_diameter: '0.4',
@@ -556,7 +556,7 @@ test('an upload that never reached the printer is a certain non-start, not an un
 test('the refusal is read from the code, never the words: an MCP without the code is not trusted as a refusal', async t => {
   const f = await setup(t, {dispatch:'preflight-error-wording'});
   await assert.rejects(f.runner.run({stlPath:f.stlPath}), error => {
-    assert.notEqual(error.code, 'printer-not-ready', 'matching the message is the MCP\'s job (PRD §8.0)');
+    assert.notEqual(error.code, 'printer-not-ready', 'matching the message is the MCP\'s job');
     return true;
   });
 });
@@ -867,7 +867,7 @@ test("the slicer's verdict is read from the MCP's slicer_report, and an MCP that
   assert.deepEqual(slicerReport({slicer_report: {failed: true, message: 'The slicer couldn\'t slice this model.', slicer_message: 'Failed slicing the model.'}}),
     {failed: true, message: 'The slicer couldn\'t slice this model.', slicerMessage: 'Failed slicing the model.'}, 'the slicer\'s own words, for the log');
   assert.equal(slicerReport({slicer_report: {message: 'no verdict'}}), undefined, 'a report without its verdict is none');
-  // Counterpart never reads result.json itself (PRD §8.0 item 9): an MCP from before slicer_report is refused, never trusted.
+  // Counterpart never reads result.json itself: an MCP from before slicer_report is refused, never trusted.
   assert.equal(lacksSlicerReport({path: '/x.3mf', slicer_result: {return_code: 0}}), true);
   assert.equal(lacksSlicerReport({path: '/x.3mf'}), false, 'a slicer without a result.json');
   const f = await setup(t, {slicerResult: 'lay-flat-floating-cantilever', noSlicerReport: true});
@@ -922,7 +922,7 @@ test("another choice, a decline or a timeout on Counterpart's question stops bef
   assert.equal(estimate.seen.length, 0, 'an estimate slices without asking');
 });
 
-test("an estimate returns its exact sliced file and the MCP's preview of it; Print sends that file, never a fresh slice (Nov 5)", async t => {
+test("an estimate returns its exact sliced file and the MCP's preview of it; Print sends that file, never a fresh slice", async t => {
   const {createHash} = await import('node:crypto');
   const slicedBytes = zipSync({'Metadata/plate_1.gcode': strToU8('; the previewed slice')});
   const f = await setup(t, {settings: true, slicedBytes});
@@ -992,8 +992,7 @@ test("a designer's 3MF prints with its own process only when the MCP says so, as
     {source_path: designer, bambu_model: 'p1s', nozzle_diameter: '0.4', slicer_profile: '/p/mine.json'});
 });
 
-// A designer's 3MF keeps its own plates (David, Nov 6: "if i download the 3d scanning rig ... and open it in bambu, it
-// just shows up as six plates. BEFORE slicing"). The plates come from the MCP's list_3mf_plates, never from the app.
+// A designer's 3MF keeps its own plates. The plates come from the MCP's list_3mf_plates, never from the app.
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNgYGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC', 'base64');
 const sixPlates = () => {
   const plate = n => `<plate><metadata key="plater_id" value="${n}"/><metadata key="plater_name" value="Plate ${n} parts"/><model_instance><metadata key="object_id" value="${n}"/></model_instance></plate>`;

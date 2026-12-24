@@ -6,10 +6,10 @@ import CounterpartKit
 import ControlKit
 #endif
 
-/// Delivery (PRD §8.8): the companion logs every user-visible change; this loop turns each one into a Mac
-/// notification (per Settings), CloudKit records for the phone away from home, and Live Activity pushes through the
-/// relay when one is configured. It also keeps the Mac awake while a pass or a print runs, and runs the phone's
-/// commands that arrive through CloudKit (§9.3).
+/// Delivery: the companion logs every user-visible change; this loop turns each one into a Mac notification (per
+/// Settings), CloudKit records for the phone away from home, and Live Activity pushes through the relay when one is
+/// configured. It also keeps the Mac awake while a pass or a print runs, and runs the phone's commands that arrive
+/// through CloudKit (§9.3).
 @MainActor final class EventRelay {
     static let shared = EventRelay()
 
@@ -99,7 +99,7 @@ import ControlKit
         // The window shows this read too, in order with its own: a `pass.*` event changes the badge at once.
         guard let (list, extras) = await readProjects(client) else { return false }
         projects = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
-        // The ~/Downloads watch follows the projects' Asks while no window is open, too (PRD §8.11).
+        // The ~/Downloads watch follows the projects' Asks while no window is open, too.
         DownloadsWatcher.shared.follow(extras, projects:list)
         projectsReadAt = Date()
         awake.set(busy: list.contains(where: ObjectWords.isBusy))
@@ -111,11 +111,11 @@ import ControlKit
         let prefs = NotificationPrefs(defaults: defaults)
         let now = Date()
         for (index, event) in events.enumerated() {
-            // A setting changed on either device (PRD §5.9): read it and apply it here.
+            // A setting changed on either device: read it and apply it here.
             if event.type == "settings.changed" { await CompanionSettingsModel.shared.changed(event) }
             // The default printer isn't among those values: it comes with the printers (#913).
             if event.changesDefaultPrinter { await AppModels.objects.refreshPrinters() }
-            // An MCP update (PRD §8.10): Settings shows it; when it finished, the printers are read again for the version.
+            // An MCP update: Settings shows it; when it finished, the printers are read again for the version.
             if PrinterUpdates.shared.apply(event) { await AppModels.objects.refresh() }
             let project = event.projectId.flatMap { projects[$0] }
             let later = events[(index + 1)...].filter { $0.projectId == event.projectId }.map(\.type)
@@ -125,8 +125,8 @@ import ControlKit
                 notified.insert(event.id)
             }
             let frame = event.frame.flatMap { project?.projectFile($0) }
-            // A milestone while the print's Live Activity runs alerts on the activity instead (David, Nov 8): no CloudKit
-            // event, so no separate notification. Without a running activity it is a notification as before.
+            // A milestone while the print's Live Activity runs alerts on the activity instead: no CloudKit event, so
+            // no separate notification. Without a running activity it is a notification as before.
             let onActivity = await relay.alertMilestone(event, title: project?.words.title ?? event.title, client: client,
                                                         cloudTokens: cloud.deviceTokens)
             if event.notify != "none", !onActivity { await cloud.save(event, frame: frame) }
@@ -176,9 +176,9 @@ import ControlKit
     }
 }
 
-/// Mac notifications (PRD §9.1, Mac column), with the event's frame attached and one thread per project.
-/// Each carries the buttons for its moment (PRD §9.1, §5.4: "Did it fit?" answered from the done notification),
-/// shared with the iPhone (`NotificationActions`).
+/// Mac notifications (Mac column), with the event's frame attached and one thread per project. Each carries the
+/// buttons for its moment ("Did it fit?" answered from the done notification), shared with the iPhone
+/// (`NotificationActions`).
 @MainActor final class MacNotifier: NSObject, UNUserNotificationCenterDelegate {
     var runCommand: ((PhoneCommand) async -> (Bool, String))?
 
@@ -270,7 +270,7 @@ import ControlKit
     }
 }
 
-/// Keeps the Mac from idle-sleeping while a pass or a print runs (PRD §7.6), and lets it sleep otherwise.
+/// Keeps the Mac from idle-sleeping while a pass or a print runs, and lets it sleep otherwise.
 @MainActor final class AwakeKeeper {
     private var activity: NSObjectProtocol?
     private var busy = false

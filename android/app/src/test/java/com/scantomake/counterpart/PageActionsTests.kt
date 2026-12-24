@@ -18,8 +18,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** PRD §5.4 One main action (board U17). The table is CounterpartKit's `Fixtures/main-actions.json`, read by the
- *  iPhone, Mac and Linux suites too: the same decision on every layout. */
+/**
+ * One main action (board U17). The table is CounterpartKit's `Fixtures/main-actions.json`, read by the iPhone, Mac
+ * and Linux suites too: the same decision on every layout.
+ */
 class PageActionsTests {
     private data class Row(val number: Int, val name: String, val sending: Boolean, val projectSettings: Boolean, val project: Project, val main: String?, val others: List<String>,
                            val printWords: String?, val printPlace: String?, val printNote: String?)

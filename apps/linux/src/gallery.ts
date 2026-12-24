@@ -1,10 +1,10 @@
 import type { Project } from "./types";
 
 /**
- * The pictures at the top of a project's page (PRD §5.4 Pictures), derived from its data, in order. Port of
- * CounterpartKit `ProjectGallery`; Swift, Android and this read `packages/contracts/fixtures/project-gallery.json`.
- * Paths are the companion's (`model.stl`, `renders/…`, `scan/…`, `pictures/…`); `filePath` maps them to the
- * project folder this app reads.
+ * The pictures at the top of a project's page, derived from its data, in order. Port of CounterpartKit
+ * `ProjectGallery`; Swift, Android and this read `packages/contracts/fixtures/project-gallery.json`. Paths are the
+ * companion's (`model.stl`, `renders/…`, `scan/…`, `pictures/…`); `filePath` maps them to the project folder this
+ * app reads.
  */
 export type GalleryKind = "part" | "plate" | "together" | "scan";
 export type Seat = { name?: string; translationMm: number[]; rotationDeg: number[] };
@@ -75,7 +75,8 @@ export function printableParts(p: Project): PrintablePart[] {
   const mesh = partMesh(p);
   if (!mesh) {
     // A designer's 3MF has no merged mesh: the computer's drawing of all the file's objects first, as on the other
-    // clients (Nov 10). Always an entry (review B2 on #539): with no picture yet ("") the stage says it is coming or that it can't be had.
+    // clients. Always an entry (review B2 on #539): with no picture yet ("") the stage says it is coming or that it
+    // can't be had.
     const render = p.pictures?.part ?? (current.renders[0] ? renderPath(current.renders[0]) : plates[0]?.thumbnail) ?? "";
     return [{ id: "result", label, drawing: { picture: render }, colour: "own", sizeMm: current.sizeMm }];
   }
@@ -121,11 +122,11 @@ export function partMesh(p: Project): string | undefined {
 }
 
 /**
- * What the stage's AR opens for an entry, as a project path (CounterpartKit `ProjectGallery.Entry.ar`, #840): the one
- * rule every client derives from the project's own state. A part that turns in 3D offers the STL its stage turns, a scan
- * its own USDZ; Together, a plate, a part shown as a picture and a handheld STL scan offer none. Linux shows no AR
- * control (PRD §6.1). For the shared cases the value is the iPhone's; the iPhone alone also reads a scan's file sizes and
- * names the phone's preview under a too-large rebuild, which Linux, with no AR control, has no use for.
+ * What the stage's AR opens for an entry, as a project path (CounterpartKit `ProjectGallery.Entry.ar`, #840): the
+ * one rule every client derives from the project's own state. A part that turns in 3D offers the STL its stage
+ * turns, a scan its own USDZ; Together, a plate, a part shown as a picture and a handheld STL scan offer none. Linux
+ * shows no AR control. For the shared cases the value is the iPhone's; the iPhone alone also reads a scan's file
+ * sizes and names the phone's preview under a too-large rebuild, which Linux, with no AR control, has no use for.
  */
 export function ar(entry: GalleryEntry): string | undefined {
   // #845: a design drawn part by part (a part, or a kit's plate) opens AR from its parts; `ar` names the first.
@@ -188,8 +189,8 @@ export function sizeText(entry: GalleryEntry): string | undefined {
 
 /**
  * The project's picture everywhere (cards, the sidebar, search): the gallery's first entry drawn by the computer as
- * the object alone on the stage (`picture`); until then a designer's plate or a design's render; never a photo of the
- * room (David, Nov 10). Undefined shows the placeholder.
+ * the object alone on the stage (`picture`); until then a designer's plate or a design's render; never a photo of
+ * the room. Undefined shows the placeholder.
  */
 export function picturePath(p: Project): string | undefined {
   const plate = p.plates?.find((item) => item.selected)?.thumbnail ?? p.plates?.[0]?.thumbnail;
@@ -238,7 +239,7 @@ export function filePath(p: Project, path: string): string {
 
 /** A fit part made before passes said where the scanned object sits: the computer can find it. */
 export function canLocate(p: Project): boolean {
-  // Only for a USDZ scan, the one frame Together is drawn in today (PRD §6.1).
+  // Only for a USDZ scan, the one frame Together is drawn in today.
   return p.kind === "fit" && !!p.scan?.toLowerCase().endsWith(".usdz") && !!p.current && p.current.model.toLowerCase().endsWith(".stl") && !p.current.seats?.length
     && p.state !== "printing" && p.state !== "touching-up";
 }

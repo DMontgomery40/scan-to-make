@@ -273,9 +273,8 @@ final class HandheldKitTests: XCTestCase {
         XCTAssertEqual(unpairedEdges(cut.corners), 0, "watertight and consistently wound")
     }
 
-    /// The rig's stand joined under the plate (David's Nov 8 scan, backdrop keyed): the plate is no longer in the
-    /// model's bottom half (here at 55% of its height, as on Nov 8), and it is still found; plate and stand go, the
-    /// object stays.
+    /// The rig's stand joined under the plate: the plate is no longer in the model's bottom half (here at 55% of its
+    /// height, as previously), and it is still found; plate and stand go, the object stays.
     func testARigStandUnderThePlateDoesNotHideIt() throws {
         let object = box(SIMD3(-30, -15, 0), SIMD3(30, 15, 40))
         let stand = box(SIMD3(-10, -10, -50), SIMD3(10, 10, -8))

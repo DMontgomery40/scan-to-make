@@ -8,9 +8,7 @@ import java.util.UUID
 
 /**
  * What this phone keeps of its computer's projects, so a screen always draws what the phone has already shown, with or
- * without the computer (port of CounterpartKit `OnDeviceLibrary`; docs/design/overhaul/on-device-library.md). David,
- * Nov 11: "Never seen app in my life, since 2009 or so, struggle showing images it just had, 10 minutes later, because of
- * a dependency on some Mac mini".
+ * without the computer (port of CounterpartKit `OnDeviceLibrary`).
  *
  * Android keeps it in `noBackupFilesDir` (app-private, never cleared by the system as `cacheDir` can be, and left out of
  * Auto Backup), one folder per paired computer, with an index (`index.json`) of each file's version, size, kind and when its

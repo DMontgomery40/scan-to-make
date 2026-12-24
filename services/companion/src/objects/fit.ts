@@ -10,7 +10,7 @@ import {inheritedBrief} from '../touchup/inherited.js';
  * this module composes the worker's brief from both.
  *
  * The brief's sentences are the ones the clients generated, moved here unchanged so the worker reads what it read
- * before. They are design guidance and are due to move to the printer MCPs as a prompt (PRD §8.0).
+ * before. They are design guidance and are due to move to the printer MCPs as a prompt.
  */
 const HEADING = 'Fit brief:';
 const MATING = '- The scanned object is the thing the printed part must fit, hold, mount or adapt to. Do not print a copy of the scanned object itself.';

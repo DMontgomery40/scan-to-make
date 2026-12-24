@@ -23,8 +23,7 @@ final class LaunchUITests: XCTestCase {
 }
 
 /// Home, New and the project page against the debug build's canned Mac (`-CounterpartFixtures`). The images
-/// stay out of Git, so these check words, sections and actions; the screenshots against
-/// docs/design/overhaul/screens check the look.
+/// stay out of Git, so these check words, sections and actions.
 final class ProjectScreensUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -92,7 +91,7 @@ final class ProjectScreensUITests: XCTestCase {
         let card = app.buttons["starter-long-vernier-caliper"]
         XCTAssertTrue(card.waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["starter-scan-platform"].exists)
-        XCTAssertFalse(app.buttons["starter-caliper-card"].exists, "no starter the app made up (Nov 5)")
+        XCTAssertFalse(app.buttons["starter-caliper-card"].exists, "no bundled synthetic starter")
         card.tap()
         XCTAssertTrue(app.buttons["starter-add"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Measure larger parts and depths"].exists)
@@ -113,8 +112,8 @@ final class ProjectScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["print-now"].exists)
     }
 
-    /// Regression (Nov 4 one-trunk audit): the phone once said "Open Counterpart on your Mac" for a multi-colour
-    /// 3MF. The print sheet keeps one spool row per part, nearest loaded colour preselected, on the phone.
+    /// Regression: the phone once said "Open Counterpart on your Mac" for a multi-colour 3MF. The print sheet keeps
+    /// one spool row per part, nearest loaded colour preselected, on the phone.
     func testMultiColour3MFKeepsAPerPartSpoolRowOnThePhone() {
         let app = launch("ready", set: "plates")
         XCTAssertTrue(app.buttons["print"].waitForExistence(timeout: 20))
@@ -212,7 +211,7 @@ final class ProjectScreensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Try Again"].exists)
     }
 
-    /// PRD §5.4: a finished print asks "Did it fit?"; It Works makes it Done: Print Another, and Home's Done section.
+    /// A finished print asks "Did it fit?"; It Works makes it Done: Print Another, and Home's Done section.
     func testItWorksMovesAPrintedProjectToDone() {
         let app = launch("printed")
         let works = app.buttons["it-works"]
@@ -480,7 +479,7 @@ final class PrintScreensUITests: XCTestCase {
     }
 }
 
-/// Settings, About and the first-run steps (PRD §5.9, §5.10).
+/// Settings, About and the first-run steps.
 final class SettingsAndFirstRunUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -555,9 +554,8 @@ final class SettingsAndFirstRunUITests: XCTestCase {
 }
 
 
-/// Every layout reaches the same things (PRD §6.1, "Every layout"). The mobile gate runs this class on an iPhone
-/// and again on an iPad, so a feature that lands on one width and not the other fails here. David, Nov 5:
-/// "where did the 'start with these things' thing go, to print the 3d scan rig and the calipers?"
+/// Every layout reaches the same things ("Every layout"). The mobile gate runs this class on an iPhone and again on
+/// an iPad, so a feature that lands on one width and not the other fails here.
 final class LayoutParityUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
@@ -795,10 +793,10 @@ final class LayoutParityUITests: XCTestCase {
         let failed = XCTAttachment(screenshot: app.screenshot()); failed.name = "788 no valid run (as before)"; failed.lifetime = .keepAlways; add(failed)
     }
 
-    /// Design §3.3, David on his Leatherman "replica" (Nov 10): "if i don't see a fucking option here of what to do with
-    /// this on the next build, that will confirm the root problem(s) are not solved". A copy whose scan is really the thing
-    /// a case must fit: the page offers Make something else from this scan without scrolling, New opens holding that scan
-    /// and asks first what it becomes, and Send lands on a new fit project made from the same scan. The source stays.
+    /// A copy whose scan is really the thing a case must fit: the page offers Make something else from this scan
+    /// without scrolling, New opens holding
+    /// that scan and asks first what it becomes, and Send lands on a new fit project made from the same scan. The
+    /// source stays.
     func testMadeFromAnotherProjectShowsItsRequestUnderFromWithProjectsPresent() {
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "inherited-history",
@@ -820,10 +818,10 @@ final class LayoutParityUITests: XCTestCase {
         add(shot)
     }
 
-    /// #616, David (Nov 11): "my airpods max hanger was printed and done and nothing changed that. and then i modified it
-    /// and now it's no longer a thing that was done". With projects present, the changed-but-printed project's page shows
-    /// its printed design under What you have; opening it puts that design on the stage with a bar back to the newest,
-    /// and the main actions wait until the newest is shown again. A one-design project's page has no sections at all.
+    /// #616: with projects present, the changed-but-printed project's page shows
+    /// its printed design under What you have; opening it puts that design on the stage with a bar back to the
+    /// newest, and the main actions wait until the newest is shown again. A one-design project's page has no sections
+    /// at all.
     func testAChangedButPrintedProjectStillShowsItsPrintedDesignWithProjectsPresent() {
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "design-history",
@@ -858,10 +856,10 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(other.descendants(matching: .any).matching(identifier: "design-history").firstMatch.exists, "one design: the page is today's page")
     }
 
-    /// #769, David (Nov 12): "Already printed items no longer have explore in 3D or AR, some do actually but some don't".
-    /// Shaped like his Pink snap-lid box: the newest design is a multi-part `current/model.3mf` (its merged `current/model.stl`
-    /// beside it) and the printed earlier one is `versions/<id>/touched.stl`. Each, on the stage, offers Explore in 3D and an
-    /// AR chip that becomes ready. (The #616 tests used `model.stl` names and no model file, so neither was ever drawn.)
+    /// #769: the newest design is a multi-part `current/model.3mf` (its merged
+    /// `current/model.stl` beside it) and the printed earlier one is `versions/<id>/touched.stl`. Each, on the stage,
+    /// offers Explore in 3D and an AR chip that becomes ready. (The #616 tests used `model.stl` names and no model
+    /// file, so neither was ever drawn.)
     func testEveryPrintedDesignOffersExploreIn3DAndARWithProjectsPresent() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1069,8 +1067,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(sizeSource.buttons["Use scan"].isSelected, "another selection starts from that scan again")
     }
 
-    /// PRD §5.4 One main action (board U17), the pair seen with real projects on Nov 10: a pass stopped on a project
-    /// that already had a result, and the page showed Try Again, Print Again and a floating Print at once. Try Again
+    /// One main action (board U17), the pair seen with real projects previously: a pass stopped on a project that
+    /// already had a result, and the page showed Try Again, Print Again and a floating Print at once. Try Again
     /// leads; the earlier result prints from the card, once, under its true name; the bar keeps Ask for changes.
     func testAStoppedPassWithAnEarlierResultHasOneMainActionWithProjectsPresent() throws {
         var root = URL(fileURLWithPath: #filePath)
@@ -1113,8 +1111,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["cancelled"].exists)
     }
 
-    /// David, Nov 9: New showed two scan tiles ("On a scan rig", "Scan it") that ran the same capture. One Scan it tile,
-    /// with Kass 3D's rig link underneath it, on the iPhone and the iPad.
+    /// One Scan it tile, with Kass 3D's rig link underneath it, on the iPhone and the iPad.
     func testNewOffersOneScanWithTheRigLink() throws {
         let app = launch()
         let new = app.buttons["new-project"]
@@ -1126,9 +1123,9 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["scan-rig-link"].exists, "Kass 3D's rig is still linked")
     }
 
-    /// First look U5 (Nov 10, iPad): New after a scan opened already scrolled, its own tiles cut off under the header,
-    /// and its orange button read "Choose what to make" with nothing chosen. It opens on the question with the three
-    /// answers whole; the button is greyed out and says what to do, then names the chosen answer's action.
+    /// First look U5: New after a scan opened already scrolled, its own tiles cut off under the header, and its
+    /// orange button read "Choose what to make" with nothing chosen. It opens on the question with the three answers
+    /// whole; the button is greyed out and says what to do, then names the chosen answer's action.
     func testNewAfterAScanOpensOnItsQuestionAndNamesTheChosenAction() {
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "all",
@@ -1394,11 +1391,12 @@ final class LayoutParityUITests: XCTestCase {
         }
     }
 
-    /// First look U9 (Nov 10, iPad): a ready scan's Result showed two "—" cards for print time and filament and a third
-    /// that said only "Bambu printer". Before slicing, one row names the printer and says when the numbers come.
-    /// Review F7: what this proves is the app's half: the row shows the name the printer list gives (the fixture Mac's
-    /// "P1S"), and no time or filament tile exists before slicing. How that name is made is the companion's, tested in
-    /// `printer-directory.test.mjs` (the MCP's display name, exactly; "Your printer" when it can't be asked, never an address).
+    /// First look U9: a ready scan's Result showed two "—" cards for print time and filament and a third that said
+    /// only "Bambu printer". Before slicing, one row names the printer and says when the numbers come. Review F7:
+    /// what this proves is the app's half: the row shows the name the printer list gives (the fixture Mac's "P1S"),
+    /// and no time or filament tile exists before slicing. How that name is made is the companion's, tested in
+    /// `printer-directory.test.mjs` (the MCP's display name, exactly; "Your printer" when it can't be asked, never an
+    /// address).
     func testAResultBeforeSlicingShowsTheListedPrinterNameAndNoTimeOrFilamentTiles() {
         let app = launch(screen: "printed")
         let row = app.descendants(matching: .any)["result-printer"]
@@ -1410,8 +1408,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Filament"].exists, "no filament tile")
     }
 
-    /// First look U14 (Nov 10, iPhone): Welcome's second starter was cut off at the margin. Both starters show whole,
-    /// side by side, inside the margins, on the iPhone and the iPad.
+    /// First look U14: Welcome's second starter was cut off at the margin. Both starters show whole, side by side,
+    /// inside the margins, on the iPhone and the iPad.
     func testWelcomeShowsBothStartersWhole() {
         let app = launch(screen: "welcome")
         let first = app.buttons["starter-scan-platform"], second = app.buttons["starter-long-vernier-caliper"]
@@ -1427,10 +1425,10 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertLessThanOrEqual(scroll.frame.maxY, continueButton.frame.minY, "the scroll \(scroll.frame) ends above Continue \(continueButton.frame)")
     }
 
-    /// First look U10 (Nov 10, iPad): "holder" listed projects with no hint why. A result whose title lacks the word says
-    /// where it matched, on iPhone Home and in the iPad sidebar.
-    /// The train's iPad gate, Nov 10: New Project steps aside while a search is typed (it covered the results above the
-    /// keyboard). ⌘N comes from a hidden button then; it must still open New with the search field focused.
+    /// First look U10: "holder" listed projects with no hint why. A result whose title lacks the word says where it
+    /// matched, on iPhone Home and in the iPad sidebar. The train's iPad gate, Nov 10: New Project steps aside while
+    /// a search is typed (it covered the results above the keyboard). ⌘N comes from a hidden button then; it must
+    /// still open New with the search field focused.
     func testCommandNOpensNewWhileTheSearchFieldHasFocusOnTheIPad() throws {
         guard regular else { throw XCTSkip("the iPad sidebar's New Project bar; iPhone Home's New floats and stays") }
         let app = launch()
@@ -1525,8 +1523,8 @@ final class LayoutParityUITests: XCTestCase {
         // Put the keyboard away first, or the next tap only dismisses it.
         app.navigationBars["New Project"].buttons["Done"].tap()
         let measured = app.buttons["I measured"]
-        // Below the navigation bar, not just hittable: XCTest counts a control under the translucent bar as hittable, and
-        // in the gate (Nov 11) both taps on I measured landed on the bar, with the picker scrolled up under it.
+        // Below the navigation bar, not just hittable: XCTest counts a control under the translucent bar as hittable,
+        // and in the gate both taps on I measured landed on the bar, with the picker scrolled up under it.
         let bar = app.navigationBars["New Project"]
         for _ in 0..<6 where !(measured.exists && measured.isHittable && measured.frame.minY >= bar.frame.maxY) { sheet.swipeDown(velocity: .slow) }
         measured.tap()
@@ -1625,8 +1623,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(empty.buttons["result-choose-printer"].label, "Add a Printer")
     }
 
-    /// David, Nov 9: "I SCANNED A PINK UNICORN TOO BUT THE APP IS TOO GLITCHY I DON'T EVEN KNOW WHERE IT IS". A scan
-    /// stopped after it kept photos says so on Home and on its project, with Send to your Mac and Scan again.
+    /// A scan stopped after it kept photos says so on Home and on its project, with Send to your Mac and Scan again.
     func testAStoppedScanThatKeptPhotosShowsOnHomeAndItsProject() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "all"]
@@ -1641,8 +1638,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["stopped-scan.send"].exists, "Send to your Mac")
     }
 
-    /// A finished scan that never left this phone is invisible to the Mac's copy of its project, so its
-    /// page must still offer Send instead of only Scan again (David, Nov 9).
+    /// A finished scan that never left this phone is invisible to the Mac's copy of its project, so its page must
+    /// still offer Send instead of only Scan again.
     func testAFinishedScanStillOnThisPhoneOffersSendOnItsProject() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", "all"]
@@ -1775,8 +1772,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(files.filter { $0.hasPrefix("window-") }, [window.lastPathComponent])
     }
 
-    /// David's iPad, Nov 10: every row under Needs you began "Needs you · " and was cut off before the question. The
-    /// row shows the Mac's own detail for it, whole, and never its section's heading again.
+    /// Off before the question. The row shows the Mac's own detail for it, whole, and never its section's heading
+    /// again.
     func testASidebarRowSaysItsQuestionNotItsHeadingWithProjectsPresent() throws {
         try XCTSkipUnless(regular, "the phone's Home has cards, not a sidebar grouped by phase")
         let app = launch()
@@ -1822,8 +1819,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["open-project"].exists, "Printing is gone from the stack")
     }
 
-    /// PRD §5.4 One main action: on a finished print's project page It Works leads; printing another is in the bar,
-    /// once, and (drawn from the same decision) not the filled one.
+    /// One main action: on a finished print's project page It Works leads; printing another is in the bar, once, and
+    /// (drawn from the same decision) not the filled one.
     func testAFinishedPrintsProjectPageOffersPrintingOnceBesideDidItFitWithProjectsPresent() throws {
         try XCTSkipIf(regular, "on the iPad the Printing screen sits beside the project page and has the same card")
         let app = launch(screen: "print-finished")
@@ -1844,9 +1841,9 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertGreaterThan(app.buttons["it-works"].frame.width, print.frame.width * 2, "the main action is the larger control")
     }
 
-    /// Nov 11, David: "we now have 'ar' AND 'see it in your space' so there are TWO options". One AR control, on the stage,
-    /// for whichever entry is shown; none on Together or a plate; and with the part shown it opens AR Quick Look (or says
-    /// it is preparing), never nothing. The canned Mac serves `mic.stl` from the assets folder as the part.
+    /// One AR control on the stage for whichever entry is shown; none on Together or a plate; and with the part shown
+    /// it opens AR Quick Look (or says it is preparing), never nothing. The canned Mac serves `mic.stl` from the
+    /// assets folder as the part.
     func testTheProjectPageHasOneARControlAndItOpensThePart() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1931,10 +1928,9 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [arrived], timeout: 40), .completed, "AR once the model is here: \(String(describing: ar.value))")
     }
 
-    /// #606, David, Nov 11: "you can't rotate the thing and zoom in on the 3d thing anymore". On the iPhone and the iPad a
-    /// drag on the part's stage opens it in 3D (`model-stage` reads "live" once RealityKit has drawn it), with the
-    /// off-screen still drawn or not: #539 let 3D start only after that still had rendered, so a phone whose still failed
-    /// kept a picture that never turned.
+    /// On the iPhone and the iPad a drag on the part's stage opens it in 3D (`model-stage` reads "live" once
+    /// RealityKit has drawn it), with the off-screen still drawn or not: #539 let 3D start only after that still had
+    /// rendered, so a phone whose still failed kept a picture that never turned.
     func testADragOnTheStageTurnsThePartInThreeD() throws { try checkDragTurnsThePart(posterFails: false) }
     func testADragOnTheStageTurnsThePartInThreeDWhenItsStillFails() throws { try checkDragTurnsThePart(posterFails: true) }
 
@@ -2212,12 +2208,10 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.buttons["open-project"].exists)
     }
 
-    /// David, Nov 6, on his six-plate rig: "i can't select which plate to print in the app i can see them but i can't click
-    /// on them". Plate 1's start couldn't be confirmed; on the iPhone and the iPad every plate stays choosable on the
-    /// project and inside Print, and only plate 1 asks for the printer check again.
-    /// PRD §5.4 Pictures (David, Nov 9: "i am no longer allowed to see the scanned object, anywhere, ever"; Nov 10: "now
-    /// you're beyond the hardcoded three things"). The project page shows each thing that will print and what was scanned,
-    /// chosen with labels under the stage; a designer's six plates are six labels in a row that scrolls.
+    /// Plate 1's start couldn't be confirmed; on the iPhone and the iPad every plate stays choosable on the project
+    /// and inside Print, and only plate 1 asks for the printer check again. Pictures. The project page shows each
+    /// thing that will print and what was scanned, chosen with labels under the stage; a designer's six plates are
+    /// six labels in a row that scrolls.
     func testTheProjectGalleryShowsEachThingAndTheProjectPictureIsTheObject() throws {
         let app = launch(screen: "printed")
         let result = app.buttons["gallery-result"]
@@ -2321,9 +2315,9 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.buttons["starter-add"].waitForNonExistence(timeout: 5))
     }
 
-    /// David, Nov 6: "adding a printer is filling out a form that hsould be mostly autofilled by discovery". With projects
-    /// present, Printers → Add Printer… lists what the MCPs found; a found P1S opens filled in, and only the access code is
-    /// typed before Check and Add (the companion's printers.check and printers.add, as on the Mac).
+    /// With projects present, Printers → Add Printer… lists what the MCPs found; a found P1S opens filled in, and
+    /// only the access code is typed before Check and Add (the companion's printers.check and printers.add, as on the
+    /// Mac).
     func testAddPrinterFillsAFoundPrinterAndAsksOnlyTheAccessCodeWithProjects() throws {
         let app = try openAddPrinter()
         let found = app.buttons["add-printer-found-ssdp:01P00A451601106"]
@@ -2457,7 +2451,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["PETG"].waitForExistence(timeout: 10))
     }
 
-    // MARK: - #913, David: "it won't let me change default printer"
+    // MARK: - #913: change default printer
 
     /// Scrolls the frontmost list down until `element` is in view, by a drag up its middle: a swipe on the whole app leaves
     /// a sheet's list where it is on the unfolded Duo.
@@ -2560,7 +2554,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(send.exists, "still this sheet: nothing was sent")
     }
 
-    // MARK: - #912, David: "it only listed 4 slots of ams for the h3c even though it USED to list them all"
+    // MARK: - #912: H3C AMS 9-dock slots
 
     private func blockedDocks(_ app: XCUIApplication) -> XCUIElementQuery {
         app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "unavailable-spool-"))
@@ -3037,9 +3031,9 @@ final class LayoutParityUITests: XCTestCase {
 
     func testPrinterMoveCompletionSurvivesDismissingPrinters() throws { try checkCopyMove(completes: true, reopen: true) }
 
-    /// PRD §8.10 on the iPhone and iPad: the Mac answered "waiting" and its finishing event never came (the canned Mac
-    /// serves no events, as after a companion restart). The Move asked the companion for that install, said it waits,
-    /// and after the clock ran out says so and offers the Move again, rather than staying disabled forever.
+    /// On the iPhone and iPad: the Mac answered "waiting" and its finishing event never came (the canned Mac serves
+    /// no events, as after a companion restart). The Move asked the companion for that install, said it waits, and
+    /// after the clock ran out says so and offers the Move again, rather than staying disabled forever.
     func testAMoveThatNeverHearsBackSaysSoAndCanBePressedAgain() throws {
         let folder = try copyFixtures(["mcp-profile-copies.json", "mcp-update-waiting.json"])
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -3167,9 +3161,9 @@ final class LayoutParityUITests: XCTestCase {
         }
     }
 
-    /// iPad build 202611052142 (Nov 5): the round New button sat on top of a sidebar row. The list is longer than
-    /// the screen (larger text), so some row always reaches the bottom edge, at rest and scrolled to the end.
-    /// #896. The fixture updates only after receiving the revision and the selected provider.
+    /// iPad build 202611052142: the round New button sat on top of a sidebar row. The list is longer than the screen
+    /// (larger text), so some row always reaches the bottom edge, at rest and scrolled to the end. #896. The fixture
+    /// updates only after receiving the revision and the selected provider.
     func testChooseNeonAndReturnToAutomaticWithProjectsPresent() {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
@@ -3191,8 +3185,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertEqual(picker.value as? String, "Automatic · GPT-6.3 Astra", picker.debugDescription)
     }
 
-    /// PRD §8.9, §6.1: the code design engine's row is in Settings with projects present, on the iPhone and the iPad,
-    /// and Set Up asks the computer to set it up and shows its progress.
+    /// The code design engine's row is in Settings with projects present, on the iPhone and the iPad, and Set Up asks
+    /// the computer to set it up and shows its progress.
     func testTheCodeDesignEngineRowIsInSettingsAndSetUpShowsProgress() {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
@@ -3207,7 +3201,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Setting up… 0 s so far."].waitForExistence(timeout: 10))
     }
 
-    /// #799, PRD §6.1: Settings → Share Diagnostics… is reachable with projects present, on the iPhone and the iPad, and opens
+    /// #799, Settings → Share Diagnostics… is reachable with projects present, on the iPhone and the iPad, and opens
     /// the system share sheet with the ZIP. `STM_SHOTS` keeps the row and the sheet.
     func testShareDiagnosticsIsInSettingsAndOpensTheShareSheetWithProjectsPresent() throws {
         let app = launch(screen: "settings")
@@ -3234,8 +3228,8 @@ final class LayoutParityUITests: XCTestCase {
         try shoot(app, "share-diagnostics-sheet")
     }
 
-    /// On-device library (docs/design/overhaul/on-device-library.md), PRD §6.1: Settings → Keep on this iPhone (iPad) is
-    /// reachable with projects present, offers the three choices, and says how much space it uses with Clear beside it.
+    /// On-device library, Settings → Keep on this iPhone (iPad) is reachable with projects present, offers the three
+    /// choices, and says how much space it uses with Clear beside it.
     func testKeepOnThisDeviceIsInSettingsWithProjectsPresent() {
         let app = launch(screen: "settings")
         XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
@@ -3250,9 +3244,9 @@ final class LayoutParityUITests: XCTestCase {
         }
     }
 
-    /// Q9, PRD §6.1: "Keep printer software up to date" sits in Settings → Printer software, above the MCP copies and
-    /// their Update buttons, with projects present, on the iPhone and the iPad; on, as the companion sends it, and it
-    /// says what it does. `STM_SHOTS` (`TEST_RUNNER_STM_SHOTS` to xcodebuild) saves a screenshot of it there.
+    /// Q9, "Keep printer software up to date" sits in Settings → Printer software, above the MCP copies and their
+    /// Update buttons, with projects present, on the iPhone and the iPad; on, as the companion sends it, and it says
+    /// what it does. `STM_SHOTS` (`TEST_RUNNER_STM_SHOTS` to xcodebuild) saves a screenshot of it there.
     func testKeepPrinterSoftwareUpToDateIsBesideThePrinterSoftwareWithProjects() throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
@@ -3292,8 +3286,7 @@ final class LayoutParityUITests: XCTestCase {
         }
     }
 
-    // #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording, awkwared
-    // workflow"): the companion's own answers for his P1S (two profiles on Counterpart's copy), a newer version, and a
+    // #775: the companion's own answers for his P1S (two profiles on Counterpart's copy), a newer version, and a
     // printer on a copy of its own. Each MCP is one quiet row; STM_SHOTS keeps a screenshot of each for review.
     func testPrinterSoftwareReadsOncePerPrinterWithProjects() throws {
         let app = try printerSoftware("current")
@@ -3374,8 +3367,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(new.waitForExistence(timeout: 20))
         let list = projectList(app)
         if regular {
-            // First look U11 (Nov 10): New is a bottom bar the list scrolls under, behind a hard edge, so the list's
-            // scroll is evident; scrolled to the end, the last row ends above New, and New stays tappable.
+            // First look U11: New is a bottom bar the list scrolls under, behind a hard edge, so the list's scroll is
+            // evident; scrolled to the end, the last row ends above New, and New stays tappable.
             XCTAssertTrue(new.isHittable)
             for _ in 0..<12 { list.swipeUp() }
             let last = app.buttons["sidebar-starter-long-vernier-caliper"]
@@ -3383,7 +3376,7 @@ final class LayoutParityUITests: XCTestCase {
             XCTAssertLessThanOrEqual(last.frame.maxY, new.frame.minY + 1, "New \(new.frame) covers the last row \(last.frame)")
             XCTAssertTrue(new.isHittable)
         } else {
-            // iPhone Home's New floats over the scroll view (PRD §5.1); the end of Home scrolls clear of it.
+            // iPhone Home's New floats over the scroll view; the end of Home scrolls clear of it.
             for _ in 0..<12 { list.swipeUp() }
             let last = app.buttons["starter-scan-platform"]
             XCTAssertTrue(last.exists)
@@ -3391,8 +3384,8 @@ final class LayoutParityUITests: XCTestCase {
         }
     }
 
-    /// David's Nov 9 bottle project (Mac 30a2a33c), with generated pictures in place of his photos. A 4:3 picture, so a
-    /// square crop would show here as a wrong aspect ratio, and 130 scan frames, each logged when the canned Mac serves it.
+    /// The bottle project (Mac 30a2a33c), with generated pictures in place of his photos. A 4:3 picture, so a square
+    /// crop would show here as a wrong aspect ratio, and 130 scan frames, each logged when the canned Mac serves it.
     private func launchBottle(noPhoto: Bool = false, askFileMissing: Bool = false, sizes: Bool = false, kind: String? = nil) throws -> (XCUIApplication, URL) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("bottle-capture"), withIntermediateDirectories: true)
@@ -3426,11 +3419,10 @@ final class LayoutParityUITests: XCTestCase {
         return Set(log.split(separator: "\n").compactMap { $0.split(separator: " ").first.map(String.init) }.filter { $0.contains("/capture/") })
     }
 
-    /// A size question is number fields, not a camera (David answered one in a paragraph of caliper readings, Nov 10):
+    /// A size question is number fields, not a camera:
     /// one field per size the Mac asked about, in its words and prefilled, with Confirm as the obvious action; words
     /// and a caliper photo stay for what the numbers don't say.
-    /// Train #499 review, F6: a question of a kind this build doesn't know said "update" above live answer buttons,
-    /// so it could be consumed with a guess or a photo. It shows the question and the sentence, and nothing to press.
+    /// A question of an unknown kind shows the question and update message with no live answer buttons.
     func testAQuestionOfAnUnknownKindOffersNoAnswerWithProjectsPresent() throws {
         let (app, _) = try launchBottle(kind: "colour")
         let update = app.staticTexts["ask-update"]
@@ -3472,9 +3464,8 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(confirm.isEnabled)
     }
 
-    /// David, Nov 9, on his iPad: "the area it's highlighting is almost impossible to see, and this is on ipad, can't
-    /// imagine on iphone". The question's picture spans the card at its own aspect ratio with a caption that is true for any
-    /// question, and opens full screen, where it pinches to zoom.
+    /// The question's picture spans the card at its own aspect ratio with a caption that is true for any question,
+    /// and opens full screen, where it pinches to zoom.
     func testTheQuestionsPictureIsLargeTrueToEveryQuestionAndZoomsFullScreen() throws {
         let (app, _) = try launchBottle()
         let picture = app.descendants(matching: .any)["ask-picture"]
@@ -3508,9 +3499,9 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "The outlined part is what this question is about.")).firstMatch.exists)
     }
 
-    /// Nov 10: every "What you scanned" on David's phone was blank. With projects present: a scan the Mac lists but can't
-    /// send says so in one line with Try Again; a scan too large for a phone says so. The stage itself is never empty: here
-    /// the Mac's picture can't be had either (an empty folder), so it shows the project's symbol and says that too.
+    /// With projects present: a scan the Mac lists but can't send says so in one line with Try Again; a scan too large
+    /// for a phone says so. The stage itself is never empty: when the Mac's picture is missing too, it shows the
+    /// project's symbol and says that as well.
     func testAScanThatCantBeHadSaysWhyAndTheStageIsNeverEmptyWithProjectsPresent() {
         if regular { XCUIDevice.shared.orientation = .landscapeLeft }
         defer { XCUIDevice.shared.orientation = .portrait }
@@ -3637,8 +3628,7 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(picture.frame.width, regular ? 300 : app.windows.firstMatch.frame.width * 0.6)
     }
 
-    /// David, Nov 9: "highly unnecessary to show every single one of these (and thus load every single one of these)
-    /// images". What you sent shows the scan as one strip with its count and fetches five frames; the full set opens on its
+    /// What you sent shows the scan as one strip with its count and fetches five frames; the full set opens on its
     /// own and fetches only what scrolls into view.
     func testWhatYouSentShowsTheScanAsOneStripAndFetchesOnlyWhatIsOnScreen() throws {
         let (app, folder) = try launchBottle()
@@ -3665,10 +3655,9 @@ final class LayoutParityUITests: XCTestCase {
 
 }
 
-/// The phone's own library (docs/design/overhaul/on-device-library.md). David, Nov 11: "Never seen app in my life, since
-/// 2009 or so, struggle showing images it just had, 10 minutes later, because of a dependency on some Mac mini". The list
-/// loads, the library fills by itself, the link drops completely, the app is relaunched: every project's picture is still
-/// there, on Home and on its page, where the stage shows it ("shown", never "loading" or a symbol).
+/// The phone's own library. The list loads, the library fills by itself, the link drops completely, the app is
+/// relaunched: every project's picture is still there, on Home and on its page, where the stage shows it ("shown",
+/// never "loading" or a symbol).
 final class OnDeviceLibraryUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
@@ -3767,10 +3756,9 @@ final class OnDeviceLibraryUITests: XCTestCase {
         }
     }
 
-    /// Issue #720. David, Nov 11: "if i just saw it 2 seconds ago, how is it having to come from my mac again?" A project
-    /// opened once, left, and opened again: with the Mac answering, then with it not answering at all, then after a
-    /// relaunch still away. Each time its model is on the stage from the phone (a drag turns it live, `model-stage`) and
-    /// nothing says it is coming from the Mac.
+    /// Issue #720. A project opened once, left, and opened again: with the Mac answering, then with it not answering
+    /// at all, then after a relaunch still away. Each time its model is on the stage from the phone (a drag turns it
+    /// live, `model-stage`) and nothing says it is coming from the Mac.
     func testAProjectSeenOnceDrawsFromThePhoneWhenTheMacIsAwayWithProjectsPresent() throws {
         if UIDevice.current.userInterfaceIdiom == .pad {
             XCUIDevice.shared.orientation = .landscapeLeft
@@ -3811,11 +3799,11 @@ final class OnDeviceLibraryUITests: XCTestCase {
         app.terminate()
     }
 
-    /// #769, David's phone trace (Nov 12, build 202611121212): Wall holder, Crochet potato, AirPods hanger, BAG CLIP and
-    /// others, opened from Home, logged one `page.model-published file=false`, their stage appeared and disappeared within
-    /// 4 ms, and `model.published ready=true` 40 ms later never reached the page: no Explore in 3D, no AR. The page's model
-    /// came from `@State` that a one-shot task set. Here the model reaches the phone just after the page is pushed from
-    /// Home's own row (not a launch link), and the stage must still offer Explore in 3D and AR.
+    /// #769, David's phone trace: Wall holder, Crochet potato, AirPods hanger, BAG CLIP and others, opened from Home,
+    /// logged one `page.model-published file=false`, their stage appeared and disappeared within 4 ms, and
+    /// `model.published ready=true` 40 ms later never reached the page: no Explore in 3D, no AR. The page's model
+    /// came from `@State` that a one-shot task set. Here the model reaches the phone just after the page is pushed
+    /// from Home's own row (not a launch link), and the stage must still offer Explore in 3D and AR.
     ///
     /// The trace after #770 (build 202611122043, Stacking letter toy): the model reached the page's `body`, and a drag's
     /// live view loaded it, but the stage that stayed on screen never ran its `.task` (`stage.appear` and

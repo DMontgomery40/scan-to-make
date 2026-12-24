@@ -42,8 +42,8 @@ class HttpFailure extends Error {
 
 /**
  * Export only regular files whose canonical location stays in this project, streamed from disk with their length: a
- * scan can be tens of megabytes and is never read into memory whole (Nov 10: the phone's "What you scanned" stayed
- * blank). Over the limit it is refused before a byte is read.
+ * scan can be tens of megabytes and is never read into memory whole. Over the limit it is refused before a byte is
+ * read.
  */
 /**
  * A strong validator for a project file: the SHA-256 of its bytes, so a phone that already has them is answered 304 and
@@ -399,7 +399,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           return send(response, 200, {cad: await service.codeEngine()});
         }
         if (url.pathname === '/v1/settings/cad/setup') {
-          // Settings → the code design engine's Set Up (PRD §8.9): the companion runs the printer MCP's cad_setup.
+          // Settings → the code design engine's Set Up: the companion runs the printer MCP's cad_setup.
           if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(SETTINGS);
           const parsed = parameters['cad.setup'].safeParse(await json<unknown>(request));
@@ -432,7 +432,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         const [, id, action] = match;
         const method = request.method ?? 'GET';
         if (action === 'settings' && id) {
-          // PRD §5.4 Project Settings. This version takes Status; the other settings come later.
+          // Project Settings. This version takes Status; the other settings come later.
           if (method === 'GET') { await authorize(READ); return send(response, 200, {settings: projectSettingsView(await service.get(id))}); }
           if (method !== 'PATCH') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(WRITE);
@@ -576,7 +576,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
           const object = await service.get(id);
-          // Only the project's own current pictures (PRD §5.1), never another file under it.
+          // Only the project's own current pictures, never another file under it.
           if (!Object.values(object.pictures ?? {}).includes(action)) throw new HttpFailure(404, 'not-found');
           const bytes = await readFile(join(service.dir(id), action)).catch(() => { throw new HttpFailure(404, 'not-found'); });
           const tag = bytesTag(bytes);
@@ -686,7 +686,7 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             break;
           }
           case 'model': {
-            // PRD §8.11: the designer's file, shared for a file Ask (3MF or STL, ≤ 64 MiB).
+            // The designer's file, shared for a file Ask (3MF or STL, ≤ 64 MiB).
             const name = url.searchParams.get('name') ?? '';
             if (!/\.(3mf|stl)$/i.test(name) || name.length > 255 || /[\/\\\u0000-\u001f]/.test(name) || name === '.' || name === '..') throw new HttpFailure(400, 'invalid-name');
             object = await service.addModelFile(id, name, await body(request, MAX_SCAN));
@@ -799,8 +799,8 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
         }
         return send(response, 200, {object: shown(object)});
       } catch (error) {
-        // Every refusal is logged with its status and code (Nov 6: a refusal nobody could see). `sentence` marks a
-        // message written for the person, which the apps show as it is.
+        // Every refusal is logged with its status and code. `sentence` marks a message written for the person, which
+        // the apps show as it is.
         const refuse = (status: number, code: string, message: string, sentence = false) => {
           console.error(`http ${request.method} ${url.pathname} refused: ${status} ${code}: ${message}`);
           return send(response, status, {error: {code, message, ...(sentence ? {sentence: message} : {})}});

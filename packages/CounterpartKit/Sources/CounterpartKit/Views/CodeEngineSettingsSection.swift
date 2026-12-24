@@ -1,8 +1,8 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// The code design engine's row (PRD §5.9, §7.5, §8.9), the same on the Mac, iPhone and iPad: its state from the printer
-/// MCP's `cad_status`, and Set Up, which the computer runs (`cad_setup`) while this row shows its progress.
+/// The code design engine's row, the same on the Mac, iPhone and iPad: its state from the printer MCP's `cad_status`,
+/// and Set Up, which the computer runs (`cad_setup`) while this row shows its progress.
 public struct CodeEngineSettingsSection: View {
     private let request: @MainActor @Sendable (CodeEngineStatus.Action) async throws -> CodeEngineStatus?
     @State private var status: CodeEngineStatus?

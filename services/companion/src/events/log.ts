@@ -12,10 +12,9 @@ const PRUNE_EVERY_MS = 60 * 60 * 1000;
 const MAX_EVENTS_IN_MEMORY = 100_000;
 
 /**
- * The append-only event log (PRD §8.7): `<data root>/events.ndjson`, one event
- * per line with a monotonic `seq`, kept 7 days. The highest seq is also kept in
- * `events.meta.json` so numbering continues after pruning or an empty log.
- * Readers page with `after` and may wait for the next event (a long poll).
+ * The append-only event log: `<data root>/events.ndjson`, one event per line with a monotonic `seq`, kept 7 days.
+ * The highest seq is also kept in `events.meta.json` so numbering continues after pruning or an empty log. Readers
+ * page with `after` and may wait for the next event (a long poll).
  */
 export class EventLog {
   readonly #path: string;

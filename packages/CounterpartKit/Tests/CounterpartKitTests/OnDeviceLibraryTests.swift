@@ -2,11 +2,9 @@ import Foundation
 import XCTest
 @testable import CounterpartKit
 
-/// The phone's own library of what it has shown (docs/design/overhaul/on-device-library.md). David, Nov 11: "Never seen app
-/// in my life, since 2009 or so, struggle showing images it just had, 10 minutes later, because of a dependency on some Mac
-/// mini". The bug: pictures lived in Caches keyed by version and were fetched only when a page asked, so a page with the Mac
-/// away showed a symbol. These cover the library's index, replacement after arrival, eviction order, clearing, and the
-/// link rules.
+/// The phone's own library of what it has shown. The bug: pictures lived in Caches keyed by version and were fetched
+/// only when a page asked, so a page with the Mac away showed a symbol. These cover the library's index, replacement
+/// after arrival, eviction order, clearing, and the link rules.
 final class OnDeviceLibraryTests: XCTestCase {
     private var base: URL!
 
@@ -147,8 +145,8 @@ final class OnDeviceLibraryTests: XCTestCase {
 
     // MARK: Never twice (#720)
 
-    /// David, Nov 11: "if i just saw it 2 seconds ago, how is it having to come from my mac again?" A Mac picture is named
-    /// by what it draws, so a newer project version (a finished pass, a print) is the same picture: no request at all.
+    /// A Mac picture is named by what it draws, so a newer project version (a finished pass, a print) is the same
+    /// picture: no request at all.
     func testAMacPictureIsTheSameFileAtEveryProjectVersionAndNeverAsksTheMacAgain() async throws {
         let library = OnDeviceLibrary(base: base)
         library.use(mac: "m")

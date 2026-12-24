@@ -10,9 +10,8 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * #775 (David, Nov 12, Settings → Printer software: "messy af looking, double entries, confusing wording"): one quiet row
- * per MCP, the same words as CounterpartKit's `PrinterSoftwareRow` and Linux's `printerSoftwareRow`, from the companion's
- * own answers (`mcp-printer-software-*.json`).
+ * #775: one quiet row per MCP, the same words as CounterpartKit's `PrinterSoftwareRow` and Linux's
+ * `printerSoftwareRow`, from the companion's own answers (`mcp-printer-software-*.json`).
  */
 class PrinterSoftwareTests {
     @Serializable private data class Reply(val packages: List<McpPackageCopies>)

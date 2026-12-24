@@ -6,8 +6,8 @@ import ControlKit
 import class CounterpartKit.MCPUpdateWaits
 import struct CounterpartKit.PrinterSoftwareRow
 
-/// One printer MCP install's update, as Settings → Printers shows it (PRD §8.10). The companion does the work; the
-/// Mac shows what `printers.updateMcp` answers and what the `mcp.update.*` events say after it.
+/// One printer MCP install's update, as Settings → Printers shows it. The companion does the work; the Mac shows what
+/// `printers.updateMcp` answers and what the `mcp.update.*` events say after it.
 enum McpUpdateStatus: Equatable, Sendable {
     case updating(from: String?, to: String?)
     /// Counterpart is sending, slicing or designing on that MCP: it updates as soon as that finishes (never for the printer's own print).
@@ -25,7 +25,7 @@ enum McpUpdateStatus: Equatable, Sendable {
     /// Update can't be pressed again: one is running, or waits for the current print.
     var busy: Bool { if case .updating = self { return true }; return self == .waiting }
     /// Work under way now, shown with a spinner. Waiting for Counterpart's own send, slice or design to finish is a
-    /// sentence alone (Nov 6: "mcps won't update they just spin forever").
+    /// sentence alone.
     var spinning: Bool { if case .updating = self { return true }; return false }
 
     /// The line under the MCP's name.
@@ -161,9 +161,9 @@ struct PrinterMCP: Identifiable, Equatable {
                               mcpId:members.compactMap(\.mcpId).first, package:first.backend)
         }
         // A printer set up in both MCPs is listed once, under the MCP its prints go through; the other MCP still gets
-        // its row, with its own install, name, version and Update, as the companion names them (Nov 6: "now i only see
-        // one to update and missing the other one"). Left out only when that install already has a row: by `mcpId`, or
-        // by package for a companion that doesn't name installs. Never by shown name.
+        // its row, with its own install, name, version and Update, as the companion names them. Left out only when
+        // that install already has a row: by `mcpId`, or by package for a companion that doesn't name installs. Never
+        // by shown name.
         let shownInstalls = Set(rows.compactMap(\.mcpId)), shownPackages = Set(rows.compactMap { $0.package.map(Self.packageKey) })
         var others: [String: (choice: PrinterDestination.McpChoice, printers: [String])] = [:]
         for printer in printers {

@@ -7,7 +7,7 @@ public enum MainAction: String, Codable, Equatable, Sendable {
     case scan, finishSending, confirmSizes, openCamera, chooseFile, review, print, openPrinting, itWorks, retry
 }
 
-/// What a project's page offers, as one decision (PRD §5.4 "One main action"; board U17).
+/// What a project's page offers, as one decision (board U17).
 ///
 /// Before this, `ProjectWords.actions` was a list and "main" was whatever each view filled in: every state card
 /// filled its own first button and the bottom bar filled Print whenever the list held a print action, so a failed

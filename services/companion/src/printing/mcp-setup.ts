@@ -3,10 +3,10 @@ import {z} from 'zod';
 import type {PrinterBackend} from '@scan-to-make/printer-handoff';
 
 /**
- * What each printer MCP says it needs to drive a printer (`counterpart_setup_fields`, docs/protocols/mcp-contract.md):
- * the printer kinds it drives, the `.env` settings it reads for each, its model choices, the model each serial
- * prefix names, and the slicer it would run. Add printer… is built from this; the companion keeps no printer,
- * model or slicer tables of its own (PRD §8.0 item 6).
+ * What each printer MCP says it needs to drive a printer (`counterpart_setup_fields`,
+ * docs/protocols/mcp-contract.md): the printer kinds it drives, the `.env` settings it reads for each, its model
+ * choices, the model each serial prefix names, and the slicer it would run. Add printer… is built from this; the
+ * companion keeps no printer, model or slicer tables of its own.
  */
 const FieldSchema = z.object({
   name: z.string().min(1).max(32),
@@ -175,7 +175,7 @@ export type SetupSource = {
 
 /**
  * Every MCP's kinds as one brand list. A kind both MCPs drive lists both, in the given order (the routing rule's
- * preference, PRD §8.2); models and serial tables are per MCP, the first MCP's serial table first.
+ * preference); models and serial tables are per MCP, the first MCP's serial table first.
  */
 export function setupOptions(byPackage: SetupSource[]): SetupOptions {
   const options: SetupOptions = {types: [], serialModels: {}, models: {}, slicer: {}, updates: []};

@@ -83,9 +83,9 @@ import Observation
         } catch { return false }
     }
 
-    /// Commands for the Mac when the phone can't reach it (PRD §9.3): `CounterpartCommand` records in the private
-    /// zone, which the Mac runs through the control method that does the same job and answers within 10 minutes.
-    /// Needs no earlier `refresh`, so a notification button can send them with no window open.
+    /// Commands for the Mac when the phone can't reach it: `CounterpartCommand` records in the private zone, which
+    /// the Mac runs through the control method that does the same job and answers within 10 minutes. Needs no earlier
+    /// `refresh`, so a notification button can send them with no window open.
     static func send(_ commands: [(type: String, payload: [String: JSONValue])], projectId: String) async -> Bool {
         guard configured, !commands.isEmpty else { return false }
         let records = commands.map { command -> CKRecord in

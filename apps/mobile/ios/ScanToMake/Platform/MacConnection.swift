@@ -403,8 +403,8 @@ typealias MacError = CompanionError
                              declared: Self.declaredRuns()[id], photos: Self.photoCount)
     }
 
-    /// Stopped runs taken off their project on New with Remove (review of #795; every stopped scan since David, Nov 15):
-    /// they never lock a draft or go with its Send. Kept on the phone; nothing deletes a capture.
+    /// Stopped runs taken off their project on New with Remove (review of #795): they never lock a draft or go with
+    /// its Send. Kept on the phone; nothing deletes a capture.
     static var removedStoppedScans: Set<String> { removedStoppedScans(.standard) }
     static func removedStoppedScans(_ defaults: UserDefaults) -> Set<String> { Set(defaults.stringArray(forKey: removedStoppedKey) ?? []) }
     static func removeStoppedScan(run: String, _ defaults: UserDefaults = .standard) {
@@ -553,8 +553,8 @@ typealias MacError = CompanionError
         removedStoppedScans(defaults).contains(run) || (pendingForgets(defaults)[project] ?? []).contains(run)
     }
 
-    /// Remove on a stopped scan (David, Nov 15: a 20-photo-or-more stop could never be taken off): this phone stops
-    /// offering it, and the Mac forgets it if it may have been told. Kept on the phone; nothing deletes a capture.
+    /// Remove on a stopped scan: this phone stops offering it, and the Mac forgets it if it may have been told. Kept
+    /// on the phone; nothing deletes a capture.
     func removeStoppedScan(_ id: String, run: String) async throws {
         try await Self.removeStoppedScan(project: id, run: run, forget: { [self] in try await forgetOnMac($0, run: $1) })
     }
@@ -747,11 +747,11 @@ typealias MacError = CompanionError
 
     // MARK: A stop stranded by the build before #795 (#825)
 
-    /// A stopped run of 20 photos or more that the build before #795 left on this phone, never declared or sent. David,
-    /// Nov 15: "i sent it once why would i send it again?". What happens to it is narrow (lead, Nov 15, regression
-    /// watcher): `send` only to a project that already started and is asking for exactly this (no model, an open question
-    /// for photos), so nothing spends a tester's model budget with no tap; `declare` only, for a draft, as Stop with 20 or
-    /// more does now, so the Mac knows a scan exists and nothing starts from the words alone. Send and Remove stay the person's.
+    /// A stopped run of 20 photos or more left on this phone, never declared or sent.
+    /// Recovery stays narrow: `send` only to a project that already started and is asking for exactly this (no model,
+    /// an open question for photos), so nothing spends a tester's model budget without a tap; `declare` only for a draft,
+    /// matching Stop with 20+ photos, so the Mac knows a scan exists and nothing starts from words alone. Send and Remove
+    /// remain user-initiated.
     struct StrandedScan: Equatable {
         enum Action: Equatable { case send, declare }
         let project: String, run: String, photos: Int, action: Action

@@ -6,9 +6,9 @@ import CounterpartKit
 import ControlKit
 #endif
 
-/// PRD §8.11, the `~/Downloads` pickup: while a published model's project waits for the designer's file (`file` Ask),
-/// this Mac watches `~/Downloads` and offers each new `.3mf`/`.stl` that arrived after the question: "Use *name*?".
-/// It reads names, sizes and dates only; the file goes to the companion only when the person taps Use.
+/// The `~/Downloads` pickup: while a published model's project waits for the designer's file (`file` Ask), this Mac
+/// watches `~/Downloads` and offers each new `.3mf`/`.stl` that arrived after the question: "Use *name*?". It reads
+/// names, sizes and dates only; the file goes to the companion only when the person taps Use.
 @MainActor final class DownloadsWatcher: ObservableObject {
     static let shared = DownloadsWatcher()
 
@@ -120,7 +120,7 @@ import ControlKit
     }
 }
 
-/// A model page's link in what was typed or pasted (PRD §8.11).
+/// A model page's link in what was typed or pasted.
 enum ModelLink {
     /// Sites where designers publish printable models. A link elsewhere (a product page, a datasheet) is a reference for
     /// a fitted part, and keeps the Fit or Copy flow.

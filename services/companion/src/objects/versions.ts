@@ -297,8 +297,8 @@ async function migrateOnce(object: StmObject, dir: string, options: {events?: Hi
   }
   if (fallback) for (const attempt of attempts) attempt.versionId ??= fallback;
   attempts.sort((a,b) => a.startedAtMs - b.startedAtMs);
-  // The person's answer stays exactly where it is today: on the newest design. Earlier answers are not guessed back from
-  // when a status changed: events record that it changed, not to what, and on the hanger (Nov 11) a status set four
+  // The person's answer stays exactly where it is today: on the newest design. Earlier answers are not guessed back
+  // from when a status changed: events record that it changed, not to what, and on the hanger a status set four
   // minutes after a print David called half printed was not "It works". An earlier printed design keeps its own quiet
   // "Did it fit?" instead (#616, DESIGN.md §5 rule 3: "The app can be asked; it must not guess").
   const latest = versions.at(-1);

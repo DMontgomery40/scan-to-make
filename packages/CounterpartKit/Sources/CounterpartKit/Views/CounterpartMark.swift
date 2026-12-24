@@ -32,8 +32,8 @@ public struct CounterpartMark: Shape {
     }
 }
 
-/// Counterpart's colours outside the app target (widgets, the Live Activity): the same "filament orange"
-/// as the app's accent, the app icon and Android's notification colour (#FF732E, PRD §10).
+/// Counterpart's colours outside the app target (widgets, the Live Activity): the same "filament orange" as the app's
+/// accent, the app icon and Android's notification colour (#FF732E).
 public enum CounterpartBrand {
     public static let orange = Color(red: 1.0, green: 0.45, blue: 0.18)
 }

@@ -482,9 +482,9 @@ export function StagePicture({ project, still: shown, label, unavailableLine, ro
 }
 
 /**
- * The project's pictures (PRD §5.4): each entry of its gallery (what will print in its spool, the two together, what
- * was scanned, a designer's plates), one at a time, chosen by a row of labels under the stage; none for one entry.
- * The part turns in 3D in its spool; the others show the pictures the computer drew of them.
+ * The project's pictures: each entry of its gallery (what will print in its spool, the two together, what was
+ * scanned, a designer's plates), one at a time, chosen by a row of labels under the stage; none for one entry. The
+ * part turns in 3D in its spool; the others show the pictures the computer drew of them.
  */
 export function Stage({ project, locate }: { project: Project; locate?: () => void }) {
   const entries = gallery(project);

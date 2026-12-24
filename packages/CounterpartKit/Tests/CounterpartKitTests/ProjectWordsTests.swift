@@ -6,8 +6,8 @@ private func ready(_ more: [String: Any] = [:]) -> Project {
     project(["scan": "scan.usdz", "state": "ready", "passes": [["startedAtMs": 1, "endedAtMs": 2, "status": "done"]], "current": current].merging(more) { $1 })
 }
 
-/// The words every surface uses. Ported unchanged from the iPhone app's ObjectWordsTests, plus the PRD §4
-/// phases and the companion's own status line.
+/// The words every surface uses. Ported unchanged from the iPhone app's ObjectWordsTests, plus the phases and the
+/// companion's own status line.
 final class ProjectWordsTests: XCTestCase {
     func testWorkStartUsesEarliestPassNotAnOldPhoneDraft() {
         let oldDraft = project(["createdAtMs": 1, "passes": [["startedAtMs": 900], ["startedAtMs": 500]]])
@@ -206,7 +206,7 @@ final class ProjectWordsTests: XCTestCase {
         XCTAssertEqual(ProjectWords(project(["state": "something-new"])).phase, .unknown)
     }
 
-    // MARK: PRD §4 phases
+    // MARK: phases
 
     func testAScanStillOnlyOnThisPhoneCanBeSentFromItsProject() {
         let words = ProjectWords(project([:]), localScan: true)
@@ -255,7 +255,7 @@ final class ProjectWordsTests: XCTestCase {
         for phase in ProjectPhase.allCases { XCTAssertFalse(phase.symbol.isEmpty); XCTAssertFalse(phase.label.isEmpty) }
     }
 
-    /// "Did it fit?" after a finished print (PRD §5.4): It works confirms it; Needs changes asks for changes.
+    /// "Did it fit?" after a finished print: It works confirms it; Needs changes asks for changes.
     func testAFinishedPrintAsksDidItFitAndConfirmedIsDone() {
         let finished = ready(["state": "printed", "print": ["bundleId": "b", "monitor": ["phase": "ended", "endState": "done", "endedAt": "2026-10-31T09:00:00Z"]]])
         XCTAssertEqual(Array(ProjectWords(finished).actions.prefix(2)), [.itWorks, .needsChanges])
@@ -380,8 +380,7 @@ final class ProjectWordsTests: XCTestCase {
         XCTAssertNil(WorkProgress(project(["state": "touching-up", "passes": [["startedAtMs": 1]]])).fraction, "no stages, no made-up progress")
     }
 
-    /// In a list grouped by phase the row shows the Mac's detail, never its section's heading again (David's iPad,
-    /// Nov 10: "Needs you · Kroger doesn't publi…" under Needs you, "Ready to print · 68.4 × 34.6 × 149…" under Ready).
+    /// In a list grouped by phase the row shows the Mac's detail without repeating its section's heading.
     func testARowUnderItsHeadingShowsOnlyWhatDiffers() throws {
         func project(_ status: String) throws -> Project {
             try JSONDecoder().decode(Project.self, from: Data(#"{"id":"p","createdAtMs":1,"updatedAtMs":2,"state":"ready","photos":[],"passes":[],"status":\#(status)}"#.utf8))

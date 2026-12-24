@@ -1,10 +1,11 @@
 import XCTest
 @testable import CounterpartKit
 
-/// First look U15 (Nov 10): the first pairing screen led with "This build isn't signed for iCloud." That line shows only
-/// when `CloudBuild.configured` is false. Every *device* build (TestFlight and the App Store are device-only) has the
-/// shipped Info.plist and entitlements, so it is configured and a person never sees the line. Any Simulator build, Release
-/// configuration included, and the fixtures still show it (review F7: what this proves, not "a Release build").
+/// First look U15: the first pairing screen led with "This build isn't signed for iCloud." That line shows only when
+/// `CloudBuild.configured` is false. Every *device* build (TestFlight and the App Store are device-only) has the
+/// shipped Info.plist and entitlements, so it is configured and a person never sees the line. Any Simulator build,
+/// Release configuration included, and the fixtures still show it (review F7: what this proves, not "a Release
+/// build").
 final class CloudBuildTests: XCTestCase {
     private var ios: URL {
         var root = URL(fileURLWithPath: #filePath)

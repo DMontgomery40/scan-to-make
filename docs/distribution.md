@@ -225,8 +225,7 @@ Review notes addition:
 > https://counterpart.dtmont.com/beta.html. Existing STL/3MF printing does not require
 > an AI account or scanning. In-hand capture is unavailable; AR preview is optional.
 
-For later submissions, keep the companion/setup URLs and review instructions current. David supplied feedback/review email and phone on November 3; those
-are saved in App Store Connect. Do not copy private review contact details into
+For later submissions, keep the companion/setup URLs and review instructions current. Feedback/review email and phone are saved in App Store Connect; do not copy private review contact details into
 public setup documentation. Help is
 `https://counterpart.dtmont.com/help`; privacy is `/help#privacy`. Review the live
 copy for accuracy, especially which AI worker actually receives project inputs.

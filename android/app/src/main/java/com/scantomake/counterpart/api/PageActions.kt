@@ -6,8 +6,8 @@ package com.scantomake.counterpart.api
 enum class MainAction { Scan, FinishSending, ConfirmSizes, OpenCamera, ChooseFile, Review, Print, OpenPrinting, ItWorks, Retry }
 
 /**
- * What a project's page offers, as one decision (PRD §5.4 "One main action"; board U17). Port of CounterpartKit
- * `PageActions`; the table every client is held to is `Fixtures/main-actions.json`.
+ * What a project's page offers, as one decision (board U17). Port of CounterpartKit `PageActions`; the table every
+ * client is held to is `Fixtures/main-actions.json`.
  *
  * Before this each button picked its own fill, so a finished print showed It Works and Print both filled, and a
  * stopped pass with an earlier result showed a filled Print above Try Again. The page now reads this and decides

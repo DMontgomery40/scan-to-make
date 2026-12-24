@@ -258,7 +258,7 @@ pub fn deadline(method: &str, params: &Value) -> u64 {
         "objects.makePlate" => 180_000,
         // Its slice may take 600 s on the companion (630 s with what it reads first).
         "objects.estimate" => 632_000,
-        // A model file of up to 64 MB is read, hashed and kept: 120 s on the companion (Nov 6).
+        // A model file of up to 64 MB is read, hashed and kept: 120 s on the companion.
         "objects.addFile" => 122_000,
         "printers.updateMcp" | "printers.installMcp" | "printers.discover" => 17_000,
         "printers.check" | "printers.obtain" => 62_000,

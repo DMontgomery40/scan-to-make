@@ -1,5 +1,5 @@
 import {standInFilaments} from '../../../printer-handoff/tests/support/plate-filaments-stand-in.mjs';
-// Print sends the sliced file the print sheet showed (Nov 5): an estimate's `sliceSha256`, drawn by the MCP's
+// Print sends the sliced file the print sheet showed: an estimate's `sliceSha256`, drawn by the MCP's
 // inspect_print_file preview. These helpers let tests about other things print the way the sheet does.
 import {createHash} from 'node:crypto';
 import {proposingRunner} from './mcp-filaments.mjs';

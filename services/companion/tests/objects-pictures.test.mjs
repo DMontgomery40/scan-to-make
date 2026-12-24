@@ -34,7 +34,7 @@ test('the new framing retires only the model pictures of an existing gallery', a
   }
 });
 
-test("a project's picture is its result in its spool, else its scan, else a photo's subject: never the room (David, Nov 10)", () => {
+test("a project's picture is its result in its spool, else its scan, else a photo's subject: never the room", () => {
   const holder = {...base, kind: 'fit', scan: 'scan.usdz', capture: ['0001.heic'], current: {model: 'current/model.stl', renders: ['current/renders/1.png'], seats}};
   assert.deepEqual(pictureSpecs(holder), {
     part: {model: 'current/model.stl', zUp: true},
@@ -89,8 +89,7 @@ test('Together uses the fit mesh for that design, even if the printer laid its p
   }
 });
 
-// Nov 10: a 3MF with four objects (the bottle holder and three fit rings, e4d404f2) had no picture, and David couldn't
-// tell what the project was. Every model file gets one; a designer's file with its own plate pictures keeps them.
+// Every model file (including multi-object 3MFs) gets a picture; a designer's file with its own plate pictures keeps them.
 test('every model file is drawn, a 3MF like an STL, in the project\'s first colour; a designer\'s own plate pictures are kept', () => {
   const plate = {...base, kind: 'published', current: {model: 'original/abc-first-plate.3mf', renders: []},
     files: {receipts: [{format: '3mf', sha256: 'a'.repeat(64), name: 'first-plate.3mf', plates: [{index: 0, name: 'Plate 1', objects: [], sliced: false}]}]}};

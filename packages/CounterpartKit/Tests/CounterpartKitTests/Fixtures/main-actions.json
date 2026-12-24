@@ -1,5 +1,5 @@
 {
- "comment": "PRD §5.4 One main action (board U17). One row per state of the agreed table: the page's one main action, what else it may offer in order, and what printing is called and where. Read by CounterpartKit PageActionsTests, Android PageActionsTests and Linux domain.test.ts: the same decision on every layout.",
+ "comment": "One main action per project state: the page's primary action, secondary actions in order, and print button placement. Shared by CounterpartKit PageActionsTests, Android PageActionsTests, and Linux domain.test.ts.",
  "rows": [
   {
    "row": 1,

@@ -42,7 +42,7 @@ async function setup(t, outcomes) {
       design = {f3d: join(out, 'touched.f3d'), parameters: join(out, 'touched.parameters.json')};
     }
     if (outcome.engine === 'code') {
-      // One cad_run's folder, as the printer MCP leaves it (PRD §8.9).
+      // One cad_run's folder, as the printer MCP leaves it.
       const run = join(passDir, 'cad', 'cad-touched-1');
       await mkdir(join(run, 'inputs'), {recursive: true});
       await writeFile(join(run, 'touched.py'), `# pass ${inputs.length}`); await writeFile(join(run, 'touched.parameters.json'), '{"cup_h":70}');
@@ -269,7 +269,7 @@ test('a structured Ask: one question, its picture with the region, and the answe
     {status: 'needs_closeup', result: {closeup: 'the clip', ask: {question: 'Can you take a close-up of the clip on the left?', photo: 'photo-01.jpg', region: {x: 0.1, y: 0.2, width: 0.3, height: 0.3}}}},
     {result: {summary: 'Done.', title: 'Clip holder'}},
   ]);
-  const object = await f.service.create('Copy this clip holder.', 'copy');   // asked for: a touch-up runs (PRD §5.3)
+  const object = await f.service.create('Copy this clip holder.', 'copy');   // asked for: a touch-up runs
   await f.store.addFile(object.id, 'scan', 'scan.usdz', Buffer.from('usdz'));
   await f.store.update(object.id, o => ({...o, scan: 'scan.usdz', photos: ['front.jpg']}));
   await f.store.addFile(object.id, 'photos', 'front.jpg', JPEG);

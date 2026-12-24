@@ -1,6 +1,6 @@
 import XCTest
 
-/// PRD §5.9 and docs/protocols/settings.md: the companion keeps every setting, and the Mac applies what changes it.
+/// And docs/protocols/settings.md: the companion keeps every setting, and the Mac applies what changes it.
 final class CompanionSettingsTests: XCTestCase {
     func testTheDocumentsShapeReads() throws {
         let json = #"""

@@ -40,7 +40,8 @@ async function setup(t, {tools = ['counterpart_printer_info', 'counterpart_print
   const queue = [...reports];
   const relay = new InMemoryElicitationRelay({timeoutMs: 5000});
   // Copies come from the MCP's own capabilities.slicing (bambu-printer-mcp 1.1.58+), as the real servers report it.
-  // Every capability comes from counterpart_printer_info (PRD §8.0 item 4): this is what bambu-printer-mcp answers for a P1S with an AMS.
+  // Every capability comes from counterpart_printer_info: this is what bambu-printer-mcp answers for a P1S with an
+  // AMS.
   info ??= {contract: 'counterpart/1', server: {name: 'bambu-printer-mcp', version: '1.1.58'}, printer: {kind: 'bambu', host: '192.0.2.1'},
     capabilities: {progress: true, layers: true, camera: 'bambu-tcp', filaments: 'ams', pause: true, resume: true, cancel: true, print3mf: true, gcode: true,
       ...(copies ? {slicing: {supports: true, copies: true, orient: true}} : {})}};
@@ -1471,7 +1472,7 @@ test('print settings reach the slicer and printer; an MCP without them is refuse
   const f = await setup(t, {sliceArgs: true, reports: [status('IDLE', 0)]});
   await f.service.print(f.object.id, {quality: 'fine', strength: 'strong', colour: {amsSlot: 1}});
   const run = await until(() => f.runs.at(-1));
-  // The person's choice goes to the MCP as chosen; the MCP picks its slicer's numbers (PRD §8.0).
+  // The person's choice goes to the MCP as chosen; the MCP picks its slicer's numbers.
   assert.deepEqual(run.options.slicer, {loadFilaments: '/p/pla.json', filamentColours: '#FEC600', quality: 'fine', strength: 'strong'});
   assert.deepEqual(run.selection, {model: 'p1s', material: 'PLA', useAms: true, amsSlots: [1], autoMatchAms: false});
   assert.deepEqual((await f.service.get(f.object.id)).print.settings, {quality: 'fine', strength: 'strong', colour: {amsSlot: 1}});
@@ -1516,9 +1517,8 @@ test('an estimate slices exactly as Print would, is shared by identical requests
   assert.equal((await dispatch('objects.estimate', {id: f.object.id, quality: 'fine'})).grams, 19.2);
 });
 
-test("a designer's 3MF prints with its own settings: the last print's quality and strength never carry over (Nov 5)", async t => {
-  // Nov 5, caliper card 1f1c5515: "It shouldn't have changed a single thing about the physical print, just a cosmetic
-  // bit of logo". Whether the file carries its own settings is the printer MCP's to say (get_slice_settings own_process).
+test("a designer's 3MF prints with its own settings: the last print's quality and strength never carry over", async t => {
+  // Whether the file carries its own settings is the printer MCP's to report (get_slice_settings own_process).
   const f = await setup(t, {sliceArgs: true});
   const runner = f.deps.print.services.runner, asked = [];
   let own = true;
@@ -2347,7 +2347,7 @@ test('no colour question for a one-colour assembly, or once a later redesign mad
   assert.equal(redesigned.runs[0].options.ask, undefined, 'only the pass that made the current model counts');
 });
 
-test('Print sends exactly the file the sheet previewed; without that preview, or with changed settings, nothing is sent (Nov 5)', async t => {
+test('Print sends exactly the file the sheet previewed; without that preview, or with changed settings, nothing is sent', async t => {
   const f = await setup(t, {reports: [status('RUNNING', 10)], sliceArgs: true});
   await assert.rejects(f.service.printUnshown(f.object.id), /Open Print to see what will print/);
   assert.equal(f.runs.filter(run => run.id).length, 0, 'nothing dispatched without a preview');
@@ -2414,9 +2414,8 @@ test('an MCP that cannot draw what will print is asked to update; nothing is sen
   assert.equal(f.runs.filter(run => run.id).length, 0);
 });
 
-// Nov 6, David's rig project: opening Print started four slices of one plate at once (each setting the sheet loaded
-// asked again). They took 86–199 s instead of 18 s, and the estimate gave up after 150 s with the MCP client's own text,
-// "MCP error -32001: TimeoutError: …". One estimate per project and printer now: a newer request stops the older slice.
+// Only one estimate runs per project and printer at a time so rapid setting changes do not stack concurrent slices
+// into timeouts: a newer request aborts the older slice.
 const slowEstimates = f => {
   const slices = [];
   f.deps.print.services.runner.estimate = input => new Promise((resolve, reject) => {

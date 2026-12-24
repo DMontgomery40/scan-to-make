@@ -109,7 +109,7 @@ test('phone and Mac confirmation answers use the selected destination and reject
   await until(async () => (await service.get(object.id)).printConfirmation);
   const question = (await dispatch('objects.get', {id: object.id})).object.printConfirmation;
   assert.equal(question.message, 'Check the selected printer.');
-  // There is no plate answer any more (PRD §5.6).
+  // There is no plate answer any more.
   await assert.rejects(dispatch('objects.answerPlate', {id: object.id}));
   await assert.rejects(dispatch('objects.answerPrintConfirmation', {id: object.id, confirmationId: '00000000-0000-4000-8000-000000000001', answer: {action: 'accept', content: {confirmed: true}}}), error => error.code === 'conflict');
   await dispatch('objects.answerPrintConfirmation', {id: object.id, confirmationId: question.id, answer: {action: 'accept', content: {confirmed: true}}});

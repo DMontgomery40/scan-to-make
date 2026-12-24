@@ -144,7 +144,7 @@ private actor FakeNearby: NearbyCompanion {
         XCTAssertEqual(model.requests.map(\.id), ["b"])
     }
 
-    /// PRD §9.6: a poll that finds the same requests publishes nothing (each change redraws the menu bar item).
+    /// A poll that finds the same requests publishes nothing (each change redraws the menu bar item).
     func testAnUnchangedPollPublishesNothing() async {
         let companion = FakeNearby()
         await companion.add(id: "a", expiresAt: soon)

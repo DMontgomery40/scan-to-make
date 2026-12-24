@@ -9,8 +9,8 @@ import AgentKit
 import ControlKit
 #endif
 
-/// The phone's view of this Mac away from home (PRD §8.8, §9.3, §12; docs/protocols/cloudkit.md): `CounterpartEvent`
-/// and `CounterpartProject` records in the user's private database (zone `Counterpart`, container
+/// The phone's view of this Mac away from home (docs/protocols/cloudkit.md): `CounterpartEvent` and
+/// `CounterpartProject` records in the user's private database (zone `Counterpart`, container
 /// `iCloud.com.scantomake.counterpart`), the `CounterpartCommand` records the phone writes back, and the phone's Live
 /// Activity tokens in `CounterpartDevice` records. Everything stays in the user's own iCloud.
 ///
@@ -105,7 +105,7 @@ import ControlKit
         if readFailed || lastRead.map({ Date().timeIntervalSince($0) > 60 }) ?? true { fetchCommands() }
     }
 
-    // MARK: This Mac, for iCloud enrolment (PRD §5.10)
+    // MARK: This Mac, for iCloud enrolment
 
     /// What Settings → Advanced says about phones finding this Mac through iCloud.
     private(set) var macPublication = "Not published yet."
@@ -394,7 +394,7 @@ import ControlKit
         if complete { defaults.set(now.timeIntervalSince1970, forKey: "cloud.sweptAt") } // else tried again on the next tick
     }
 
-    // MARK: Commands and device tokens from the phone (PRD §8.8, §9.3)
+    // MARK: Commands and device tokens from the phone
 
     /// On launch, on wake and on each push: read what changed in the zone since last time. A request that arrives
     /// while a read is running makes it read once more before it stops.

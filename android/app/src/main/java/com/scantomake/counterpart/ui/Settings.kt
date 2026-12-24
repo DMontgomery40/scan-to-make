@@ -65,7 +65,7 @@ import com.scantomake.counterpart.core.str
 import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.launch
 
-/** Printers (PRD §5.6): the printers configured in the MCPs on the Mac, what they're doing, and what they can do. */
+/** Printers: the printers configured in the MCPs on the Mac, what they're doing, and what they can do. */
 @Composable
 fun PrintersScreen(back: () -> Unit) {
     val state = AppState.of(LocalContext.current)
@@ -201,7 +201,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
     var name by remember { mutableStateOf(app.prefs.getString(Counterpart.DEVICE_NAME_KEY, null) ?: app.pairingStore.deviceName()) }
     var preference by remember { mutableStateOf<ModelPreference?>(null) }
     var milestones by remember { mutableStateOf<String?>(null) }
-    // The printer MCP's code design engine (PRD §8.9), as the companion reads its cad_status. Null on an older computer.
+    // The printer MCP's code design engine, as the companion reads its cad_status. Null on an older computer.
     var codeEngine by remember { mutableStateOf<JsonObject?>(null) }
     var codeEngineProblem by remember { mutableStateOf<String?>(null) }
     var forget by remember { mutableStateOf(false) }
@@ -272,8 +272,8 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             SecondaryButton("Save Name", Modifier.fillMaxWidth(), enabled = isPlainText(name, 80)) { app.prefs.edit().putString(Counterpart.DEVICE_NAME_KEY, name.trim()).apply() }
             Text("Your computer shows the new name after you reopen Counterpart here.", color = Palette.secondary, fontSize = 12.sp)
 
-            // Keep on this phone (docs/design/overhaul/on-device-library.md): what it keeps so projects show with the
-            // computer away, the space it takes, and Clear. Same three choices as the iPhone and iPad.
+            // Keep on this phone: what it keeps so projects show with the computer away,
+            // the space it takes, and Clear. Same three choices as the iPhone and iPad.
             SectionTitle("Keep on this phone")
             val keep by state.library.keep.collectAsState()
             val usage by state.library.usage.collectAsState()
@@ -305,11 +305,11 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
             }
             Text("Notifications come from your computer over your Wi-Fi (or Tailscale). Away from both, they arrive when the phone can reach your computer again.",
                 color = Palette.secondary, fontSize = 12.sp)
-            // Help, as on iPhone, Mac and Linux (PRD §5.9): the guide and the scan rig.
+            // Help, as on iPhone, Mac and Linux: the guide and the scan rig.
             SectionTitle("Help")
             SecondaryButton("Open the Guide", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HELP_PAGE))) }
             SecondaryButton("Print the Scan Rig by Kass 3D", Modifier.fillMaxWidth()) { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SCAN_RIG_PAGE))) }
-            // #799: the beta exists so testers send logs (David, Nov 7). The phone's half; the computer exports its own.
+            // #799: the beta exists so testers send logs. The phone's half; the computer exports its own.
             SecondaryButton("Share Diagnostics…", Modifier.fillMaxWidth().testTag("share-diagnostics")) {
                 scope.launch {
                     diagnosticsProblem = null

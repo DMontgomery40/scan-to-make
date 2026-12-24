@@ -2,8 +2,8 @@ import SwiftUI
 import UserNotifications
 import CounterpartKit
 
-/// First run (PRD §5.10): Welcome → Find your Mac → Notifications → Done. Each step is shown once; pairing
-/// again later goes straight to Find your Mac.
+/// First run: Welcome → Find your Mac → Notifications → Done. Each step is shown once; pairing again later goes
+/// straight to Find your Mac.
 enum FirstRun {
     static let welcomedKey = "CounterpartWelcomed"
     static let notificationsAskedKey = "CounterpartAskedNotifications"
@@ -110,8 +110,8 @@ struct WelcomeJobCard: View {
     }
 }
 
-/// Notifications, asked with their reason (PRD §5.10 step 3, screens/phone-notify.jpg). The permission is
-/// the system's; this screen only explains it first. Delivery arrives with the notifications milestone.
+/// Notifications, asked with their reason (screens/phone-notify.jpg). The permission is the system's; this screen
+/// only explains it first. Delivery arrives with the notifications milestone.
 struct NotifyPermissionView: View {
     let done: () -> Void
     @State private var asking = false

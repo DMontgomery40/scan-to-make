@@ -6,9 +6,9 @@ import ControlKit
 #endif
 
 /// Design QA only (Debug builds): `Counterpart --design-fixtures <assets> [--design-screen main|print|popover|settings]`
-/// runs the real app on screen with the mockup's projects (docs/design/overhaul/mockup-app/Shared/MockData.swift),
-/// so it can be compared with screens/mac-*.jpg side by side. The assets are personal captures that are never
-/// committed (mockup-app/README.md); the app reads them from the folder given. Nothing touches the companion.
+/// runs the real app on screen with canned fixture projects for visual inspection.
+/// The assets are personal captures that are never committed; the app reads them from the folder given.
+/// Nothing touches the companion.
 @MainActor enum DesignFixtures {
     static var assets: URL?
     static var screen = "main"

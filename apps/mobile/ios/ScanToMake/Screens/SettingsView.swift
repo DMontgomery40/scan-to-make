@@ -4,8 +4,8 @@ import UniformTypeIdentifiers
 import CounterpartKit
 import GuidedObjectCapture
 
-/// Settings (PRD §5.9, screens/phone-settings.jpg), opened from the account button on Home as a sheet: your
-/// Mac, notifications, help and About. Printers are configured on the Mac and never duplicated here.
+/// Settings (screens/phone-settings.jpg), opened from the account button on Home as a sheet: your Mac, notifications,
+/// help and About. Printers are configured on the Mac and never duplicated here.
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     let store: ProjectsStore
@@ -275,9 +275,9 @@ struct SettingsLinkRow: View {
     }
 }
 
-/// Which notifications you want (PRD §9.1). Kept on this phone for the notification service to read (a
-/// seam for the notifications milestone); the progress milestones live on the Mac (`/v1/settings`),
-/// because the Mac decides when to send them.
+/// Which notifications you want. Kept on this phone for the notification service to read (a seam for the
+/// notifications milestone); the progress milestones live on the Mac (`/v1/settings`), because the Mac decides when
+/// to send them.
 enum NotificationChoices {
     struct Kind: Identifiable { let id: String; let symbol: String; let tint: Color; let title: String; var urgent = false }
     static let projects = [Kind(id: "ready", symbol: "checkmark.seal.fill", tint: .filament, title: "Ready to print"),
@@ -309,8 +309,8 @@ enum NotificationChoices {
     }
 }
 
-/// Settings → Notifications (PRD §9.1, screens/phone-settings-notifications.jpg): one switch per kind, and the
-/// progress milestones, which the Mac keeps.
+/// Settings → Notifications (screens/phone-settings-notifications.jpg): one switch per kind, and the progress
+/// milestones, which the Mac keeps.
 struct NotificationSettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openURL) private var openURL
@@ -390,7 +390,7 @@ struct NotificationSettingsView: View {
     }
 }
 
-/// About (PRD §5.9, credits §15, screens/phone-about.jpg).
+/// About (credits §15, screens/phone-about.jpg).
 struct AboutView: View {
     @Environment(\.openURL) private var openURL
 

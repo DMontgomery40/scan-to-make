@@ -2,8 +2,8 @@ import XCTest
 import CoreGraphics
 @testable import CounterpartKit
 
-/// David, Nov 9: the question's picture was a 64-point square with an unreadable box, captioned "The highlighted part is
-/// what I can't see." under a size question that boxed the whole bottle.
+/// Dable box, captioned "The highlighted part is what I can't see." under a size question that boxed the whole
+/// bottle.
 final class AskPictureTests: XCTestCase {
     func testTheCaptionNeverClaimsWhatTheMacCannotSee() {
         let bottle = Project.Ask(id: "a", question: "Can you confirm the size?", photo: "asks/a.jpg",

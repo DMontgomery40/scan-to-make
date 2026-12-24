@@ -2,10 +2,10 @@ import SwiftUI
 import AppKit
 import ImageIO
 
-/// A picture from the project's folder, read off the main thread and keyed on the file's modification
-/// time. `version` (the project's `updatedAtMs`) stands in when that can't be read. It is decoded at the size it is
-/// shown (ImageIO, orientation applied), never at the camera's: a 12 MP photo is 46.5 MB decoded, 93 MB in HDR, and a
-/// 26 pt thumbnail needs a few hundred KB (PRD §9.6).
+/// A picture from the project's folder, read off the main thread and keyed on the file's modification time. `version`
+/// (the project's `updatedAtMs`) stands in when that can't be read. It is decoded at the size it is shown (ImageIO,
+/// orientation applied), never at the camera's: a 12 MP photo is 46.5 MB decoded, 93 MB in HDR, and a 26 pt thumbnail
+/// needs a few hundred KB.
 struct FileImage: View {
     let url: URL
     let version: Double
@@ -168,7 +168,7 @@ struct SendableImage: @unchecked Sendable { let image: NSImage; let bytes: Int }
 /// A file's modification time, so a picture or model reloads when its file is rewritten (a new pass reuses
 /// the same names) and not when only the project's state changes. `fallback` if it can't be read.
 enum FileVersion {
-    /// Read at most once a second per file: views ask on every update, and a `stat` each time adds up (PRD §9.6).
+    /// Read at most once a second per file: views ask on every update, and a `stat` each time adds up.
     @MainActor private static var read: [String: (at: Date, value: Double, fallback: Double)] = [:]
 
     static func of(_ url: URL, else fallback: Double) -> Double {

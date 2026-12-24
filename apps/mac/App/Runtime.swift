@@ -78,7 +78,7 @@ func launchAgent(_ installation: Installation) -> Never {
     let lifetime = Pipe()
     child.standardInput = lifetime
     // The companion's own log lines (refused control requests, refused print controls) land in the files Settings and
-    // Diagnostics show. Since Oct 31 they went to /dev/null, so a refusal was invisible (Nov 6).
+    // Diagnostics show. previously they went to /dev/null, so a refusal was invisible.
     child.standardOutput = companionLog(installation.state, "companion.log")
     child.standardError = companionLog(installation.state, "companion-error.log")
     child.terminationHandler = { process in exit(process.terminationStatus) }

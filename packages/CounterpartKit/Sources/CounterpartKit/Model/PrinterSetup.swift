@@ -1,7 +1,7 @@
 import Foundation
 
-// Add printer… (PRD §5.8): what the companion's `printers.discover`, `.check`, `.obtain` and `.add` answer, and the
-// form they take. Shared by the Mac (ControlKit, over the control socket) and the iPhone, iPad (CompanionClient, over
+// Add printer…: what the companion's `printers.discover`, `.check`, `.obtain` and `.add` answer, and the form they
+// take. Shared by the Mac (ControlKit, over the control socket) and the iPhone, iPad (CompanionClient, over
 // `/v1/printers/setup/*`). Every brand, field, label and hint is the printer MCPs' own (`counterpart_setup_fields`).
 
 public struct PrinterSetupOptions: Decodable, Sendable, Equatable {

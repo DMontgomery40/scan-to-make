@@ -10,7 +10,7 @@ export const APNS_TOPIC = "com.scantomake.push-type.liveactivity";
 export const ATTRIBUTES_TYPE = "PrintAttributes";
 /** APNs rejects larger bodies with 413 PayloadTooLarge. */
 export const APNS_MAX_BODY_BYTES = 4096;
-/** `end` keeps the finished activity on the Lock Screen this long (PRD §8.8: 4 hours). */
+/** `end` keeps the finished activity on the Lock Screen this long (4 hours). */
 export const DISMISSAL_DELAY_SEC = 4 * 60 * 60;
 
 const encoder = new TextEncoder();
@@ -56,7 +56,7 @@ export async function signProviderToken(key: CryptoKey, keyId: string, teamId: s
   return `${signingInput}.${base64url(signature)}`;
 }
 
-/** The JSON body APNs receives (PRD §8.8). Key order follows the PRD. */
+/** The JSON body APNs receives. Key order follows the PRD. */
 export function apnsBody(request: RelayRequest, timestampSec: number): Record<string, unknown> {
   const { contentState } = request;
   const state: Record<string, unknown> = {

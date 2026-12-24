@@ -18,7 +18,7 @@ final class NotificationService: UNNotificationServiceExtension {
               let id = notification.recordID,
               let content = request.content.mutableCopy() as? UNMutableNotificationContent else { finish(); return }
         // One subscription carries one category for several types (ev-problem, ev-stopped); the buttons follow the
-        // event's own type (PRD §9.1). Set before the fetch, so an expired fetch still delivers the right buttons.
+        // event's own type. Set before the fetch, so an expired fetch still delivers the right buttons.
         if let type = notification.recordFields?["type"] as? String, let category = NotificationActions.category(for: type) {
             content.categoryIdentifier = category.rawValue
             content.userInfo["type"] = type

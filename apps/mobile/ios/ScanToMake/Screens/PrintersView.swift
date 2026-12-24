@@ -1,8 +1,8 @@
 import SwiftUI
 import CounterpartKit
 
-/// Printers (PRD §5.8, screens/phone-printers.jpg): one row per printer from the MCP configs on the Mac.
-/// Printers are configured in the MCPs; Counterpart picks them up and never duplicates their settings.
+/// Printers (screens/phone-printers.jpg): one row per printer from the MCP configs on the Mac. Printers are
+/// configured in the MCPs; Counterpart picks them up and never duplicates their settings.
 struct PrintersView: View {
     @Environment(AppModel.self) private var app
     let store: ProjectsStore
@@ -157,9 +157,9 @@ enum PrinterWords {
     }
 }
 
-/// One printer (PRD §5.8, screens/phone-printer.jpg, phone-printer-update.jpg): its camera as a still that
-/// refreshes, what it's printing, its filament when it reports it, what Counterpart printed on it, and the
-/// update its MCP needs for what's missing.
+/// One printer (screens/phone-printer.jpg, phone-printer-update.jpg): its camera as a still that refreshes, what it's
+/// printing, its filament when it reports it, what Counterpart printed on it, and the update its MCP needs for what's
+/// missing.
 struct PrinterDetailView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.scenePhase) private var scenePhase
@@ -290,7 +290,7 @@ struct PrinterDetailView: View {
         .ignoresSafeArea(edges: .top)
     }
 
-    /// A missing tool says exactly which update unlocks it (PRD §8.2). The update itself runs on the Mac.
+    /// A missing tool says exactly which update unlocks it. The update itself runs on the Mac.
     private func updateCard(_ printer: PrinterDestination, _ update: PrinterDestination.Capabilities.Update) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {

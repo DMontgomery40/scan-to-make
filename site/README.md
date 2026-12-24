@@ -57,11 +57,10 @@ buttons, meets WCAG AA in both palettes.
   pairing as the landing page's hero) with the landing page's headline. Rendered at exactly 1200x630 from a throwaway
   HTML page with headless Chrome (system font), kept under 400 KB. Remake it when the headline, icon or those screens
   change; `check.mjs` checks each page's Open Graph and X tags and the card's size.
-- **`made/*.jpg`**: the app's own renders (`current/renders/1_overview*.png`) of David's printed projects marked "It
-  works" (Vivi pick `a2bfa85a`, mic mount `7f157a66`). Otherwise no generated or stock pictures: every image is the
-  app, the printer's camera, or a real part. The one exception is `made/glovebox-latch.jpg`, an illustration of the
-  glovebox-latch example (Gemini, passed the Nov 6 image review, cropped to remove a printer brand). David approved
-  reviewed images and asked for this one back on Nov 8 ("yes i do want it back").
+- **`made/*.jpg`**: the app's own renders (`current/renders/1_overview*.png`) of printed projects marked "It
+  works". Otherwise no generated or stock pictures: every image is the
+  app, the printer's camera, or a real part. The one exception is `made/glovebox-latch.jpg`, an approved illustration of the
+  glovebox-latch example cropped to remove a printer brand.
 - **Written for people who print things.** Plain, confident product copy: no test-status notes, no "real screen" or
   "mockup" captions, no tool names, code, versions, paths or internals tables. Beta status is one line in Downloads.
   Claims still have to be true of what's on main.

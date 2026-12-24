@@ -1,8 +1,8 @@
 import Foundation
 import CounterpartKit
 
-/// What a published model's project adds (PRD §8.11, KAN-214 PR 7), read beside CounterpartKit's `Project` until the
-/// shared model carries it: the credit to the designer, the files, and the Ask's type (`file` for the designer's file,
+/// What a published model's project adds (KAN-214 PR 7), read beside CounterpartKit's `Project` until the shared
+/// model carries it: the credit to the designer, the files, and the Ask's type (`file` for the designer's file,
 /// `choice` for plates, objects and colours). Everything is optional and read tolerantly.
 public struct PublishedExtras: Decodable, Sendable, Equatable {
     public struct Credit: Decodable, Sendable, Equatable {
@@ -60,7 +60,7 @@ public struct PublishedExtras: Decodable, Sendable, Equatable {
     public let original: [String]?
     public let current: String?
     public let ask: Ask?
-    /// Project Settings' Status (PRD §5.4): `not-printed`, `printed`, `works`, `needs-changes`.
+    /// Project Settings' Status: `not-printed`, `printed`, `works`, `needs-changes`.
     public let status: String?
     /// Hidden from the sidebar's groups, everything kept; separate from the status, which Unarchive restores.
     public let archived: Bool
@@ -186,12 +186,12 @@ private actor ProjectLists {
 }
 
 public extension ControlClient {
-    /// `objects.list` with what PRD §8.11 adds to each object, by id.
+    /// `objects.list` with what adds to each object, by id.
     func objectsAndExtras() async throws -> (projects: [Project], extras: [String: PublishedExtras]) {
         let list = try await ProjectLists.shared.read(self)
         return (list.projects, list.extras)
     }
-    /// Project Settings (PRD §5.4): `status` or `archived`, changed by hand on either device.
+    /// Project Settings: `status` or `archived`, changed by hand on either device.
     func setProjectSettings(_ id: String, _ patch: [String: JSONValue]) async throws -> Project {
         struct Reply: Decodable { let object: Project }
         var params = patch

@@ -68,7 +68,7 @@ describe("APNs request", () => {
         alert: { title: "Desk hook is printing", body: "On Bambu Lab P1S" },
       },
     });
-    // The serialized key order follows PRD §8.8.
+    // The serialized key order follows
     expect(Object.keys((JSON.parse(push.body) as { aps: object }).aps)).toEqual([
       "timestamp",
       "event",

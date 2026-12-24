@@ -1,6 +1,6 @@
 import Foundation
 
-/// PRD §8.10: an MCP update that hears nothing more from the companion. Every update the companion accepts ends with an
+/// An MCP update that hears nothing more from the companion. Every update the companion accepts ends with an
 /// `mcp.update.*` event within its own bounds; past them that event went missing (a companion restart, a dropped
 /// connection), so the owner shows `unheard` and offers Update again rather than waiting forever. One clock for the
 /// Mac, iPhone and iPad; Android (`AppState`) and Linux (`domain.ts`) keep the same limits and sentence.

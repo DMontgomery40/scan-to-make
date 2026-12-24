@@ -44,9 +44,11 @@ type Mutate = (
   method: string,
   params?: object,
 ) => Promise<{ object?: Project }>;
-/** The question's picture (David, Nov 9: "the area it's highlighting is almost impossible to see"): the panel's width at
- * the photo's own aspect ratio, the rest dimmed and the region outlined, sized to the image itself so the region sits on
- * the part it names. Click opens it in a dialog where the wheel or a pinch zooms it. */
+/**
+ * The question's picture: the panel's width at the photo's own aspect ratio, the rest dimmed and the region
+ * outlined, sized to the image itself so the region sits on the part it names. Click opens it in a dialog where the
+ * wheel or a pinch zooms it.
+ */
 function AskPhoto({ project, ask }: { project: Project; ask: Ask }) {
   const [open, setOpen] = useState(false);
   const path = ask.photo ?? projectThumbnail(project);
@@ -137,8 +139,10 @@ function ScanLineageRow({ project, projects, onOpen, onMake }: {
     </div>
   );
 }
-/** A scan as one thing (David, Nov 9: "highly unnecessary to show every single one of these"): five frames round the
- * orbit and the count; Show all opens every frame, each fetched as it scrolls into view. */
+/**
+ * A scan as one thing: five frames round the orbit and the count; Show all opens every frame, each fetched as it
+ * scrolls into view.
+ */
 function ScanStrip({ project }: { project: Project }) {
   const [all, setAll] = useState(false);
   const frames = (project.capture ?? []).map((name) => `capture/${name}`);
@@ -577,7 +581,7 @@ export function ProjectPage({
             answer={(versionId, status) => mutate("objects.settings.set", designAnswer(p, versionId, status))} />
           <ScanLineageRow project={p} projects={projects} onOpen={onOpenProject} onMake={onMakeFromScan} />
           {fit && !earlier && (
-            // After the print (Nov 8 walkthrough F1, PRD §5.4): the same question and answers as the other clients.
+            // After the print: the same question and answers as the other clients.
             <section className="question" aria-label={fit}>
               <div className="eyebrow">After printing</div>
               <h3>{fit}</h3>

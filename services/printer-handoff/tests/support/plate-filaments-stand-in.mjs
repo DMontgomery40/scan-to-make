@@ -1,7 +1,7 @@
 // A stand-in for the MCPs' per-plate filaments (list_3mf_plates `filaments` and `project_filaments`,
 // bambu-printer-mcp 1.1.73 / mcp-3d-printer-server 1.2.53), for test MCPs only: Counterpart itself reads no project
-// filament metadata (PRD §8.0). It answers the common case the way the MCPs do: each part's filament (else its
-// object's, else 1) for the objects on the plate, or a sliced plate's own plate_N.json filament_ids.
+// filament metadata. It answers the common case the way the MCPs do: each part's filament (else its object's, else 1)
+// for the objects on the plate, or a sliced plate's own plate_N.json filament_ids.
 import {unzipSync} from 'fflate';
 
 const describe = (index, project) => {

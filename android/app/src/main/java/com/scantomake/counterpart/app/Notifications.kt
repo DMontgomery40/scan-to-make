@@ -81,7 +81,7 @@ object Notifications {
         return PendingIntent.getActivity(context, code, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /** Shows one event, once (de-duplicated by its id), with the buttons for its moment (PRD §9.1). */
+    /** Shows one event, once (de-duplicated by its id), with the buttons for its moment. */
     fun post(context: Context, event: CounterpartEvent) {
         if (event.notify == "none" || wasSeen(event.id)) { markSeen(context, event.id, event.seq); return }
         markSeen(context, event.id, event.seq)

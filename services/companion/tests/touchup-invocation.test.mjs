@@ -135,8 +135,8 @@ test('every pass plans how it prints, with the printer MCP\'s own fdm_design and
     assert.doesNotMatch(rules, /lay_flat/, 'Counterpart no longer re-orients the model');
     assert.match(rules, /with your answer's supports, off included/, 'its supports choice is what the print gets');
     assert.match(rules, /follow its slicing guidance below/);
-    // PRD §8.0 item 10: how a slicer orients, supports and checks a slice comes from the MCP, never the app.
-    // Every section any pass can get, together: the app's own rules name no slicer detail.
+    // Item 10: how a slicer orients, supports and checks a slice comes from the MCP, never the app. Every section any
+    // pass can get, together: the app's own rules name no slicer detail.
     const own = [systemRules({kind: 'fit', engine, request: true, scan: true}), systemRules({kind: 'copy', engine, request: true}), systemRules({kind: 'copy', engine, request: true, designerCopy: true})].join('\n');
     for (const section of Object.values(RULE_SECTIONS)) assert.ok(own.includes(section), section);
     for (const slicerFact of [/Bambu Studio/, /auto-orient/, /cantilever/, /orient true/, /enable_support/, /slice_stl/, /slicer_result/, /get_printer_filaments/, /get_slice_settings/, /OrcaSlicer|PrusaSlicer|Cura/])
