@@ -74,6 +74,13 @@ export function WhatsNew({
 }) {
   return (
     <Modal title="What’s New" onClose={onClose}>
+      <h3>Engineered for your printer</h3>
+      <p>
+        Designs target your printer’s exact bed, nozzles, and Filament Library —
+        factoring in flexural strain, clip and release forces in Newtons,
+        dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics.
+        Pick your target printer right when starting a project.
+      </p>
       <h3>Filament Library</h3>
       <p>
         Import your slicer presets, tune temperatures and cooling, and save
