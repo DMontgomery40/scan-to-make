@@ -14,6 +14,27 @@ Help: https://counterpart.dtmont.com/
 The app was called Scan to Make; internal identifiers (bundle ids, folders such as `~/Library/Application Support/Scan to
 Make`) keep the old name.
 
+## Printer-tailored mechanical engineering & physics
+
+Counterpart does not generate generic meshes and leave printability to guesswork. Every design pass reads the target
+printer's real hardware capabilities, loaded spools, and your **Filament Library** (`sparesOnHand`) through the printer
+MCP, then engineers the part around real mechanics and manufacturing constraints before verifying the actual slice:
+
+- **Printer-specific hardware targeting:** Plans bed footprints, nozzle widths, enclosures, and toolpaths for the exact
+  machine you choose — from a compact 180 mm open-frame Bambu Lab A1 mini to an enclosed CoreXY P1S/X1C, dual-nozzle
+  H2D, 9-dock H3C toolchanger (with in-rack AMS-3H soft-TPU bypass, dedicated 2.85 mm TPU285 dock, and PLA Palette
+  CMYKW optical colour mixing), or Prusa Nextruder, Klipper, and OctoPrint printers.
+- **Compliant-mechanism & beam mechanics:** Sizes flexures, clips, and snap-fits for working vs. hard-stop flexural
+  strain bands, clip-in and thumb-release forces in Newtons, static-friction grip, continuous in-plane wall-loop fiber
+  routing instead of weak Z-axis interlaminar bonds, and creep / stress-relaxation margins.
+- **Polymer, elastomer & thermal checks:** Accounts for glass-transition ($T_g$) and heat-deflection (HDT) ceilings,
+  tensile modulus, elongation at break, and Charpy impact toughness; distinguishes Shore 68D structural TPU through
+  95A/90A/85A/75A soft elastomers; and chooses multi-shore polyurethane thermal fusion vs. mechanical dovetail, T-slot,
+  or stepped lap interlocks for dissimilar materials.
+- **Function-driven tolerances & volumetric fit checks:** Assigns per-interface clearances by function (drop-in, slip
+  fit, friction grip, snap-over, crush ribs), runs volumetric interference and minimum-gap checks against scans and
+  published envelopes, and verifies overhang layer-step trigonometry and bridge anchorage in the final slice.
+
 ## How it fits together
 
 | Part | What it does | Where |
