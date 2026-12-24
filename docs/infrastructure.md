@@ -26,7 +26,6 @@ Reference for repositories, fleet hosts, bundle identifiers, ports, and local st
 | **Android** | Kotlin/Jetpack Compose in `android/` (minSdk 26 / target 35, JDK 17). `pairing/`, `net/`, `api/` mirror `packages/CounterpartKit`. |
 | **Linux** | Tauri 2 + React/TS/Three.js in `apps/linux` (`src-tauri` + `tools/linux-host`). Run `prepare-frontend.sh` before TS build; package with `apps/linux/scripts/bundle.sh`. |
 | **Cloud & distribution** | Site: Cloudflare Worker `counterpart-site` (`counterpart.dtmont.com`, from `site/`). Live Activity relay: `counterpart-relay` (`counterpart.dtmont.com/relay/*`, Durable Object `RelayLimiter`; sandbox `counterpart-relay-sandbox`). App Store Connect app "Counterpart 3D" (Apple ID `6830483457`, team `X7F5F9LR24`, CloudKit `iCloud.com.scantomake.counterpart`). |
-| **Not deployed** | `docs/hosted-service.md` (Modal + R2) is design-only; no hosted cleanup backend is deployed. |
 
 ## Local state, ports & secrets
 

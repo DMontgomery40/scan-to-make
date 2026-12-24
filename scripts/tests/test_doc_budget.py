@@ -40,10 +40,14 @@ class DocBudgetTests(unittest.TestCase):
         bad = doc_budget.check('HEAD', cwd=repo)
         self.assertTrue(any('cap 4000' in b for b in bad), bad)
 
-    def test_retired_prd_file_fails(self):
-        repo = make_repo(self, {'docs/design/overhaul/PRD.md': '# Old PRD\n'})
+    def test_retired_prd_and_superpowers_files_fail(self):
+        repo = make_repo(self, {
+            'docs/design/overhaul/PRD.md': '# Old PRD\n',
+            'docs/superpowers/plans/old.md': '# Old plan\n',
+        })
         bad = doc_budget.check('HEAD', cwd=repo)
         self.assertTrue(any('retired PRD file' in b for b in bad), bad)
+        self.assertTrue(any('retired sprint-plan archive' in b for b in bad), bad)
 
     def test_dated_quote_model_name_and_prd_ref_in_docs_fail(self):
         repo = make_repo(self, {

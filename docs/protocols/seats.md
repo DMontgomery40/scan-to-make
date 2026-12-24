@@ -2,9 +2,8 @@
 
 A part made to fit a scanned object (a holder, a cradle, a hook, a case) has places for that object. The pass that
 designs the part knows where they are, because it built the pocket for it, so it says so in its answer. Every client
-then shows the part with the object in place (the project gallery's **Together** entry, PRD §5.4), and the code
-engine's fit check uses the same numbers. David, Nov 10: "it's generally painfully painfully obvious where the object
-should be."
+then shows the part with the object in place (the project gallery's **Together** entry), and the code
+engine's fit check uses the same numbers.
 
 ## The two frames
 

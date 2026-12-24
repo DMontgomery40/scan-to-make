@@ -81,7 +81,7 @@ def check_diff(base, ref, cwd=None):
         if not path or path in SELF_EXCLUDE:
             continue
         if path.endswith('.md'):
-            if not path.startswith('docs/superpowers/') and PRD_REF.search(added):
+            if PRD_REF.search(added):
                 bad.append(f'{path}:{cur}: references retired PRD ({PRD_REF.search(added).group(0)})')
         elif os.path.splitext(path)[1] in CODE_SUFFIXES:
             bad.extend(_check_code_line(path, cur, added))
@@ -95,6 +95,8 @@ def check(ref, base=None, cwd=None):
         for rel in tree.stdout.splitlines():
             if os.path.basename(rel) == 'PRD.md':
                 bad.append(f'{rel}: retired PRD file; do not add or restore PRDs')
+            elif rel.startswith('docs/superpowers/'):
+                bad.append(f'{rel}: retired sprint-plan archive; keep plans out of tracked docs')
     for path in set(CAPS) | set(NO_PRD_DOCS):
         done = _git(['show', f'{ref}:{path}'], cwd=cwd)
         if done.returncode == 0:

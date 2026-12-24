@@ -4,7 +4,7 @@ Build, test, deploy, and diagnostic reference for Counterpart. Architecture and 
 
 ## Machine & reference notes
 
-- **Camera work:** Disconnect Continuity display when testing physical camera/LiDAR capture (it blacks out frames; see [`status/camera-incident-2026-11-02.md`](status/camera-incident-2026-11-02.md)).
+- **Camera work:** Disconnect Continuity display when testing physical camera/LiDAR capture (it blacks out camera frames).
 - **External disk:** Keep builds, DerivedData, and venvs on the internal Mac disk (running binaries from external USB `/Volumes/Spillover` stalls code-signing).
 - **Bambu Studio reference:** Local source is at `~/refs/BambuStudio` (AGPL-3.0). Reimplement observed behavior in the GPL-2.0 MCPs — never paste code.
 

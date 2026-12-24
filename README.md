@@ -33,8 +33,7 @@ Make`) keep the old name.
 ## Docs
 
 - **Operating & architecture:** build, test, and deploy commands in [`docs/operations.md`](docs/operations.md);
-  architecture, hosts, and paths in [`docs/infrastructure.md`](docs/infrastructure.md); historical UI mockups in
-  [`docs/design/overhaul/screens/`](docs/design/overhaul/screens/).
+  architecture, hosts, and paths in [`docs/infrastructure.md`](docs/infrastructure.md).
 - **Protocols:** the phone's API ([`objects-api.md`](docs/protocols/objects-api.md)), events and notifications
   ([`events.md`](docs/protocols/events.md)), the Mac app's control socket ([`local-control.md`](docs/protocols/local-control.md)),
   settings ([`settings.md`](docs/protocols/settings.md)) and CloudKit ([`cloudkit.md`](docs/protocols/cloudkit.md)).
