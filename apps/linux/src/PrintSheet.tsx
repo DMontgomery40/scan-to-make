@@ -199,6 +199,7 @@ function ProjectPrint({
   const [profiles, setProfiles] = useState<Record<number, string>>({});
   const [libraryError, setLibraryError] = useState("");
   const [slot, setSlot] = useState("");
+  const userPickedSlotRef = useRef(false);
   const [material, setMaterial] = useState("");
   const [estimate, setEstimate] = useState<Estimate>();
   const [estimateKey, setEstimateKey] = useState<string>();
@@ -283,12 +284,15 @@ function ProjectPrint({
     // The plate too: each plate of a 3MF has its own colours.
   }, [source, mappingAttempt]);
   useLayoutEffect(() => {
+    userPickedSlotRef.current = false;
+    setSlot("");
+  }, [source]);
+  useLayoutEffect(() => {
     let live = true;
     setFilaments([]);
     setLoadedFor(undefined);
     setFeedProblem("");
     setFeedLimits(undefined);
-    setSlot("");
     setEstimate(undefined);
     setEstimateKey(undefined);
     setRetainedEstimate(undefined);
@@ -311,7 +315,16 @@ function ProjectPrint({
             setFeedLimits({unavailable: r.unavailable, problem: r.problem, notice: r.notice});
             setLoadedFor(source);
             const suggested = matching.filter((f) => f.suggested);
-            if (suggested.length === 1) setSlot(String(suggested[0].slot));
+            const autoSlot = suggested.length === 1 ? String(suggested[0].slot) : "";
+            if (r.notice && !autoSlot) {
+              setSlot((prev) =>
+                userPickedSlotRef.current && matching.some((f) => String(f.slot) === prev) ? prev : "",
+              );
+            } else {
+              setSlot((prev) =>
+                userPickedSlotRef.current && matching.some((f) => String(f.slot) === prev) ? prev : autoSlot,
+              );
+            }
           }
         },
         (e) => {
@@ -885,7 +898,13 @@ function ProjectPrint({
           {feedLimits?.notice && (
             <div className="notice spool-notice" role="alert" data-testid="spool-notice">
               <p>{feedLimits.notice}</p>
-              <button type="button" onClick={() => setFeedAttempt((n) => n + 1)}>
+              <button
+                type="button"
+                onClick={() => {
+                  userPickedSlotRef.current = false;
+                  setFeedAttempt((n) => n + 1);
+                }}
+              >
                 Read Again
               </button>
             </div>
@@ -905,13 +924,21 @@ function ProjectPrint({
             unavailable={feedLimits?.unavailable}
             selectedSlot={selectedSpool?.slot}
             onSelect={(f) => {
+              userPickedSlotRef.current = true;
               setSlot(String(f.slot));
               setProfiles({});
             }}
           />
           {(!!filaments.length || !!feedLimits?.unavailable?.length) && <label className="field">
             Loaded filament
-            <select value={slot} onChange={(e) => {setSlot(e.target.value); setProfiles({});}}>
+            <select
+              value={slot}
+              onChange={(e) => {
+                userPickedSlotRef.current = e.target.value !== "";
+                setSlot(e.target.value);
+                setProfiles({});
+              }}
+            >
               <option value="">Choose a spool</option>
               {spoolOptions(filaments, feedLimits)}
             </select>

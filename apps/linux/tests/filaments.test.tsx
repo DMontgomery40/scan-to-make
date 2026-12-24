@@ -775,7 +775,7 @@ test("newProjectParams and makeFromScanParams forward optional destinationId", (
   });
 });
 
-test("New Project hides Target printer for 0 or 1 printers and sends chosen destinationId for >1 printers", async () => {
+test("New Project hides Target printer for 0 or 1 printers, omits destinationId on untouched default, and gates explicit destinationId by targetPrinterOnCreate", async () => {
   const p1s = {
     id: "p1s",
     name: "Bambu Lab P1S",
@@ -791,6 +791,7 @@ test("New Project hides Target printer for 0 or 1 printers and sends chosen dest
     state: "ready",
   };
   const createdCalls: Record<string, unknown>[] = [];
+  const selectCalls: Record<string, unknown>[] = [];
   const makeFromScanCalls: Record<string, unknown>[] = [];
   const scannedProject = {
     ...stl,
@@ -798,13 +799,12 @@ test("New Project hides Target printer for 0 or 1 printers and sends chosen dest
     title: "Camera body",
     scan: "scan.usdz",
   } as unknown as Project;
-  let configuredPrinters: typeof p1s[] = [];
 
   const runCase = async (
     destinations: typeof p1s[],
+    capabilities: Record<string, unknown>,
     exercise: (page: HTMLElement) => Promise<void>,
   ) => {
-    configuredPrinters = destinations;
     await withDesktop(
       (method, params) => {
         if (method === "objects.list") return { objects: [scannedProject] };
@@ -817,6 +817,17 @@ test("New Project hides Target printer for 0 or 1 printers and sends chosen dest
             object: {
               ...stl,
               id: "created-1",
+              state: "new",
+              printerDestinationId: params.destinationId,
+            },
+          };
+        }
+        if (method === "objects.selectPrinter") {
+          selectCalls.push(params);
+          return {
+            object: {
+              ...stl,
+              id: params.id,
               state: "new",
               printerDestinationId: params.destinationId,
             },
@@ -848,72 +859,103 @@ test("New Project hides Target printer for 0 or 1 printers and sends chosen dest
         await show(<App />);
         await exercise(page);
       },
+      { capabilities },
     );
   };
 
-    const setTextarea = async (page: HTMLElement, value: string) => {
-      const textarea = page.querySelector<HTMLTextAreaElement>("dialog textarea")!;
-      await act(async () => {
-        const setter = Object.getOwnPropertyDescriptor(
-          Object.getPrototypeOf(textarea),
-          "value",
-        )?.set;
-        if (setter) setter.call(textarea, value);
-        else textarea.value = value;
-        textarea.dispatchEvent(new window.Event("input", { bubbles: true }));
-      });
-    };
+  const setTextarea = async (page: HTMLElement, value: string) => {
+    const textarea = page.querySelector<HTMLTextAreaElement>("dialog textarea")!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(textarea),
+        "value",
+      )?.set;
+      if (setter) setter.call(textarea, value);
+      else textarea.value = value;
+      textarea.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+  };
 
   // 0 printers: hidden.
-  await runCase([], async (page) => {
+  await runCase([], { targetPrinterOnCreate: true }, async (page) => {
     await press(page, "+ New project");
     expect(page.querySelector('[data-testid="new-project-target-printer"]')).toBeNull();
   });
 
-  // 1 printer: hidden, silently passes the single printer id on create.
-  await runCase([p1s], async (page) => {
+  // 1 printer: hidden, omits destinationId so companion handles offline-printer recovery.
+  await runCase([p1s], { targetPrinterOnCreate: true }, async (page) => {
     await press(page, "+ New project");
     expect(page.querySelector('[data-testid="new-project-target-printer"]')).toBeNull();
     await setTextarea(page, "A phone dock");
     await press(page, "Make it");
     expect(createdCalls.length).toBeGreaterThan(0);
-    expect(createdCalls.at(-1)?.destinationId).toBe("p1s");
+    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
   });
 
-  // >1 printers: visible, pre-selected to default, switching sends chosen destinationId on create & makeFromScan.
-  await runCase([p1s, h3c], async (page) => {
+  // >1 printers untouched default: omits destinationId.
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
     await press(page, "+ New project");
     const select = page.querySelector<HTMLSelectElement>(
       '[data-testid="new-project-target-printer"]',
     )!;
-    expect(select).not.toBeNull();
     expect(select.value).toBe("p1s");
+    await setTextarea(page, "Default target hook");
+    await press(page, "Make it");
+    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+  });
+
+  // >1 printers explicit pick with capability: sends destinationId on create & makeFromScan.
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
+    await press(page, "+ New project");
     await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
     await setTextarea(page, "A flexible TPU case");
     await press(page, "Make it");
     expect(createdCalls.at(-1)?.destinationId).toBe("h3c");
   });
 
-  await runCase([p1s, h3c], async (page) => {
+  await runCase([p1s, h3c], { targetPrinterOnCreate: true }, async (page) => {
     await press(page, "+ New project");
     const reuse = page.querySelector<HTMLButtonElement>("button.reuse-scan")!;
     await act(async () => {
       reuse.click();
     });
-    const select = page.querySelector<HTMLSelectElement>(
-      '[data-testid="new-project-target-printer"]',
-    )!;
-    expect(select).not.toBeNull();
-    expect(select.value).toBe("p1s");
     await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
     await press(page, "Make something that fits this");
     await setTextarea(page, "A rugged sleeve");
     await press(page, "Make it");
     expect(makeFromScanCalls.at(-1)?.destinationId).toBe("h3c");
   });
+
+  // Older companion without targetPrinterOnCreate: create omits destinationId then calls selectPrinter;
+  // makeFromScan shows update notice without sending unsupported destinationId.
+  const beforeSelects = selectCalls.length;
+  await runCase([p1s, h3c], {}, async (page) => {
+    await press(page, "+ New project");
+    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+    await setTextarea(page, "Legacy companion part");
+    await press(page, "Make it");
+    expect(createdCalls.at(-1)?.destinationId).toBeUndefined();
+    expect(selectCalls.length).toBe(beforeSelects + 1);
+    expect(selectCalls.at(-1)).toEqual({ id: "created-1", destinationId: "h3c" });
+  });
+
+  const beforeScanCalls = makeFromScanCalls.length;
+  await runCase([p1s, h3c], {}, async (page) => {
+    await press(page, "+ New project");
+    const reuse = page.querySelector<HTMLButtonElement>("button.reuse-scan")!;
+    await act(async () => {
+      reuse.click();
+    });
+    await chooseOption(page, '[data-testid="new-project-target-printer"]', "h3c");
+    await press(page, "Make something that fits this");
+    await setTextarea(page, "Legacy scan sleeve");
+    await press(page, "Make it");
+    expect(makeFromScanCalls.length).toBe(beforeScanCalls);
+    expect(page.querySelector("dialog .error")?.textContent).toContain("Update Counterpart");
+  });
 });
 
-test("ProjectView hides target printer for <=1 printer, switches via selectPrinter for >1, and disables while busy", async () => {
+test("ProjectView hides target printer for <=1 printer, shows unavailable placeholder for removed printer, switches via selectPrinter, and disables while busy", async () => {
   const p1s = {
     id: "p1s",
     name: "Bambu Lab P1S",
@@ -964,6 +1006,20 @@ test("ProjectView hides target printer for <=1 printer, switches via selectPrint
       await renderView(ready, [p1s]);
       expect(page.querySelector('[data-testid="project-target-printer"]')).toBeNull();
 
+      // Removed printer shows explicit placeholder and allows selecting the first listed printer (p1s) to repair it.
+      const removed = { ...stl, state: "ready", printerDestinationId: "deleted-printer" } as unknown as Project;
+      await renderView(removed, [p1s, h3c]);
+      const repairPicker = page.querySelector<HTMLSelectElement>(
+        '[data-testid="project-target-printer"]',
+      )!;
+      expect(repairPicker.value).toBe("");
+      expect(repairPicker.textContent).toContain("Unavailable printer");
+      await chooseOption(page, '[data-testid="project-target-printer"]', "p1s");
+      expect(mutations.at(-1)).toEqual({
+        method: "objects.selectPrinter",
+        params: { id: removed.id, destinationId: "p1s" },
+      });
+
       await renderView(ready, [p1s, h3c]);
       const picker = page.querySelector<HTMLSelectElement>(
         '[data-testid="project-target-printer"]',
@@ -990,7 +1046,7 @@ test("ProjectView hides target printer for <=1 printer, switches via selectPrint
   );
 });
 
-test("PrintSheet displays material-not-loaded notice, avoids auto-selecting an incompatible spool, and allows explicit override or refresh", async () => {
+test("PrintSheet clears prior automatic selection on redesign to material-not-loaded notice, and allows explicit override or refresh", async () => {
   const noticeText =
     "The printer does not report a tpu 90a spool on this feed. Load one or choose another material.";
   const plaPetg = [
@@ -1015,9 +1071,8 @@ test("PrintSheet displays material-not-loaded notice, avoids auto-selecting an i
       feed: "ams",
     },
   ];
-  let menuReply: { filaments: typeof plaPetg; notice?: string } = {
-    filaments: plaPetg,
-    notice: noticeText,
+  let menuReply: { filaments: ((typeof plaPetg)[number] & { suggested?: boolean })[]; notice?: string } = {
+    filaments: [{ ...plaPetg[0], suggested: true }, plaPetg[1]],
   };
 
   await withDesktop(
@@ -1028,9 +1083,26 @@ test("PrintSheet displays material-not-loaded notice, avoids auto-selecting an i
       return {};
     },
     async (page, show) => {
+      // Initial PLA design auto-selects PLA slot 0.
       await show(
         <PrintSheet
-          project={stl}
+          project={{ ...stl, updatedAtMs: 1 } as unknown as Project}
+          printers={[printer]}
+          defaultDestinationId="p"
+          apply={() => {}}
+          onClose={() => {}}
+        />,
+      );
+      expect(page.querySelector('[data-testid="selected-spool-header"]')?.textContent).toContain(
+        "White PLA Basic",
+      );
+      expect(desktopButton(page, "Slice to Print").disabled).toBe(false);
+
+      // Redesign updates project to require TPU 90A (not loaded): prior automatic PLA selection is cleared!
+      menuReply = { filaments: plaPetg, notice: noticeText };
+      await show(
+        <PrintSheet
+          project={{ ...stl, updatedAtMs: 2 } as unknown as Project}
           printers={[printer]}
           defaultDestinationId="p"
           apply={() => {}}
@@ -1064,7 +1136,7 @@ test("PrintSheet displays material-not-loaded notice, avoids auto-selecting an i
             colour: "#111111",
             feed: "external",
             suggested: true,
-          } as (typeof plaPetg)[number] & { suggested: boolean },
+          },
         ],
       };
       await press(page, "Read Again");

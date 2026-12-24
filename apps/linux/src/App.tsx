@@ -513,6 +513,7 @@ export function App() {
           projects={workspace.projects}
           printers={workspace.printers}
           defaultDestinationId={workspace.defaultDestinationId}
+          capabilities={workspace.capabilities}
           onClose={() => { setCreating(false); setSeed(undefined); }}
           onCreated={(p) => {
             workspace.apply(p);
@@ -547,6 +548,7 @@ function NewProject({
   projects = [],
   printers = [],
   defaultDestinationId,
+  capabilities,
 }: {
   onClose: () => void;
   onCreated: (p: Project) => void;
@@ -555,6 +557,7 @@ function NewProject({
   projects?: Project[];
   printers?: Printer[];
   defaultDestinationId?: string;
+  capabilities?: Record<string, unknown>;
 }) {
   const [seed, setSeed] = useState<Project | undefined>(initialSeed);
   const [instructions, setInstructions] = useState("");
@@ -565,27 +568,31 @@ function NewProject({
   // A fit's exact size, as the iPhone and the Mac ask it: starts on "Use scan", the thing it must fit.
   const [fitChoice, setFitChoice] = useState<FitChoice>(newFitChoice);
   const [url, setUrl] = useState("");
-  const [destinationId, setDestinationId] = useState(
-    () => defaultDestinationId ?? printers[0]?.id ?? "",
-  );
+  // Only an explicit user selection is sent; leaving the picker on default omits destinationId
+  // so the companion's offline-printer recovery stays intact.
+  const [explicitDestinationId, setExplicitDestinationId] = useState<string>();
   const [draft, setDraft] = useState<Project>();
   const [inputs, setInputs] = useState<PickedInput[]>([]);
   const [error, setError] = useState("");
-  const effectiveDestinationId =
-    (destinationId && printers.some((p) => p.id === destinationId)
-      ? destinationId
-      : defaultDestinationId && printers.some((p) => p.id === defaultDestinationId)
-        ? defaultDestinationId
-        : printers[0]?.id) ?? "";
+  const defaultListedId =
+    (defaultDestinationId && printers.some((p) => p.id === defaultDestinationId)
+      ? defaultDestinationId
+      : printers[0]?.id) ?? "";
+  const resolvedExplicitId =
+    printers.length > 1 && explicitDestinationId && printers.some((p) => p.id === explicitDestinationId)
+      ? explicitDestinationId
+      : undefined;
+  const displayedDestinationId = resolvedExplicitId ?? defaultListedId;
+  const supportsTargetOnCreate = capabilities?.targetPrinterOnCreate === true;
   const targetPrinterField = printers.length > 1 && (
     <label className="field">
       Target printer
       <select
         aria-label="Target printer"
         data-testid="new-project-target-printer"
-        value={effectiveDestinationId}
+        value={displayedDestinationId}
         disabled={!!draft}
-        onChange={(e) => setDestinationId(e.target.value)}
+        onChange={(e) => setExplicitDestinationId(e.target.value)}
       >
         {printers.map((p) => (
           <option key={p.id} value={p.id}>
@@ -652,9 +659,19 @@ function NewProject({
           <button onClick={onClose}>Cancel</button>
           <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing} onError={setError}
             run={async () => {
+              let targetToSend: string | undefined;
+              if (resolvedExplicitId) {
+                if (supportsTargetOnCreate) {
+                  targetToSend = resolvedExplicitId;
+                } else if (resolvedExplicitId !== defaultListedId) {
+                  throw new Error(
+                    "Update Counterpart on this computer to choose a target printer when making something from an existing scan.",
+                  );
+                }
+              }
               const { object } = await call<{ object: Project }>(
                 "objects.makeFromScan",
-                makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, effectiveDestinationId || undefined),
+                makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend),
               );
               onCreated(object);
             }}>
@@ -666,10 +683,19 @@ function NewProject({
   }
   const create = async () => {
     if (draft) return draft;
-    const { object } = await call<{ object: Project }>(
+    const sendOnCreate = !!resolvedExplicitId && supportsTargetOnCreate;
+    const selectAfterCreate = !!resolvedExplicitId && !sendOnCreate && resolvedExplicitId !== defaultListedId;
+    let { object } = await call<{ object: Project }>(
       "objects.create",
-      newProjectParams(instructions, kind, url, effectiveDestinationId || undefined),
+      newProjectParams(instructions, kind, url, sendOnCreate ? resolvedExplicitId : undefined),
     );
+    if (selectAfterCreate && resolvedExplicitId) {
+      const selected = await call<{ object: Project }>("objects.selectPrinter", {
+        id: object.id,
+        destinationId: resolvedExplicitId,
+      });
+      object = selected.object;
+    }
     setDraft(object);
     if (inputs.length) {
       const tokens = inputs.map((i) => i.token);

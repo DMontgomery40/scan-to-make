@@ -264,7 +264,7 @@ export const UnavailableFilamentSchema = z.strictObject({
   label: text(64),
   feed: text(32),
   destinationId: text(256),
-  reason: text(500),
+  reason: z.string().min(1).max(1024),
   name: text(256).optional(),
   material: text(128).optional(),
   colour: z.string().regex(/^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/).optional(),
@@ -275,10 +275,10 @@ export type UnavailableFilament = z.infer<typeof UnavailableFilamentSchema>;
 
 /** `objects.filaments` and `GET /v1/objects/<id>/filaments`: selectable spools, blocked spools, and any refusal or notice. */
 export const FilamentMenuSchema = z.strictObject({
-  filaments: z.array(FilamentChoiceSchema).max(64),
-  unavailable: z.array(UnavailableFilamentSchema).max(64).optional(),
-  problem: z.string().min(1).max(500).optional(),
-  notice: z.string().min(1).max(500).optional(),
+  filaments: z.array(FilamentChoiceSchema).max(256),
+  unavailable: z.array(UnavailableFilamentSchema).max(256).optional(),
+  problem: z.string().min(1).max(1024).optional(),
+  notice: z.string().min(1).max(1024).optional(),
 });
 export type FilamentMenu = z.infer<typeof FilamentMenuSchema>;
 

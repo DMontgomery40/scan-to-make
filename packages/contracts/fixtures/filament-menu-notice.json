@@ -1,0 +1,25 @@
+{
+  "filaments": [
+    {
+      "slot": 0,
+      "colour": "#FFFFFF",
+      "material": "PLA",
+      "name": "White PLA Basic",
+      "filamentId": "GFA00",
+      "destinationId": "p1s",
+      "label": "A1",
+      "feed": "ams"
+    },
+    {
+      "slot": 1,
+      "colour": "#1188CC",
+      "material": "PETG",
+      "name": "Blue PETG HF",
+      "filamentId": "GFG02",
+      "destinationId": "p1s",
+      "label": "A2",
+      "feed": "ams"
+    }
+  ],
+  "notice": "The printer does not report a tpu 90a spool on this feed. Load one or choose another material."
+}

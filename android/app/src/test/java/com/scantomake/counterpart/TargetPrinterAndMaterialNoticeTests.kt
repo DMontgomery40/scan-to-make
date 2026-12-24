@@ -29,6 +29,7 @@ import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
 import com.scantomake.counterpart.core.WireJson
 import com.scantomake.counterpart.core.str
+import com.scantomake.counterpart.net.HttpReply
 import com.scantomake.counterpart.pairing.MemoryStore
 import com.scantomake.counterpart.pairing.PairingClient
 import com.scantomake.counterpart.pairing.PairingStore
@@ -42,6 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -91,16 +93,25 @@ class TargetPrinterAndMaterialNoticeTests {
         CompositionLocalProvider(LocalContext provides context, content = content)
     }
 
-    private fun makeProject(id: String = projectId, stateWire: String = "ready", destinationId: String? = "p1s", scan: String? = null) =
-        requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            buildString {
-                append("""{"id":"$id","title":"Camera bumper","instructions":"TPU camera bumper","state":"$stateWire","createdAtMs":1,"updatedAtMs":2""")
-                append(""","current":{"model":"current/part.stl"}""")
-                if (destinationId != null) append(""","printerDestinationId":"$destinationId"""")
-                if (scan != null) append(""","scan":"$scan"""")
-                append("}")
-            },
-        ).jsonObject))
+    private fun makeProject(
+        id: String = projectId,
+        stateWire: String = "ready",
+        destinationId: String? = "p1s",
+        scan: String? = null,
+        designId: String? = null,
+        material: String? = null,
+    ) = requireNotNull(Project.decode(WireJson.parseToJsonElement(
+        buildString {
+            append("""{"id":"$id","title":"Camera bumper","instructions":"TPU camera bumper","state":"$stateWire","createdAtMs":1,"updatedAtMs":2""")
+            append(""","current":{"model":"current/part.stl"""")
+            if (designId != null) append(""","designId":"$designId"""")
+            if (material != null) append(""","material":"$material"""")
+            append("}")
+            if (destinationId != null) append(""","printerDestinationId":"$destinationId"""")
+            if (scan != null) append(""","scan":"$scan"""")
+            append("}")
+        },
+    ).jsonObject))
 
     @Test fun createAndMakeFromScanBodiesCarryOptionalDestinationId() {
         assertNull(createBody("A hook", "fit", null, null)["destinationId"])
@@ -109,7 +120,7 @@ class TargetPrinterAndMaterialNoticeTests {
         assertEquals("h3c", makeFromScanBody("fit", "A sleeve", null, "h3c")["destinationId"].str)
     }
 
-    @Test fun clientDecodesLoadedSpoolsNoticeAndSendsDestinationId() = runBlocking {
+    @Test fun clientDecodesSharedNoticeFixtureAndSendsDestinationId() = runBlocking {
         val createdJson = mapOf(
             "id" to projectId,
             "title" to "Bumper",
@@ -119,20 +130,13 @@ class TargetPrinterAndMaterialNoticeTests {
             "updatedAtMs" to 2,
             "printerDestinationId" to "h3c",
         )
-        val noticeText = "The printer does not report a tpu 90a spool on this feed. Load one or choose another material."
+        val noticeFixtureBytes = contractFixture("filament-menu-notice.json").readBytes()
+        val expectedNotice = WireJson.parseToJsonElement(String(noticeFixtureBytes)).jsonObject["notice"]!!.jsonPrimitive.content
         val transport = FakeTransport { request, _ ->
             when {
                 request.url.endsWith("/v1/objects") && request.method == "POST" -> json(201, mapOf("object" to createdJson))
                 request.url.endsWith("/v1/objects/$projectId/make-from-scan") -> json(201, mapOf("object" to createdJson))
-                request.url.endsWith("/v1/objects/$projectId/filaments") -> json(
-                    200,
-                    mapOf(
-                        "filaments" to listOf(
-                            mapOf("slot" to 0, "colour" to "#FFFFFF", "material" to "PLA", "name" to "White PLA", "filamentId" to "GFA00", "destinationId" to "h3c", "label" to "A1", "feed" to "ams"),
-                        ),
-                        "notice" to noticeText,
-                    ),
-                )
+                request.url.endsWith("/v1/objects/$projectId/filaments") -> HttpReply(200, noticeFixtureBytes)
                 else -> json(404, mapOf("error" to "not-found"))
             }
         }
@@ -150,23 +154,56 @@ class TargetPrinterAndMaterialNoticeTests {
         assertEquals("h3c", scanReq["destinationId"]?.jsonPrimitive?.content)
 
         val loaded = client.filaments(projectId)
-        assertEquals(noticeText, loaded.notice)
-        assertEquals(1, loaded.filaments.size)
-        assertNull(loaded.filaments[0].suggested)
+        assertEquals(expectedNotice, loaded.notice)
+        assertEquals(2, loaded.filaments.size)
+        assertTrue(loaded.filaments.none { it.suggested == true })
     }
 
-    @Test fun targetPrinterPickerHiddenForZeroOrOnePrinterInNewProjectAndProjectScreen() {
+    @Test fun targetPrinterPickerHiddenForZeroOrOnePrinterAndUntouchedDefaultOmitsDestinationId() {
+        val createdJson = mapOf(
+            "id" to projectId,
+            "title" to "Hook",
+            "instructions" to "A hook",
+            "state" to "new",
+            "createdAtMs" to 1,
+            "updatedAtMs" to 2,
+        )
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/v1/objects") && request.method == "POST" -> json(201, mapOf("object" to createdJson))
+                request.url.endsWith("/v1/objects/$projectId/start") -> json(200, mapOf("object" to (createdJson + ("state" to "touching-up"))))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.capabilities.value = setOf("targetPrinterOnCreate")
+        state.capabilitiesLoaded.value = true
         state.catalog.value = PrinterCatalog(emptyList(), "")
         state.projects.value = listOf(makeProject())
-        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = {}, scan = {}) } }
+
+        var startedId: String? = null
+        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = { startedId = it }, scan = {}) } }
         compose.onAllNodesWithTag("target-printer-picker").assertCountEquals(0)
 
         state.catalog.value = PrinterCatalog(listOf(p1sDest), "p1s")
         compose.waitForIdle()
         compose.onAllNodesWithTag("target-printer-picker").assertCountEquals(0)
+
+        // Even with >1 printers, leaving the picker untouched on default omits destinationId.
+        state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
+        compose.waitForIdle()
+        compose.onNodeWithTag("target-printer-picker").assertExists()
+        compose.onNodeWithTag("describe").performTextInput("A hook")
+        compose.onNodeWithTag("send").performClick()
+
+        compose.waitUntil(5_000) { startedId == projectId }
+        val createCall = transport.calls.first { it.request.method == "POST" && it.request.url.endsWith("/v1/objects") }
+        val sentBody = WireJson.parseToJsonElement(String(createCall.request.body!!)).jsonObject
+        assertNull(sentBody["destinationId"])
     }
 
-    @Test fun targetPrinterPickerInNewProjectSendsChosenDestinationIdWhenMultiplePrintersExist() {
+    @Test fun targetPrinterPickerInNewProjectSendsChosenDestinationIdWhenSupportedAndFallsBackOnOlderCompanion() {
         val createdJson = mapOf(
             "id" to projectId,
             "title" to "Bumper",
@@ -179,23 +216,21 @@ class TargetPrinterAndMaterialNoticeTests {
         val transport = FakeTransport { request, _ ->
             when {
                 request.url.endsWith("/v1/objects") && request.method == "POST" -> json(201, mapOf("object" to createdJson))
+                request.url.endsWith("/v1/objects/$projectId/printer") && request.method == "POST" -> json(200, mapOf("object" to createdJson))
                 request.url.endsWith("/v1/objects/$projectId/start") -> json(200, mapOf("object" to (createdJson + ("state" to "touching-up"))))
                 else -> json(404, mapOf("error" to "not-found"))
             }
         }
         app.pairing = PairingClient(app.pairingStore, transport)
         app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.capabilities.value = setOf("targetPrinterOnCreate")
+        state.capabilitiesLoaded.value = true
         state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
 
         var startedId: String? = null
         compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = { startedId = it }, scan = {}) } }
-        compose.onNodeWithTag("target-printer-picker").assertExists()
-        compose.onNodeWithText("Bambu Lab P1S").assertExists()
-
         compose.onNodeWithTag("target-printer-picker").performClick()
         compose.onNodeWithTag("target-printer-option-h3c").performClick()
-        compose.onNodeWithText("Bambu Lab H3C").assertExists()
-
         compose.onNodeWithTag("describe").performTextInput("A flexible bumper")
         compose.onNodeWithTag("send").performClick()
 
@@ -203,10 +238,111 @@ class TargetPrinterAndMaterialNoticeTests {
         val createCall = transport.calls.first { it.request.method == "POST" && it.request.url.endsWith("/v1/objects") }
         val sentBody = WireJson.parseToJsonElement(String(createCall.request.body!!)).jsonObject
         assertEquals("h3c", sentBody["destinationId"]?.jsonPrimitive?.content)
+        assertTrue(transport.calls.none { it.request.url.endsWith("/printer") })
     }
 
-    @Test fun targetPrinterPickerOnProjectScreenSwitchesPrinterAndDisablesWhileBusy() {
-        var currentDest = "p1s"
+    @Test fun olderCompanionWithoutCapabilityCreatesWithoutDestinationIdThenCallsSelectPrinter() {
+        val createdJson = mapOf(
+            "id" to projectId,
+            "title" to "Bumper",
+            "instructions" to "A flexible bumper",
+            "state" to "new",
+            "createdAtMs" to 1,
+            "updatedAtMs" to 2,
+            "printerDestinationId" to "p1s",
+        )
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("printerChoices" to true)))
+                request.url.endsWith("/v1/objects") && request.method == "POST" -> json(201, mapOf("object" to createdJson))
+                request.url.endsWith("/v1/objects/$projectId/printer") && request.method == "POST" ->
+                    json(200, mapOf("object" to (createdJson + ("printerDestinationId" to "h3c"))))
+                request.url.endsWith("/v1/objects/$projectId/start") ->
+                    json(200, mapOf("object" to (createdJson + ("state" to "touching-up") + ("printerDestinationId" to "h3c"))))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.capabilities.value = emptySet()
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
+
+        var startedId: String? = null
+        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = { startedId = it }, scan = {}) } }
+        compose.onNodeWithTag("target-printer-picker").performClick()
+        compose.onNodeWithTag("target-printer-option-h3c").performClick()
+        compose.onNodeWithTag("describe").performTextInput("A flexible bumper")
+        compose.onNodeWithTag("send").performClick()
+
+        compose.waitUntil(5_000) { startedId == projectId }
+        val createCall = transport.calls.first { it.request.method == "POST" && it.request.url.endsWith("/v1/objects") }
+        assertNull(WireJson.parseToJsonElement(String(createCall.request.body!!)).jsonObject["destinationId"])
+        val selectCall = transport.calls.first { it.request.method == "POST" && it.request.url.endsWith("/v1/objects/$projectId/printer") }
+        assertEquals("h3c", WireJson.parseToJsonElement(String(selectCall.request.body!!)).jsonObject["destinationId"]?.jsonPrimitive?.content)
+    }
+
+    @Test fun olderCompanionMakeFromScanExplainsUpdateInsteadOfSendingUnsupportedDestinationId() {
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/healthz") -> json(200, mapOf("status" to "ok", "capabilities" to mapOf("makeFromScan" to true)))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.capabilities.value = setOf("makeFromScan")
+        state.capabilitiesLoaded.value = true
+        state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
+        state.projects.value = listOf(makeProject(scan = "scan.usdz"))
+
+        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = {}, scan = {}, seed = projectId) } }
+        compose.onNodeWithTag("scan-use-copy").performClick()
+        compose.onNodeWithTag("target-printer-picker").performScrollTo().performClick()
+        compose.onNodeWithTag("target-printer-option-h3c").performClick()
+        compose.onNodeWithTag("send").performClick()
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(androidx.compose.ui.test.hasText("Update Counterpart on your computer", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(transport.calls.none { it.request.url.endsWith("/make-from-scan") })
+    }
+
+    @Test fun existingDraftPreservesSavedPrinterWithoutOverwritingToDefault() {
+        val draftJson = mapOf(
+            "id" to projectId,
+            "title" to "Draft",
+            "instructions" to "Existing words",
+            "state" to "new",
+            "createdAtMs" to 1,
+            "updatedAtMs" to 2,
+            "printerDestinationId" to "h3c",
+        )
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/v1/objects/$projectId") && request.method == "GET" -> json(200, mapOf("object" to draftJson))
+                request.url.endsWith("/v1/objects/$projectId/start") -> json(200, mapOf("object" to (draftJson + ("state" to "touching-up"))))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        app.prefs.edit().putString("CounterpartNewDraftId", projectId).putString("CounterpartNewDraft", "Existing words").apply()
+        state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
+        state.projects.value = listOf(makeProject(stateWire = "new", destinationId = "h3c"))
+
+        var startedId: String? = null
+        compose.setContent { WithApp { NewProjectScreen(job = null, close = {}, started = { startedId = it }, scan = {}) } }
+        // Picker restores saved draft's H3C printer instead of resetting to default P1S.
+        compose.onNodeWithText("Bambu Lab H3C").assertExists()
+        compose.onNodeWithTag("send").performClick()
+
+        compose.waitUntil(5_000) { startedId == projectId }
+        assertTrue(transport.calls.none { it.request.url.endsWith("/printer") })
+    }
+
+    @Test fun targetPrinterPickerOnProjectScreenHandlesRemovedPrinterAndDisablesWhileBusy() {
+        var currentDest = "removed-printer"
         val transport = FakeTransport { request, _ ->
             when {
                 request.url.endsWith("/v1/objects/$projectId") && request.method == "GET" -> json(
@@ -237,51 +373,54 @@ class TargetPrinterAndMaterialNoticeTests {
         app.pairing = PairingClient(app.pairingStore, transport)
         app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
         state.catalog.value = PrinterCatalog(listOf(p1sDest, h3cDest), "p1s")
-        state.projects.value = listOf(makeProject(destinationId = "p1s"))
+        state.projects.value = listOf(makeProject(destinationId = "removed-printer"))
 
         compose.setContent { WithApp { ProjectScreen(projectId, back = {}, print = {}, printing = {}, scan = {}) } }
-        compose.onNodeWithTag("target-printer-picker").performScrollTo().assertIsEnabled()
+        compose.onNodeWithTag("target-printer-picker").performScrollTo().assertExists()
+        compose.onNodeWithText("Unavailable printer", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("target-printer-picker").performClick()
-        compose.onNodeWithTag("target-printer-option-h3c").performClick()
+        // Selecting the first listed printer (p1s) repairs the removed printer and invokes selectPrinter.
+        compose.onNodeWithTag("target-printer-option-p1s").performClick()
 
-        compose.waitUntil(5_000) { currentDest == "h3c" }
-        assertEquals("h3c", state.projects.value.first { it.id == projectId }.printerDestinationId)
+        compose.waitUntil(5_000) { currentDest == "p1s" }
+        assertEquals("p1s", state.projects.value.first { it.id == projectId }.printerDestinationId)
 
-        // While touching-up or printing, switching printers is disabled.
-        state.projects.value = listOf(makeProject(stateWire = "touching-up", destinationId = "h3c"))
+        // While touching-up, switching printers is disabled.
+        state.projects.value = listOf(makeProject(stateWire = "touching-up", destinationId = "p1s"))
         compose.waitForIdle()
         compose.onNodeWithTag("target-printer-picker").assertIsNotEnabled()
     }
 
-    @Test fun printSheetShowsMaterialNoticeAndRequiresExplicitSpoolSelectionBeforeSlicing() {
-        val noticeText = "The printer does not report a tpu 90a spool on this feed. Load one or choose another material."
+    @Test fun printSheetClearsPriorAutoSelectionOnRedesignToMissingMaterialNotice() {
+        val suggestedFixtureBytes = contractFixture("single-spool-print.json").readBytes()
+        val noticeFixtureBytes = contractFixture("filament-menu-notice.json").readBytes()
+        val expectedNotice = WireJson.parseToJsonElement(String(noticeFixtureBytes)).jsonObject["notice"]!!.jsonPrimitive.content
+        var useNotice = false
         val transport = FakeTransport { request, _ ->
             when {
-                request.url.endsWith("/v1/objects/$projectId/filaments") -> json(
-                    200,
-                    mapOf(
-                        "filaments" to listOf(
-                            mapOf("slot" to 0, "colour" to "#FFFFFF", "material" to "PLA", "name" to "White PLA Basic", "filamentId" to "GFA00", "destinationId" to "p1s", "label" to "A1", "feed" to "ams"),
-                            mapOf("slot" to 1, "colour" to "#1188CC", "material" to "PETG", "name" to "Blue PETG HF", "filamentId" to "GFG02", "destinationId" to "p1s", "label" to "A2", "feed" to "ams"),
-                        ),
-                        "notice" to noticeText,
-                    ),
-                )
-                request.url.endsWith("/v1/objects/$projectId/colour-mapping") -> json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
+                request.url.endsWith("/v1/objects/$projectId/filaments") ->
+                    HttpReply(200, if (useNotice) noticeFixtureBytes else suggestedFixtureBytes)
+                request.url.endsWith("/v1/objects/$projectId/colour-mapping") ->
+                    json(200, mapOf("filaments" to emptyList<Any>(), "trays" to emptyList<Any>()))
                 else -> json(404, mapOf("error" to "not-found"))
             }
         }
         app.pairing = PairingClient(app.pairingStore, transport)
         app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
         state.catalog.value = PrinterCatalog(listOf(p1sDest), "p1s")
-        state.projects.value = listOf(makeProject(destinationId = "p1s"))
+        state.projects.value = listOf(makeProject(destinationId = "p1s", designId = "design-pla", material = "PLA"))
 
         compose.setContent { WithApp { PrintSheetScreen(projectId, close = {}, printing = {}) } }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag("slice-to-print") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("selected-spool-header").assertExists()
+
+        // Redesign switches project to TPU 90A -> filaments reloads with notice and clears prior automatic PLA selection.
+        useNotice = true
+        state.projects.value = listOf(makeProject(destinationId = "p1s", designId = "design-tpu", material = "tpu 90a"))
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("spool-notice").fetchSemanticsNodes().isNotEmpty() }
 
-        // Notice banner is shown, no PLA spool is auto-selected, and Slice to Print stays disabled.
         compose.onNodeWithTag("spool-notice").assertExists()
-        compose.onNodeWithText(noticeText).assertExists()
+        compose.onNodeWithText(expectedNotice).assertExists()
         compose.onAllNodesWithTag("selected-spool-header").assertCountEquals(0)
         compose.onNodeWithTag("slice-to-print").assertIsNotEnabled()
 

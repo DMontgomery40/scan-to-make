@@ -533,7 +533,12 @@ export function ProjectPage({
   const active = p.state === "touching-up" || p.state === "printing";
   const { page, fit } = projectPage(p, capabilities);
   const destination = resolvedPrinter(printers, p.print?.destinationId ?? p.printerDestinationId);
-  const targetPrinter = resolvedPrinter(printers, p.printerDestinationId ?? defaultDestinationId) ?? printers[0];
+  const savedTarget = p.printerDestinationId ? resolvedPrinter(printers, p.printerDestinationId) : undefined;
+  const missingTarget = !!p.printerDestinationId && !savedTarget;
+  const targetPrinter = missingTarget
+    ? undefined
+    : (savedTarget ?? resolvedPrinter(printers, defaultDestinationId) ?? printers[0]);
+  const targetValue = missingTarget ? "" : (targetPrinter?.id ?? "");
   const spool = p.print?.live?.activeFilament;
   const spoolText = activeSpoolText(spool);
   const formatPrinterOption = (printer: Printer) => {
@@ -554,15 +559,15 @@ export function ProjectPage({
           <p className={`status ${earlier ? "" : p.status?.tint ?? ""}`}>{words(shown)}</p>
         </div>
         <div className="toolbar">
-          {printers.length > 1 && (
+          {(printers.length > 1 || (printers.length > 0 && missingTarget)) && (
             <select
               aria-label="Target printer"
               data-testid="project-target-printer"
-              value={targetPrinter?.id ?? ""}
+              value={targetValue}
               disabled={active || waits || switchingPrinter}
               onChange={(e) => {
                 const next = e.target.value;
-                if (!next || next === targetPrinter?.id) return;
+                if (!next || (!missingTarget && next === targetPrinter?.id)) return;
                 setSwitchingPrinter(true);
                 setError("");
                 void mutate("objects.selectPrinter", {
@@ -573,6 +578,11 @@ export function ProjectPage({
                   .finally(() => setSwitchingPrinter(false));
               }}
             >
+              {missingTarget && (
+                <option value="" disabled>
+                  Unavailable printer — choose one…
+                </option>
+              )}
               {printers.map((printer) => (
                 <option key={printer.id} value={printer.id}>
                   {formatPrinterOption(printer)}

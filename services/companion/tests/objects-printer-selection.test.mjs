@@ -905,6 +905,22 @@ test('objects.create, POST /v1/objects, and objects.makeFromScan persist target 
   const badScanHttp = await post(`/v1/objects/${scanned.id}/make-from-scan`, {kind: 'copy', destinationId: 'no-such-printer'});
   assert.equal(badScanHttp.status, 409);
   assert.equal(badScanHttp.json.error.message, 'Unknown printer.');
+
+  // Placeholder catalog (zero real printers) and unlisted destinations are rejected on create & makeFromScan.
+  catalog.placeholder = true;
+  await assert.rejects(service.create('Placeholder target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  await assert.rejects(service.makeFromScan(scanned.id, {kind: 'copy', instructions: 'Clean', destinationId: 'current'}), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  catalog.placeholder = false;
+  const savedDestinations = catalog.destinations;
+  catalog.destinations = [];
+  await assert.rejects(service.create('Unlisted target', 'fit', undefined, undefined, 'current'), {name: 'InvalidStateError', message: 'Unknown printer.'});
+  catalog.destinations = savedDestinations;
+
+  // Control status.get advertises targetPrinterOnCreate alongside printerChoices.
+  const dispatchNoSetup = createControlDispatcher({auth: {transport: 'lan', listDevices: async () => []}, companionVersion: 'test', objects: service});
+  const dispatchWithSetup = createControlDispatcher({auth: {transport: 'lan', listDevices: async () => []}, companionVersion: 'test', objects: service, printerSetup: {}});
+  assert.equal((await dispatchNoSetup('status.get', {})).capabilities.targetPrinterOnCreate, false);
+  assert.equal((await dispatchWithSetup('status.get', {})).capabilities.targetPrinterOnCreate, true);
 });
 
 test('single-material filamentMenu surfaces material-not-loaded as notice without suggesting an incompatible spool', async t => {
