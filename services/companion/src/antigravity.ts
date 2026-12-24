@@ -46,6 +46,12 @@ async function insideWorkspace(cwd:string,path:unknown) {
 // Only messages authored here are safe to show verbatim.
 class SessionProblem extends Error {}
 
+// Live `antigravity acp` ends a prompt turn immediately with an empty message
+// when a built-in tool permission is denied (`reject_once`). Give the model a
+// bounded number of continuation turns on the same session to finish without
+// the denied tool.
+const MAX_DENIED_TOOL_CONTINUATIONS = 3;
+
 /** A new ACP session per pass. Keep the CLI's OS login, isolate its settings,
  * history and MCP registry, and remove the temporary profile after exit. */
 export async function antigravitySession(input:Session) {
@@ -67,7 +73,7 @@ export async function antigravitySession(input:Session) {
     for(const key of ['HOME','PATH','USER','LOGNAME','LANG','TMPDIR','SHELL'])if(env[key])launch[key]=env[key];
     const app=client({name:'Counterpart'});
     let sessionId:string|undefined;
-    let message='',calls=0;
+    let message='',calls=0,denied=0,deniedThisTurn=false;
     app.onRequest(methods.client.session.requestPermission,async ({params})=>{
       const tool=params.toolCall, args=record(tool.rawInput);
       const server=args.ServerName, name=args.ToolName;
@@ -84,8 +90,15 @@ export async function antigravitySession(input:Session) {
       // Deny one operation without cancelling the whole pass. Only target
       // this session. Older harnesses may not offer a one-time denial.
       const reject=params.options.find(o=>o.kind==='reject_once');
-      if(reject && sessionId && params.sessionId===sessionId && !signal.aborted)
+      if(reject && sessionId && params.sessionId===sessionId && !signal.aborted){
+        denied++;
+        deniedThisTurn=true;
         return {outcome:{outcome:'selected',optionId:reject.optionId}};
+      }
+      if(sessionId && params.sessionId===sessionId && !signal.aborted){
+        denied++;
+        deniedThisTurn=true;
+      }
       return {outcome:{outcome:'cancelled'}};
     });
     const size=new AbortController();
@@ -127,11 +140,20 @@ export async function antigravitySession(input:Session) {
       if(!sessionId || !available?.some(x=>x.modelId===model))throw new SessionProblem('The selected model is unavailable in Antigravity.');
       await agent.request('session/set_model',{sessionId,modelId:model});
       if(prompt!==undefined){
-        const result=await agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:prompt}]});
-        done.throwIfAborted();
-        if(result.stopReason!=='end_turn')throw new SessionProblem('Antigravity stopped before finishing.');
+        let nextPrompt=prompt;
+        for(let attempt=0;attempt<=MAX_DENIED_TOOL_CONTINUATIONS;attempt++){
+          message='';
+          deniedThisTurn=false;
+          const result=await agent.request(methods.agent.session.prompt,{sessionId,prompt:[{type:'text',text:nextPrompt}]});
+          done.throwIfAborted();
+          if(result.stopReason!=='end_turn')throw new SessionProblem('Antigravity stopped before finishing.');
+          if(message.trim() || !deniedThisTurn || attempt===MAX_DENIED_TOOL_CONTINUATIONS)break;
+          nextPrompt=input.editWorkspace
+            ? 'That tool is not permitted in this session. Do not run shell commands or access tools outside this workspace and the configured MCP servers. Continue the task and return only the requested JSON object.'
+            : 'That tool is disabled in this session. Do not call run_command or edit workspace files directly. Continue the task using only read_file, web search/fetch, and the configured printer MCP tools, and return only the requested JSON object.';
+        }
       }
-      return {model,message,calls,version:init.agentInfo?.version};
+      return {model,message,calls,denied,version:init.agentInfo?.version};
     } catch(e) {
       signal.throwIfAborted();
       if(size.signal.aborted)throw Error('Antigravity exceeded the response limit.');

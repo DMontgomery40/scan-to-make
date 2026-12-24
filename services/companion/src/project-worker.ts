@@ -17,6 +17,21 @@ type Request = Pick<TouchupInvocation,'args'|'cwd'|'mcpConfig'> & {timeoutMs?:nu
 const textBlock=(text:string)=>({type:'text' as const,text});
 const value=(args:string[],flag:string)=>args.includes(flag)?args[args.indexOf(flag)+1]:undefined;
 
+function parseProjectJson(raw:string):Record<string,unknown>|undefined {
+ const trimmed=raw.trim();
+ if(!trimmed)return undefined;
+ const candidates=[trimmed, trimmed.replace(/^```(?:json)?\s*|\s*```$/gi,'').trim()];
+ for(const match of trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi))if(match[1])candidates.push(match[1].trim());
+ for(const candidate of candidates){
+  if(!candidate.startsWith('{')||!candidate.endsWith('}'))continue;
+  try{
+   const parsed=JSON.parse(candidate);
+   if(parsed && typeof parsed==='object' && !Array.isArray(parsed))return parsed as Record<string,unknown>;
+  }catch{/* Try next candidate. */}
+ }
+ return undefined;
+}
+
 /** Native MCP children receive only their explicit process configuration plus a
  * minimal runtime environment. In particular they cannot inherit model keys. */
 export async function isolatedMcp(entry:McpServerEntry,directory:string,source:NodeJS.ProcessEnv=process.env,filter?:{server:string;rules:string}):Promise<McpServerEntry> {
@@ -77,18 +92,20 @@ export async function runProjectModel(request:Request,options:AiTweakOptions,sig
    if(plan.cli==='agy'){
     const {antigravitySession}=await import('./antigravity.js');
     const max=request.maxToolCalls??TOUCHUP_MAX_TOOL_CALLS;
+    const agyPrompt=`Tool environment: terminal/shell commands (run_command) and direct file writes/edits are disabled in this session and will be denied. Use only read_file, web search/fetch, and the configured printer MCP tools.\n\n${prompt}`;
     const result=await antigravitySession({executable:plan.executable,env:plan.env,cwd:request.cwd,
-     model:plan.model,signal:controller.signal,prompt,servers:mcpConfig.mcpServers,
+     model:plan.model,signal:controller.signal,prompt:agyPrompt,servers:mcpConfig.mcpServers,
      allowTool:(server,tool)=>!toolBlocked(request.args,server,tool),
      onActivity:activity,onTool:(name,calls)=>{
       if(calls>max){atLimit('tool-calls',max);return;}
       progress({seconds:base().seconds,toolCalls:calls,activity:[{atMs:Date.now(),kind:'tool',text:redact(name)}]});
      }});
-    const text=result.message.trim().replace(/^```(?:json)?\s*|\s*```$/gi,'');
-    let answer;try{answer=JSON.parse(text);}catch{/* Never treat an explanation as a successful design. */}
+    const answer=parseProjectJson(result.message);
+    const errorMessage=!result.message.trim() && result.denied>0
+      ? 'Antigravity stopped after attempting a blocked tool without returning a project result.'
+      : 'Antigravity did not return a valid project result. Check your login and usage limit.';
     return {...base(),toolCalls:result.calls,worker:{model:result.model,tools:['MCP','read_file'],plugins:[],mcpServers:Object.keys(mcpConfig.mcpServers)},
-     resultEvent:answer&&typeof answer==='object'&&!Array.isArray(answer)?{structured_output:answer}:
-      {is_error:true,result:'Antigravity did not return a valid project result. Check your login and usage limit.'}};
+     resultEvent:answer?{structured_output:answer}:{is_error:true,result:errorMessage}};
    }
    if(plan.codexAuth){
     const bytes=await readFile(plan.codexAuth).catch(()=>{throw Error('Codex login is missing. Sign in to Codex on this Mac, then retry.');});
