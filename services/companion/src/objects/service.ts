@@ -4810,7 +4810,7 @@ export class ObjectService {
     if (receipts.some(receipt => pins.includes(receipt.sha256))) return true;
     // Zero matching pins: valid only if recorded in kit.json as a republished kit for the current catalog pins.
     const root = this.#starterCacheDir(starter);
-    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}, () => undefined);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}).catch(() => undefined);
     if (kit?.republished !== true || !Array.isArray(kit.catalog) || !Array.isArray(kit.sha256)) return true;
     const recordedCatalog = kit.catalog.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
     const recordedKit = kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value));
@@ -4883,7 +4883,7 @@ export class ObjectService {
   /** The kit a starter's project accepted, as kept in its cache (kit.json names each file by sha256), when all of it is there. */
   async #cachedKit(starter: StarterProject): Promise<string[] | undefined> {
     const root = this.#starterCacheDir(starter);
-    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}, () => undefined);
+    const kit = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: unknown; republished?: unknown; catalog?: unknown}).catch(() => undefined);
     const wanted = Array.isArray(kit?.sha256) ? kit.sha256.filter((value): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) : [];
     if (!wanted.length) return undefined;
     const pins = starter.sha256 ?? [];
@@ -4941,7 +4941,7 @@ export class ObjectService {
       }
     }
     if (kit?.sha256.length) {
-      const prior = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: string[]; republished?: boolean; catalog?: string[]}, () => undefined);
+      const prior = await readFile(join(root, 'kit.json'), 'utf8').then(text => JSON.parse(text) as {sha256?: string[]; republished?: boolean; catalog?: string[]}).catch(() => undefined);
       const recorded = prior?.sha256 ?? [];
       const catalogPins = starter.sha256?.length ? [...starter.sha256] : undefined;
       const sameKit = [...recorded].sort().join() === [...kit.sha256].sort().join()
