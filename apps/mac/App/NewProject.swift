@@ -168,8 +168,52 @@ struct NewProjectPane: View {
             Text("Your Mac copies this scan, its photos and its checked sizes into a new project. The project it came from stays as it is.")
                 .font(.callout).foregroundStyle(.secondary)
             if scanUse == "fit" { exactSize }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Add Photos…", systemImage: "photo.badge.plus", action: chooseSeedPhotos)
+                        .buttonStyle(.glass)
+                        .disabled(starting || seedPhotos.count >= 24)
+                        .accessibilityIdentifier("make-from-scan-add-photos")
+                    if !seedPhotos.isEmpty {
+                        Text(seedPhotos.count == 1 ? "1 extra photo" : "\(seedPhotos.count) extra photos")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                if !seedPhotos.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(seedPhotos, id: \.self) { url in
+                                DroppedChip(url: url) { if !starting { files.removeAll { $0 == url } } }
+                                    .disabled(starting)
+                            }
+                        }
+                    }
+                }
+            }
         }
         .padding(20).glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .dropDestination(for: URL.self) { urls, _ in addSeedPhotos(urls) }
+    }
+
+    private var seedPhotos: [URL] { files.filter { ObjectsModel.fileKind($0) == "photos" } }
+
+    @discardableResult private func addSeedPhotos(_ urls: [URL]) -> Bool {
+        guard !starting else { return false }
+        let images = urls.filter { ObjectsModel.fileKind($0) == "photos" }
+        let usable = images.filter { !files.contains($0) }
+        guard !usable.isEmpty else { return false }
+        let remaining = max(0, 24 - seedPhotos.count)
+        files += usable.prefix(remaining)
+        return remaining > 0
+    }
+
+    private func chooseSeedPhotos() {
+        guard !starting else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.jpeg, .png, .heic]
+        panel.prompt = "Add"
+        if panel.runModal() == .OK { addSeedPhotos(panel.urls) }
     }
 
     /// How a fit made from this scan gets its exact size: the iPhone's choice, in its words.
@@ -344,7 +388,7 @@ struct NewProjectPane: View {
         let targetPrinter = plan.createDestinationId ?? plan.fallbackSelectPrinterId
         Task {
             if let seed, let scanUse {
-                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId)
+                problem = await model.makeFromScan(seed.id, kind: scanUse, instructions: request, fit: fitChoice.fit, destinationId: plan.createDestinationId, photos: seedPhotos)
             } else if let link {
                 problem = await model.startProject(instructions: ModelLink.words(in: request, without: link), files: files, kind: "published",
                                                    url: link.absoluteString, destinationId: targetPrinter)

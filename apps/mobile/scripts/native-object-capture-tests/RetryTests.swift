@@ -3,7 +3,7 @@ import Foundation
 // PROJECT_READS
 
 struct Project {
-    enum State { case new, touchingUp }
+    enum State { case new, touchingUp, failed }
     var id = "object-1"
     var state = State.new
     var scan: String?
@@ -45,9 +45,10 @@ struct ChosenPhoto: Equatable { var id: String }
     var stopped: KeptScan?
     func keptScan(_ id: String) -> KeptScan? { stopped ?? savedRun.map { .finished(run: $0) } }
     var client: MacConnection { self }
-    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil) async throws -> Project {
+    func makeFromScan(_ id: String, kind: String, instructions: String, fit: String?, destinationId: String? = nil, deferStart: Bool = false) async throws -> Project {
         fatalError("Retrying a draft cannot reuse a different project")
     }
+    func get(_ id: String) async throws -> Project { Project(id: id) }
     static var removedRun: String?
     static func isRemoved(_ project: String, _ run: String, _ defaults: UserDefaults) -> Bool { run == removedRun }
     static let removedWhileSending = MacError(code: "scan-removed", message: "Removed during upload")
@@ -97,7 +98,7 @@ struct ChosenPhoto: Equatable { var id: String }
         try upload(HandheldCapture.frames)
         return (["images": HandheldCapture.frames], HandheldCapture.frames.count)
     }
-    func sendChosen(_ id: String, _ chosen: [ChosenPhoto], offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
+    func sendChosen(_ id: String, _ chosen: [ChosenPhoto], forMessage: Bool = false, offset: Int = 0, total: Int? = nil, reportProgress: Bool = false) async throws {
         if !chosen.isEmpty { sendChosenCalls.append((offset, total, reportProgress)) }
         for photo in chosen where !photos.contains(photo.id) {
             events.append("send-photo")
@@ -138,6 +139,7 @@ struct ChosenPhoto: Equatable { var id: String }
     var latest: Project?
     private var reads = ProjectReads()
     func startRequest() -> Int { reads.start() }
+    var makeFromScanPhotos = true
     func reset() { reads.reset(); latest = nil }
     func project(_ id: String) -> Project? { latest?.id == id ? latest : nil }
     var uploadTasks: [String: Task<Void, Never>] = [:]
@@ -199,6 +201,7 @@ struct ChosenPhoto: Equatable { var id: String }
     @FixtureState var attached: Attached? = nil
     @FixtureState var captureWarning: String? = nil
     @FixtureState var draft = Project()
+    @FixtureState var seededCreated: Project? = nil
     @FixtureState var result: Project? = nil
     @FixtureState var failure: Error? = nil
     @FixtureState var beforeObjectReturn: (() -> Void)? = nil

@@ -494,7 +494,9 @@ function toolProgress(name: string): string {
 
 /** Evenly spread picks from first to last, so every side of the object stays represented. */
 export function spreadPick<T>(items: T[], count: number): T[] {
+  if (count <= 0 || items.length === 0) return [];
   if (items.length <= count) return [...items];
+  if (count === 1) return [items[0]!];
   return Array.from({length: count}, (_, i) => items[Math.round(i * (items.length - 1) / (count - 1))]!);
 }
 
@@ -774,6 +776,12 @@ export class ObjectService {
   readonly #expiredConfirmations = new Set<string>();
   /** One action at a time per object, so a double tap can't start the same work twice. */
   readonly #gates = new Map<string, Promise<unknown>>();
+  /** In-flight `#bringScan` copy promises per seeded project so concurrent HTTP `addPhoto` calls wait before inspecting/writing `photos/`. */
+  readonly #bringing = new Map<string, Promise<unknown>>();
+  /** Per-project serializer for photo filename lookup and reservation (never held across `store.addFile` I/O). */
+  readonly #photoAllocGates = new Map<string, Promise<unknown>>();
+  /** In-flight photo filenames reserved per project until `store.update` commits (or fails). */
+  readonly #reservedPhotoNames = new Map<string, Set<string>>();
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
@@ -815,6 +823,13 @@ export class ObjectService {
     return next;
   }
 
+  #photoAllocGate<T>(id: string, action: () => Promise<T>): Promise<T> {
+    const next = (this.#photoAllocGates.get(id) ?? Promise.resolve()).catch(() => undefined).then(() => action());
+    this.#photoAllocGates.set(id, next);
+    void next.catch(() => undefined).finally(() => { if (this.#photoAllocGates.get(id) === next) this.#photoAllocGates.delete(id); });
+    return next;
+  }
+
   /** Stops running touch-ups and prints and waits for them to finish. */
   async close(): Promise<void> {
     this.#closed = true;
@@ -829,7 +844,7 @@ export class ObjectService {
     for (const monitor of this.#monitors.values()) monitor.controller.abort();
     await Promise.allSettled([...this.#monitors.values()].map(monitor => monitor.done));
     for (const confirmation of this.#confirmations.values()) confirmation.printing.services.relay.respond(confirmation.pending.id, {action: 'cancel'});
-    await Promise.allSettled([previews, ...this.#gates.values(), ...this.#running.values()]);
+    await Promise.allSettled([previews, ...this.#gates.values(), ...this.#photoAllocGates.values(), ...this.#running.values()]);
   }
 
   /** Print settings, controls and the monitor need the printers' sessions. */
@@ -1201,7 +1216,7 @@ export class ObjectService {
    * project saying the scan is being brought over; the files follow (an APFS clone where it can, a copy elsewhere), and
    * its pass starts when they are all here. The source is not changed.
    */
-  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string}): Promise<StmObject> {
+  makeFromScan(sourceId: string, request: {kind: 'fit' | 'copy'; instructions?: string; fit?: Fit; destinationId?: string; photos?: string[]; deferStart?: boolean}): Promise<StmObject> {
     return this.#gate(sourceId, async () => {
       const source = await this.get(sourceId);
       if (!source.scan) throw new InvalidStateError(source.capture?.length
@@ -1217,19 +1232,30 @@ export class ObjectService {
       const chosen = this.#resolveNewDestination(request.destinationId);
       const title = projectTitle(source);
       const created = await this.#newProject(words, request.kind, request.kind === 'fit' ? request.fit : undefined, chosen);
+      try {
+        for (const path of request.photos ?? []) {
+          await this.#addFileReceipt(created.id, 'photos', path, false);
+        }
+      } catch (error) {
+        await this.#deps.store.remove(created.id).catch(() => undefined);
+        throw error;
+      }
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
-      void this.#gate(seeded.id, () => this.#bringScan(seeded.id)).catch(() => undefined);
+      const bring = this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart})).catch(() => undefined);
+      this.#bringing.set(seeded.id, bring);
+      void bring.finally(() => { if (this.#bringing.get(seeded.id) === bring) this.#bringing.delete(seeded.id); });
       return this.#emitChanged(seeded);
     });
   }
 
   /**
-   * Copies the scan from the project `scanFrom` names into this one, then starts its pass. On failure the project says
-   * so in words that name the source, and Try Again (start) runs this again. Called inside this project's gate.
+   * Copies the scan from the project `scanFrom` names into this one, then starts its pass (unless `deferStart` holds
+   * the project in `new` so a remote client can upload extra photos first). On failure the project says so in words
+   * that name the source, and Try Again (start) runs this again. Called inside this project's gate.
    */
-  async #bringScan(id: string): Promise<StmObject> {
+  async #bringScan(id: string, opts: {deferStart?: boolean} = {}): Promise<StmObject> {
     const object = await this.get(id);
     const from = object.scanFrom;
     if (!from) throw new InvalidStateError('This project has no scan to bring over.');
@@ -1249,32 +1275,73 @@ export class ObjectService {
         const pending = new Set(source.pendingPhotos ?? []);
         const photos = source.photos.filter(name => !pending.has(name));
         const target = this.dir(id), origin = this.dir(from.id);
-        // Copies, never links: an APFS clone shares no file, so deleting either project leaves the other whole.
-        const copy = async (folder: string, names?: readonly string[]) => {
-          const at = join(origin, folder);
-          const listed = names ?? await readdir(at).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error; });
-          if (!listed.length) return;
-          await mkdir(join(target, folder), {recursive: true});
-          for (const name of listed) {
+        // Reserve non-colliding destinations for inherited photos atomically with any concurrent remote upload.
+        const photoPlan: {src: string; dest: string}[] = [];
+        const reservedBringKeys: string[] = [];
+        await this.#photoAllocGate(id, async () => {
+          let reserved = this.#reservedPhotoNames.get(id);
+          const reservedBefore = [...(reserved ?? [])];
+          const existingPhotos = [...(await this.get(id)).photos];
+          const taken = [...existingPhotos, ...reservedBefore, ...(reserved ?? [])];
+          const takenLower = new Set(taken.map(n => n.toLowerCase()));
+          for (const name of photos) {
             if (!name || name.includes('/') || name === '.' || name === '..') continue;
-            const info = await lstat(join(at, name)).catch(() => undefined);
+            const info = await lstat(join(origin, 'photos', name)).catch(() => undefined);
             if (!info?.isFile()) continue;
-            await copyFile(join(at, name), join(target, folder, name), fsConstants.COPYFILE_FICLONE);
+            let destName = name;
+            if (takenLower.has(name.toLowerCase())) {
+              destName = photoName(name, [...taken, ...photoPlan.map(p => p.dest)]);
+            }
+            const key = destName.toLowerCase();
+            takenLower.add(key);
+            if (!reserved) { reserved = new Set(); this.#reservedPhotoNames.set(id, reserved); }
+            reserved.add(key);
+            reservedBringKeys.push(key);
+            photoPlan.push({src: name, dest: destName});
           }
-        };
-        await copy('scan');
-        await copy('photos', photos);
-        // The capture's photos, depth and camera file: a scan still on the phone's preview is rebuilt from them here.
-        await copy('capture');
-        await this.#deps.store.update(id, o => ({...o, state: 'new', progress: undefined, failure: undefined, scan: source.scan, photos,
-          ...(source.scanSource ? {scanSource: source.scanSource} : {}), ...(source.capture?.length ? {capture: [...source.capture]} : {}),
-          ...(source.captureDepth?.length ? {captureDepth: [...source.captureDepth]} : {}),
-          ...(source.captureCompletion ? {captureCompletion: source.captureCompletion} : {}), ...(source.captureCamera ? {captureCamera: source.captureCamera} : {}),
-          ...(source.checkedSizes?.length ? {checkedSizes: source.checkedSizes} : {}),
-          scanFrom: {id: from.id, title: projectTitle(source)}}));
+        });
+        try {
+          // Copies, never links: an APFS clone shares no file, so deleting either project leaves the other whole.
+          const copy = async (folder: string) => {
+            const at = join(origin, folder);
+            const listed = await readdir(at).catch(error => { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [] as string[]; throw error; });
+            if (!listed.length) return;
+            await mkdir(join(target, folder), {recursive: true});
+            for (const name of listed) {
+              if (!name || name.includes('/') || name === '.' || name === '..') continue;
+              const info = await lstat(join(at, name)).catch(() => undefined);
+              if (!info?.isFile()) continue;
+              await copyFile(join(at, name), join(target, folder, name), fsConstants.COPYFILE_FICLONE);
+            }
+          };
+          await copy('scan');
+          if (photoPlan.length) {
+            await mkdir(join(target, 'photos'), {recursive: true});
+            for (const {src, dest} of photoPlan) {
+              await copyFile(join(origin, 'photos', src), join(target, 'photos', dest), fsConstants.COPYFILE_FICLONE);
+            }
+          }
+          const copiedPhotos = photoPlan.map(p => p.dest);
+          // The capture's photos, depth and camera file: a scan still on the phone's preview is rebuilt from them here.
+          await copy('capture');
+          await this.#deps.store.update(id, o => ({...o, state: 'new', progress: undefined, failure: undefined, scan: source.scan,
+            photos: [...new Set([...copiedPhotos, ...o.photos])],
+            ...(source.scanSource ? {scanSource: source.scanSource} : {}), ...(source.capture?.length ? {capture: [...source.capture]} : {}),
+            ...(source.captureDepth?.length ? {captureDepth: [...source.captureDepth]} : {}),
+            ...(source.captureCompletion ? {captureCompletion: source.captureCompletion} : {}), ...(source.captureCamera ? {captureCamera: source.captureCamera} : {}),
+            ...(source.checkedSizes?.length ? {checkedSizes: source.checkedSizes} : {}),
+            scanFrom: {id: from.id, title: projectTitle(source)}}));
+        } finally {
+          const reserved = this.#reservedPhotoNames.get(id);
+          if (reserved) {
+            for (const key of reservedBringKeys) reserved.delete(key);
+            if (reserved.size === 0) this.#reservedPhotoNames.delete(id);
+          }
+        }
       });
       copied = true;
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['scan']}});
+      if (opts.deferStart) return this.#emitChanged(await this.get(id));
       return await this.#start(id);
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -2355,18 +2422,85 @@ export class ObjectService {
   }
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
-  async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
-    await this.get(id);
-    await this.#deps.store.addFile(id, 'photos', name, bytes);
-    return this.#emitChanged(await this.#deps.store.update(id, o => {
-      if (o.photos.includes(name)) return o;
-      // With no model after an initial failure, added evidence is for Try Again.
-      // Preserve the sender's message ownership even if its upload arrives after failure.
-      const requestEvidence = !forMessage && ((o.state === 'new' && o.passes.length === 0) || (o.state === 'failed' && !o.current));
-      return {...o, photos: [...o.photos, name], ...(requestEvidence
-        ? {requestPhotos: [...(o.requestPhotos ?? []), name]}
-        : {pendingPhotos: [...(o.pendingPhotos ?? []), name]})};
-    }));
+  addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+    return this.addPhotoReceipt(id, name, bytes, forMessage).then(receipt => receipt.object);
+  }
+  /** Like `addPhoto`, also returning the allocated filename (which may be renamed if distinct bytes collide with an existing photo). */
+  addPhotoReceipt(id: string, name: string, bytes: Buffer, forMessage = false): Promise<{object: StmObject; photoName: string}> {
+    return this.#addPhotoReceipt(id, name, bytes, forMessage, {waitForBring: true, deduplicate: true, normalizeName: false});
+  }
+  async #addPhotoReceipt(
+    id: string,
+    name: string,
+    bytes: Buffer,
+    forMessage: boolean,
+    opts: {waitForBring: boolean; deduplicate: boolean; normalizeName: boolean},
+  ): Promise<{object: StmObject; photoName: string}> {
+    if (opts.waitForBring) await this.#bringing.get(id)?.catch(() => undefined);
+    const allocation = await this.#photoAllocGate(id, async (): Promise<{matched: {object: StmObject; photoName: string}} | {targetName: string}> => {
+      // Snapshot reservations *before* reading `object.json` so an in-flight upload that commits and releases its
+      // reservation while `this.get(id)` is pending can never be missed by a stale snapshot.
+      const reservedBefore = [...(this.#reservedPhotoNames.get(id) ?? [])];
+      const current = await this.get(id);
+      if (opts.deduplicate) {
+        const nameLower = name.toLowerCase();
+        const hasExact = current.photos.some(p => p.toLowerCase() === nameLower);
+        const normalized = photoName(name, []);
+        const ext = extname(normalized).toLowerCase();
+        const baseStem = basename(normalized, extname(normalized)).toLowerCase();
+        const rawExt = extname(name).toLowerCase();
+        const rawStem = basename(name, extname(name)).toLowerCase();
+        const requestEvidence = !forMessage && (((current.state === 'new' || (current.state === 'touching-up' && !current.scan)) && current.passes.length === 0) || (current.state === 'failed' && !current.current));
+        const pending = new Set(current.pendingPhotos ?? []);
+        // Check exact match, and only check collision-renamed siblings (`normalized`, `stem-N.ext`) when the original
+        // filename already exists so long suffixed names never match an unrelated truncated photo.
+        const candidates = current.photos.filter(p => {
+          if (requestEvidence && pending.has(p)) return false;
+          const pLower = p.toLowerCase();
+          if (pLower === nameLower) return true;
+          if (!hasExact) return false;
+          if (pLower === normalized.toLowerCase()) return true;
+          const pExt = extname(pLower);
+          const pStem = basename(pLower, pExt);
+          return (pExt === ext && pStem.startsWith(`${baseStem}-`) && /^[0-9]+$/.test(pStem.slice(baseStem.length + 1)))
+            || (pExt === rawExt && pStem.startsWith(`${rawStem}-`) && /^[0-9]+$/.test(pStem.slice(rawStem.length + 1)));
+        });
+        for (const candidate of candidates) {
+          const prior = await readFile(join(this.dir(id), 'photos', candidate)).catch(() => undefined);
+          if (prior && prior.equals(bytes)) return {matched: {object: current, photoName: candidate}};
+        }
+      }
+      let reserved = this.#reservedPhotoNames.get(id);
+      if (!reserved) { reserved = new Set(); this.#reservedPhotoNames.set(id, reserved); }
+      const taken = [...current.photos, ...reservedBefore, ...reserved];
+      const targetName = opts.normalizeName || taken.some(p => p.toLowerCase() === name.toLowerCase())
+        ? photoName(name, taken)
+        : name;
+      reserved.add(targetName.toLowerCase());
+      return {targetName};
+    });
+    if ('matched' in allocation) return allocation.matched;
+    const {targetName} = allocation;
+    const reservedKey = targetName.toLowerCase();
+    try {
+      await this.#deps.store.addFile(id, 'photos', targetName, bytes);
+      const updated = await this.#emitChanged(await this.#deps.store.update(id, o => {
+        if (o.photos.includes(targetName)) return o;
+        // With no model after an initial failure, or while a seeded scan is still being brought over before pass 1,
+        // non-message uploads count as initial request evidence. Preserve message ownership even after failure.
+        const requestEvidence = !forMessage && (((o.state === 'new' || (o.state === 'touching-up' && !o.scan)) && o.passes.length === 0) || (o.state === 'failed' && !o.current));
+        return {...o, photos: [...o.photos, targetName], ...(requestEvidence
+          ? {requestPhotos: [...(o.requestPhotos ?? []), targetName]}
+          : {pendingPhotos: [...(o.pendingPhotos ?? []), targetName]})};
+      }));
+      return {object: updated, photoName: targetName};
+    } finally {
+      const reserved = this.#reservedPhotoNames.get(id);
+      if (reserved) {
+        reserved.delete(reservedKey);
+        if (reserved.size === 0) this.#reservedPhotoNames.delete(id);
+      }
+    }
   }
 
   /**
@@ -2398,8 +2532,7 @@ export class ObjectService {
     if (bytes.length > rule.limit || !looksLike(extension, bytes.subarray(0, 84))) throw new InvalidFileError(`That isn't ${rule.words}.`);
     if (kind === 'model') return {object: await this.#addModelFile(id, basename(path), bytes)};
     if (kind === 'scan') return {object: await this.#addScan(id, `scan${extension}`, bytes)};
-    const name = photoName(path, (await this.get(id)).photos);
-    return {object: await this.addPhoto(id, name, bytes, forMessage), photoName: name};
+    return this.#addPhotoReceipt(id, basename(path), bytes, forMessage, {waitForBring: false, deduplicate: false, normalizeName: true});
   }
 
   #requireUploadIdle(id: string): void {
@@ -2448,7 +2581,9 @@ export class ObjectService {
       const waiting = await this.#deps.store.update(id, o => ({...o, state: 'touching-up', failure: undefined, progress: bringingScan(object.scanFrom!.title)}));
       this.#changed(waiting);
       // After this start's own turn: the copy runs in this project's gate, like the first one.
-      void this.#gate(id, () => this.#bringScan(id)).catch(() => undefined);
+      const bring = this.#gate(id, () => this.#bringScan(id)).catch(() => undefined);
+      this.#bringing.set(id, bring);
+      void bring.finally(() => { if (this.#bringing.get(id) === bring) this.#bringing.delete(id); });
       return waiting;
     }
     // A declared walk-around starts only with its own manifest, once every image is here. None of it here yet: the
@@ -4320,8 +4455,28 @@ export class ObjectService {
       && (!object.scan || (objectCapture && object.scanSource === 'phone-preview'));
     const capturePhotos = (object.capture ?? []).map(name => join(dir, 'capture', name));
     // Preserve the original/prior context, but never let a later queued message's uploads influence this pass.
+    // Keep explicit project photos (in upload order) ahead of scan capture frames so dozens of capture frames
+    // never crowd out attached caliper/reference photos; if explicit photos themselves exceed the pass cap,
+    // retain this pass's explicit attachments and evenly spread the remainder.
     const pending = new Set(object.pendingPhotos ?? []);
-    const photos = spreadPick([...object.photos.filter(name => !pending.has(name)).map(name => join(dir, 'photos', name)), ...capturePhotos], PHOTOS_PER_PASS);
+    const available = object.photos.filter(name => !pending.has(name));
+    let selectedNames: string[];
+    if (available.length <= PHOTOS_PER_PASS) {
+      selectedNames = available;
+    } else {
+      const protectedSource = opts.photos?.length
+        ? opts.photos
+        : (!object.current && (object.requestPhotos?.length ?? 0) < available.length ? object.requestPhotos ?? [] : []);
+      const mustKeep = new Set(protectedSource.filter(name => available.includes(name)));
+      const kept = available.filter(name => mustKeep.has(name)).slice(0, PHOTOS_PER_PASS);
+      const rest = available.filter(name => !mustKeep.has(name));
+      const restPicked = new Set(spreadPick(rest, Math.max(0, PHOTOS_PER_PASS - kept.length)));
+      const keepSet = new Set(kept);
+      selectedNames = available.filter(name => keepSet.has(name) || restPicked.has(name));
+    }
+    const explicitPhotos = selectedNames.map(name => join(dir, 'photos', name));
+    const remainingSlots = Math.max(0, PHOTOS_PER_PASS - explicitPhotos.length);
+    const photos = [...explicitPhotos, ...(remainingSlots > 0 ? spreadPick(capturePhotos, remainingSlots) : [])];
     const startedAtMs = Date.now(), stateBefore = object.state;
     // A locate pass designs nothing: it says what it is doing (docs/protocols/seats.md).
     const passWords = (id: StageId, chosen: DesignEngine, passKindNow: PassKind) => opts.locate && id === 'working' ? 'Finding where the object sits' : stageWords(id, chosen, passKindNow);

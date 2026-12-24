@@ -1347,49 +1347,71 @@ struct ProjectView: View {
             // #844: at accessibility sizes Print Another's whole name beside the field was wider than the phone, and the
             // bar took the page with it (614 pt on a 402 pt iPhone). There the field and Print each take a row.
             let stacked = typeSize.isAccessibilitySize
-            GlassEffectContainer(spacing: 10) {
-                (stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
-                    if canCorrect {
-                        HStack(spacing: barEdge != nil ? 2 : 8) {
-                            // A narrow field (beside Print Another) gets a placeholder that fits whole, never cut words.
-                            TextField(fieldPlaceholder(pending: store.corrections.pending(object.id) != nil),
-                                      text: $note, selection: $noteSelection, axis: .vertical)
-                                .lineLimit(1...4)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
-                                .accessibilityLabel("Ask for changes")
-                                .focused($writing)
-                                .submitLabel(.send)
-                                .onSubmit { sendNote(object) }
-                                .accessibilityIdentifier("ask-for-changes")
-                            // A photo of the part where it goes (Needs changes) goes with the next change.
-                            Menu {
-                                Button("Take Photo", systemImage: "camera") { attach(object, camera: true) }
-                                Button("Choose Photos", systemImage: "photo.on.rectangle") { attach(object, camera: false) }
-                            } label: {
-                                Image(systemName: "camera.fill").foregroundStyle(.secondary)
-                                    .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
-                                    .contentShape(.rect)
+            let pendingPhotos = canCorrect ? (store.corrections.availablePhotos(object) ?? []) : []
+            let remainingPhotos = max(0, NewObjectView.photoLimit - pendingPhotos.count)
+            VStack(spacing: 8) {
+                if !pendingPhotos.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(pendingPhotos, id: \.self) { name in
+                                ProjectImage(project: object, path: "photos/\(name)", maxPixelSize: 200)
+                                    .frame(width: 38, height: 38)
+                                    .clipShape(.rect(cornerRadius: 10))
                             }
-                            .disabled(working || away)
-                            .accessibilityLabel("Add photos")
-                            .accessibilityIdentifier("attach-photos")
-                            // Dictation is the keyboard's own; nothing here that doesn't do something.
-                            if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Button { sendNote(object) } label: {
-                                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                            Text(pendingPhotos.count == 1 ? "1 photo attached" : "\(pendingPhotos.count) photos attached")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.trailing, 4)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                    }
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityIdentifier("attached-change-photos")
+                }
+                GlassEffectContainer(spacing: 10) {
+                    (stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
+                        if canCorrect {
+                            HStack(spacing: barEdge != nil ? 2 : 8) {
+                                // A narrow field (beside Print Another) gets a placeholder that fits whole, never cut words.
+                                TextField(fieldPlaceholder(pending: store.corrections.pending(object.id) != nil),
+                                          text: $note, selection: $noteSelection, axis: .vertical)
+                                    .lineLimit(1...4)
+                                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { fieldWidth = $0 }
+                                    .accessibilityLabel("Ask for changes")
+                                    .focused($writing)
+                                    .submitLabel(.send)
+                                    .onSubmit { sendNote(object) }
+                                    .accessibilityIdentifier("ask-for-changes")
+                                // Photos of the part or caliper measurements go with the next change (library or camera).
+                                Menu {
+                                    Button("Choose Photos", systemImage: "photo.on.rectangle") { attach(object, camera: false) }
+                                    Button("Take Photo", systemImage: "camera") { attach(object, camera: true) }
+                                } label: {
+                                    Image(systemName: "photo.badge.plus").foregroundStyle(.secondary)
                                         .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
                                         .contentShape(.rect)
                                 }
-                                    .disabled(working || away)
-                                    .accessibilityLabel("Send changes")
+                                .disabled(working || away || remainingPhotos == 0)
+                                .accessibilityLabel("Add photos")
+                                .accessibilityIdentifier("attach-photos")
+                                // Dictation is the keyboard's own; nothing here that doesn't do something.
+                                if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Button { sendNote(object) } label: {
+                                        Image(systemName: "arrow.up.circle.fill").font(.title2)
+                                            .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
+                                            .contentShape(.rect)
+                                    }
+                                        .disabled(working || away)
+                                        .accessibilityLabel("Send changes")
+                                }
                             }
+                            .padding(.leading, 16).padding(.trailing, barEdge != nil ? 4 : 16).frame(minHeight: 50)
+                            .frame(maxWidth: stacked ? .infinity : nil)
+                            .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                        .padding(.leading, 16).padding(.trailing, barEdge != nil ? 4 : 16).frame(minHeight: 50)
-                        .frame(maxWidth: stacked ? .infinity : nil)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                    }
-                    if canPrint && !writing {
-                        printAction(object, words, stacked: stacked)
+                        if canPrint && !writing {
+                            printAction(object, words, stacked: stacked)
+                        }
                     }
                 }
             }
@@ -1410,9 +1432,11 @@ struct ProjectView: View {
     /// Photos for the next change: the Mac keeps them with the project and uses them in its next pass.
     private func attach(_ object: Project, camera: Bool) {
         act {
+            let remaining = max(0, NewObjectView.photoLimit - (store.corrections.availablePhotos(object)?.count ?? 0))
+            guard remaining > 0 else { return object }
             let photos: [ChosenPhoto] = camera
                 ? (try await PhotoSources.takePhoto()).flatMap(MacConnection.keep).map { [$0] } ?? []
-                : try await store.mac.choosePhotos(limit: NewObjectView.photoLimit)
+                : try await store.mac.choosePhotos(limit: remaining)
             guard !photos.isEmpty else { return object }
             try await store.mac.sendChosen(object.id, photos, forMessage: true)
             notice = photos.count == 1 ? "Added a photo. Your Mac uses it in the next change." : "Added \(photos.count) photos. Your Mac uses them in the next change."

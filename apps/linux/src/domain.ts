@@ -1388,7 +1388,7 @@ export function newProjectParams(instructions: string, kind: NewProjectKind | un
   };
 }
 
-export function makeFromScanParams(id: string, kind: "fit" | "copy", instructions: string, choice: FitChoice, destinationId?: string) {
+export function makeFromScanParams(id: string, kind: "fit" | "copy", instructions: string, choice: FitChoice, destinationId?: string, deferStart?: boolean) {
   const words = instructions.trim();
   const measured = choice.source === "measured" ? measuredSizes(choice) : [];
   const fit = kind === "fit" && words && !(choice.source === "measured" && !measured.length)
@@ -1399,6 +1399,7 @@ export function makeFromScanParams(id: string, kind: "fit" | "copy", instruction
     ...(words ? { instructions: words } : {}),
     ...(fit ? { fit } : {}),
     ...(destinationId ? { destinationId } : {}),
+    ...(deferStart ? { deferStart: true } : {}),
   };
 }
 

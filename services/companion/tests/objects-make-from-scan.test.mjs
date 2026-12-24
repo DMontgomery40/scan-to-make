@@ -495,3 +495,280 @@ test('a multi-part design lists its merged mesh only while the file is there, on
   await store.update(project.id, o => ({...o, kind: 'fit', current: {...o.current, model: 'current/model.stl'}}));
   assert.equal((await call('GET', `/v1/objects/${project.id}`)).json.object.current.mergedMesh, undefined, 'an STL design is its own mesh');
 });
+
+test('objects.makeFromScan imports local photos and HTTP deferStart lets remote clients upload photos before starting', async t => {
+  const {call, service, store, inputs, base} = await fixture(t);
+  const source = await scanned(service, store, 'Original camera case.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const root = await tempDir('make-from-scan-photos-');
+  const localPhoto = join(root, 'caliper.jpg');
+  await writeFile(localPhoto, jpg);
+
+  // Local control: photos are imported into the seeded project before the pass starts.
+  const localMade = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Snugger case with calipers.', photos: [localPhoto]});
+  const localReady = await until(() => store.get(localMade.id), o => o.state === 'ready', 'local seeded with photo');
+  assert.ok(localReady.photos.some(name => name.includes('caliper')), `expected caliper photo in ${JSON.stringify(localReady.photos)}`);
+  assert.ok(inputs.at(-1).photos.some(p => p.includes('caliper')), 'pass received the attached caliper photo');
+
+  // HTTP rejects local host paths (`photos`), but accepts `deferStart: true` so remote clients upload photos then start.
+  const rejected = await call('POST', `/v1/objects/${source.id}/make-from-scan`, {kind: 'fit', instructions: 'Remote case.', photos: [localPhoto]});
+  assert.equal(rejected.status, 400);
+
+  const deferred = await call('POST', `/v1/objects/${source.id}/make-from-scan`, {kind: 'fit', instructions: 'Remote case with caliper.', deferStart: true});
+  assert.equal(deferred.status, 201);
+  const remoteId = deferred.json.object.id;
+
+  // Uploading immediately while the scan copies lands as request evidence and is preserved once copy completes.
+  const up = await fetch(`${base}/v1/objects/${remoteId}/photos?name=remote-caliper.jpg&forMessage=false`, {
+    method: 'POST', headers: {'content-type': 'image/jpeg'}, body: jpg,
+  });
+  assert.equal(up.status, 200);
+  const afterCopy = await until(() => store.get(remoteId), o => o.state === 'new', 'deferred scan copy completes');
+  assert.ok(afterCopy.photos.includes('remote-caliper.jpg'));
+  assert.ok((afterCopy.requestPhotos ?? []).includes('remote-caliper.jpg'));
+  assert.equal((afterCopy.pendingPhotos ?? []).length, 0);
+
+  const started = await call('POST', `/v1/objects/${remoteId}/start`, {});
+  assert.equal(started.status, 200);
+  const remoteReady = await until(() => store.get(remoteId), o => o.state === 'ready', 'remote seeded with photo');
+  assert.ok(remoteReady.photos.includes('remote-caliper.jpg'));
+  assert.ok(inputs.at(-1).photos.some(p => p.endsWith('remote-caliper.jpg')), 'pass received the uploaded remote caliper photo');
+
+  // Invalid local photo path fails immediately without leaving an orphaned project behind.
+  const countBefore = (await store.list()).length;
+  await assert.rejects(service.makeFromScan(source.id, {kind: 'fit', instructions: 'Bad photo.', photos: ['/tmp/does-not-exist-caliper.jpg']}));
+  assert.equal((await store.list()).length, countBefore, 'no orphaned project left after invalid local photo');
+});
+
+test('explicitly attached photos are prioritized ahead of scan capture frames when building pass inputs', async t => {
+  const {service, store, inputs} = await fixture(t);
+  const source = await scanned(service, store, 'Scanned camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  // Seed 60 capture frames so naive spreadPick across [photos..., capture...] would drop most attached photos.
+  const captureNames = [];
+  for (let i = 1; i <= 60; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    captureNames.push(name);
+    await store.addFile(source.id, 'capture', name, jpg);
+  }
+  await store.update(source.id, o => ({...o, capture: captureNames, pendingPhotos: []}));
+
+  // Attach 8 caliper photos in a follow-up edit and verify every single one reaches the pass.
+  const root = await tempDir('priority-calipers-');
+  const caliperPaths = [];
+  for (let i = 1; i <= 8; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    caliperPaths.push(p);
+  }
+  await service.correct(source.id, 'Resize from these 8 caliper photos.', caliperPaths);
+  await service.settled(source.id);
+  const passedPhotos = inputs.at(-1).photos;
+  assert.equal(passedPhotos.length, 24);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(passedPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} in pass photos: ${JSON.stringify(passedPhotos)}`);
+  }
+});
+
+test('makeFromScan preserves same-basename inherited and attached photos, handles 1 remaining capture slot, and prioritizes requestPhotos over 24+ inherited photos', async t => {
+  const {service, store, inputs, base} = await fixture(t);
+  const source = await scanned(service, store, 'Original camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const root = await tempDir('seeded-edge-cases-');
+
+  // Seed source with 24 inherited photos including side.jpg, plus 5 capture frames.
+  await service.addPhoto(source.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('source-side')]), false);
+  for (let i = 1; i <= 23; i++) {
+    await service.addPhoto(source.id, `inherited_${i}.jpg`, jpg, false);
+  }
+  const captureNames = [];
+  for (let i = 1; i <= 5; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    captureNames.push(name);
+    await store.addFile(source.id, 'capture', name, jpg);
+  }
+  await store.update(source.id, o => ({...o, capture: captureNames, pendingPhotos: []}));
+
+  // Attach 8 new caliper photos (including a colliding side.jpg) via makeFromScan.
+  const attachedPaths = [];
+  const sidePath = join(root, 'side.jpg');
+  await writeFile(sidePath, Buffer.concat([jpg, Buffer.from('new-side')]));
+  attachedPaths.push(sidePath);
+  for (let i = 1; i <= 7; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    attachedPaths.push(p);
+  }
+  const made = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Snugger case.', photos: attachedPaths});
+  const ready = await until(() => store.get(made.id), o => o.state === 'ready', 'seeded with colliding + >24 photos');
+  // Both side.jpg (new) and renamed inherited side-2.jpg survive.
+  assert.ok(ready.photos.includes('side.jpg'));
+  assert.ok(ready.photos.includes('side-2.jpg'), `expected renamed inherited photo in ${JSON.stringify(ready.photos)}`);
+  const passed = inputs.at(-1).photos;
+  assert.equal(passed.length, 24);
+  assert.ok(passed.every(p => typeof p === 'string'), 'no undefined photo paths');
+  assert.ok(passed.some(p => p.endsWith('/side.jpg')));
+  for (let i = 1; i <= 7; i++) {
+    assert.ok(passed.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} prioritized over inherited photos`);
+  }
+
+  // Boundary: 23 explicit photos + 5 capture frames leaves exactly 1 capture slot (spreadPick(..., 1) must not divide by zero).
+  const oneSlot = await service.create('One capture slot left.', 'fit');
+  await service.addScan(oneSlot.id, 'scan.usdz', Buffer.from('usdz'));
+  for (let i = 1; i <= 23; i++) {
+    await service.addPhoto(oneSlot.id, `p_${i}.jpg`, jpg, false);
+  }
+  for (let i = 1; i <= 5; i++) {
+    const name = `${String(i).padStart(4, '0')}.jpg`;
+    await store.addFile(oneSlot.id, 'capture', name, jpg);
+  }
+  await store.update(oneSlot.id, o => ({...o, capture: captureNames}));
+  const inputsBeforeOneSlot = inputs.length;
+  await service.start(oneSlot.id);
+  await service.settled(oneSlot.id);
+  assert.equal(inputs.length, inputsBeforeOneSlot + 1, 'worker ran on oneSlot');
+  const oneSlotPhotos = inputs.at(-1).photos;
+  assert.equal(oneSlotPhotos.length, 24);
+  assert.ok(oneSlotPhotos.every(p => typeof p === 'string' && p.length > 0), `expected valid paths, got ${JSON.stringify(oneSlotPhotos)}`);
+  assert.ok(oneSlotPhotos.some(p => p.endsWith('/p_1.jpg')) && oneSlotPhotos.some(p => p.endsWith('/p_23.jpg')));
+  assert.ok(oneSlotPhotos.some(p => p.endsWith('/capture/0001.jpg')), `expected 1 capture frame, got ${JSON.stringify(oneSlotPhotos)}`);
+
+  // Remote HTTP collision: uploading a different side.jpg onto a deferred seeded project immediately (while copy is
+  // in flight) waits for the copy barrier, renames instead of overwriting inherited side.jpg, and returns photoName.
+  const deferred = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Remote colliding upload.', deferStart: true});
+  const remoteBytes = Buffer.concat([jpg, Buffer.from('remote-distinct-side')]);
+  const httpUp = await fetch(`${base}/v1/objects/${deferred.id}/photos?name=side.jpg&forMessage=false`, {
+    method: 'POST', headers: {'content-type': 'image/jpeg'}, body: remoteBytes,
+  });
+  assert.equal(httpUp.status, 200);
+  const httpBody = await httpUp.json();
+  assert.equal(httpBody.photoName, 'side-2.jpg');
+  const afterCollision = await store.get(deferred.id);
+  assert.equal(afterCollision.state, 'new', 'upload waited for scan copy to finish');
+  assert.ok(afterCollision.photos.includes('side.jpg'), 'inherited side.jpg kept');
+  assert.ok(afterCollision.photos.includes('side-2.jpg'), `distinct remote upload renamed in ${JSON.stringify(afterCollision.photos)}`);
+  assert.ok((afterCollision.requestPhotos ?? []).includes('side-2.jpg'), 'renamed upload recorded in requestPhotos');
+  // Replaying the original request (`side.jpg` with identical bytes) is idempotent and returns the allocated `side-2.jpg`.
+  const idempotent = await service.addPhotoReceipt(deferred.id, 'side.jpg', remoteBytes, false);
+  assert.equal(idempotent.photoName, 'side-2.jpg');
+  assert.equal(idempotent.object.photos.length, afterCollision.photos.length);
+  assert.ok(!idempotent.object.photos.includes('side-3.jpg'));
+
+  // Concurrent distinct uploads with the same colliding filename get distinct allocated names without overwriting each other.
+  const [c1, c2] = await Promise.all([
+    service.addPhotoReceipt(deferred.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('concurrent-a')]), false),
+    service.addPhotoReceipt(deferred.id, 'side.jpg', Buffer.concat([jpg, Buffer.from('concurrent-b')]), false),
+  ]);
+  assert.notEqual(c1.photoName, c2.photoName);
+  const afterConcurrent = await store.get(deferred.id);
+  assert.ok(afterConcurrent.photos.includes(c1.photoName) && afterConcurrent.photos.includes(c2.photoName));
+
+  // Long (101-char) stem collision + replay stays idempotent against its 100-char truncated sibling.
+  const longName = `${'a'.repeat(101)}.jpg`;
+  const longBytes1 = Buffer.concat([jpg, Buffer.from('long-1')]);
+  const longBytes2 = Buffer.concat([jpg, Buffer.from('long-2')]);
+  await service.addPhotoReceipt(deferred.id, longName, longBytes1, false);
+  const longRenamed = await service.addPhotoReceipt(deferred.id, longName, longBytes2, false);
+  const longReplay = await service.addPhotoReceipt(deferred.id, longName, longBytes2, false);
+  assert.equal(longReplay.photoName, longRenamed.photoName);
+});
+
+test('Try Again after an initial pass failure still protects requestPhotos over 24 inherited photos', async t => {
+  const {service, store, inputs} = await fixture(t, {replies: [
+    {status: 'done', summary: 'Source done.'},
+    {status: 'failed', reason: 'Transient error.'},
+    {status: 'done', summary: 'Retry succeeded.'},
+  ]});
+  const source = await scanned(service, store, 'Source camera.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  for (let i = 1; i <= 24; i++) {
+    await service.addPhoto(source.id, `inherited_${i}.jpg`, jpg, false);
+  }
+  await store.update(source.id, o => ({...o, pendingPhotos: []}));
+  const root = await tempDir('try-again-request-photos-');
+  const attached = [];
+  for (let i = 1; i <= 8; i++) {
+    const p = join(root, `caliper_${i}.jpg`);
+    await writeFile(p, jpg);
+    attached.push(p);
+  }
+  const made = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Retry case.', photos: attached});
+  const failed = await until(() => store.get(made.id), o => o.state === 'failed', 'initial pass fails');
+  assert.equal(failed.current, undefined);
+  await service.start(made.id);
+  await until(() => store.get(made.id), o => o.state === 'ready', 'retry pass succeeds');
+  const retryPhotos = inputs.at(-1).photos;
+  assert.equal(retryPhotos.length, 24);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(retryPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} preserved on Try Again`);
+  }
+});
+
+test('concurrent uploads never reuse a filename even when a store read is delayed across another upload completion', async t => {
+  const {service, store} = await fixture(t);
+  const project = await service.create('Concurrent uploads.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const bytesA = Buffer.concat([jpg, Buffer.from('upload-A')]);
+  const bytesB = Buffer.concat([jpg, Buffer.from('upload-B')]);
+  const origGet = store.get.bind(store);
+  const origAddFile = store.addFile.bind(store);
+  let releaseAAddFile;
+  const aAddFileBlocked = new Promise(resolve => { releaseAAddFile = resolve; });
+  let aAddFileEntered;
+  const aAddFileStarted = new Promise(resolve => { aAddFileEntered = resolve; });
+  let releaseBGet;
+  const bGetBlocked = new Promise(resolve => { releaseBGet = resolve; });
+  let bGetEntered;
+  const bGetStarted = new Promise(resolve => { bGetEntered = resolve; });
+  let getCalls = 0;
+  store.addFile = async (id, kind, name, bytes) => {
+    if (id === project.id && bytes.equals(bytesA)) {
+      aAddFileEntered();
+      await aAddFileBlocked;
+    }
+    return origAddFile(id, kind, name, bytes);
+  };
+  store.get = async id => {
+    const snap = await origGet(id);
+    if (id === project.id && ++getCalls === 2) {
+      bGetEntered();
+      await bGetBlocked;
+    }
+    return snap;
+  };
+  const uploadA = service.addPhotoReceipt(project.id, 'side.jpg', bytesA, false);
+  await aAddFileStarted;
+  // uploadB snapshots reservations and reads stale `photos: []` while uploadA is still writing.
+  const uploadB = service.addPhotoReceipt(project.id, 'side.jpg', bytesB, false);
+  await bGetStarted;
+  // Now let uploadA finish writing, commit to store, and release its reservation BEFORE uploadB's stale read resumes.
+  releaseAAddFile();
+  const rA = await uploadA;
+  releaseBGet();
+  const rB = await uploadB;
+  assert.equal(rA.photoName, 'side.jpg');
+  assert.equal(rB.photoName, 'side-2.jpg');
+  const final = await origGet(project.id);
+  assert.ok(final.photos.includes('side.jpg') && final.photos.includes('side-2.jpg'));
+  const diskA = await readFile(join(store.dir(project.id), 'photos', 'side.jpg'));
+  const diskB = await readFile(join(store.dir(project.id), 'photos', 'side-2.jpg'));
+  assert.ok(diskA.equals(bytesA));
+  assert.ok(diskB.equals(bytesB));
+});
+
+test('local import of a 100-char filename matching an existing pending photo preserves requestPhotos ownership', async t => {
+  const {service, store} = await fixture(t);
+  const project = await service.create('Long local filename.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xaa, 0xbb]);
+  const stem100 = 'a'.repeat(100);
+  const name100 = `${stem100}.jpg`;
+  await service.addPhoto(project.id, name100, jpg, true);
+  const root = await tempDir('long-local-photo-');
+  const localPath = join(root, name100);
+  await writeFile(localPath, jpg);
+  const receipt = await service.addFileReceipt(project.id, 'photos', localPath, false);
+  assert.equal(receipt.photoName, `${stem100}-2.jpg`);
+  const after = await store.get(project.id);
+  assert.deepEqual(after.pendingPhotos, [name100]);
+  assert.deepEqual(after.requestPhotos, [`${stem100}-2.jpg`]);
+});

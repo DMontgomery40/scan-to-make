@@ -335,8 +335,8 @@ class CompanionClient(
     suspend fun rename(id: String, title: String) = changeProjectSettings(id, jsonOf("title" to title))
     suspend fun duplicate(id: String) = one(request("POST", "/v1/objects/$id/duplicate", JsonObject(emptyMap())))
     /** Make something else from this project's scan (design §3.3): the computer copies the scan into a new project. */
-    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null) =
-        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId)))
+    suspend fun makeFromScan(id: String, kind: String, instructions: String, fit: ProjectFit? = null, destinationId: String? = null, deferStart: Boolean = false) =
+        one(request("POST", "/v1/objects/$id/make-from-scan", makeFromScanBody(kind, instructions, fit, destinationId, deferStart)))
     /** Where the scanned object sits in a fit part made before passes said: a short pass that changes no geometry (docs/protocols/seats.md). */
     suspend fun locate(id: String) = one(request("POST", "/v1/objects/$id/locate", JsonObject(emptyMap())))
 

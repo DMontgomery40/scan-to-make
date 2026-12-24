@@ -1017,14 +1017,16 @@ final class ObjectsClientTests: XCTestCase {
             XCTAssertEqual(request["method"] as? String, "objects.makeFromScan")
             let params = try XCTUnwrap(request["params"] as? [String: Any])
             XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["photos"] as? [String], ["/tmp/caliper.jpg"])
             return [try objectReply(request)]
         }
-        _ = try await ControlClient(socketPath: scanSocket.path).makeFromScanObject(id, kind: "fit", instructions: "A case", fit: FitChoice().fit, destinationId: "h3c")
+        _ = try await ControlClient(socketPath: scanSocket.path).makeFromScanObject(id, kind: "fit", instructions: "A case", fit: FitChoice().fit, destinationId: "h3c", photos: ["/tmp/caliper.jpg"])
 
         let scanOmitSocket = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "objects.makeFromScan")
             let params = try XCTUnwrap(request["params"] as? [String: Any])
             XCTAssertNil(params["destinationId"])
+            XCTAssertNil(params["photos"])
             return [try objectReply(request)]
         }
         _ = try await ControlClient(socketPath: scanOmitSocket.path).makeFromScanObject(id, kind: "copy", instructions: "", fit: nil, destinationId: "")
@@ -1046,7 +1048,9 @@ final class ObjectsClientTests: XCTestCase {
         withExtendedLifetime(socket) {}
 
         let decode = { (text: String) in try JSONDecoder().decode(ControlStatus.Capabilities.self, from: Data(text.utf8)) }
-        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"targetPrinterOnCreate":true}"#).targetPrinterOnCreate)
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"targetPrinterOnCreate":true,"makeFromScanPhotos":true}"#).targetPrinterOnCreate)
+        XCTAssertTrue(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true,"makeFromScanPhotos":true}"#).makeFromScanPhotos)
         XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).targetPrinterOnCreate)
+        XCTAssertFalse(try decode(#"{"capture":true,"cleanup":true,"printerHandoff":true}"#).makeFromScanPhotos)
     }
 }

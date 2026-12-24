@@ -238,7 +238,7 @@ pub fn validate(method: &str, params: &Value) -> Result<(), String> {
     if !allowed(method) || !valid_params(method, params) {
         return Err("This operation is not available to this window.".into());
     }
-    if method == "objects.correct" && params.get("photos").is_some() {
+    if matches!(method, "objects.correct" | "objects.makeFromScan") && params.get("photos").is_some() {
         return Err("Choose photos using the native file picker.".into());
     }
     if matches!(method, "printers.add" | "printers.check")
@@ -765,5 +765,13 @@ mod socket_tests {
         };
         let (reply, _) = tokio::join!(request(&f.path, "status.get", json!({})), serve);
         assert!(reply.unwrap_err().message().contains("size limit"));
+    }
+    #[test]
+    fn refuses_renderer_photo_paths_on_correct_and_make_from_scan() {
+        let err_correct = validate("objects.correct", &json!({"id": "00000000-0000-4000-8000-000000000001", "note": "hi", "photos": ["/etc/passwd"]})).unwrap_err();
+        assert!(err_correct.contains("native file picker"));
+        let err_seed = validate("objects.makeFromScan", &json!({"id": "00000000-0000-4000-8000-000000000001", "kind": "fit", "instructions": "case", "photos": ["/etc/passwd"]})).unwrap_err();
+        assert!(err_seed.contains("native file picker"));
+        assert!(validate("objects.makeFromScan", &json!({"id": "00000000-0000-4000-8000-000000000001", "kind": "fit", "instructions": "case", "deferStart": true})).is_ok());
     }
 }
