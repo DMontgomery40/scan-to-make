@@ -392,13 +392,7 @@ type LiveFilament = FilamentChoice & {profile?: string; nozzle?: ProposalTray['n
 interface JobColour {
   selection?: PrinterSelection;
   slicer?: PrinterSlicer;
-  multipart?: {
-    identities: ReturnType<typeof expectedSpool>[];
-    loading?: {index:number; note:string}[];
-    spools?: PrintSpool[];
-    physicsSlots?: {material?: string; feed?: string; profile?: string; nozzle?: {diameter: number; flow: string}}[];
-    recheck: () => Promise<void>;
-  };
+  multipart?: {identities: ReturnType<typeof expectedSpool>[]; loading?: {index:number; note:string}[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
 function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour'], designMaterial?: string): NonNullable<FilamentProposalInput['single']> {
@@ -562,77 +556,10 @@ function recipeKey(destinationId: string, recipe: {selected?: PrinterSelection; 
     spools:recipe.multipart?.identities, spoolId:recipe.single?.spoolId, useSlicerDefault:recipe.single?.useSlicerDefault}))).digest('hex');
 }
 
-/**
- * Normalize physical slot numbers into an equivalence pattern (e.g. [28, 30] -> [0, 1], [28, 28] -> [0, 0])
- * so switching between different same-profile spools doesn't change the slice physics key, while merging two
- * distinct slots onto one shared slot (eliminating tool changes/prime tower) still invalidates and reslices.
- */
-function slotEquivalencePattern(slots?: readonly number[]): number[] | undefined {
-  if (!slots?.length) return undefined;
-  const seen = new Map<number, number>();
-  return slots.map(slot => {
-    let idx = seen.get(slot);
-    if (idx === undefined) { idx = seen.size; seen.set(slot, idx); }
-    return idx;
-  });
-}
-
 function sameMaterialFamily(a?: string, b?: string): boolean {
   const fam = (value?: string) => (value ?? '').trim().toUpperCase().split(/[\s\-_/]+/)[0] ?? '';
   const fa = fam(a), fb = fam(b);
   return !!fa && fa === fb;
-}
-
-/**
- * Slicer physics key: captures everything that affects G-code toolpaths, print time, grams, and layers,
- * intentionally excluding cosmetic spool hex colour, physical slot index (keeping only slot equivalence
- * pattern and feed kind), RFID serial, and spool display name. Two spools with identical slicer profile,
- * material, nozzle diameter/flow, feed kind, and print settings reuse the cached slice without reslicing.
- */
-function slicePhysicsKey(destinationId: string, recipe: {selected?: PrinterSelection; sliced: PrinterSlicer; single?: JobColour['single']; multipart?: JobColour['multipart']}, model: string, design?: string): string {
-  const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
-    : value;
-  const {filamentColours: _colours, customFilaments, ...slicerPhysics} = recipe.sliced;
-  const physicsCustom = customFilaments?.map(entry => {
-    if (!entry || typeof entry !== 'object') return entry;
-    const {colour: _c, color: _c2, name: _n, ...rest} = entry as Record<string, unknown>;
-    return rest;
-  });
-  const sel = recipe.selected;
-  const rawSlots = Array.isArray(sel?.amsSlots)
-    ? sel.amsSlots
-    : Array.isArray(sel?.amsMapping)
-      ? sel.amsMapping
-      : sel?.amsMapping && typeof sel.amsMapping === 'object'
-        ? Object.keys(sel.amsMapping).sort().map(k => (sel.amsMapping as Record<string, number>)[k]!)
-        : undefined;
-  const feeds = recipe.single?.tray
-    ? [recipe.single.tray.feed ?? (recipe.single.tray.slot >= 247 ? 'external' : 'ams')]
-    : recipe.multipart?.physicsSlots
-      ? recipe.multipart.physicsSlots.map(slot => slot.feed)
-      : rawSlots?.map((slot: number) => slot >= 247 ? 'external' : 'ams');
-  const selectionPhysics = sel ? {
-    model: sel.model,
-    printerType: sel.printerType,
-    plateIndex: sel.plateIndex,
-    material: sel.material,
-    nozzleDiameterMm: sel.nozzleDiameterMm,
-    nozzleType: sel.nozzleType,
-    bedType: sel.bedType,
-    useAms: sel.useAms,
-    slotPattern: slotEquivalencePattern(rawSlots),
-    feeds,
-  } : null;
-  return createHash('sha256').update(JSON.stringify(canonical({
-    model,
-    design,
-    destinationId,
-    selection: selectionPhysics,
-    ...(recipe.multipart?.physicsSlots ? {multipartSlots: recipe.multipart.physicsSlots} : {}),
-    slicer: {...slicerPhysics, ...(physicsCustom ? {customFilaments: physicsCustom} : {})},
-    useSlicerDefault: recipe.single?.useSlicerDefault,
-  }))).digest('hex');
 }
 
 /** Only a deliberate preference can select a feed. A remembered slot is display history. */
@@ -2091,18 +2018,12 @@ export class ObjectService {
                 tray.nozzle?.diameter !== expected.nozzle?.diameter || tray.nozzle?.flow !== expected.nozzle?.flow));
           })) throw new InvalidStateError('A chosen spool or profile changed before printing started. Nothing was sent. Reopen the print sheet and check the colours.');
     };
-    const ordered = Array.from({length: slots}, (_, i) => at(i + 1));
-    const physicsSlots = ordered.map(tray => ({
-      material: tray.material,
-      feed: feeds.get(tray.slot) ?? tray.feed,
-      profile: tray.profile,
-      ...(tray.nozzle ? {nozzle: tray.nozzle} : {}),
-    }));
-    const multipart = {identities, recheck, physicsSlots, ...(loading.length ? {loading} : {}), spools:spools(model.map(({index}) => spool(at(index), index)))};
+    const multipart = {identities, recheck, ...(loading.length ? {loading} : {}), spools:spools(model.map(({index}) => spool(at(index), index)))};
     const mapped: PrinterSelection = {...selection,
       useAms: model.some(filament => feeds.get(at(filament.index).slot) === 'ams'),
       amsMapping, amsSlots: undefined, autoMatchAms: false};
     if (sliced) return {selection: mapped, multipart};
+    const ordered = Array.from({length: slots}, (_, i) => at(i + 1));
     if (ordered.some(tray => !tray.profile))
       throw new InvalidStateError('A chosen spool has no slicing profile on this Mac. Choose another spool.');
     const filamentNozzles = ordered.flatMap(tray => tray.nozzle ? [tray.nozzle] : []);
@@ -3887,10 +3808,9 @@ export class ObjectService {
   }
 
   readonly #estimates2 = new Map<string, Promise<PrintEstimate>>();
-  readonly #physicsEstimates = new Map<string, Promise<PrintEstimate>>();
   /** Requests numbered as they arrive, the newest per project and printer, and each running slice's stop. */
   #estimateSequence = 0;
-  readonly #estimateLatest = new Map<string, {sequence: number; key: string; physicsKey: string}>();
+  readonly #estimateLatest = new Map<string, {sequence: number; key: string}>();
   readonly #estimateSlices = new Map<string, AbortController>();
 
   /**
@@ -4076,29 +3996,24 @@ export class ObjectService {
     const modelHash = createHash('sha256').update(model).digest('hex');
     const design = await this.#revision(object, model);
     const recipeId = recipeKey(route + '/' + identity, recipe, modelHash, design?.id);
-    const physicsId = slicePhysicsKey(route + '/' + identity, recipe, modelHash, design?.id);
     // The installed MCP's version too: an update can change what it slices and whether it draws previews.
     const server = destinationId ? this.#deps.printers?.capabilities(destinationId)?.server?.version ?? null : null;
     const key = JSON.stringify([id, modelHash, recipeId, server]);
-    const physicsKey = JSON.stringify([id, modelHash, physicsId, server]);
-    // One estimate per project and printer: the sheet wants only its newest settings (Nov 6: opening Print started four
-    // slices of one plate at once, and each took several times as long). A newer request stops an older one's slice
-    // ONLY when the slicer physics actually changed — switching between same-profile/same-nozzle spools joins and reuses
-    // the in-flight or cached slice without aborting or reslicing.
+    // One estimate per project and printer: a newer distinct recipe stops the older in-flight slice, while
+    // identical requests share the running/cached estimate. Any cross-spool slice reuse belongs to the printer MCP.
     const slot = JSON.stringify([id, destinationId ?? 'current']);
     const latest = this.#estimateLatest.get(slot);
-    if (latest && latest.sequence > sequence && latest.key !== key && latest.physicsKey !== physicsKey) throw new EstimateSupersededError();
+    if (latest && latest.sequence > sequence && latest.key !== key) throw new EstimateSupersededError();
     if (!latest || latest.sequence < sequence) {
       // The stopped slice leaves the shared cache at once: settings changed back to it start a new slice instead of
-      // joining the one being stopped (Codex on #375).
-      const stale = latest && latest.physicsKey !== physicsKey ? this.#estimateSlices.get(latest.physicsKey) : undefined;
+      // joining the one being stopped.
+      const stale = latest && latest.key !== key ? this.#estimateSlices.get(latest.key) : undefined;
       if (stale) {
         stale.abort();
-        this.#estimateSlices.delete(latest!.physicsKey);
-        this.#physicsEstimates.delete(latest!.physicsKey);
+        this.#estimateSlices.delete(latest!.key);
         this.#estimates2.delete(latest!.key);
       }
-      this.#estimateLatest.set(slot, {sequence, key, physicsKey});
+      this.#estimateLatest.set(slot, {sequence, key});
       if (this.#estimateLatest.size > 64) this.#estimateLatest.delete(this.#estimateLatest.keys().next().value!);
     }
     let running = this.#estimates2.get(key);
@@ -4108,92 +4023,50 @@ export class ObjectService {
       if (kept?.sliceSha256 && !await this.#shownSlice(id, kept.sliceSha256, recipeId)) { this.#estimates2.delete(key); running = undefined; }
     }
     if (!running) {
-      let physicsRunning = this.#physicsEstimates.get(physicsKey);
-      if (physicsRunning) {
-        // Reuse an in-flight or cached slice with identical slicer physics (e.g. swapping two same-profile PLA spools)
-        // and bind the cached .gcode.3mf bytes under the new recipeId so Print verifies the newly selected tray cleanly.
-        const reused = await physicsRunning.catch(() => undefined);
-        if (reused) {
-          if (reused.sliceSha256) {
-            const existing = await this.#shownSlice(id, reused.sliceSha256);
-            if (existing) {
-              await this.#gate(id, () => this.#keepShownSlice(id, {
-                bytes: existing.bytes,
-                extension: existing.extension,
-                sha256: reused.sliceSha256!,
-                ...(existing.slicerWarning ? {slicerWarning: existing.slicerWarning} : {}),
-              }, {
-                recipe: recipeId,
-                destinationId: route,
-                previewed: existing.shape.previewed,
-                previewSupported: existing.shape.previewSupported,
-              }, identity, recipeKey(route, recipe, modelHash)));
-              running = Promise.resolve(reused);
-              this.#estimates2.set(key, running);
-              if (this.#estimates2.size > 64) this.#estimates2.delete(this.#estimates2.keys().next().value!);
-            } else {
-              this.#physicsEstimates.delete(physicsKey);
-              physicsRunning = undefined;
-            }
-          } else {
-            running = Promise.resolve(reused);
-            this.#estimates2.set(key, running);
-            if (this.#estimates2.size > 64) this.#estimates2.delete(this.#estimates2.keys().next().value!);
-          }
-        } else {
-          this.#physicsEstimates.delete(physicsKey);
-          physicsRunning = undefined;
+      const runner = services.runner;
+      const superseded = new AbortController();
+      const timeout = AbortSignal.timeout(this.#deps.estimateTimeoutMs ?? ESTIMATE_TIMEOUT_MS);
+      this.#estimateSlices.set(key, superseded);
+      running = (async () => {
+        const work = await mkdtemp(join(tmpdir(), 'counterpart-estimate-'));
+        try {
+          const stlPath = join(work, object.current!.model.toLowerCase().endsWith('.3mf') ? 'model.3mf' : 'model.stl');
+          await writeFile(stlPath, model);
+          const signal = AbortSignal.any([superseded.signal, timeout]);
+          signal.throwIfAborted();
+          const {estimate, settings, slicerWarning, sliced: slicedFile, preview, previewSupported} = await runner.estimate!({stlPath,
+            ...(recipe.selected ? {selection: recipe.selected} : {}), ...(Object.keys(recipe.sliced).length ? {slicer: recipe.sliced} : {}),
+            signal});
+          signal.throwIfAborted();
+          return {destinationId: destinationId ?? 'current', quality, strength, ...(copies ? {copies} : {}),
+            ...(estimate?.seconds !== undefined ? {seconds: estimate.seconds} : {}), ...(estimate?.grams !== undefined ? {grams: estimate.grams} : {}),
+            ...(settings.layers !== undefined ? {layers: settings.layers} : {}), ...(settings.layerHeightMm !== undefined ? {layerHeightMm: settings.layerHeightMm} : {}),
+            ...(settings.infillPercent !== undefined ? {infillPercent: settings.infillPercent} : {}), ...(settings.wallLoops !== undefined ? {wallLoops: settings.wallLoops} : {}),
+            // Bambu Studio's own warning on this slice, word for word (KAN-223). Print asks "Print anyway" with the same words.
+            ...(slicerWarning ? {slicerWarning} : {}),
+            ...(design ? {designId: design.id} : {}),
+            ...(slicedFile ? {sliceSha256: await this.#gate(id, () => this.#keepShownSlice(id, slicedFile,
+              {recipe: recipeId, destinationId: route, previewed: !!preview, previewSupported: previewSupported !== false},
+              identity, recipeKey(route, recipe, modelHash)))} : {}),
+            ...(preview ? {preview} : {}),
+            slicedAt: new Date().toISOString()};
+        } catch (error) {
+          // Which signal stopped it says why, in a sentence for the person; never the MCP client's own error text.
+          if (superseded.signal.aborted) throw new EstimateSupersededError();
+          if (timeout.aborted) throw new InvalidStateError('Slicing is taking longer than usual. Try again in a moment.');
+          if (error instanceof PrinterMcpError && error.code === 'printer-status-only') throw new InvalidStateError(STATUS_ONLY_MESSAGE);
+          throw error;
+        } finally {
+          if (this.#estimateSlices.get(key) === superseded) this.#estimateSlices.delete(key);
+          await rm(work, {recursive: true, force: true}).catch(() => undefined);
         }
-      }
-      if (!running) {
-        const runner = services.runner;
-        const superseded = new AbortController();
-        const timeout = AbortSignal.timeout(this.#deps.estimateTimeoutMs ?? ESTIMATE_TIMEOUT_MS);
-        this.#estimateSlices.set(physicsKey, superseded);
-        running = (async () => {
-          const work = await mkdtemp(join(tmpdir(), 'counterpart-estimate-'));
-          try {
-            const stlPath = join(work, object.current!.model.toLowerCase().endsWith('.3mf') ? 'model.3mf' : 'model.stl');
-            await writeFile(stlPath, model);
-            const signal = AbortSignal.any([superseded.signal, timeout]);
-            signal.throwIfAborted();
-            const {estimate, settings, slicerWarning, sliced: slicedFile, preview, previewSupported} = await runner.estimate!({stlPath,
-              ...(recipe.selected ? {selection: recipe.selected} : {}), ...(Object.keys(recipe.sliced).length ? {slicer: recipe.sliced} : {}),
-              signal});
-            signal.throwIfAborted();
-            return {destinationId: destinationId ?? 'current', quality, strength, ...(copies ? {copies} : {}),
-              ...(estimate?.seconds !== undefined ? {seconds: estimate.seconds} : {}), ...(estimate?.grams !== undefined ? {grams: estimate.grams} : {}),
-              ...(settings.layers !== undefined ? {layers: settings.layers} : {}), ...(settings.layerHeightMm !== undefined ? {layerHeightMm: settings.layerHeightMm} : {}),
-              ...(settings.infillPercent !== undefined ? {infillPercent: settings.infillPercent} : {}), ...(settings.wallLoops !== undefined ? {wallLoops: settings.wallLoops} : {}),
-              // Bambu Studio's own warning on this slice, word for word (KAN-223). Print asks "Print anyway" with the same words.
-              ...(slicerWarning ? {slicerWarning} : {}),
-              ...(design ? {designId: design.id} : {}),
-              ...(slicedFile ? {sliceSha256: await this.#gate(id, () => this.#keepShownSlice(id, slicedFile,
-                {recipe: recipeId, destinationId: route, previewed: !!preview, previewSupported: previewSupported !== false},
-                identity, recipeKey(route, recipe, modelHash)))} : {}),
-              ...(preview ? {preview} : {}),
-              slicedAt: new Date().toISOString()};
-          } catch (error) {
-            // Which signal stopped it says why, in a sentence for the person; never the MCP client's own error text.
-            if (superseded.signal.aborted) throw new EstimateSupersededError();
-            if (timeout.aborted) throw new InvalidStateError('Slicing is taking longer than usual. Try again in a moment.');
-            if (error instanceof PrinterMcpError && error.code === 'printer-status-only') throw new InvalidStateError(STATUS_ONLY_MESSAGE);
-            throw error;
-          } finally {
-            if (this.#estimateSlices.get(physicsKey) === superseded) this.#estimateSlices.delete(physicsKey);
-            await rm(work, {recursive: true, force: true}).catch(() => undefined);
-          }
-        })();
-        this.#estimates2.set(key, running);
-        this.#physicsEstimates.set(physicsKey, running);
-        // Failures aren't kept; a new model has a new key, so stale estimates are never served.
-        running.catch(() => {
-          if (this.#estimates2.get(key) === running) this.#estimates2.delete(key);
-          if (this.#physicsEstimates.get(physicsKey) === running) this.#physicsEstimates.delete(physicsKey);
-        });
-        if (this.#estimates2.size > 64) this.#estimates2.delete(this.#estimates2.keys().next().value!);
-        if (this.#physicsEstimates.size > 64) this.#physicsEstimates.delete(this.#physicsEstimates.keys().next().value!);
-      }
+      })();
+      this.#estimates2.set(key, running);
+      // Failures aren't kept; a new model has a new key, so stale estimates are never served.
+      running.catch(() => {
+        if (this.#estimates2.get(key) === running) this.#estimates2.delete(key);
+      });
+      if (this.#estimates2.size > 64) this.#estimates2.delete(this.#estimates2.keys().next().value!);
     }
     // An MCP that can't say whether this file prints with its own settings: the person updates it (AGENTS.md).
     const update = await this.#ownSettingsUnsupported(object, destinationId) ? {ownSettingsUpdate: ownSettingsUnavailable(services.runner.backend)} : {};

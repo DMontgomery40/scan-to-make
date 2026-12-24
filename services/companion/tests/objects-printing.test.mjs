@@ -2793,39 +2793,32 @@ test('a design kept before its page was recorded prints, and is said to work, as
   assert.deepEqual((await f.service.get(f.object.id)).versions.map(version => version.outcome), ['works', undefined]);
 });
 
-test('switching between same-profile same-nozzle spools reuses the cached slice with zero reslicing and prints to the new slot', async t => {
+test('explicit estimate for a differently coloured spool asks the MCP for a matching slice and preview; identical recipes share one estimate', async t => {
   const f = await setup(t, {sliceArgs: true});
   f.deps.print.services.runner.filaments = async () => ({trays: [
-    {slot: 0, loaded: true, tray_color: '000000FF', tray_type: 'PETG', tray_info_idx: 'GFG00', resolved_profile_path: '/p/petg.json'},
     {slot: 1, loaded: true, tray_color: '6B7385FF', tray_type: 'PLA', tray_info_idx: 'GFA00', resolved_profile_path: '/p/pla.json'},
     {slot: 3, loaded: true, tray_color: 'FEC600FF', tray_type: 'PLA', tray_info_idx: 'GFA00', resolved_profile_path: '/p/pla.json'},
   ]});
   const menu = await f.service.filamentMenu(f.object.id);
   const plaA = menu.filaments.find(s => s.slot === 1);
   const plaB = menu.filaments.find(s => s.slot === 3);
-  const petg = menu.filaments.find(s => s.slot === 0);
-  assert.ok(plaA && plaB && petg, 'fixture exposes two PLA slots on the same profile plus one PETG slot');
+  assert.ok(plaA && plaB, 'fixture exposes two PLA slots');
 
   const first = await f.service.estimate(f.object.id, {filament: plaA});
   assert.equal(f.runs.filter(r => r.estimate).length, 1);
+  // Repeating the exact same recipe shares the kept estimate.
+  const repeated = await f.service.estimate(f.object.id, {filament: plaA});
+  assert.equal(f.runs.filter(r => r.estimate).length, 1);
+  assert.equal(repeated.sliceSha256, first.sliceSha256);
 
-  // Swapping to a different colour on the exact same PLA profile + nozzle must NOT invoke the slicer again.
+  // Explicit Slice to Print on a different colour asks the printer MCP so the preview PNG and .gcode.3mf colour match.
   const second = await f.service.estimate(f.object.id, {filament: plaB});
-  assert.equal(f.runs.filter(r => r.estimate).length, 1, 'same-profile colour swap must reuse the cached slice');
-  assert.equal(second.sliceSha256, first.sliceSha256);
-  assert.equal(second.seconds, first.seconds);
-  assert.equal(second.grams, first.grams);
-
-  // Printing with the second slot's choice and reused sliceSha256 must succeed and route to slot 3.
+  assert.equal(f.runs.filter(r => r.estimate).length, 2);
   await f.service.print(f.object.id, {filament: plaB, sliceSha256: second.sliceSha256});
   const sent = await until(() => f.runs.find(r => !r.estimate));
   assert.deepEqual(sent.selection.amsSlots, [3]);
   await f.approve();
   await f.service.settled(f.object.id);
-
-  // Switching to a different material/profile (PETG) MUST reslice.
-  await f.service.estimate(f.object.id, {filament: petg});
-  assert.equal(f.runs.filter(r => r.estimate).length, 2, 'changing material/profile must slice again');
 });
 
 test('a legacy pre-1.1.128 design receipt with non-PLA purpose.material enforces that material in filamentMenu', async t => {
