@@ -192,12 +192,18 @@ export function buildSetAmsSlotArgs(
   const tempMax = spool.settings?.nozzleTempMax ?? Math.min(300, (spool.settings?.nozzleTemp ?? fallback.nozzleTemp ?? 220) + 20);
   const clampedMin = Math.max(1, Math.min(300, Math.round(tempMin)));
   const clampedMax = Math.max(clampedMin, Math.min(300, Math.round(tempMax)));
+  const trimmedName = spool.name?.trim();
+  const trimmedVendor = spool.vendor?.trim();
+  const spoolName = trimmedName
+    ? (trimmedVendor && !trimmedName.toLowerCase().startsWith(trimmedVendor.toLowerCase()) ? `${trimmedVendor} ${trimmedName}` : trimmedName)
+    : trimmedVendor;
   return {
     ...slotArgs,
     ...(spool.basePreset ? {filament_profile: spool.basePreset} : {}),
     ...(spool.filamentId ? {tray_info_idx: spool.filamentId} : !spool.basePreset ? {tray_info_idx: genericFilamentIdFor(spool.material)} : {}),
     tray_type: spool.material,
     color: colour,
+    ...(spoolName ? {spool_name: spoolName.slice(0, 120)} : {}),
     nozzle_temp_min: clampedMin,
     nozzle_temp_max: clampedMax,
   };

@@ -16,8 +16,8 @@ const changed = () => new InvalidStateError('A selected project changed. Choose 
 export async function arrangePlate(items:PlateItem[], runner:PrintHandoffServices['runner'],
     read:(item:PlateItem) => Promise<{source:StmObject; bytes:Buffer}>) {
   if (!runner.makePlate) throw new InvalidStateError('This printer cannot arrange projects on one plate.');
-  if (items.length < 2 || items.length > 64 || new Set(items.map(i => i.id)).size !== items.length)
-    throw new InvalidStateError('Select between 2 and 64 different projects.');
+  if (items.length < 2 || items.length > 64)
+    throw new InvalidStateError('Select between 2 and 64 models for this plate.');
   const slots = new Set(items.map(i => i.filament));
   if (items.some(i => !Number.isSafeInteger(i.filament) || i.filament < 1 || i.filament > slots.size))
     throw new InvalidStateError('Choose a spool group for each project.');
@@ -35,7 +35,8 @@ export async function arrangePlate(items:PlateItem[], runner:PrintHandoffService
       for (let suffix = 2; parts.some(p => p.name === name); suffix++) name = `${base} (${suffix})`;
       if ((total += bytes.length) > 256 * 1024 * 1024)
         throw new InvalidStateError('These projects are over 256 MB in total. Pick fewer projects for this plate.');
-      const path = join(dir, `model-${i + 1}.stl`);
+      const ext = source.current?.model.toLowerCase().endsWith('.3mf') ? '.3mf' : '.stl';
+      const path = join(dir, `model-${i + 1}${ext}`);
       await writeFile(path, bytes, {flag:'wx', mode:0o600});
       hashes.push(createHash('sha256').update(bytes).digest('hex'));
       parts.push({name, path, filament:item.filament});
@@ -86,10 +87,11 @@ export async function plateSource(store:ObjectStore, item:PlateItem):Promise<Stm
   const o = await store.get(item.id).catch(() => undefined);
   if (!o || o.updatedAtMs !== item.updatedAtMs) throw changed();
   const model = o.current?.model;
+  const lower = model?.toLowerCase();
   if (!['ready','printed','confirmed','sent','failed'].includes(o.state) || o.current?.draft || o.print?.uncertain ||
-      !model?.toLowerCase().endsWith('.stl') || isAbsolute(model) || model.split('/').some(p => !p || p === '.' || p === '..'))
-    throw new InvalidStateError('Choose finished projects with a saved STL model and no unresolved print.');
+      !(lower?.endsWith('.stl') || lower?.endsWith('.3mf')) || isAbsolute(model!) || model!.split('/').some(p => !p || p === '.' || p === '..'))
+    throw new InvalidStateError('Choose finished projects with a saved STL or 3MF model and no unresolved print.');
   const root = await realpath(store.dir(o.id));
-  if (await realpath(join(root, model)) !== root + sep + model) throw changed();
+  if (await realpath(join(root, model!)) !== root + sep + model) throw changed();
   return o;
 }

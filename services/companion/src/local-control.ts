@@ -32,10 +32,11 @@ async function removeStaleSocket(path: string) {
   await unlink(path);
 }
 
-/** Every refused control request is logged with its method and code, so a refusal is never invisible (Nov 6). */
+/** Every refused control request is logged with its method, code, and (for invalid-request) Zod issue paths, so a refusal is never invisible (Nov 6). */
 function logRefusal(method: string | undefined, error: unknown) {
   const {code, message} = controlError(error);
-  console.error(`control ${method ?? 'request'} refused: ${code}: ${message}`);
+  const diagnostic = error instanceof ControlFailure && error.diagnostic ? ` (${error.diagnostic})` : '';
+  console.error(`control ${method ?? 'request'} refused: ${code}: ${message}${diagnostic}`);
 }
 
 /** Methods allowed past the usual 10 s connection deadline. */
@@ -130,6 +131,10 @@ export async function startLocalControl(options: {
         try {
           if (newline !== bytes.length - 1) throw new ControlFailure('invalid-request');
           const raw: unknown = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(bytes.subarray(0,newline)));
+          if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            const rawMethod = (raw as {method?: unknown}).method;
+            if (typeof rawMethod === 'string' && rawMethod.trim()) method = rawMethod.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 128);
+          }
           const possibleID = z.object({id:z.uuid()}).safeParse(raw);
           if (possibleID.success) id = possibleID.data.id;
           const request = parseRequest(raw);

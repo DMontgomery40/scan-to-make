@@ -172,7 +172,7 @@ async function validRuns(cadDir: string, validStl: StlCheck): Promise<CadRun[]> 
  * Nothing the worker made is changed.
  */
 export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' | 'checkpointsDir'>, validStl: StlCheck,
-  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown}> {
+  opts: {draft?: boolean} = {}): Promise<{design?: CodeDesign; draft?: CodeDraft; final?: true; project?: unknown; material?: string}> {
   const valid = await validRuns(passCadDir(pass), validStl);
   const selected = valid.filter(run => run.receipt.final === true);
   // #788: with no final run, a pass the worker answered as done keeps its last valid run as a draft, never nothing.
@@ -190,6 +190,9 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
   for (const [view, path] of Object.entries(renders)) { const file = inside(model.dir, path); if (file && await isFile(file)) views.push({view, file}); }
   views.sort((a, b) => Number(b.view === 'contact') - Number(a.view === 'contact') || a.view.localeCompare(b.view));
   const touched = join(pass.outDir, 'touched.stl'), parts = inside(model.dir, model.receipt.three_mf);
+  const declaredThreeMf = (model.receipt.three_mf !== undefined && model.receipt.three_mf !== null)
+    || (model.receipt.three_mf_project !== undefined && model.receipt.three_mf_project !== null);
+  const material = declaredMaterial(model.receipt);
   let project: {project?: unknown} = {};
   try {
     await mkdir(pass.checkpointsDir, {recursive: true});
@@ -198,19 +201,34 @@ export async function collectCodeRuns(pass: Pick<TouchupPass, 'dir' | 'outDir' |
     await copyFile(model.stl, touched);
     // #858, #859 fix 5: a run whose build() returned project_3mf() made its colour parts with the model, in one run.
     // Its 3MF is the pass's multi-part file, beside the merged mesh it was written with (the STL in the same run).
-    // What the receipt says that file holds goes with it, and only with it (`designPlates` checks it against the bytes).
+    // Never silently drop a declared 3MF to a single STL: if the receipt declared a 3MF, it must exist inside the run folder.
     if (parts && await isFile(parts)) {
       await copyFile(parts, join(pass.outDir, 'touched.3mf'));
       if (model.receipt.three_mf_project !== undefined) project = {project: model.receipt.three_mf_project};
+    } else if (declaredThreeMf) {
+      throw new Error('The multi-part 3MF declared by this design run is missing or unreadable.');
     }
   } catch (error) {
     // Nothing half-kept: without its design source the model is not offered either.
     await rm(touched, {force: true}).catch(() => undefined);
+    await rm(join(pass.outDir, 'touched.3mf'), {force: true}).catch(() => undefined);
     throw error;
   }
-  if (!draft) return {design, final: true, ...project};
+  if (!draft) return {design, final: true, ...project, ...(material ? {material} : {})};
   const reasons = draftReasons(draft.receipt);
-  return {design, draft: reasons.length ? {reasons} : {}, ...project};
+  return {design, draft: reasons.length ? {reasons} : {}, ...project, ...(material ? {material} : {})};
+}
+
+/**
+ * The material explicitly declared by a code run's `purpose` (`material_declared: true` + non-empty `material`).
+ * Never inferred when `material_declared` is false or absent.
+ */
+export function declaredMaterial(receipt: Pick<CadReceipt, 'purpose'>): string | undefined {
+  const purpose = receipt.purpose && typeof receipt.purpose === 'object' && !Array.isArray(receipt.purpose)
+    ? receipt.purpose as Record<string, unknown> : undefined;
+  if (purpose?.material_declared !== true) return undefined;
+  const material = typeof purpose.material === 'string' ? purpose.material.trim() : '';
+  return material ? material.slice(0, 64) : undefined;
 }
 
 /**

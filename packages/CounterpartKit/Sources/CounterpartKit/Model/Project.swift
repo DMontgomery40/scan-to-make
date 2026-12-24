@@ -470,6 +470,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             switch status {
             case "needs_closeup": return "Asked you a question"
             case "interrupted": return "Stopped when Counterpart restarted"
+            case "cancelled": return "Cancelled"
             case "done", nil: return "Finished"
             case let other?: return other.replacingOccurrences(of: "_", with: " ").capitalized
             }
@@ -481,7 +482,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
             guard endedAtMs != nil else { return nil }
             switch status {
             case "needs_closeup", "needs_file": return .asked
-            case "capped", "failed", "interrupted": return .stopped
+            case "capped", "failed", "interrupted", "cancelled": return .stopped
             default: return .finished
             }
         }

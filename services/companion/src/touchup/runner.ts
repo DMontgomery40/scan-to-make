@@ -62,6 +62,8 @@ export interface TouchupResult {
   plateFile?: DesignPlates;
   /** The colour (and material, when named) the worker declares for each of `parts`' filaments, in order. */
   partColours?: {name?: string; colour?: string; material?: string}[];
+  /** The design material declared by a code run's receipt (`purpose.material_declared === true`). */
+  material?: string;
   /** Where the scanned object sits in the model, as the worker said (docs/protocols/seats.md); unchecked here. */
   seats?: import('../objects/seats.js').Seat[];
   renders: string[];
@@ -335,8 +337,8 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   else model = validCheckpoints.at(-1);
 
   const partsPath = join(pass.outDir, 'touched.3mf');
-  // The 3MF becomes the model that prints, so it is validated like one: a truncated
-  // archive or a stray zip falls back to the merged mesh instead of becoming the model.
+  // The 3MF becomes the model that prints, so it is validated like one: a broken, symlinked, or missing
+  // multi-part 3MF fails the pass instead of silently downgrading to a single-colour STL.
   // It also only counts beside the final mesh it was exported with — never a checkpoint's.
   // #858: it is read with a pass's limits (its whole mesh is in it), and one that is refused is never dropped silently.
   // #870 review: read capped (64 MiB) and without following a link, as every model file is, so a runaway file can't
@@ -347,7 +349,11 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     opts.onProgress?.({seconds: seconds(), toolCalls, activity: [{atMs: Date.now(), kind: 'message', text: said}]});
     return undefined;
   };
-  const notKept = (error: unknown) => say(`Counterpart couldn’t keep the multi-part file this pass made, so it prints as one piece in one colour. ${refusal(error)}`);
+  let partsFailure: string | undefined;
+  const notKept = (error: unknown) => {
+    partsFailure = `Counterpart couldn’t keep the multi-part file this pass made. ${refusal(error)}`;
+    return say(partsFailure);
+  };
   const inspected = model === touched ? await readModelFile(partsPath).then(bytes => {
     try { return inspectModelFile(bytes, '3mf', {origin: 'pass'}); }
     catch (error) { return notKept(error); }
@@ -364,13 +370,14 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
     && resultEvent?.is_error === true && resultEvent.subtype === 'error_during_execution'
     && resultEvent.num_turns === 0 && resultEvent.duration_api_ms === 0 && !resultEvent.structured_output
     && Array.isArray(resultEvent.errors) && resultEvent.errors.includes(`No conversation found with session ID: ${resumeId}`);
+  const material = code?.material ? publicText(code.material).slice(0, 64) : undefined;
   const base = {renders, ...(resumeUnavailable ? {resumeUnavailable: true} : {}), checkpoints: validCheckpoints, ...(run.sessionId ? {sessionId: run.sessionId} : {}),
     resumable: !!run.sessionId && !resultEvent && stopReason !== 'cancelled',
-    ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(plateFile ? {plateFile} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
+    ...(run.limit ? {limit: run.limit} : {}), ...(parts ? {parts} : {}), ...(plateFile ? {plateFile} : {}), ...(material ? {material} : {}), ...(worker ? {worker} : {}), stats: {seconds: seconds(), toolCalls, ...(resultEvent?.total_cost_usd !== undefined ? {costUsd: resultEvent.total_cost_usd} : {})}};
   const withModel = model ? {model} : {};
   const answer = resultEvent?.structured_output;
-  const declared = parts ? partColours(answer, publicText) : undefined;
-  if (declared) Object.assign(base, {partColours: declared});
+  const declaredParts = partColours(answer, publicText);
+  if (parts && declaredParts) Object.assign(base, {partColours: declaredParts});
   const seats = parseSeats(answer?.seats, publicText);
   if (seats) Object.assign(base, {seats});
   const summary = {...(answer?.summary ? {summary: publicText(answer.summary)} : {}), ...structured(answer, publicText)};
@@ -384,7 +391,7 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
 
   // A code pass whose selected run couldn't be kept says so, and offers no model without its design source.
   if (collectFailed !== undefined) {
-    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown};
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
     return {...kept, status: 'failed', reason: publicText(`Counterpart couldn't keep this pass's design: ${collectFailed}`)};
   }
   if (ended.error) {
@@ -401,6 +408,13 @@ export async function runTouchupWorker(inv: TouchupInvocation, pass: TouchupPass
   if (answer.status === 'needs_closeup') return {status: 'needs_closeup', closeup: publicText(answer.closeup ?? 'a part of the object'), ...summary, ...withModel, ...base};
   if (!model) return opts.locate ? {status: 'done', ...summary, ...base} : {status: 'failed', reason: 'no model was saved', ...summary, ...base};
   if (opts.locate) return {status: 'done', ...summary, model, ...base};
+  // Never silently downgrade a broken or declared multi-part 3MF to a single-colour STL.
+  if (partsFailure !== undefined || (!parts && declaredParts && declaredParts.length > 0)) {
+    const reason = partsFailure ?? 'Counterpart couldn’t keep the multi-part 3MF file this pass declared because none was saved.';
+    if (partsFailure === undefined) say(reason);
+    const {parts: _parts, plateFile: _plates, partColours: _colours, design: _design, seats: _seats, material: _material, ...kept} = base as typeof base & {parts?: string; plateFile?: unknown; partColours?: unknown; design?: unknown; seats?: unknown; material?: string};
+    return {...kept, ...summary, status: 'failed', reason: publicText(reason)};
+  }
   // The rules require a checkpoint after every fix: a touch-up of a scan with none saved fixed nothing.
   // A make job (no scan) has nothing to be unchanged.
   if (pass.scanPaths.length > 0 && validCheckpoints.length === 0) return {status: 'unchanged', ...summary, model, ...base};

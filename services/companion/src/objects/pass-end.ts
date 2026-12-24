@@ -3,7 +3,7 @@ import type {ObjectPass, StmObject} from './store.js';
 import type {DesignEngine} from '../touchup/invocation.js';
 
 /** How a design pass ended, as stored and as every client reads it (`passes[].status`). A pass with none is running. */
-export const PASS_STATUSES = ['done', 'unchanged', 'needs_closeup', 'needs_file', 'capped', 'failed', 'interrupted'] as const;
+export const PASS_STATUSES = ['done', 'unchanged', 'needs_closeup', 'needs_file', 'capped', 'failed', 'interrupted', 'cancelled'] as const;
 export type PassStatus = typeof PASS_STATUSES[number];
 
 /**
@@ -14,7 +14,7 @@ export type PassStatus = typeof PASS_STATUSES[number];
  */
 export type PassEnd =
   | {status: 'done' | 'unchanged' | 'needs_closeup' | 'needs_file'}
-  | {status: 'capped' | 'failed' | 'interrupted'; resumable: boolean; limit?: WorkerLimit};
+  | {status: 'capped' | 'failed' | 'interrupted' | 'cancelled'; resumable: boolean; limit?: WorkerLimit};
 
 /** What an ending may add to the pass's record beside its status. Never the fields `endPass` owns. */
 export type PassEndDetails = Partial<Omit<ObjectPass, 'startedAtMs' | 'endedAtMs' | 'status' | 'resumable' | 'limit' | 'estimate' | 'stages'>>;
@@ -100,6 +100,7 @@ export function passWords(pass: Pick<ObjectPass, 'endedAtMs' | 'status' | 'limit
     case 'capped': return pass.limit ? limitWords(pass.limit) : 'Stopped at a limit';
     case 'failed': return 'Stopped before it finished';
     case 'interrupted': return 'Stopped when Counterpart restarted';
+    case 'cancelled': return 'Cancelled';
     // `done`, and a pass from before statuses were kept.
     default: return 'Finished';
   }

@@ -311,14 +311,35 @@ test('design facts discard unrequested private data, stale inventory, wrong dest
     callTool:async(_name,args)=>{
       calls.push(args);
       if (!args.configured_only) throw new Error('timed out');
-      return {structuredContent:{contract:'counterpart/1',model:'H3C',volumeMm:[330,320,325],maxC:{nozzle:350,bed:120,chamber:65},slicing:{mixedNozzleDiameters:true},inventory:'unknown'},content:[]};
+      return {structuredContent:{contract:'counterpart/1',model:'H3C',volumeMm:[330,320,325],maxC:{nozzle:350,bed:120,chamber:65},slicing:{mixedNozzleDiameters:true,sameFlowRequired:false,mixedAmsAndExternal:true},externalHolders:2,inventory:'unknown'},content:[]};
     },
   };
   const recovered=await readDesignFacts(slowLive,config,info);
   assert.deepEqual(calls,[{},{configured_only:true}]);
   assert.deepEqual(recovered.volumeMm,[330,320,325]);
   assert.deepEqual(recovered.maxC,{nozzle:350,bed:120,chamber:65});
+  assert.deepEqual(recovered.slicing,{mixedNozzleDiameters:true,sameFlowRequired:false,mixedAmsAndExternal:true});
   assert.equal(recovered.inventory,'unknown');
   const abort=new AbortController();abort.abort();
   await assert.rejects(readDesignFacts({...client,callTool:async()=>{throw abort.signal.reason;}},config,info,abort.signal),{name:'AbortError'});
+});
+
+test('setAmsSlot forwards spool_name when the tool schema declares it and strips it otherwise',async()=>{
+  const {PrinterHandoffRunner}=await import('../dist/index.js');
+  const seen=[];
+  const makeSession=(withSpoolName)=>({
+    hold:()=>()=>{},
+    connect:async()=>({tools:[]}),
+    config:bambu,
+    hasTool:name=>name==='set_ams_slot',
+    getTool:name=>({name,inputSchema:{type:'object',properties:{bambu_model:{},ams_id:{},tray_id:{},tray_type:{},color:{},nozzle_temp_min:{},nozzle_temp_max:{},...(withSpoolName?{spool_name:{}}:{})}}}),
+    call:async(name,args)=>{ seen.push({name,args}); return {structuredContent:{applied:true},content:[]}; },
+  });
+  const payload={ams_id:32,tray_id:1,tray_type:'PETG',color:'#77EDD780',spool_name:'Inland PETG - Copy',nozzle_temp_min:230,nozzle_temp_max:265};
+  const withName=new PrinterHandoffRunner({...bambu,selection:{model:'h3c'}},{session:makeSession(true)});
+  await withName.setAmsSlot(payload);
+  assert.equal(seen[0].args.spool_name,'Inland PETG - Copy');
+  const withoutName=new PrinterHandoffRunner({...bambu,selection:{model:'h3c'}},{session:makeSession(false)});
+  await withoutName.setAmsSlot(payload);
+  assert.equal('spool_name' in seen[1].args,false);
 });

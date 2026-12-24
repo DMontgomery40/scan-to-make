@@ -277,19 +277,19 @@ test('photos alone, with no description and no scan, are refused before anything
   assert.equal((await service.get(object.id)).state, 'new');
 });
 
-test('a deleted project leaves a project.deleted event that says who deleted it; a refused delete leaves none', async () => {
+test('a deleted project leaves a project.deleted event that says who deleted it; printing deletes are refused and leave none', async () => {
   const root = await tempDir('objects-svc-');
   const store = new ObjectStore(join(root, 'objects'));
   const events = [];
   const service = new ObjectService({store, runTouchup: async input => { await new Promise(r => input.signal.addEventListener('abort', r, {once: true})); throw new Error('stopped'); },
     stlInfo: async () => undefined, claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}},
     events: {emit: async draft => { events.push(draft); }}});
-  const busy = await service.create('A clip.');
+  const printing = await service.create('A clip.');
+  await store.update(printing.id, o => ({...o, state: 'printing'}));
   const phone = await service.create('A hook for a 25 mm handle.');
   const mac = await service.create('A bracket.');
   const unsaid = await service.create('A spacer.');
-  await service.start(busy.id);
-  await assert.rejects(service.delete(busy.id, 'mac'), InvalidStateError);
+  await assert.rejects(service.delete(printing.id, 'mac'), InvalidStateError);
   await service.delete(phone.id, 'device-123');
   await service.delete(mac.id, 'mac');
   await service.delete(unsaid.id);
@@ -302,15 +302,119 @@ test('a deleted project leaves a project.deleted event that says who deleted it;
   await service.close();
 });
 
-test('an object can be deleted, but not while it is being worked on', async () => {
-  const {service, object, store} = await setup(undefined, {waitForAbort: true});
+test('deleting an active or queued project aborts its pass first and deletes cleanly, while printing still refuses', async () => {
+  const printGate = new PrintGate();
+  const root = await tempDir('objects-delete-active-');
+  const store = new ObjectStore(join(root, 'objects'));
+  const entered = Promise.withResolvers();
+  let aborted = 0;
+  const service = new ObjectService({
+    store,
+    printGate,
+    runTouchup: async input => {
+      entered.resolve();
+      await new Promise(resolve => input.signal.addEventListener('abort', () => { aborted++; resolve(); }, {once: true}));
+      throw new Error('cancelled');
+    },
+    stlInfo: async () => undefined,
+    claudePath: '/c',
+    handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}},
+  });
+  const object = await service.create('A camera case.');
   const other = await service.create('A hook.');
   await service.start(object.id);
-  await assert.rejects(service.delete(object.id), InvalidStateError);
+  await entered.promise;
+  assert.equal(printGate.held('current'), true);
+  await service.delete(object.id, 'mac');
+  assert.equal(aborted, 1, 'running pass AbortController was aborted');
+  assert.equal(existsSync(store.dir(object.id)), false);
+  assert.equal(printGate.held('current'), false, 'PrintGate reservation released after delete');
   await service.delete(other.id);
   assert.equal(existsSync(store.dir(other.id)), false);
-  assert.deepEqual((await service.list()).map(o => o.id).includes(other.id), false);
+  assert.deepEqual((await service.list()).map(o => o.id), []);
+  // Printing projects still refuse delete (physical print safety).
+  const printing = await service.create('Printing part.');
+  await store.update(printing.id, o => ({...o, state: 'printing'}));
+  await assert.rejects(service.delete(printing.id), InvalidStateError);
+  assert.equal(existsSync(store.dir(printing.id)), true);
   await service.close();
+});
+
+test('objects.cancelPass cancels active or queued passes cleanly, preserves existing model, and refuses physical prints', async () => {
+  const {createControlDispatcher} = await import('../dist/local-control-services.js');
+  const printGate = new PrintGate();
+  const events = [];
+  const root = await tempDir('objects-cancel-pass-');
+  const store = new ObjectStore(join(root, 'objects'));
+  let aborted = 0;
+  const service = new ObjectService({
+    store,
+    printGate,
+    runTouchup: async input => {
+      await new Promise(resolve => input.signal.addEventListener('abort', () => { aborted++; resolve(); }, {once: true}));
+      throw new Error('cancelled');
+    },
+    stlInfo: async () => undefined,
+    claudePath: '/c',
+    handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}},
+    events: {emit: async draft => { events.push(draft); }},
+  });
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: service});
+  // Active first pass -> cancelled back to `new` cleanly with no failure or pass.failed event.
+  const fresh = await service.create('A camera case.');
+  await service.start(fresh.id);
+  assert.equal((await service.get(fresh.id)).state, 'touching-up');
+  const {object: cancelledFresh} = await dispatch('objects.cancelPass', {id: fresh.id});
+  assert.equal(aborted, 1);
+  assert.equal(cancelledFresh.state, 'new');
+  assert.equal(cancelledFresh.failure, undefined);
+  assert.equal(cancelledFresh.passes.at(-1).status, 'cancelled');
+  assert.equal(cancelledFresh.passes.at(-1).words, 'Cancelled');
+  assert.equal((await store.get(fresh.id)).passes.at(-1).resumable, false);
+  assert.equal(printGate.held('current'), false);
+  assert.equal(events.some(e => e.type === 'pass.failed'), false);
+
+  // Active correction pass -> cancelled back to `ready`, preserving existing model.
+  const ready = await service.create('A bracket.');
+  await store.update(ready.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
+  await service.correct(ready.id, 'Make it thicker.');
+  assert.equal((await service.get(ready.id)).state, 'touching-up');
+  const {object: cancelledReady} = await dispatch('objects.cancelPass', {id: ready.id});
+  assert.equal(cancelledReady.state, 'ready');
+  assert.equal(cancelledReady.current.model, 'current/model.stl');
+  assert.equal(cancelledReady.passes.at(-1).status, 'cancelled');
+
+  // Idempotent on an already idle project.
+  const {object: stillReady} = await dispatch('objects.cancelPass', {id: ready.id});
+  assert.equal(stillReady.state, 'ready');
+
+  // Refuses when printing (never stops a physical print).
+  await store.update(ready.id, o => ({...o, state: 'printing'}));
+  await assert.rejects(dispatch('objects.cancelPass', {id: ready.id}), error => error.code === 'conflict');
+  await service.close();
+});
+
+test('runTouchup aborts a queued pass immediately without waiting for the running pass ahead of it', async () => {
+  const {runTouchup} = await import('../dist/touchup/touchup.js');
+  const root = await tempDir('touchup-queue-cancel-');
+  const entered = Promise.withResolvers(), releaseFirst = Promise.withResolvers();
+  const handoff = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}};
+  const first = runTouchup({root: join(root, 'a'), objectId: 'a', scan: [], photos: [], handoff, claudePath: '/c', preferredEngine: 'blender'}, {
+    ensureBlender: async () => { entered.resolve(); await releaseFirst.promise; throw new Error('stop'); },
+    lockPath: join(root, 'a.lock'),
+  }).catch(() => undefined);
+  await entered.promise;
+  const controller = new AbortController();
+  let secondRan = false;
+  const second = runTouchup({root: join(root, 'b'), objectId: 'b', scan: [], photos: [], handoff, claudePath: '/c', preferredEngine: 'blender', signal: controller.signal}, {
+    ensureBlender: async () => { secondRan = true; },
+    lockPath: join(root, 'b.lock'),
+  });
+  controller.abort();
+  await assert.rejects(second, {name: 'AbortError'});
+  assert.equal(secondRan, false, 'aborted queued pass settled immediately without waiting for first');
+  releaseFirst.resolve();
+  await first;
 });
 
 test('a pass runs the printer MCP as the companion runs it now (after an MCP update), not the profile it started with', async () => {

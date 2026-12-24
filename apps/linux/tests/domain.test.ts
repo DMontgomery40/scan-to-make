@@ -921,7 +921,7 @@ test("a pass that stopped to ask or stopped short never reads as all ticks", () 
   assert.deepEqual(marks("unchanged"), ["✓", "✓"]);
   assert.deepEqual(marks("needs_closeup"), ["✓", "?"]);
   assert.deepEqual(marks("needs_file"), ["✓", "?"]);
-  for (const status of ["capped", "failed", "interrupted"]) assert.deepEqual(marks(status), ["✓", "✕"], status);
+  for (const status of ["capped", "failed", "interrupted", "cancelled"]) assert.deepEqual(marks(status), ["✓", "✕"], status);
   assert.equal(passEnding({ status: "failed" }), undefined, "a running pass has not ended");
   assert.deepEqual(stages.map((_, i) => stageMark({ stages: [stages[0], { id: "working", words: "Designing it" }] }, i)), ["✓", "◌"]);
 });
@@ -2617,6 +2617,7 @@ const range = (from: number, to: number) => Array.from({length:to - from},(_,i) 
 const reasons = (page: HTMLElement) => [...page.querySelectorAll(".spool-notes li small")].map(e => e.textContent);
 async function pickSpool(select: HTMLSelectElement, slot: number) {
   await act(async () => {
+    select.querySelectorAll("option[selected]").forEach((o) => o.removeAttribute("selected"));
     select.querySelector<HTMLOptionElement>(`option[value="${slot}"]`)!.selected = true;
     select.dispatchEvent(new window.Event("change",{bubbles:true}));
   });

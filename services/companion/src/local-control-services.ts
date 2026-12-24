@@ -21,7 +21,7 @@ import {ObjectNotFoundError} from './objects/store.js';
 import {publicObject} from './objects/http.js';
 import {reconstructionReadinessNow} from './objects/reconstruct.js';
 import type {createPrinterCheck} from './printer-check.js';
-import {ControlFailure, parameters, type ControlMethod, type DoorParameters, type JobParameters} from './local-control-protocol.js';
+import {ControlFailure, formatZodIssues, parameters, type ControlMethod, type DoorParameters, type JobParameters} from './local-control-protocol.js';
 
 interface JobItem {
   kind: 'cleanup' | 'print';
@@ -191,7 +191,8 @@ export function createControlDispatcher(services: ControlServices) {
     if (services.appUpdate?.restarting()) throw new ControlFailure('conflict', 'Counterpart is restarting. Try again in a moment.');
   };
   return async (method: ControlMethod, raw: unknown): Promise<unknown> => {
-    if (!parameters[method].safeParse(raw).success) throw new ControlFailure('invalid-request');
+    const checked = parameters[method].safeParse(raw);
+    if (!checked.success) throw new ControlFailure('invalid-request', undefined, formatZodIssues(checked.error.issues));
     try {
       switch (method) {
         case 'app.prepareUpdate':
@@ -376,7 +377,7 @@ export function createControlDispatcher(services: ControlServices) {
             throw error;
           }
         }
-        case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
+        case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.cancelPass': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
         case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.filaments': case 'printers.setSlot': case 'printers.route': case 'settings.get': case 'settings.set': {
@@ -433,6 +434,7 @@ export function createControlDispatcher(services: ControlServices) {
               const {id, index} = parameters[method].parse(raw);
               return {activity: await objects.passActivity(id, index)};
             }
+            if (method === 'objects.cancelPass') return {object: local(await objects.cancelPass((parameters[method].parse(raw) as {id: string}).id))};
             if (method === 'objects.delete') { await objects.delete((parameters[method].parse(raw) as {id: string}).id, 'mac'); return {deleted: true}; }
             if (method === 'objects.create') {
               const {instructions, kind, url} = parameters[method].parse(raw);

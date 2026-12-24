@@ -232,6 +232,8 @@ export interface StmObject {
     /** A design in several colours: the colour (and material, when named) each of the 3MF's filaments
      * belongs in, in filament order, as the pass declared them. The 3MF itself carries none. */
     filaments?: {name?: string; colour?: string; material?: string}[];
+    /** The material explicitly declared by a code design's receipt (`purpose.material_declared === true`). */
+    material?: string;
     /** A plate made from separate local projects. Each named group owns exactly one 3MF filament index. */
     arrangedPlate?: true;
     /**

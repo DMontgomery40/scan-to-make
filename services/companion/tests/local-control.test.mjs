@@ -653,3 +653,16 @@ test('an already stopped owner never opens an HTTP or control listener', async (
   const {serveCompanion} = await import('../dist/companion-runtime.js');
   await serveCompanion(AbortSignal.abort());
 });
+
+test('invalid-request refusals log the failing method name and Zod issue path without leaking internals on the wire', async t => {
+  const logged = [];
+  t.mock.method(console, 'error', line => { logged.push(String(line)); });
+  const f = await fixture(t);
+  const reply = await f.call('objects.print', {
+    id: randomUUID(),
+    filaments: [{slot: 0, colour: 'not-a-hex', material: 'PLA', name: 'Black', filamentId: 'GFA00', destinationId: 'current'}],
+  });
+  assert.equal(reply.error.code, 'invalid-request');
+  assert.equal(reply.error.message, 'Update Counterpart on this Mac, then try again.');
+  assert.equal(logged.some(line => line.includes('control objects.print refused: invalid-request') && line.includes('filaments.0.colour')), true, `expected method and Zod issue path in log, got: ${logged.join(' | ')}`);
+});

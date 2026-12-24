@@ -268,7 +268,7 @@ export interface ObjectServiceDeps {
   store: ObjectStore;
   runTouchup: (input: TouchupInput) => Promise<TouchupResult & {passDir: string}>;
   /** Bounding box in millimetres, from the user's printer MCP (get_stl_info). */
-  stlInfo: (stlPath: string) => Promise<[number, number, number] | undefined>;
+  stlInfo: (stlPath: string, handoff?: PrinterHandoffConfig) => Promise<[number, number, number] | undefined>;
   claudePath: string;
   modelAccess?: import('../model-access.js').ModelAccessService;
   /** Starters' designer files, kept once per computer by model id (default: beside the projects folder). */
@@ -394,10 +394,12 @@ interface JobColour {
   multipart?: {identities: ReturnType<typeof expectedSpool>[]; loading?: {index:number; note:string}[]; spools?: PrintSpool[]; recheck: () => Promise<void>};
   single?: {decision: SpoolDecision; tray?: LiveFilament; spoolId?: number; useSlicerDefault?: true; recheck: () => Promise<void>};
 }
-function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour']): NonNullable<FilamentProposalInput['single']> {
+function singleRequest(preferredMaterial?: string, colour?: PrintSettings['colour'], designMaterial?: string): NonNullable<FilamentProposalInput['single']> {
+  const explicit = !!(colour && ('material' in colour || 'external' in colour || 'amsSlot' in colour));
   return {
     ...(preferredMaterial ? {preferredMaterial} : {}),
-    ...(colour && 'material' in colour ? {material:colour.material.trim()} : {}),
+    ...(colour && 'material' in colour ? {material:colour.material.trim()}
+      : !explicit && designMaterial ? {material:designMaterial.trim()} : {}),
     ...(colour && 'external' in colour ? {feed:'external'} : {}),
     ...(colour && 'amsSlot' in colour ? {feed:'ams', slot:colour.amsSlot} : {}),
   };
@@ -425,6 +427,7 @@ function checkLoading(tray: FilamentChoice | undefined, choice: FilamentChoice |
  * in afterwards (PRD §5.4). `index` is the model's 1-based filament for a multi-part model; absent for one spool.
  */
 export interface PrintSpool {index?: number; colour: string; material?: string; name?: string}
+const slicerColour = (hex: string) => hex.toUpperCase().replace(/^(#[0-9A-F]{6})FF$/, '$1');
 const spool = (tray: FilamentChoice, index?: number): PrintSpool | undefined => {
   const colour = /^#?([0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?)$/.exec(tray.colour.trim());
   return colour ? {...(index !== undefined ? {index} : {}), colour: `#${colour[1]!.toUpperCase()}`, ...(tray.material ? {material: tray.material} : {}), ...(tray.name ? {name: tray.name} : {})} : undefined;
@@ -732,6 +735,10 @@ export class ObjectService {
   readonly #running = new Map<string, Promise<StmObject>>();
   readonly #controlling = new Set<string>();
   readonly #controllers = new Map<string, AbortController>();
+  /** Active design/published/locate passes (distinct from print dispatches, which cancelPass/delete must never abort). */
+  readonly #passIds = new Set<string>();
+  readonly #cancelledPasses = new Set<string>();
+  readonly #deleting = new Set<string>();
   readonly #confirmations = new Map<string, {pending: PendingElicitation; printing: NonNullable<ObjectServiceDeps['print']>; timer: ReturnType<typeof setTimeout>}>();
   readonly #cancelledPrints = new Set<string>();
   /** Projects whose print the person stopped to make the design again in colour: that pass starts once the print ends. */
@@ -1716,11 +1723,15 @@ export class ObjectService {
     const saved = defaultsForJob(this.#settingsForPrinter(object, target));
     const recorded = object.print?.destinationId ?? object.print?.destination?.id;
     const lastPrinter = recorded && (this.#deps.printerCatalog?.canonical(recorded) ?? recorded);
+    const designMaterial = !isMultipart(object) ? object.current?.material : undefined;
+    const explicitSaved = !!(saved?.colour && ('material' in saved.colour || 'external' in saved.colour || 'amsSlot' in saved.colour));
     // Never turn an old slot number into a spool choice. Send the previous full identity back
     // to the MCP for this printer. A replacement leaves the sheet waiting for a new choice.
-    const previous = (!saved || object.historicalFeed) && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const previousCandidate = (!saved || object.historicalFeed) && lastPrinter && lastPrinter === target ? object.print?.spoolDecision?.chosen : undefined;
+    const previous = previousCandidate && (!designMaterial || previousCandidate.material.trim().toUpperCase() === designMaterial.trim().toUpperCase())
+      ? previousCandidate : undefined;
     const {proposal, destinationId} = await this.#proposal(object, {filaments: [],
-      single: singleRequest(preferredMaterial, saved?.colour), ...(previous ? {chosen:[previous]} : {})}, {destinationId:target});
+      single: singleRequest(preferredMaterial, saved?.colour, explicitSaved ? undefined : designMaterial), ...(previous ? {chosen:[previous]} : {})}, {destinationId:target});
     const pick = proposal.single!;
     const problem = proposal.problems[0]?.message ?? (pick.needsChoice ? pick.note : undefined);
     // A rejected saved spool can still leave alternatives for the person to choose.
@@ -2029,7 +2040,7 @@ export class ObjectService {
       ...(filamentNozzles.length ? {filamentNozzles} : {}),
       loadFilaments: ordered.map(tray => tray.profile!).join(';'),
       ...(customFilaments ? {customFilaments} : {}),
-      filamentColours: ordered.map(tray => tray.colour.toUpperCase()).join(';'),
+      filamentColours: ordered.map(tray => slicerColour(tray.colour)).join(';'),
     }};
   }
 
@@ -2506,7 +2517,7 @@ export class ObjectService {
     // Claim the install before consuming the Ask or its photos. The admitted pass takes its own
     // counted reservation through worker cleanup; this one only covers the answer transaction.
     const object = await this.get(id);
-    const release = this.#holdSoftware('current', this.#destinationId(object) ?? 'current');
+    const release = this.#holdSoftware(this.#destinationId(object) ?? 'current');
     try { return await this.#reservedAnswerCloseup(object, answer); }
     finally { release(); }
   }
@@ -2553,21 +2564,55 @@ export class ObjectService {
     return this.#pass(updated, {...(parts.length ? {note: parts.join('\n')} : {}), messageId: message.id, photos: message.photos, trigger: 'ask-answer'});
   }
 
+  /** Cancels an active or queued design pass and returns the project cleanly to idle. Never touches a physical print. */
+  cancelPass(id: string): Promise<StmObject> { return this.#gate(id, () => this.#cancelPass(id)); }
+  async #cancelPass(id: string): Promise<StmObject> {
+    const object = await this.get(id);
+    if (object.state === 'printing' || (this.#running.has(id) && !this.#passIds.has(id)))
+      throw new InvalidStateError('Wait until the current print finishes.');
+    const running = this.#passIds.has(id) ? this.#running.get(id) : undefined;
+    if (running || this.#passIds.has(id)) {
+      this.#cancelledPasses.add(id);
+      try {
+        this.#controllers.get(id)?.abort();
+        await running?.catch(() => undefined);
+      } finally {
+        this.#cancelledPasses.delete(id);
+      }
+      return this.get(id);
+    }
+    if (object.state !== 'touching-up') return object;
+    const open = [...object.passes].reverse().find(pass => pass.endedAtMs === undefined);
+    return this.#finishCancelled(id, open?.startedAtMs);
+  }
+
   /**
-   * Deletes the object and its files. Not while a touch-up or print is running.
+   * Deletes the object and its files. Aborts an active or queued design pass first; never stops a physical print.
    * `by` is who asked: the phone's device id, or `mac` for the Mac app. The `project.deleted` event records it.
    */
   delete(id: string, by?: string): Promise<void> { return this.#gate(id, () => this.#delete(id, by)); }
   async #delete(id: string, by?: string): Promise<void> {
     const object = await this.get(id);
-    if (object.state === 'touching-up' || object.state === 'printing' || this.#running.has(id))
+    if (object.state === 'printing' || (this.#running.has(id) && !this.#passIds.has(id)))
       throw new InvalidStateError('Wait until the current step finishes.');
-    this.#partsWanted.delete(id);
-    await this.#deps.store.remove(id);
-    this.#pictures.forget(id);
-    this.#versionPictures.forget(id);
-    await this.#emit({id: randomUUID(), type: 'project.deleted', projectId: id, ...(by ? {data: {by: by.slice(0, 128)}} : {}),
-      detail: {title: projectTitle(object)}});
+    const running = this.#passIds.has(id) ? this.#running.get(id) : undefined;
+    this.#deleting.add(id);
+    try {
+      if (running || this.#passIds.has(id)) {
+        this.#cancelledPasses.add(id);
+        this.#controllers.get(id)?.abort();
+        await running?.catch(() => undefined);
+      }
+      this.#partsWanted.delete(id);
+      await this.#deps.store.remove(id);
+      this.#pictures.forget(id);
+      this.#versionPictures.forget(id);
+      await this.#emit({id: randomUUID(), type: 'project.deleted', projectId: id, ...(by ? {data: {by: by.slice(0, 128)}} : {}),
+        detail: {title: projectTitle(object)}});
+    } finally {
+      this.#cancelledPasses.delete(id);
+      this.#deleting.delete(id);
+    }
   }
 
   /** Select any retained plate, including after printing another one. Shares the print operation gate. */
@@ -2939,20 +2984,26 @@ export class ObjectService {
     const destinationId = destination ? destination.destinationId : this.#destinationId(object);
     const colour = options.colour, choice = options.filament;
     const feed = await this.#filamentFeed(destinationId);
+    const designMaterial = object.current?.material;
+    const explicitColour = !!(colour && ('material' in colour || 'external' in colour || 'amsSlot' in colour));
+    const explicitOverride = !!(choice || explicitColour || options.libraryFilamentId);
     // A destination without a feed (for example a file export) supplies no live spool choices,
     // but can still compile an explicit Filament Library profile if the person chose one.
     if (!choice && !colour && (!feed || feed === 'none')) {
-      if (!options.libraryFilamentId) return selection ? {selection} : {};
+      if (!options.libraryFilamentId) {
+        if (designMaterial) return {selection: {...selection, material: designMaterial}};
+        return selection ? {selection} : {};
+      }
       const libSpool = await this.#resolveLibrarySpool(options.libraryFilamentId);
       const spec = toCustomFilamentSpec(libSpool);
       return {
         selection: {...selection, material: spec.material},
-        slicer: {customFilaments: [spec], ...(spec.colour ? {filamentColours: spec.colour.toUpperCase()} : {})},
+        slicer: {customFilaments: [spec], ...(spec.colour ? {filamentColours: slicerColour(spec.colour)} : {})},
       };
     }
     if (choice && choice.destinationId !== (destinationId ?? 'default'))
       throw new InvalidStateError('The chosen filament changed. Choose a current spool and try again.');
-    const single = singleRequest(selection?.material, colour);
+    const single = singleRequest(selection?.material, colour, explicitOverride ? undefined : designMaterial);
     const update = () => new McpUpdateNeeded(filamentProposalUnavailable(backend));
     const query = async (chosen?: FilamentChoice) => {
       const {proposal, destinationId: target} = await this.#proposal(object, {single, filaments: [],
@@ -3011,7 +3062,7 @@ export class ObjectService {
       ...(plan.profile ? {loadFilaments: plan.profile} : {}),
       ...(customSpec ? {customFilaments: [customSpec]} : {}),
       ...(nozzle ? {filamentNozzles: [nozzle]} : {}),
-      ...(customSpec?.colour ? {filamentColours: customSpec.colour.toUpperCase()} : plan.colour ? {filamentColours: plan.colour.toUpperCase()} : {}),
+      ...(customSpec?.colour ? {filamentColours: slicerColour(customSpec.colour)} : plan.colour ? {filamentColours: slicerColour(plan.colour)} : {}),
     };
     return {selection:{...printer, ...plan.selection, ...(customSpec && !plan.selection ? {material: customSpec.material} : {}), ...(nozzle ? {nozzleDiameterMm:nozzle.diameter} : {})},
       ...(Object.keys(slicerFields).length ? {slicer: slicerFields} : {}),
@@ -4087,9 +4138,10 @@ export class ObjectService {
   }
 
   async #pass(object: StmObject, opts: {note?: string; messageId?: string; photos?: string[]; trigger?: NonNullable<StmObject['passes'][number]['trigger']>; locate?: boolean}): Promise<StmObject> {
-    // Shared helpers can still use current. Keep both installs through worker cleanup.
+    if (this.#deleting.has(object.id)) throw new InvalidStateError('This project is being deleted.');
+    // Scope the software gate to the printer MCP this pass actually runs on so another MCP package can update without waiting.
     const destination = this.#destinationId(object);
-    const release = this.#holdSoftware('current', destination ?? 'current');
+    const release = this.#holdSoftware(destination ?? 'current');
     try { return await this.#reservedPass(object, opts, release, destination); }
     catch (error) { release(); throw error; }
   }
@@ -4146,6 +4198,7 @@ export class ObjectService {
     if (kind !== 'published') this.#title(running);
     const controller = new AbortController();
     this.#controllers.set(object.id, controller);
+    this.#passIds.add(object.id);
     let writing = Promise.resolve();
     /**
      * Moves the pass to its next stage: closes the current one, records its real time, re-estimates, announces it.
@@ -4154,6 +4207,7 @@ export class ObjectService {
      */
     const stage = (id: StageId, nextEngine: DesignEngine = engine, record = true) => {
       writing = writing.then(async () => {
+        if (this.#deleting.has(object.id) || this.#cancelledPasses.has(object.id)) return;
         const now = Date.now();
         if (nextEngine !== engine) { engine = nextEngine; typical = await this.#typical(kind, engine); }
         const latest = (await store.get(object.id)).passes.find(p => p.startedAtMs === startedAtMs);
@@ -4178,9 +4232,11 @@ export class ObjectService {
       }).catch(() => undefined);
     };
     const onProgress: NonNullable<TouchupInput['onProgress']> = progress => {
+      if (this.#deleting.has(object.id) || this.#cancelledPasses.has(object.id)) return;
       const entries = this.#activity([], progress.activity ?? []);
       if (!entries.length && !progress.sessionId && !progress.passDir && progress.resumable === undefined) return;
       writing = writing.then(async () => {
+        if (this.#deleting.has(object.id) || this.#cancelledPasses.has(object.id)) return;
         this.#changed(await store.update(object.id, o => ({...o,
           ...(entries.length ? {progress: entries.at(-1)!.kind === 'tool' ? toolProgress(entries.at(-1)!.text) : entries.at(-1)!.text} : {}),
           passes: o.passes.map(p => p.startedAtMs !== startedAtMs ? p : {...p, ...(progress.resumable !== undefined ? {resumable: progress.resumable} : {}), ...(progress.sessionId ? {sessionId: progress.sessionId} : {}), ...(progress.passDir ? {dir: progress.passDir} : {}), ...(progress.sessionCwd ? {sessionCwd: progress.sessionCwd} : {}), activity: this.#activity(p.activity, entries)}),
@@ -4197,7 +4253,7 @@ export class ObjectService {
       })()
         .then(result => this.#finishPublished(object.id, startedAtMs, result))
         .catch(error => this.#fail(object.id, startedAtMs, error))
-        .finally(() => { release(); this.#running.delete(object.id); this.#controllers.delete(object.id); });
+        .finally(() => { release(); this.#running.delete(object.id); this.#controllers.delete(object.id); this.#passIds.delete(object.id); });
       this.#running.set(object.id, published);
       return running;
     }
@@ -4254,6 +4310,7 @@ export class ObjectService {
         ...(opts.note !== undefined ? {note: opts.note, ...(object.current?.summary ? {summary: object.current.summary} : {})} : {})};
       let result: Awaited<ReturnType<ObjectServiceDeps['runTouchup']>> | undefined;
       try {
+        if (controller.signal.aborted) throw Object.assign(new Error('cancelled'), {name: 'AbortError'});
         result = await this.#deps.runTouchup({...input, signal: controller.signal, onProgress});
         if (plate && result.model) {
           const runner = destination ? this.#deps.print?.destinations?.get(destination)?.runner : undefined;
@@ -4268,7 +4325,7 @@ export class ObjectService {
         : error instanceof ReconstructionReviewNeeded
           ? this.#finishReconstructionReview(object.id, startedAtMs, error)
           : this.#fail(object.id, startedAtMs, error))
-      .finally(() => { release(); this.#running.delete(object.id); this.#controllers.delete(object.id); });
+      .finally(() => { release(); this.#running.delete(object.id); this.#controllers.delete(object.id); this.#passIds.delete(object.id); });
     this.#running.set(object.id, work);
     return running;
   }
@@ -4290,6 +4347,8 @@ export class ObjectService {
 
   /** Keeps the designer's file as published (original and current), credits the designer, or asks for the file. */
   async #finishPublished(id: string, startedAtMs: number, result: PublishedResult): Promise<StmObject> {
+    if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
+    if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs);
     const store = this.#deps.store, dir = store.dir(id), now = Date.now();
     const endPass = (o: StmObject, status: 'done' | 'needs_file' | 'failed', summary?: string) =>
       withPassEnded(o.passes, startedAtMs, status === 'failed' ? {status, resumable: false} : {status}, now, summary ? {summary: this.#publicText(summary)} : {});
@@ -4824,6 +4883,8 @@ export class ObjectService {
 
   /** A rebuild stopped for the person: needs-closeup with an Ask and the public review, never failed. */
   async #finishReconstructionReview(id: string, startedAtMs: number, needed: ReconstructionReviewNeeded): Promise<StmObject> {
+    if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
+    if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs);
     const store = this.#deps.store, now = Date.now();
     const review = publicReview(needed.reviewId, needed.review);
     const question = needed.review.kind === 'region'
@@ -4891,7 +4952,27 @@ export class ObjectService {
     }).catch(() => undefined);
   }
 
+  /** Marks a cancelled pass ended and returns the project cleanly to idle without overwriting its current model. */
+  async #finishCancelled(id: string, startedAtMs?: number, opts?: {locateBefore?: StmObject['state']}): Promise<StmObject> {
+    const now = Date.now();
+    const updated = await this.#deps.store.update(id, o => {
+      const target = startedAtMs ?? [...o.passes].reverse().find(pass => pass.endedAtMs === undefined)?.startedAtMs;
+      const passes = target === undefined ? o.passes : withPassEnded(o.passes, target, {status: 'cancelled', resumable: false}, now,
+        pass => ({activity: this.#activity(pass.activity, [{atMs: now, kind: 'message', text: 'Cancelled'}])}));
+      if (opts?.locateBefore !== undefined && target !== undefined) {
+        return {...restoreLocateFrom(o, target, opts.locateBefore), progress: undefined, passes};
+      }
+      const idle: StmObject['state'] = o.ask?.status === 'open' ? 'needs-closeup'
+        : o.current ? (o.outcome === 'works' ? 'confirmed' : 'ready') : 'new';
+      return {...o, state: idle, progress: undefined, failure: undefined, failedPass: undefined, passes};
+    });
+    await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['state', 'passes']}});
+    return this.#changed(updated);
+  }
+
   async #finish(id: string, startedAtMs: number, result: TouchupResult & {passDir: string; engine?: DesignEngine; note?: string}, kind: PassKind = 'copy'): Promise<StmObject> {
+    if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
+    if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs);
     const store = this.#deps.store, dir = store.dir(id);
     const interrupted = this.#closed && result.reason === 'cancelled';
     if (interrupted) {
@@ -4930,7 +5011,9 @@ export class ObjectService {
         await copyFile(render, join(rendersDir, basename(render)));
         renders.push(join('current', 'renders', basename(render)));
       }
-      const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl')).catch(() => undefined);
+      let passHandoff: PrinterHandoffConfig | undefined;
+      try { passHandoff = this.#handoff(before); } catch { /* no printer configured */ }
+      const sizeMm = await this.#deps.stlInfo(join(currentDir, 'model.stl'), passHandoff).catch(() => undefined);
       const threeMF = join(currentDir, 'model.3mf');
       if (partsBytes) await writeFile(threeMF, partsBytes);
       else await rm(threeMF, {force: true});
@@ -4993,8 +5076,10 @@ export class ObjectService {
         const problem = result.seats?.length ? await this.#seatsProblem(before, result.seats, join(currentDir, 'model.stl')) : undefined;
         if (problem) { seats = undefined; seatNote = problem; }
       }
+      const material = result.material ?? (sameShape && !result.design ? before.current?.material : undefined);
       current = {model: join('current', result.parts ? 'model.3mf' : 'model.stl'), renders, ...(sizeMm ? {sizeMm} : {}), ...(summary ? {summary} : {}),
         ...(arranged ? {arrangedPlate: true as const, filaments} : result.parts && filaments ? {filaments} : {}),
+        ...(material ? {material} : {}),
         ...(plateFile ? {plateFile} : {}), ...(parts ? {parts} : {}),
         ...(result.changes?.length ? {changes: result.changes} : {}), ...(result.supports ? {supports: result.supports} : {}), engine, ...(design ? {design} : {}),
         ...(seats?.length ? {seats} : {}), ...(draft ? {draft} : {})};
@@ -5125,6 +5210,8 @@ export class ObjectService {
    * project goes back to where it was. Nothing else of it is kept: an answer that comes with a model is refused.
    */
   async #finishLocate(id: string, startedAtMs: number, outcome: (TouchupResult & {passDir?: string; engine?: DesignEngine}) | {error: unknown}, before: StmObject['state']): Promise<StmObject> {
+    if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
+    if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs, {locateBefore: before});
     const store = this.#deps.store, now = Date.now();
     let seats: Seat[] | undefined, reason: string | undefined;
     if ('error' in outcome) reason = this.#closed ? 'Interrupted when your computer stopped Counterpart.' : this.#publicText(outcome.error instanceof Error ? outcome.error.message : String(outcome.error));
@@ -5174,6 +5261,8 @@ export class ObjectService {
   }
 
   async #fail(id: string, startedAtMs: number, error: unknown): Promise<StmObject> {
+    if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
+    if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs);
     const message = this.#closed ? 'Interrupted when your computer stopped Counterpart.' : this.#publicText(error instanceof Error ? error.message : String(error));
     console.error(`pass failed: project ${id}, pass ${new Date(startedAtMs).toISOString()}: ${message.replace(/\s+/g, ' ').slice(0, 600)}`);
     const now = Date.now();

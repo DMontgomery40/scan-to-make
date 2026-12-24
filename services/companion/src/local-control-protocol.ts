@@ -21,9 +21,21 @@ const messages = {
   'timed-out': 'Your Mac took too long to answer. It may still finish; this page updates when it does.',
   busy: 'Your Mac is answering too many requests at once. Try again in a moment.',
 } as const;
+/** Concise, log-safe summary of Zod validation issues (paths + messages) for companion diagnostics. */
+export function formatZodIssues(issues: readonly {path: readonly PropertyKey[]; message: string}[]): string {
+  return issues.slice(0, 8).map(issue => {
+    const path = issue.path.length ? issue.path.map(String).join('.') : '<root>';
+    return `${path}: ${issue.message.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 160)}`;
+  }).join('; ');
+}
 export class ControlFailure extends Error {
+  /** Internal-only diagnostic detail written to companion logs, never sent to clients. */
+  readonly diagnostic?: string;
   /** `detail` replaces the generic sentence when the refusal has a plain one of its own. */
-  constructor(readonly code: keyof typeof messages, detail?: string) { super(detail ?? messages[code]); }
+  constructor(readonly code: keyof typeof messages, detail?: string, diagnostic?: string) {
+    super(detail ?? messages[code]);
+    this.diagnostic = diagnostic;
+  }
 }
 export function controlError(error: unknown) {
   const failure = error instanceof ControlFailure ? error : new ControlFailure('internal');
@@ -100,6 +112,7 @@ export const parameters = {
   'objects.locate': z.strictObject({id: z.uuid()}),
   'objects.passActivity': z.strictObject({id: z.uuid(), index: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)}),
   'objects.start': z.strictObject({id: z.uuid()}),
+  'objects.cancelPass': z.strictObject({id: z.uuid()}),
   'objects.delete': z.strictObject({id: z.uuid()}),
   'objects.correct': z.strictObject({id: z.uuid(), note: z.string().trim().min(1).max(4000), photoNames: z.array(z.string().min(1).max(128)).max(100).optional(), photos: z.array(z.string().min(2).max(4096)).max(24).optional(),
     messageId: z.string().regex(/^[A-Za-z0-9-]{8,64}$/).optional()}),
@@ -179,10 +192,11 @@ export type JobParameters = z.infer<typeof parameters['jobs.list']>;
 const envelope = z.strictObject({v: z.number(), id: z.uuid(), method: z.string(), params: z.unknown()});
 export function parseRequest(value: unknown) {
   const result = envelope.safeParse(value);
-  if (!result.success) throw new ControlFailure('invalid-request');
+  if (!result.success) throw new ControlFailure('invalid-request', undefined, formatZodIssues(result.error.issues));
   if (result.data.v !== 1) throw new ControlFailure('unsupported-version');
-  if (!Object.hasOwn(parameters, result.data.method)) throw new ControlFailure('invalid-request');
+  if (!Object.hasOwn(parameters, result.data.method)) throw new ControlFailure('invalid-request', undefined, `unknown method ${result.data.method.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 128)}`);
   const method = result.data.method as ControlMethod;
-  if (!parameters[method].safeParse(result.data.params).success) throw new ControlFailure('invalid-request');
+  const parsed = parameters[method].safeParse(result.data.params);
+  if (!parsed.success) throw new ControlFailure('invalid-request', undefined, formatZodIssues(parsed.error.issues));
   return {...result.data, method};
 }

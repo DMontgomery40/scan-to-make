@@ -310,7 +310,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   }
   // #827: projects, settings and the AI rows work on a computer with no printer yet (a fresh Mac has no printer handoff
   // config). Only printing and the passes that run through a printer's MCP need one; they say "Add a printer" until then.
-  const stlSize=(path:string)=>{const running=runningHandoff();return running?printerStlSize(running,path):Promise.resolve(undefined);};
+  const stlSize=(path:string,config?:import('@scan-to-make/printer-handoff').PrinterHandoffConfig)=>{const running=config??runningHandoff();return running?printerStlSize(running,path):Promise.resolve(undefined);};
   if(captureDirectory){
     const objectStore=new ObjectStore(join(captureDirectory,'objects'));
     // Earlier designs and prints (#616). Never gates serving projects: a project it can't migrate is logged and stays as it was.

@@ -58,30 +58,70 @@ test('a pass-made 3MF whose mesh unpacks past 8 MB is kept, with its part colour
   assert.ok(!progress.some(p => p.activity?.some(entry => /couldn’t keep/.test(entry.text))));
 });
 
-test('a touched.3mf that is not a printable 3MF never becomes the model, and the pass says why', async t => {
+test('a touched.3mf that is not a printable 3MF fails the pass instead of silently downgrading to a single STL', async t => {
   const {pass, inv} = await setup('multicolourbroken');
   const logged = [];
   t.mock.method(console, 'error', line => { logged.push(line); });
   const progress = [];
   const result = await runTouchupWorker(inv, pass, {onProgress: p => progress.push(p)});
+  assert.equal(result.status, 'failed');
+  assert.equal(result.model, undefined);
   assert.equal(result.parts, undefined);
   assert.equal(result.partColours, undefined);
-  assert.equal(result.model, join(pass.outDir, 'touched.stl'));
+  assert.equal(result.reason, 'Counterpart couldn’t keep the multi-part file this pass made. It isn’t a readable 3MF file.');
   const said = progress.flatMap(p => p.activity ?? []).filter(entry => entry.kind === 'message' && /couldn’t keep/.test(entry.text));
-  assert.deepEqual(said.map(entry => entry.text), ['Counterpart couldn’t keep the multi-part file this pass made, so it prints as one piece in one colour. It isn’t a readable 3MF file.']);
+  assert.deepEqual(said.map(entry => entry.text), ['Counterpart couldn’t keep the multi-part file this pass made. It isn’t a readable 3MF file.']);
   assert.ok(logged.some(line => line === `touch-up: ${said[0].text}`), 'companion.log says it too');
   assert.ok(!said[0].text.includes(pass.dir), 'no paths of this computer');
 });
 
-test('a touched.3mf that is a link is not followed, and the pass says why instead of dropping it silently', async t => {
+test('a touched.3mf that is a link is not followed and fails the pass instead of downgrading to a single STL', async t => {
   const {pass, inv} = await setup('multicolourlink');
   t.mock.method(console, 'error', () => {});
   const progress = [];
   const result = await runTouchupWorker(inv, pass, {onProgress: p => progress.push(p)});
+  assert.equal(result.status, 'failed');
+  assert.equal(result.model, undefined);
   assert.equal(result.parts, undefined);
-  assert.equal(result.model, join(pass.outDir, 'touched.stl'));
+  assert.equal(result.partColours, undefined);
+  assert.equal(result.reason, 'Counterpart couldn’t keep the multi-part file this pass made. It isn’t a regular file of at most 64 MiB.');
   const said = progress.flatMap(p => p.activity ?? []).filter(entry => entry.kind === 'message' && /couldn’t keep/.test(entry.text));
-  assert.deepEqual(said.map(entry => entry.text), ['Counterpart couldn’t keep the multi-part file this pass made, so it prints as one piece in one colour. It isn’t a regular file of at most 64 MiB.']);
+  assert.deepEqual(said.map(entry => entry.text), ['Counterpart couldn’t keep the multi-part file this pass made. It isn’t a regular file of at most 64 MiB.']);
+});
+
+test('declared multi-part colours without a saved touched.3mf fail instead of downgrading to a single STL', async t => {
+  const {mkdir} = await import('node:fs/promises');
+  t.mock.method(console, 'error', () => {});
+  const root = await tempDir('touchup-missing-3mf-');
+  const pass = await prepareTouchupPass({root, objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
+  const cadDir = join(pass.dir, 'cad');
+  await mkdir(cadDir, {recursive: true});
+  await cadRun(cadDir, 'cad-case-1', 'case', {final: true});
+  const result = await runTouchupWorker(codeInv(pass, codeWorker({status: 'done', summary: 'Two colours.',
+    parts: [{name: 'body', colour: '#111111'}, {name: 'bumper', colour: '#FFD200'}]})), pass);
+  assert.equal(result.status, 'failed');
+  assert.equal(result.model, undefined);
+  assert.equal(result.parts, undefined);
+  assert.equal(result.partColours, undefined);
+  assert.match(result.reason, /multi-part 3MF/);
+});
+
+test('a code pass records purpose.material only when purpose.material_declared is true', async () => {
+  const {mkdir} = await import('node:fs/promises');
+  const root = await tempDir('touchup-code-material-');
+  const declaredPass = await prepareTouchupPass({root: join(root, 'a'), objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
+  await mkdir(join(declaredPass.dir, 'cad'), {recursive: true});
+  await cadRun(join(declaredPass.dir, 'cad'), 'cad-case-1', 'case', {final: true, extra: {purpose: {material: 'TPU', material_declared: true}}});
+  const declared = await runTouchupWorker(codeInv(declaredPass, codeWorker({status: 'done', summary: 'Flexible camera case.'})), declaredPass);
+  assert.equal(declared.status, 'done');
+  assert.equal(declared.material, 'TPU');
+
+  const undeclaredPass = await prepareTouchupPass({root: join(root, 'b'), objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
+  await mkdir(join(undeclaredPass.dir, 'cad'), {recursive: true});
+  await cadRun(join(undeclaredPass.dir, 'cad'), 'cad-case-1', 'case', {final: true, extra: {purpose: {material: 'PLA', material_declared: false}}});
+  const undeclared = await runTouchupWorker(codeInv(undeclaredPass, codeWorker({status: 'done', summary: 'Default holder.'})), undeclaredPass);
+  assert.equal(undeclared.status, 'done');
+  assert.equal(undeclared.material, undefined);
 });
 
 test('a one-colour pass that made no 3MF says nothing about one', async () => {
@@ -431,11 +471,14 @@ test('a code pass whose final run returned project_3mf() keeps that 3MF as its p
   assert.deepEqual(await readFile(result.parts), project, 'the final run\'s own 3MF, not an earlier run\'s');
   assert.deepEqual(result.partColours, [{name: 'bar', colour: '#B0855D'}, {name: 'letters', colour: '#111111'}]);
 
-  // A final run without project_3mf() has no parts; a receipt naming a file outside its run folder is not followed.
+  // A receipt naming a 3MF outside its run folder (or missing) is never followed and fails instead of downgrading to STL.
   const plain = await prepareTouchupPass({root: join(root, 'b'), objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
   await mkdir(join(plain.dir, 'cad'), {recursive: true});
   await cadRun(join(plain.dir, 'cad'), 'cad-holder-1', 'holder', {final: true, extra: {three_mf: join(run, 'dad_sign.3mf')}});
-  assert.equal((await runTouchupWorker(codeInv(plain, codeWorker({status: 'done', summary: 'One colour.'})), plain)).parts, undefined);
+  const escaped = await runTouchupWorker(codeInv(plain, codeWorker({status: 'done', summary: 'One colour.'})), plain);
+  assert.equal(escaped.status, 'failed');
+  assert.equal(escaped.parts, undefined);
+  assert.equal(escaped.model, undefined);
 });
 
 test('a final run that failed, is invalid or has no receipt is never the model; an unselected run never is', async () => {

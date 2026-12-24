@@ -69,7 +69,7 @@ const designFacts = z.object({
   inventory:z.enum(['unknown','partial','reported']), observedAt:z.iso.datetime({offset:true}).optional(),
   volumeMm:z.tuple([dimension,dimension,dimension]).optional(),
   maxC:z.object({nozzle:numberId, bed:numberId, chamber:numberId}).optional(),
-  slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional()}).optional(),
+  slicing:z.object({mixedNozzleDiameters:z.boolean(), sameFlowRequired:z.boolean().optional(), mixedAmsAndExternal:z.boolean().optional()}).optional(),
   amsSlots:numberId.optional(), externalHolders:numberId.optional(),
   tools:z.array(z.object({id:numberId, diameterMm:dimension.max(10), type:inventoryText.optional(), flow:inventoryText.optional(),
     dock:numberId.optional(), slot:numberId.optional()})).max(64).optional(),

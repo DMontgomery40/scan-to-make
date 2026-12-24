@@ -344,6 +344,7 @@ test('filaments.presets, filaments.import, printers.filaments, and printers.setS
   assert.equal(calls.setAmsSlot[0].tray_id, 1);
   assert.equal(calls.setAmsSlot[0].color, '#77EDD780');
   assert.equal(calls.setAmsSlot[0].tray_type, 'PETG');
+  assert.equal(calls.setAmsSlot[0].spool_name, 'Inland PETG - Copy');
   assert.equal(calls.setAmsSlot[0].nozzle_temp_min, 230);
   assert.equal(calls.setAmsSlot[0].nozzle_temp_max, 265);
   assert.ok(slotReply.spools);

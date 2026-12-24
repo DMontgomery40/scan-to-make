@@ -1158,7 +1158,7 @@ export function requestedChange(pass: Pick<Pass, "note" | "trigger">): string | 
 export function passEnding(pass: Pick<Pass, "endedAtMs" | "status">): "finished" | "asked" | "stopped" | undefined {
   if (!pass.endedAtMs) return undefined;
   if (pass.status === "needs_closeup" || pass.status === "needs_file") return "asked";
-  if (pass.status === "capped" || pass.status === "failed" || pass.status === "interrupted") return "stopped";
+  if (pass.status === "capped" || pass.status === "failed" || pass.status === "interrupted" || pass.status === "cancelled") return "stopped";
   return "finished";
 }
 

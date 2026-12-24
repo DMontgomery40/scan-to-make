@@ -534,18 +534,49 @@ async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: Eng
   return {...result, passDir: pass.dir};
 }
 
-/** Queue one pass on its selected design engine. */
+/** Queue one pass on its selected design engine. Aborting while queued settles immediately without waiting for earlier passes. */
 export function runTouchup(input: TouchupInput, deps: TouchupDeps = {}): Promise<TouchupResult & {passDir: string} & Partial<EngineChoice>> {
+  if (input.signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('cancelled'), {name: 'AbortError'}));
+  }
   queuedPasses++;
-  const next = queue.then(async () => {
-    try { return await touchUp(input, deps); }
+  let started = false, cancelled = false;
+  let onAbort: (() => void) | undefined;
+  const prior = queue;
+  let resolveCaller!: (value: TouchupResult & {passDir: string} & Partial<EngineChoice>) => void;
+  let rejectCaller!: (reason?: unknown) => void;
+  const caller = new Promise<TouchupResult & {passDir: string} & Partial<EngineChoice>>((resolve, reject) => {
+    resolveCaller = resolve;
+    rejectCaller = reject;
+  });
+  if (input.signal) {
+    onAbort = () => {
+      if (started || cancelled) return;
+      cancelled = true;
+      queuedPasses--;
+      rejectCaller(Object.assign(new Error('cancelled'), {name: 'AbortError'}));
+    };
+    input.signal.addEventListener('abort', onAbort, {once: true});
+  }
+  const turn = prior.then(async () => {
+    if (onAbort) input.signal?.removeEventListener('abort', onAbort);
+    if (cancelled) {
+      await closeIdleBlender();
+      return;
+    }
+    started = true;
+    let outcome: {ok: true; value: TouchupResult & {passDir: string} & Partial<EngineChoice>} | {ok: false; error: unknown};
+    try { outcome = {ok: true, value: await touchUp(input, deps)}; }
+    catch (error) { outcome = {ok: false, error}; }
     finally {
       queuedPasses--;
       await closeIdleBlender();
     }
+    if (outcome.ok) resolveCaller(outcome.value);
+    else rejectCaller(outcome.error);
   });
-  queue = next.catch(() => undefined);
-  return next;
+  queue = turn.catch(() => undefined);
+  return caller;
 }
 
 /** A batch may finish in Fusion after using Blender: retain the Blender route until the whole queue drains. */
