@@ -508,20 +508,41 @@ test('concurrent starter taps return one project; a deleted starter can be added
  await service.delete(a.id);
  const fresh=await service.addStarter('scan-platform');assert.notEqual(fresh.id,a.id);assert.equal(fresh.print,undefined);
 });
-test('updating a starter’s pinned sha256 invalidates an older cached kit',async t=>{
+test('updating a starter’s pinned sha256 invalidates stale caches, refreshes obsolete projects, and excludes obsolete cache fragments',async t=>{
  const CALIPER_220=model('Vernier Caliper Ruler 220mm COLOR',['Plate 1']);
- let currentCatalog=id=>pinnedCatalog(id);
+ const base=CATALOG.find(item=>item.id==='long-vernier-caliper');
+ const oldEntry={...base,title:'Vernier caliper with depth gauge',instructions:'Old 150 mm + DEPTH GAUGE instructions.',sha256:[sha(COLOR),sha(GAUGE)]};
+ const newEntry={...base,sha256:[sha(COLOR),sha(CALIPER_220)]};
+ let activeEntry=oldEntry;
  let which='old';
- const {service,asked}=await setup(t,async(_input,root)=>which==='old'?caliper(root):downloaded(root,[['Vernier+Caliper+Ruler+150mm+COLOR-02.3mf',COLOR],['Vernier+Caliper+Ruler+220mm+COLOR-02.3mf',CALIPER_220]]),{starter:id=>currentCatalog(id)});
+ const {service,asked,root}=await setup(t,async(_input,r)=>which==='old'?caliper(r):downloaded(r,[['Vernier+Caliper+Ruler+220mm+COLOR-02.3mf',CALIPER_220]]),{starter:id=>id==='long-vernier-caliper'?activeEntry:pinnedCatalog(id)});
  const first=await service.settled((await service.addStarter('long-vernier-caliper')).id);
  assert.equal(first.state,'ready');assert.equal(asked.length,1);
- await service.delete(first.id);
- // Catalog updates the starter's second file from the old gauge to the 220 mm caliper.
- const base=CATALOG.find(item=>item.id==='long-vernier-caliper');
- currentCatalog=id=>id==='long-vernier-caliper'?{...base,sha256:[sha(COLOR),sha(CALIPER_220)]}:pinnedCatalog(id);
- which='new';
- const updated=await service.settled((await service.addStarter('long-vernier-caliper')).id);
- assert.equal(updated.state,'ready');assert.equal(asked.length,2,'stale cached kit invalidated after catalog pins changed');
- assert.deepEqual(updated.files.receipts.map(r=>r.sha256).sort(),[sha(COLOR),sha(CALIPER_220)].sort());
- assert.equal(publicObject(updated).plates.length,2);
+ // Switch catalog to the updated 150 mm + 220 mm pins: tapping the starter refreshes the existing project in place,
+ // updates its title and instructions, reuses the cached 150 mm caliper, and never keeps the obsolete depth gauge.
+ activeEntry=newEntry;which='new';
+ const refreshed=await service.settled((await service.addStarter('long-vernier-caliper')).id);
+ assert.equal(refreshed.id,first.id,'refreshes the existing starter project in place');
+ assert.equal(refreshed.state,'ready');assert.equal(refreshed.title,'Vernier caliper');
+ assert.equal(asked.length,2,'stale project and cached kit invalidated after catalog pins changed');
+ assert.match(asked[1].request,/220 mm/,'refreshed instructions sent to worker');
+ assert.match(asked[1].request,/Already on this computer.*150mm/,'matching 150 mm pin still reused from cache');
+ assert.doesNotMatch(asked[1].request,/DEPTH GAUGE/,'obsolete depth gauge excluded from keptNote');
+ assert.deepEqual(refreshed.files.receipts.map(r=>r.sha256).sort(),[sha(COLOR),sha(CALIPER_220)].sort());
+ assert.equal(publicObject(refreshed).plates.length,2);
+
+ // Legacy republished kit.json without `catalog` is invalidated, and obsolete cache files never leak into a newly republished kit.
+ await service.delete(refreshed.id);
+ const cacheDir=join(root,'starters','makerworld-198362');
+ await writeFile(join(cacheDir,'kit.json'),JSON.stringify({sha256:[sha(COLOR),sha(GAUGE)],republished:true}));
+ const REP_150=model('Vernier Caliper Ruler 150mm COLOR v2',['Plate 1']);
+ const REP_220=model('Vernier Caliper Ruler 220mm COLOR v2',['Plate 1']);
+ const repEntry={...base,sha256:['c'.repeat(64),'d'.repeat(64)]};
+ const repService=await setup(t,async(_input,r)=>downloaded(r,[['Vernier+Caliper+Ruler+150mm+v2.3mf',REP_150],['Vernier+Caliper+Ruler+220mm+v2.3mf',REP_220]]),{
+  starterCache:join(root,'starters'),starter:id=>id==='long-vernier-caliper'?repEntry:pinnedCatalog(id),
+ });
+ const republished=await repService.service.settled((await repService.service.addStarter('long-vernier-caliper')).id);
+ assert.equal(republished.state,'ready');assert.equal(repService.asked.length,1,'legacy republished kit.json without catalog was invalidated');
+ assert.equal(republished.files.receipts.length,2,'obsolete cache files excluded from newly republished kit');
+ assert.deepEqual(republished.files.receipts.map(r=>r.sha256).sort(),[sha(REP_150),sha(REP_220)].sort());
 });
