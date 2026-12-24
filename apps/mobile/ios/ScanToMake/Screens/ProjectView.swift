@@ -1327,6 +1327,7 @@ struct ProjectView: View {
             // bar took the page with it (614 pt on a 402 pt iPhone). There the field and Print each take a row.
             let stacked = typeSize.isAccessibilitySize
             let pendingPhotos = canCorrect ? (store.corrections.availablePhotos(object) ?? []) : []
+            let remainingPhotos = max(0, NewObjectView.photoLimit - pendingPhotos.count)
             VStack(spacing: 8) {
                 if !pendingPhotos.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -1369,7 +1370,7 @@ struct ProjectView: View {
                                         .frame(minWidth: barEdge != nil ? 44 : nil, minHeight: barEdge != nil ? 44 : nil)
                                         .contentShape(.rect)
                                 }
-                                .disabled(working || away)
+                                .disabled(working || away || remainingPhotos == 0)
                                 .accessibilityLabel("Add photos")
                                 .accessibilityIdentifier("attach-photos")
                                 // Dictation is the keyboard's own; nothing here that doesn't do something.
@@ -1410,9 +1411,11 @@ struct ProjectView: View {
     /// Photos for the next change: the Mac keeps them with the project and uses them in its next pass.
     private func attach(_ object: Project, camera: Bool) {
         act {
+            let remaining = max(0, NewObjectView.photoLimit - (store.corrections.availablePhotos(object)?.count ?? 0))
+            guard remaining > 0 else { return object }
             let photos: [ChosenPhoto] = camera
                 ? (try await PhotoSources.takePhoto()).flatMap(MacConnection.keep).map { [$0] } ?? []
-                : try await store.mac.choosePhotos(limit: NewObjectView.photoLimit)
+                : try await store.mac.choosePhotos(limit: remaining)
             guard !photos.isEmpty else { return object }
             try await store.mac.sendChosen(object.id, photos, forMessage: true)
             notice = photos.count == 1 ? "Added a photo. Your Mac uses it in the next change." : "Added \(photos.count) photos. Your Mac uses them in the next change."

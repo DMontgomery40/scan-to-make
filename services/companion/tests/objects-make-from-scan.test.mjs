@@ -633,17 +633,19 @@ test('makeFromScan preserves same-basename inherited and attached photos, handle
   assert.ok(oneSlotPhotos.some(p => p.endsWith('/p_1.jpg')) && oneSlotPhotos.some(p => p.endsWith('/p_23.jpg')));
   assert.ok(oneSlotPhotos.some(p => p.endsWith('/capture/0001.jpg')), `expected 1 capture frame, got ${JSON.stringify(oneSlotPhotos)}`);
 
-  // Remote HTTP collision: uploading a different side.jpg onto a deferred seeded project renames instead of overwriting inherited side.jpg.
+  // Remote HTTP collision: uploading a different side.jpg onto a deferred seeded project immediately (while copy is
+  // in flight) waits for the copy barrier and renames instead of overwriting inherited side.jpg.
   const deferred = await service.makeFromScan(source.id, {kind: 'fit', instructions: 'Remote colliding upload.', deferStart: true});
-  await until(() => store.get(deferred.id), o => o.state === 'new', 'deferred scan copied');
   const remoteBytes = Buffer.concat([jpg, Buffer.from('remote-distinct-side')]);
   const afterCollision = await service.addPhoto(deferred.id, 'side.jpg', remoteBytes, false);
+  assert.equal(afterCollision.state, 'new', 'upload waited for scan copy to finish');
   assert.ok(afterCollision.photos.includes('side.jpg'), 'inherited side.jpg kept');
   assert.ok(afterCollision.photos.includes('side-2.jpg'), `distinct remote upload renamed in ${JSON.stringify(afterCollision.photos)}`);
   assert.ok((afterCollision.requestPhotos ?? []).includes('side-2.jpg'), 'renamed upload recorded in requestPhotos');
-  // Repeating the identical bytes of the same name is idempotent.
-  const idempotent = await service.addPhoto(deferred.id, 'side-2.jpg', remoteBytes, false);
+  // Replaying the original request (`side.jpg` with identical bytes) is idempotent and does not create `side-3.jpg`.
+  const idempotent = await service.addPhoto(deferred.id, 'side.jpg', remoteBytes, false);
   assert.equal(idempotent.photos.length, afterCollision.photos.length);
+  assert.ok(!idempotent.photos.includes('side-3.jpg'));
 });
 
 test('Try Again after an initial pass failure still protects requestPhotos over 24 inherited photos', async t => {

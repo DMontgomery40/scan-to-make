@@ -767,6 +767,8 @@ export class ObjectService {
   readonly #expiredConfirmations = new Set<string>();
   /** One action at a time per object, so a double tap can't start the same work twice. */
   readonly #gates = new Map<string, Promise<unknown>>();
+  /** In-flight `#bringScan` copy promises per seeded project so concurrent `addPhoto` calls wait before inspecting/writing `photos/`. */
+  readonly #bringing = new Map<string, Promise<unknown>>();
   #closed = false;
   constructor(deps: ObjectServiceDeps) {
     this.#deps = deps;
@@ -1216,7 +1218,9 @@ export class ObjectService {
       // Busy while the files come: nothing can start, change or delete it halfway, and a restart says it was interrupted.
       const seeded = await this.#deps.store.update(created.id, o => ({...o, state: 'touching-up', progress: bringingScan(title), scanFrom: {id: sourceId, title}, inherited: inheritHistory(source, title)}));
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: seeded.id, data: {keys: ['created']}});
-      void this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart})).catch(() => undefined);
+      const bring = this.#gate(seeded.id, () => this.#bringScan(seeded.id, {deferStart: request.deferStart})).catch(() => undefined);
+      this.#bringing.set(seeded.id, bring);
+      void bring.finally(() => { if (this.#bringing.get(seeded.id) === bring) this.#bringing.delete(seeded.id); });
       return this.#emitChanged(seeded);
     });
   }
@@ -2364,14 +2368,26 @@ export class ObjectService {
 
   /** Photos are welcome at any time; one added while a pass runs is used by the next pass ("late photos"). */
   async addPhoto(id: string, name: string, bytes: Buffer, forMessage = false): Promise<StmObject> {
+    await this.#bringing.get(id)?.catch(() => undefined);
     const current = await this.get(id);
-    const existing = current.photos.find(p => p.toLowerCase() === name.toLowerCase());
-    let targetName = name;
-    if (existing) {
-      const prior = await readFile(join(this.dir(id), 'photos', existing)).catch(() => undefined);
+    const ext = extname(name).toLowerCase();
+    const baseStem = basename(name, extname(name)).toLowerCase();
+    // Check both the exact name and any collision-renamed siblings (`stem-N.ext`) so replaying the original
+    // upload request with identical bytes stays idempotent instead of creating duplicates (`side-3.jpg`, …).
+    const sameNameOrSibling = current.photos.filter(p => {
+      const pLower = p.toLowerCase();
+      if (pLower === name.toLowerCase()) return true;
+      if (extname(pLower) !== ext) return false;
+      const pStem = basename(pLower, ext);
+      return pStem.startsWith(`${baseStem}-`) && /^[0-9]+$/.test(pStem.slice(baseStem.length + 1));
+    });
+    for (const candidate of sameNameOrSibling) {
+      const prior = await readFile(join(this.dir(id), 'photos', candidate)).catch(() => undefined);
       if (prior && prior.equals(bytes)) return current;
-      targetName = photoName(name, current.photos);
     }
+    const targetName = current.photos.some(p => p.toLowerCase() === name.toLowerCase())
+      ? photoName(name, current.photos)
+      : name;
     await this.#deps.store.addFile(id, 'photos', targetName, bytes);
     return this.#emitChanged(await this.#deps.store.update(id, o => {
       if (o.photos.includes(targetName)) return o;
@@ -2426,7 +2442,9 @@ export class ObjectService {
       const waiting = await this.#deps.store.update(id, o => ({...o, state: 'touching-up', failure: undefined, progress: bringingScan(object.scanFrom!.title)}));
       this.#changed(waiting);
       // After this start's own turn: the copy runs in this project's gate, like the first one.
-      void this.#gate(id, () => this.#bringScan(id)).catch(() => undefined);
+      const bring = this.#gate(id, () => this.#bringScan(id)).catch(() => undefined);
+      this.#bringing.set(id, bring);
+      void bring.finally(() => { if (this.#bringing.get(id) === bring) this.#bringing.delete(id); });
       return waiting;
     }
     // A declared walk-around starts only with its own manifest, once every image is here. None of it here yet: the
