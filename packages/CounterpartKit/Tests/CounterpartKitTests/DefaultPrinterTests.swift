@@ -170,6 +170,21 @@ final class DefaultPrinterTests: XCTestCase {
         XCTAssertGreaterThan(height(picker(change)), idle, "why it wasn't saved is on screen")
     }
 
+    /// The menu is the whole row, not only the printer's name at its end: its control is as wide as the row.
+    @MainActor func testTheWholeRowIsTheMenuAndSaysTheDefault() {
+        func picker(_ change: DefaultPrinterChange = .init(), saved: String? = "current") -> DefaultPrinterPicker {
+            DefaultPrinterPicker(printers: two, saved: saved, change: change) { _ in }
+        }
+        XCTAssertEqual(picker().shown, "P1S")
+        XCTAssertEqual(picker(saved: "gone").shown, "Choose a printer")
+        var change = DefaultPrinterChange()
+        _ = change.begin("h3c", saved: "current")
+        XCTAssertEqual(picker(change).shown, "H3C", "the row shows the choice being saved")
+
+        let host = NSHostingView(rootView: VStack(alignment: .leading) { picker() })
+        XCTAssertGreaterThan(host.sizeThatFitsWidth(900), 890, "the row takes the width it is given")
+    }
+
     @MainActor func testItIsOfferedOnlyWhenThereIsAChoiceAndTellsTwinsApart() {
         XCTAssertFalse(DefaultPrinterPicker.isUseful(printers: [], saved: "current"))
         XCTAssertFalse(DefaultPrinterPicker.isUseful(printers: [two[0]], saved: "current"))
@@ -182,3 +197,12 @@ final class DefaultPrinterTests: XCTestCase {
     }
     #endif
 }
+
+#if canImport(AppKit)
+private extension NSHostingView {
+    /// The width this view takes when offered `width`.
+    func sizeThatFitsWidth(_ width: CGFloat) -> CGFloat {
+        NSHostingController(rootView: rootView).sizeThatFits(in: CGSize(width: width, height: 400)).width
+    }
+}
+#endif

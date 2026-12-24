@@ -114,6 +114,7 @@ struct SettingsView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(role: .confirm) { dismiss() } } }
             .navigationDestination(for: String.self) { page in
                 if page == "about" { AboutView() }
+                else if page == "whats-new" { WhatsNewView(store: store).navigationBarTitleDisplayMode(.inline) }
                 else if page == "filament-library" { FilamentLibraryView(store: store) }
                 // A Mac that keeps every setting shows this iPhone's and its own switches; an older one, these.
                 else if macSettings.settings?.isFull == true { MacNotificationSettings(model: macSettings) }
@@ -416,6 +417,8 @@ struct AboutView: View {
             }
 
             Section {
+                NavigationLink(value: "whats-new") { SettingsRow(symbol: "sparkles", tint: .filament, title: "What’s New") }
+                    .accessibilityIdentifier("whats-new-row")
                 Button { openURL(CounterpartIdentifiers.docsSite) } label: {
                     SettingsLinkRow(symbol: "globe", tint: .blue, title: CounterpartIdentifiers.docsSite.host() ?? "Website", detail: nil)
                 }

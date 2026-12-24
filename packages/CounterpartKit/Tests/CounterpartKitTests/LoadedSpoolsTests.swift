@@ -287,6 +287,62 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertNotEqual(String(describing: said), String(describing: unsaid))
     }
 
+    // MARK: - Where the spools sit, and how their colours are drawn
+
+    private func dock(_ n: Int, _ flow: String = "Standard") -> PrinterFilament {
+        .init(slot: 27 + n, colour: "#102030", material: "PLA", name: "PLA Basic \(n)", filamentId: "GFA00", destinationId: "h3c",
+              label: "AMS-3H \(n) · 0.4 mm \(flow)", feed: "ams")
+    }
+    private let outside = PrinterFilament(slot: 248, colour: "#00000000", material: "TPU", name: "Clear TPU", filamentId: "GFU00", destinationId: "h3c",
+                                          label: "8-Ext", feed: "external")
+
+    func testNineDocksKeepTheirPlacesAndTheExternalSpoolStaysApart() {
+        // Reported out of order, with two docks blocked.
+        let blocked = [3, 8].map { UnavailableSpool(slot: 27 + $0, label: "AMS-3H \($0) · 0.6 mm High Flow", feed: "ams", destinationId: "h3c", reason: reason) }
+        let places = SpoolPlaces(.init(filaments: [outside] + [9, 1, 2, 4, 5, 6, 7].map { dock($0) }, unavailable: blocked))
+        XCTAssertEqual(places.rack.map(\.label), (1...9).map { "AMS-3H \($0)" }, "every dock, in the rack's own order")
+        XCTAssertEqual(places.rack.filter { $0.blocked != nil }.map(\.slot), [30, 35])
+        XCTAssertEqual(places.rack[0].nozzle, "0.4 Std")
+        XCTAssertEqual(places.rack[2].nozzle, "0.6 HF")
+        XCTAssertNil(places.rack[2].name, "nothing is made up for a spool the printer can't name")
+        XCTAssertEqual(places.columns, 3)
+        XCTAssertEqual(places.external.map(\.label), ["8-Ext"], "neither dropped nor among the docks")
+        XCTAssertEqual(places.external.first?.opacity, .clear)
+    }
+
+    func testABlockedOrOnlyExternalSpoolIsStillShown() {
+        let blocked = UnavailableSpool(slot: 254, label: "External", feed: "external", destinationId: "p1s", reason: reason)
+        let places = SpoolPlaces(.init(unavailable: [blocked]))
+        XCTAssertTrue(places.rack.isEmpty); XCTAssertEqual(places.external.map(\.slot), [254])
+        XCTAssertFalse(places.isEmpty)
+        XCTAssertTrue(SpoolPlaces(.init()).isEmpty)
+        let four = (0..<4).map { PrinterFilament(slot: $0, colour: "#ffffff", material: "PLA", name: "PLA", filamentId: "", destinationId: "p1s", label: "A\($0 + 1)", feed: "ams") }
+        XCTAssertEqual(SpoolPlaces(.init(filaments: four)).columns, 4, "an ordinary AMS stays one row")
+    }
+
+    func testTheSpoolInUseIsFoundByNumberOrLabel() {
+        let places = SpoolPlaces(.init(filaments: (1...9).map { dock($0) } + [outside]))
+        for said in ["34", "AMS-3H 7", "AMS-3H 7 · 0.4 mm Standard"] { XCTAssertEqual(places.inUse(said)?.slot, 34, said) }
+        XCTAssertEqual(places.inUse("8-Ext")?.slot, 248)
+        XCTAssertNil(places.inUse(nil)); XCTAssertNil(places.inUse("")); XCTAssertNil(places.inUse("99"))
+    }
+
+    func testOnlyANozzleIsSplitFromALabel() {
+        XCTAssertEqual(SpoolPlaces.split("AMS-3H 2 · 0.4 mm High Flow").nozzle, "0.4 HF")
+        XCTAssertEqual(SpoolPlaces.split("Dock 1 · 0.6 mm").nozzle, "0.6")
+        XCTAssertEqual(SpoolPlaces.split("Dock 1 · 0.4 mm TPU 2.85").nozzle, "0.4 TPU 2.85", "an unknown kind is kept in full")
+        for whole in ["A1", "8-Ext", "Left · AMS"] {
+            XCTAssertEqual(SpoolPlaces.split(whole).label, whole); XCTAssertNil(SpoolPlaces.split(whole).nozzle)
+        }
+    }
+
+    func testEachOpacityIsDrawnItsOwnWay() {
+        let opaque = FilamentSwatchStyle(.opaque), translucent = FilamentSwatchStyle(.translucent), clear = FilamentSwatchStyle(.clear)
+        XCTAssertEqual(opaque.tint, 1); XCTAssertFalse(opaque.showsBackdrop)
+        XCTAssertEqual(translucent.tint, 0.55); XCTAssertTrue(translucent.showsBackdrop && translucent.glossyRim)
+        XCTAssertEqual(clear.tint, 0, "#00000000 never paints black"); XCTAssertTrue(clear.showsBackdrop && clear.glossyRim)
+    }
+
     #if canImport(AppKit)
     @MainActor func testEveryLoadingNoteTakesUpRoom() {
         func height(_ notes: [SpoolLoadingNote]) -> CGFloat {
@@ -297,6 +353,25 @@ final class LoadedSpoolsTests: XCTestCase {
         XCTAssertGreaterThan(height([short]), 20)
         XCTAssertGreaterThan(height([long]), height([short]) + 20, "a long one wraps, never cut off")
         XCTAssertGreaterThan(height([short, long]), height([long]) + 20)
+    }
+
+    @MainActor func testAClearSpoolIsNeverDrawnBlack() throws {
+        /// The disc's average red, green and blue, 0…1.
+        func average(_ opacity: FilamentOpacity, _ red: Double, _ green: Double, _ blue: Double) throws -> [Double] {
+            let renderer = ImageRenderer(content: FilamentSwatch(red: red, green: green, blue: blue, opacity: opacity, size: 48))
+            let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+            var sums = [0.0, 0, 0], count = 0.0
+            for x in 14..<34 { for y in 14..<34 {
+                let colour = try XCTUnwrap(image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                sums[0] += colour.redComponent; sums[1] += colour.greenComponent; sums[2] += colour.blueComponent; count += 1
+            } }
+            return sums.map { $0 / count }
+        }
+        XCTAssertLessThan(try average(.opaque, 0, 0, 0)[0], 0.05)
+        XCTAssertGreaterThan(try average(.clear, 0, 0, 0)[0], 0.5)
+        let pink = try average(.translucent, 1, 0.3, 0.6), solid = try average(.opaque, 1, 0.3, 0.6)
+        XCTAssertGreaterThan(pink[0], pink[1] + 0.2, "still reads pink")
+        XCTAssertGreaterThan(pink[1], solid[1] + 0.08, "and lighter than the solid colour")
     }
 
     @MainActor func testEveryBlockedSpoolAndItsReasonTakesUpRoom() async throws {

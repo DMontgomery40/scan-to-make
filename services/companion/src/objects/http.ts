@@ -31,6 +31,8 @@ const PATH = /^\/v1\/objects(?:\/([0-9a-f-]{36})(?:\/(scan|model|ask|plate-selec
 const PRINTER_CAMERA = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/camera\.jpg$/;
 /** Settings -> Printers: the printer MCP's connection (`route`) and which MCP a printer uses (`mcp`). */
 const PRINTER_CHOICE = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/(route|mcp|default)$/;
+const PRINTER_FILAMENTS = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/filaments$/;
+const PRINTER_SLOT = /^\/v1\/objects\/printers\/([A-Za-z0-9_-]{1,256})\/slot$/;
 const FILAMENT_ITEM = /^\/v1\/filaments\/([^/]+)$/;
 const SETTINGS: RemoteScope = 'projects:write';
 
@@ -292,6 +294,24 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 201, {object: shown(await service.makePlate(parsed.data))});
         }
+        if (url.pathname === '/v1/filaments/presets') {
+          if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(READ);
+          const parsed = parameters['filaments.presets'].safeParse({
+            ...(url.searchParams.get('destinationId') ? {destinationId: url.searchParams.get('destinationId')!} : {}),
+            ...(url.searchParams.get('material') ? {material: url.searchParams.get('material')!} : {}),
+            ...(url.searchParams.get('query') ? {query: url.searchParams.get('query')!} : {}),
+          });
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.filamentPresets(parsed.data));
+        }
+        if (url.pathname === '/v1/filaments/import') {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(SETTINGS);
+          const parsed = parameters['filaments.import'].safeParse(await json<unknown>(request));
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.importFilamentPresets(parsed.data));
+        }
         if (url.pathname === '/v1/filaments') {
           if (request.method === 'GET') {
             await authorize(READ);
@@ -310,6 +330,22 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const parsed = parameters['filaments.remove'].safeParse({id: filamentItem[1]});
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 200, {spools: await service.spareFilaments({remove: parsed.data.id})});
+        }
+        const printerFilamentsMatch = PRINTER_FILAMENTS.exec(url.pathname);
+        if (printerFilamentsMatch) {
+          if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(PRINT);
+          return send(response, 200, await service.printerFilaments(printerFilamentsMatch[1]!));
+        }
+        const printerSlotMatch = PRINTER_SLOT.exec(url.pathname);
+        if (printerSlotMatch) {
+          if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
+          await authorize(PRINT); await authorize(SETTINGS);
+          const input = await json<unknown>(request);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.hasOwn(input, 'destinationId')) throw new HttpFailure(400, 'invalid-request');
+          const parsed = parameters['printers.setSlot'].safeParse({...input, destinationId: printerSlotMatch[1]!});
+          if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
+          return send(response, 200, await service.setPrinterSlot(parsed.data));
         }
         const printerCamera = PRINTER_CAMERA.exec(url.pathname);
         if (printerCamera) {

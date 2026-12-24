@@ -201,7 +201,7 @@ export function dispatchIdentity(printed: unknown, slicedPath: string): Dispatch
 function runSlicer(configured: PrinterSlicer | undefined, requested: PrinterSlicer | undefined, threeMf: boolean): PrinterSlicer {
   const slicer: PrinterSlicer = {...configured, ...requested};
   if (threeMf) {
-    for (const key of ['loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
+    for (const key of ['loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName', 'quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType'] as const) {
       if (requested?.[key] === undefined) delete slicer[key];
     }
   }
@@ -392,6 +392,38 @@ export class PrinterHandoffRunner {
     });
   }
 
+  /** Read installed slicer system and user filament presets with editable defaults (`counterpart_filament_presets`). */
+  async filamentPresets(input: {material?: string; query?: string} = {}, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast: shared});
+      if (!session.hasTool('counterpart_filament_presets')) fail('filament-presets-unavailable');
+      const selection = this.#config.selection;
+      const args = {
+        ...defined(routeArgs(this.#config)),
+        bambu_model: selection?.model,
+        nozzle_diameter: selection?.nozzleDiameterMm === undefined ? undefined : String(selection.nozzleDiameterMm),
+        ...(input.material ? {material: input.material} : {}),
+        ...(input.query ? {query: input.query} : {}),
+      };
+      return resultValue(await call(session, 'counterpart_filament_presets', args, {...(signal ? {signal} : {}), failFast: shared}));
+    });
+  }
+
+  /** Declare a non-RFID AMS or external slot on the printer (`set_ams_slot`). */
+  async setAmsSlot(input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.#use(async (session, shared) => {
+      await session.connect({...(signal ? {signal} : {}), failFast: shared});
+      if (!session.hasTool('set_ams_slot')) fail('slot-declare-unsupported');
+      const selection = this.#config.selection;
+      const args = {
+        ...defined(routeArgs(this.#config)),
+        bambu_model: selection?.model,
+        ...input,
+      };
+      return resultValue(await call(session, 'set_ams_slot', args, {...(signal ? {signal} : {}), failFast: shared}));
+    });
+  }
+
   /**
    * The MCP's per-part spool proposal (`counterpart_propose_filaments`): which loaded spool prints each of the
    * model's colours, with the MCP's own words for each spool and part; with `chosen`, the person's spools checked
@@ -547,9 +579,11 @@ export class PrinterHandoffRunner {
     const alreadySliced = plate?.sliced === true;
     if (alreadySliced && slicer.pauseAtLayers?.length)
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced, so its layer pauses are the ones it was sliced with. Share the designer’s editable 3MF to add a pause.');
-    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
+    if (alreadySliced && ((slicer.repetitions ?? 1) !== 1 || ['quality', 'strength', 'layerHeightMm', 'wallLoops', 'sparseInfillDensity', 'enableSupport', 'supportType', 'loadFilaments', 'customFilaments', 'filamentProfile', 'filamentColours', 'filamentNozzles', 'templateName'].some(key => Object.hasOwn(input.slicer ?? {}, key))))
       throw new PrinterMcpError('published-sliced-settings', undefined, 'This file is already sliced. Share the designer’s editable 3MF to change its slicing settings or copies.');
     if (slicer.filamentNozzles && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'filament_nozzles')))
+      fail('filament-selection-unsupported');
+    if (slicer.customFilaments && (alreadySliced || !Object.hasOwn(session.getTool('slice_stl').inputSchema.properties ?? {}, 'custom_filaments')))
       fail('filament-selection-unsupported');
     if (slicer.filamentColours) {
       const sliceProperties = session.getTool('slice_stl').inputSchema.properties ?? {};
@@ -591,6 +625,7 @@ export class PrinterHandoffRunner {
       slicer_profile: slicer.profile,
       filament_profile: slicer.filamentProfile,
       load_filaments: slicer.loadFilaments,
+      custom_filaments: slicer.customFilaments,
       filament_colours: slicer.filamentColours,
       filament_nozzles: slicer.filamentNozzles,
       template_name: slicer.templateName,

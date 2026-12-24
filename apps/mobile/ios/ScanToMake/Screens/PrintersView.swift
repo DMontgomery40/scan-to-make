@@ -7,8 +7,14 @@ struct PrintersView: View {
     @Environment(AppModel.self) private var app
     let store: ProjectsStore
     @Environment(\.dismiss) private var dismiss
-    @State private var path: [PrinterLink] = []
+    @State private var path: [PrinterLink]
     @State private var adding = false
+
+    /// `opening`: the page it opens on, with Back to the printers.
+    init(store: ProjectsStore, opening: PrinterLink? = nil) {
+        self.store = store
+        _path = State(initialValue: opening.map { [$0] } ?? [])
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -119,7 +125,7 @@ struct PrinterRow: View {
                     if store.showsAsDefault(printer) { DefaultPrinterTag() }
                 }
                 Text(PrinterWords.state(printer, store: store)).font(.subheadline).foregroundStyle(printer.isReady == true ? Color.okGreen : .secondary)
-                if let loaded = store.spools[printer.id], loaded.slotCount != nil { SpoolDots(loaded: loaded, size: 14) }
+                if let loaded = store.spools[printer.id], !SpoolPlaces(loaded).isEmpty { SpoolDots(loaded: loaded, size: 14) }
                 if let update = printer.capabilities?.update?.message {
                     Label(update, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.filament)
                 }
@@ -197,7 +203,7 @@ struct PrinterDetailView: View {
                     }
 
                     PanelTitle("Filament")
-                    filamentCard(printer).padding(.horizontal, 16)
+                    PrinterFilamentCard(store: store, printer: printer, inUse: job?.print?.live?.activeFilament?.slot).padding(.horizontal, 16)
 
                     // Settings → Printers on the Mac, here: which MCP and which connection. Hidden on a Mac without them.
                     if store.macCapabilities.contains("printerChoices") {
@@ -242,6 +248,14 @@ struct PrinterDetailView: View {
         .task(id: "\(id)#\(printer?.hasCamera == true)#\(scenePhase)#\(fullScreen)#\(budget)") {
             guard scenePhase == .active, printer?.hasCamera == true else { return }
             await feed.run(app.companion, printer: id, every: fullScreen ? 3 : 10, budget: budget)
+        }
+        // Opened from Settings there is no Printers sheet reading the spools, so the page reads its own printer's.
+        .task(id: "\(id)#\(printer?.isOffline == false)#\(scenePhase)#\(store.macCapabilities.contains("printerFilaments"))") {
+            guard scenePhase == .active, printer?.isOffline == false else { return }
+            while !Task.isCancelled {
+                await store.loadSpools(only: id)
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
     }
 
@@ -331,58 +345,6 @@ struct PrinterDetailView: View {
             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
         }
         .buttonStyle(.plain)
-    }
-
-    @ViewBuilder private func filamentCard(_ printer: PrinterDestination) -> some View {
-        let loaded = store.spools[printer.id] ?? .init()
-        loadedCard(printer, spools: loaded.filaments, blocked: loaded.hasBlocked)
-        if loaded.hasBlocked {
-            UnavailableSpools(loaded.unavailable, problem: loaded.problem)
-                .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        }
-    }
-
-    @ViewBuilder private func loadedCard(_ printer: PrinterDestination, spools: [PrinterFilament], blocked: Bool) -> some View {
-        // The progress report names the spool in use by its slot index ("1") or its label ("A1"); show it by the MCP's own label.
-        let inUse = job?.print?.live?.activeFilament?.slot
-        let inUseSpool = spools.first { inUse == String($0.slot) || (inUse != nil && inUse == $0.label) }
-        if printer.capabilities?.filaments == "none" {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "questionmark.circle").font(.title3).foregroundStyle(.secondary)
-                Text("\(printer.name) doesn't report its filament. You'll pick what's loaded when you print.")
-                    .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        } else if spools.count > 1 {
-            // Nine don't fit across a phone: they wrap.
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 8, alignment: .top)], spacing: 14) {
-                ForEach(spools.filter { !$0.isExternal }) { spool in
-                    VStack(spacing: 6) {
-                        SpoolDot(color: spool.color, size: 40, selected: spool.slot == inUseSpool?.slot)
-                        Text(spool.slotLabel).font(.caption.weight(.semibold))
-                        Text(spool.spoolName).font(.caption2).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-            }
-            .padding(.vertical, 16).padding(.horizontal, 8)
-            .glassEffect(.regular, in: .rect(cornerRadius: 24))
-            .overlay(alignment: .topTrailing) { if let inUseSpool { Text("\(inUseSpool.slotLabel) in use").font(.caption2.weight(.bold)).foregroundStyle(Color.filament).padding(10) } }
-        } else if let loaded = spools.first {
-            HStack(spacing: 12) {
-                SpoolDot(color: loaded.color, size: 36)
-                Text(loaded.spoolName).font(.body.weight(.medium))
-                Spacer()
-            }
-            .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        } else if !blocked {
-            // The Mac reports a printer's spools for a project's print sheet; there's no printer-only route yet.
-            Text("Its filament shows here once you open Print for a project on \(printer.name).")
-                .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16).glassEffect(.regular, in: .rect(cornerRadius: 24))
-        }
     }
 }
 

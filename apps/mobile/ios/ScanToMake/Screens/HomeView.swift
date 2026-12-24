@@ -14,6 +14,8 @@ struct HomeView: View {
     let query: String
     @Binding var showArchived: Bool
     let searched: [Project]
+    /// Nil where there is nothing to combine, or no printer that can.
+    var printTogether: (() -> Void)?
     @Environment(\.projectBarEdge) private var barEdge
 
     /// Why a search found this project, when its title doesn't say (U10).
@@ -86,6 +88,10 @@ struct HomeView: View {
                         HomeSection("Needs you") {
                             ForEach(needsYou) { project in NeedsYouCard(store: store, project: project) { openProject(project.id) }.searchReason(reason(project)) }
                         }
+                    }
+                    if let printTogether, query.isEmpty {
+                        Button(action: printTogether) { PrintTogetherLabel().padding(16).glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22)) }
+                            .buttonStyle(.plain).accessibilityIdentifier("home-print-together")
                     }
                     if !grid.isEmpty { HomeSection("All projects") { projectGrid(grid) } }
                     if !done.isEmpty { HomeSection("Done") { projectGrid(done) } }
@@ -233,7 +239,7 @@ struct NowPrintingCard: View {
                 else if !store.away { ProgressView().progressViewStyle(.linear).tint(words.phase.color) }
                 if let filament = live?.activeFilament, let spool = filament.spoolName {
                     HStack(spacing: 6) {
-                        if let color = hexColor(filament.color) { SpoolDot(color: color, size: 14) }
+                        if hexColor(filament.color) != nil { SpoolDot(hex: filament.color, name: spool, size: 14) }
                         Text(spool).font(.caption).foregroundStyle(.secondary)
                     }
                 }

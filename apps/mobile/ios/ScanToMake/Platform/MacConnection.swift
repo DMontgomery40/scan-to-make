@@ -25,6 +25,31 @@ typealias MacError = CompanionError
     func printers() async throws -> PrinterCatalog { try await client.printers() }
     func setDefaultPrinter(_ destinationId: String) async throws -> PrinterCatalog { try await client.setDefaultPrinter(destinationId) }
     func filaments(_ id: String) async throws -> LoadedSpools { try await client.filaments(id) }
+    /// What a printer has loaded, asked of the printer itself (`printerFilaments`).
+    func printerFilaments(_ destinationId: String) async throws -> LoadedSpools { try await client.printerFilaments(destinationId: destinationId) }
+    /// Declares what is in a slot, or that it is empty (`printerSlotDeclare`).
+    func setPrinterSlot(_ destinationId: String, _ address: SpoolSlotAddress, library: String?) async throws -> LoadedSpools? {
+        try await client.setPrinterSlot(destinationId: destinationId, amsId: address.amsId, trayId: address.trayId, external: address.external,
+                                        nozzle: address.nozzle, libraryFilamentId: library, clear: library == nil)
+    }
+    func filamentPresets(destinationId: String? = nil) async throws -> FilamentPresetsCatalog { try await client.filamentPresets(destinationId: destinationId) }
+    func importFilamentPresets(destinationId: String? = nil) async throws -> (spools: [SpareFilament], imported: Int) {
+        try await client.importFilamentPresets(destinationId: destinationId)
+    }
+    /// The slice estimate for exactly what Print will send. `CompanionClient.estimate` doesn't take Filament Library
+    /// filaments, and a preview without them would show another filament's time and temperatures.
+    func estimate(_ id: String, destinationId: String?, choice: PrintChoice, overrideDefaults: Bool) async throws -> SliceEstimate {
+        try await client.request("POST", "/v1/objects/\(id)/estimate", json: Self.estimateBody(destinationId: destinationId, choice: choice, overrideDefaults: overrideDefaults),
+                                 as: SliceEstimate.self, timeout: 640)
+    }
+    nonisolated static func estimateBody(destinationId: String?, choice: PrintChoice, overrideDefaults: Bool) -> [String: Any] {
+        var body = choice.body
+        // Print's own words: the earlier print isn't running, and which sliced file to send.
+        body["checked"] = nil; body["sliceSha256"] = nil; body["designId"] = nil; body["printCheckId"] = nil
+        if let destinationId { body["destinationId"] = destinationId }
+        if overrideDefaults { body["quality"] = choice.quality.rawValue; body["strength"] = choice.strength.rawValue }
+        return body
+    }
     func colourMapping(_ id: String) async throws -> ColourMapping { try await client.colourMapping(id) }
     func passActivity(_ id: String, index: Int) async throws -> [StmObject.Activity] { try await client.passActivity(id, index: index) }
     func selectPrinter(_ id: String, destinationId: String) async throws -> StmObject { try await client.selectPrinter(id, destinationId: destinationId) }
