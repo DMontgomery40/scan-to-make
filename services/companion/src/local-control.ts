@@ -41,6 +41,7 @@ function logRefusal(method: string | undefined, error: unknown) {
 
 /** Methods allowed past the usual 10 s connection deadline. */
 export function methodDeadlineMs(method: ControlMethod, params: unknown): number | undefined {
+  if (method === 'filaments.identify') return 120_000;
   if (method === 'objects.correct') return 25_000; // a completion classification is bounded to 20 s
   // A model file of up to 64 MB is read, hashed, inspected and kept twice (original and current).
   if (method === 'objects.addFile') return 120_000;

@@ -206,11 +206,12 @@ export interface WorkerRun {
   sessionCwd?: string; limit?: WorkerLimit; resultEvent?: ResultEvent; worker?: TouchupResult['worker']; toolCalls: number; stopReason?: string; stderrTail: string;
   exitCode: number | null; error?: NodeJS.ErrnoException; seconds: number; publicText: (text: string) => string;
 }
-export type ProjectWorker = ((inv: TouchupInvocation, opts: {timeoutMs?: number; inactivityMs?: number; maxToolCalls?: number; onProgress?: (progress: TouchupProgress) => void; signal?: AbortSignal}) => Promise<WorkerRun>)
+export type ProjectWorker = ((inv: TouchupInvocation, opts: {visionImage?: string; timeoutMs?: number; inactivityMs?: number; maxToolCalls?: number; onProgress?: (progress: TouchupProgress) => void; signal?: AbortSignal}) => Promise<WorkerRun>)
   /** false when this worker can't drive the person's browser (`--chrome`): only Claude Code can. */
   & {browser?: boolean};
 
 export async function runClaudeWorker(inv: TouchupInvocation, opts: {
+  streamInput?: string;
   spawn?: typeof nodeSpawn; timeoutMs?: number; inactivityMs?: number; maxToolCalls?: number; onProgress?: (progress: TouchupProgress) => void; signal?: AbortSignal;
 } = {}): Promise<WorkerRun> {
   if (opts.signal?.aborted) return {toolCalls: 0, stopReason: 'cancelled', stderrTail: '', exitCode: null, seconds: 0, publicText: text => text};
@@ -220,7 +221,11 @@ export async function runClaudeWorker(inv: TouchupInvocation, opts: {
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
   const publicText = (text: string) => publicTouchupText(text, {...inv.env, ...inv.mcpConfig.mcpServers.printer?.env, ...inv.redactionEnv});
-  const child = spawn(inv.command, inv.args, {cwd: inv.cwd, env: inv.env, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+  const child = spawn(inv.command, inv.args, {cwd: inv.cwd, env: inv.env, detached: true, stdio: [opts.streamInput ? 'pipe' : 'ignore', 'pipe', 'pipe']});
+  if (opts.streamInput) {
+    child.stdin?.on('error', () => {});
+    child.stdin?.end(opts.streamInput);
+  }
   const group = reapWorkerGroup(child);
   let toolCalls = 0, lastText: string | undefined, resultEvent: ResultEvent | undefined, stopReason: string | undefined, stderrTail = '';
   let worker: TouchupResult['worker'], sessionId: string | undefined, limit: WorkerLimit | undefined;

@@ -77,6 +77,7 @@ export const parameters = {
   'modelAccess.get': empty,
   'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelPreferenceSchema}),
   'modelAccess.check': z.strictObject({revision:z.uuid()}),
+  'health': empty,
   'status.get': empty,
   'app.prepareUpdate': empty,
   'jobs.active': empty,
@@ -166,6 +167,10 @@ export const parameters = {
   'cad.setup': empty,
   'settings.get': empty,
   'filaments.list': empty,
+  'filaments.identify': z.strictObject({
+    path:z.string().min(1).max(4096).startsWith('/').regex(/\.(jpe?g|png|webp|heic)$/i),
+    destinationId:z.string().min(1).max(256).optional(),
+  }),
   'filaments.presets': z.strictObject({
     destinationId: z.string().min(1).max(256).optional(),
     material: z.string().max(48).optional(),

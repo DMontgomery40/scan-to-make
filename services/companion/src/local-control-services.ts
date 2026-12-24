@@ -206,13 +206,14 @@ export function createControlDispatcher(services: ControlServices) {
           if(!services.printerCheck)throw new ControlFailure('unavailable');
           return services.printerCheck.get(parameters[method].parse(raw).start);
         }
+        case 'health':
         case 'status.get': {
           // Never waits on a probe: a capability whose check is still running is false and named in `checking`,
           // so the first status after an update answers at once (#751) and a later one has the settled value.
           const reconstruction = services.objects ? reconstructionReadinessNow() : {ok:false};
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
           pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:!!capture?.scanProcessing,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
-            objectsCreate:!!services.objects,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
+            filamentPhotoScan:!!services.objects,objectsCreate:!!services.objects,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
             events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
         }
@@ -379,7 +380,7 @@ export function createControlDispatcher(services: ControlServices) {
         }
         case 'objects.selectPlate': case 'objects.answerAsk': case 'objects.answerReconstruction': case 'objects.duplicate': case 'objects.makeFromScan': case 'objects.locate': case 'objects.list': case 'objects.printers': case 'objects.filaments': case 'objects.colourMapping': case 'objects.selectPrinter': case 'objects.get': case 'objects.passActivity': case 'objects.start': case 'objects.cancelPass': case 'objects.delete': case 'objects.correct': case 'objects.answerCloseup': case 'objects.print': case 'objects.answerPrintConfirmation':
         case 'objects.addStarter': case 'objects.create': case 'objects.addFile': case 'objects.makePlate':
-        case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
+        case 'filaments.identify': case 'filaments.list': case 'filaments.presets': case 'filaments.import': case 'filaments.save': case 'filaments.remove':
         case 'objects.estimate': case 'objects.pausePrint': case 'objects.resumePrint': case 'objects.cancelPrint': case 'objects.camera': case 'printers.camera': case 'printers.setDefault': case 'printers.filaments': case 'printers.setSlot': case 'printers.route': case 'settings.get': case 'settings.set': {
           const objects = services.objects;
           if (!objects && method === 'objects.list' && services.appUpdate) {
@@ -465,6 +466,10 @@ export function createControlDispatcher(services: ControlServices) {
               return {route: await objects.printRoute(destinationId, route) ?? null};
             }
             if (method === 'settings.get') return {settings: await objects.settings()};
+            if (method === 'filaments.identify') {
+              const {path,destinationId} = parameters[method].parse(raw);
+              return await objects.identifyFilament({path},destinationId);
+            }
             if (method === 'filaments.list') return {spools:await objects.spareFilaments()};
             if (method === 'filaments.presets') return await objects.filamentPresets(parameters[method].parse(raw));
             if (method === 'filaments.import') return await objects.importFilamentPresets(parameters[method].parse(raw));

@@ -202,6 +202,10 @@ struct SlotFilamentSheet: View {
     @State private var problem: String?
     /// The filament being set; "" while the slot is being cleared.
     @State private var saving: String?
+    @State private var scanning = false
+    @State private var scan: FilamentPhotoScan?
+    @State private var catalog: FilamentPresetsCatalog?
+    @State private var saveProblem: String?
     @State private var query = ""
 
     var body: some View {
@@ -224,6 +228,13 @@ struct SlotFilamentSheet: View {
                         .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("slot-problem")
                 }
                 Section("Filament Library") {
+                    if store.macCapabilities.contains("filamentPhotoScan"), let library, library.count < 256 {
+                        SpoolPhotoMenu(store: store, printer: printer.id, title: "Scan New Spool Photo…",
+                                       scanning: $scanning, problem: $problem) { result in
+                            saveProblem = nil
+                            scan = result
+                        }
+                    }
                     if let library {
                         let shown = library.filter { FilamentWords.matches($0, query) }
                         if library.isEmpty { Text("Add a filament in Filament Library first.").foregroundStyle(.secondary) }
@@ -245,11 +256,20 @@ struct SlotFilamentSheet: View {
                     .accessibilityIdentifier("slot-clear")
                 }
             }
-            .disabled(saving != nil)
+            .disabled(saving != nil || scanning)
             .searchable(text: $query, prompt: "Name, brand or material")
             .navigationTitle(place.label).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving != nil) } }
-            .interactiveDismissDisabled(saving != nil)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving != nil || scanning) } }
+            .interactiveDismissDisabled(saving != nil || scanning)
+            .sheet(isPresented: Binding(get: { scan != nil }, set: { if !$0 { scan = nil } })) {
+                if let scan {
+                    FilamentEditorSheet(store: store, initial: scan.draft, offersPresets: store.macCapabilities.contains("filamentPresets"),
+                                        printer: printer.id, catalog: $catalog, busy: saving != nil, problem: saveProblem,
+                                        warnings: scan.warnings, saveTitle: "Save and Assign") { form in
+                        Task { await saveAndAssign(form) }
+                    }
+                }
+            }
         }
         .preferredColorScheme(.dark)
         .task { await load() }
@@ -259,6 +279,26 @@ struct SlotFilamentSheet: View {
         problem = nil
         do { library = try await store.mac.spareFilaments() }
         catch { if !Task.isCancelled { problem = (error as? CompanionError ?? .unreachable).message } }
+    }
+
+    private func saveAndAssign(_ form: SpareFilamentForm) async {
+        guard saving == nil else { return }
+        saving = "new"
+        do {
+            let updated = try await store.mac.saveSpareFilament(form)
+            guard let added = updated.last else { throw CompanionError.unreachable }
+            library = updated
+            scan = nil
+            set(added.id)
+        } catch {
+            saving = nil
+            let failure = error as? CompanionError ?? .unreachable
+            if failure.isUnreachable {
+                scan = nil
+                library = nil
+                problem = "Couldn’t confirm the save. Reload the library before assigning."
+            } else { saveProblem = failure.message }
+        }
     }
 
     private func set(_ filament: String?) {

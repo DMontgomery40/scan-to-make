@@ -1,0 +1,10 @@
+{
+  "draft": {
+    "name": "Inland Silk Pink PLA", "material": "PLA", "finish": "Silk",
+    "vendor": "Inland", "colour": "#FF439C", "opacity": "opaque",
+    "basePreset": "Generic PLA Silk", "source": "preset", "notes": "1 kg",
+    "settings": {"nozzleTemp": 215, "flowRatio": 0.97, "wipe": true}
+  },
+  "confidence": "medium",
+  "warnings": ["Check the plate temperature."]
+}

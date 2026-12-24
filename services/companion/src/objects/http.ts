@@ -1,3 +1,4 @@
+import {MAX_SPOOL_PHOTO,spoolTypes} from './filament-identify.js';
 import {printCheckId} from './print-check.js';
 import {CadSetupRefused} from '../cad-settings.js';
 import {galleryParts, keptFile, projectPlates, recordedDesign, sealedParts, type ProjectPlate} from './plates.js';
@@ -293,6 +294,17 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           const parsed = parameters['objects.makePlate'].safeParse(input);
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
           return send(response, 201, {object: shown(await service.makePlate(parsed.data))});
+        }
+        if (url.pathname === '/v1/filaments/identify') {
+          if (request.method !== 'POST') throw new HttpFailure(405,'method-not-allowed');
+          await authorize(SETTINGS);
+          const type = header('content-type')?.toLowerCase();
+          if (!type || !spoolTypes.some(t => t === type) || ![undefined,'identity'].includes(header('content-encoding')))
+            throw new HttpFailure(415,'unsupported-media-type');
+          const destination = parameters['filaments.identify'].shape.destinationId.safeParse(url.searchParams.get('destinationId') ?? undefined);
+          if (!destination.success) throw new HttpFailure(400,'invalid-request');
+          const bytes = await body(request,MAX_SPOOL_PHOTO);
+          return send(response,200,await service.identifyFilament({bytes,type},destination.data));
         }
         if (url.pathname === '/v1/filaments/presets') {
           if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');

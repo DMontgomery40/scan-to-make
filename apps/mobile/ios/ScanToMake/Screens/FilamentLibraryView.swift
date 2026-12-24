@@ -2,6 +2,49 @@ import SwiftUI
 import UIKit
 import CounterpartKit
 
+/// Shared by the library, the Add sheet and a non-RFID slot.
+struct SpoolPhotoMenu: View {
+    let store: ProjectsStore
+    let printer: String?
+    let title: String
+    @Binding var scanning: Bool
+    @Binding var problem: String?
+    let received: (FilamentPhotoScan) -> Void
+
+    var body: some View {
+        if scanning {
+            HStack { ProgressView(); Text("Reading spool label…") }
+        } else {
+            Menu {
+                Button("Take Photo", systemImage: "camera") { read(camera: true) }
+                Button("Choose Photo", systemImage: "photo") { read(camera: false) }
+            } label: {
+                Label(title, systemImage: "camera.viewfinder")
+            }
+        }
+    }
+
+    private func read(camera: Bool) {
+        guard !scanning else { return }
+        scanning = true
+        problem = nil
+        Task {
+            defer { scanning = false }
+            do {
+                let picked: PickedPhoto?
+                if camera { picked = try await PhotoSources.takePhoto() }
+                else { picked = try await PhotoSources.pick(limit: 1).first }
+                guard let picked else { return }
+                let type = picked.ext == "jpg" ? "image/jpeg" : "image/" + picked.ext
+                let result = try await store.mac.client.identifyFilament(picked.data, contentType: type, destinationId: printer)
+                received(result)
+            } catch {
+                problem = (error as? CompanionError ?? .unreachable).message
+            }
+        }
+    }
+}
+
 /// Your filaments, kept on the Mac: what each one is, how it looks and the slicer settings it prints with. Designs can
 /// suggest them, a print can use their settings, and a printer's slot can be set to one.
 struct FilamentLibraryView: View {
@@ -9,6 +52,8 @@ struct FilamentLibraryView: View {
     @State private var spools: [SpareFilament]?
     @State private var search = ""
     @State private var editing: SpareFilamentForm?
+    @State private var scanning = false
+    @State private var warnings: [String] = []
     @State private var removing: SpareFilament?
     @State private var busy = false
     @State private var problem: String?
@@ -31,6 +76,15 @@ struct FilamentLibraryView: View {
 
     var body: some View {
         List {
+            if store.macCapabilities.contains("filamentPhotoScan") {
+                SpoolPhotoMenu(store: store, printer: presetPrinter, title: "Scan Spool Photo",
+                               scanning: $scanning, problem: $problem) { result in
+                    editorProblem = nil
+                    warnings = result.warnings
+                    editing = result.draft
+                }
+                .disabled(busy || spools == nil || (spools?.count ?? 0) >= 256)
+            }
             if offersPresets {
                 Section {
                     Button { Task { await perform(.bringIn) } } label: {
@@ -97,20 +151,21 @@ struct FilamentLibraryView: View {
                      : "Counterpart can suggest these when designing a project. To print with one, load it into your printer first.")
             }
         }
+        .disabled(scanning)
         .navigationTitle("Filament Library")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Name, brand, material or color")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Add Filament", systemImage: "plus") { openEditor(nil) }
-                    .disabled(busy || spools == nil || (spools?.count ?? 0) >= 256)
+                    .disabled(busy || scanning || spools == nil || (spools?.count ?? 0) >= 256)
                     .accessibilityIdentifier("add-spare-filament")
             }
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             if let form = editing {
                 FilamentEditorSheet(store: store, initial: form, offersPresets: offersPresets, printer: presetPrinter, catalog: $catalog,
-                                    busy: busy, problem: editorProblem) { saved in
+                                    busy: busy, problem: editorProblem, warnings: warnings) { saved in
                     Task { await perform(.save(saved)) }
                 }
             }
@@ -124,18 +179,19 @@ struct FilamentLibraryView: View {
         }
         .task { await perform(.read) }
         .onChange(of: store.settingsChanges) {
-            if busy || editing != nil || removing != nil { pendingReload = true; return }
+            if busy || scanning || editing != nil || removing != nil { pendingReload = true; return }
             pendingReload = false
             Task { await perform(.read) }
         }
         .onChange(of: editing != nil) { reloadIfPending() }
         .onChange(of: removing != nil) { reloadIfPending() }
         .onChange(of: busy) { reloadIfPending() }
+        .onChange(of: scanning) { reloadIfPending() }
         .refreshable { await perform(.read) }
     }
 
     private func reloadIfPending() {
-        guard pendingReload, !busy, editing == nil, removing == nil else { return }
+        guard pendingReload, !scanning, !busy, editing == nil, removing == nil else { return }
         pendingReload = false
         Task { await perform(.read) }
     }
@@ -143,11 +199,12 @@ struct FilamentLibraryView: View {
     private func openEditor(_ spool: SpareFilament?) {
         guard !busy else { return }
         problem = nil; editorProblem = nil; note = nil
+        warnings = []
         editing = SpareFilamentForm(spool)
     }
 
     private func perform(_ operation: Operation) async {
-        guard !busy else { return }
+        guard !scanning, !busy else { return }
         busy = true
         problem = nil; editorProblem = nil
         defer { busy = false }
@@ -179,7 +236,11 @@ struct FilamentLibraryView: View {
 }
 
 /// Adds or changes one filament: what it is, how it looks, and every slicer setting it prints with.
-private struct FilamentEditorSheet: View {
+struct FilamentEditorSheet: View {
+    @State private var scanning = false
+    @State private var scanProblem: String?
+    @State private var warnings: [String]
+    private let saveTitle: String
     let store: ProjectsStore
     let offersPresets: Bool
     let printer: String?
@@ -199,8 +260,10 @@ private struct FilamentEditorSheet: View {
     private static let finishes = ["Basic", "Matte", "Silk", "Translucent", "Glow", "Wood", "Marble", "CF"]
 
     init(store: ProjectsStore, initial: SpareFilamentForm, offersPresets: Bool, printer: String?, catalog: Binding<FilamentPresetsCatalog?>,
-         busy: Bool, problem: String?, onSave: @escaping (SpareFilamentForm) -> Void) {
+         busy: Bool, problem: String?, warnings: [String] = [], saveTitle: String = "Save", onSave: @escaping (SpareFilamentForm) -> Void) {
         self.store = store; self.offersPresets = offersPresets; self.printer = printer; _catalog = catalog
+        self.saveTitle = saveTitle
+        _warnings = State(initialValue: warnings)
         self.busy = busy; self.problem = problem; self.onSave = onSave
         isNew = initial.id == nil
         _draft = State(initialValue: FilamentDraft(initial))
@@ -210,12 +273,23 @@ private struct FilamentEditorSheet: View {
         NavigationStack {
             ScrollViewReader { scroll in
             Form {
+                if isNew && store.macCapabilities.contains("filamentPhotoScan") {
+                    Section {
+                        SpoolPhotoMenu(store: store, printer: printer, title: "Scan Spool Photo",
+                                       scanning: $scanning, problem: $scanProblem) { result in
+                            draft = FilamentDraft(result.draft)
+                            warnings = result.warnings
+                        }
+                        if let scanProblem { Text(scanProblem).foregroundStyle(.orange) }
+                        if !warnings.isEmpty { Text(warnings.joined(separator: " ")).foregroundStyle(.secondary) }
+                    }
+                }
                 if offersPresets {
                     Section {
                         NavigationLink {
                             FilamentPresetPicker(catalog: catalog, problem: catalogProblem, retry: { Task { await loadCatalog() } }) { draft.apply($0) }
                         } label: {
-                            LabeledContent("Start from Slicer Preset", value: draft.presetName ?? "")
+                            LabeledContent("Start from Slicer Preset", value: draft.presetName ?? draft.form.basePreset ?? "")
                         }
                         .accessibilityIdentifier("spare-start-preset")
                     } footer: {
@@ -229,7 +303,7 @@ private struct FilamentEditorSheet: View {
                     TextField("Optional", text: $draft.form.notes).accessibilityLabel("Notes").accessibilityIdentifier("spare-notes")
                 }
             }
-            .disabled(busy)
+            .disabled(busy || scanning)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom) { trouble }
             // The words that say what is wrong rise over the setting they are about: bring it back into view.
@@ -241,15 +315,15 @@ private struct FilamentEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(busy)
+                    Button("Cancel") { dismiss() }.disabled(busy || scanning)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { onSave(draft.saved) }
-                        .disabled(draft.problem != nil || busy)
+                    Button(saveTitle) { onSave(draft.saved) }
+                        .disabled(draft.problem != nil || busy || scanning)
                         .accessibilityIdentifier("save-spare-filament")
                 }
             }
-            .interactiveDismissDisabled(busy)
+            .interactiveDismissDisabled(busy || scanning)
         }
         .preferredColorScheme(.dark)
         .task { if offersPresets, catalog == nil { await loadCatalog() } }

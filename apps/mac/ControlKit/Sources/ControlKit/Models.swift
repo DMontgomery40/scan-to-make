@@ -59,13 +59,16 @@ public struct ControlStatus: Decodable, Sendable {
         public let printerSetup: Bool
         /// `printers.setDefault`, and `expectedDestinationId` on `objects.print` (#913).
         public let defaultPrinter: Bool
+        /// A reviewable draft from a spool label via filaments.identify.
+        public let filamentPhotoScan: Bool
         /// `destinationId` on `objects.create` and `objects.makeFromScan`.
         public let targetPrinterOnCreate: Bool
-        private enum CodingKeys: String, CodingKey { case capture, cleanup, printerHandoff, nearbyPairing, objectsCreate, events, printControl, printSettings, structuredPasses, genericConfirmations, mcpUpdates, publishedModels, projectPreferences, projectSettings, projectRename, messagePhotos, messageIds, printCopies, printerSetup, defaultPrinter, targetPrinterOnCreate }
+        private enum CodingKeys: String, CodingKey { case capture, cleanup, printerHandoff, nearbyPairing, objectsCreate, events, printControl, printSettings, structuredPasses, genericConfirmations, mcpUpdates, publishedModels, projectPreferences, projectSettings, projectRename, messagePhotos, messageIds, printCopies, printerSetup, defaultPrinter, targetPrinterOnCreate, filamentPhotoScan }
         public init(capture: Bool = true, cleanup: Bool = true, printerHandoff: Bool = true, nearbyPairing: Bool = false,
                     objectsCreate: Bool = false, events: Bool = false, printControl: Bool = false, printSettings: Bool = false,
                     structuredPasses: Bool = false, genericConfirmations: Bool = false, mcpUpdates: Bool = false, publishedModels: Bool = false,
-                    projectPreferences: Bool = false, projectSettings: Bool = false, projectRename: Bool = false, messagePhotos: Bool = false, printCopies: Bool = false, printerSetup: Bool = false, messageIds: Bool = false, defaultPrinter: Bool = false, targetPrinterOnCreate: Bool = false) {
+                    projectPreferences: Bool = false, projectSettings: Bool = false, projectRename: Bool = false, messagePhotos: Bool = false, printCopies: Bool = false, printerSetup: Bool = false, messageIds: Bool = false, defaultPrinter: Bool = false, targetPrinterOnCreate: Bool = false, filamentPhotoScan: Bool = false) {
+            self.filamentPhotoScan = filamentPhotoScan
             self.capture = capture; self.cleanup = cleanup; self.printerHandoff = printerHandoff; self.nearbyPairing = nearbyPairing
             self.objectsCreate = objectsCreate; self.events = events; self.printControl = printControl; self.printSettings = printSettings
             self.structuredPasses = structuredPasses; self.genericConfirmations = genericConfirmations; self.mcpUpdates = mcpUpdates
@@ -94,6 +97,7 @@ public struct ControlStatus: Decodable, Sendable {
             printerSetup = try values.decodeIfPresent(Bool.self, forKey: .printerSetup) ?? false
             printCopies = try values.decodeIfPresent(Bool.self, forKey: .printCopies) ?? false
             defaultPrinter = try values.decodeIfPresent(Bool.self, forKey: .defaultPrinter) ?? false
+            filamentPhotoScan = try values.decodeIfPresent(Bool.self, forKey: .filamentPhotoScan) ?? false
             targetPrinterOnCreate = try values.decodeIfPresent(Bool.self, forKey: .targetPrinterOnCreate) ?? false
         }
     }

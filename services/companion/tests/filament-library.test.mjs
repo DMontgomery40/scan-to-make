@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {rm, writeFile} from 'node:fs/promises';
+import {readFile, stat, symlink, rm, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
-import {CompanionSettingsStore} from '../dist/settings.js';
+import {CompanionSettingsStore, spareEdit} from '../dist/settings.js';
+import {normalizeFilamentReading, MAX_SPOOL_PHOTO} from '../dist/objects/filament-identify.js';
 import {ObjectStore} from '../dist/objects/store.js';
 import {ObjectService} from '../dist/objects/service.js';
 import {createObjectRoutes} from '../dist/objects/http.js';
@@ -188,6 +189,7 @@ async function setupHarness(t, opts = {}) {
   };
 
   const service = new ObjectService({
+    modelAccess:opts.modelAccess,
     store,
     settings,
     printerCatalog,
@@ -201,7 +203,7 @@ async function setupHarness(t, opts = {}) {
   });
   const routes = createObjectRoutes(service);
   const server = createServer(async (req, res) => {
-    try { await routes.handle(req, res, async () => {}, name => req.headers[name]); }
+    try { await routes.handle(req, res, opts.authorize ?? (async () => {}), name => req.headers[name]); }
     catch { res.statusCode = 500; res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -215,7 +217,7 @@ async function setupHarness(t, opts = {}) {
     companionVersion: 'test',
     objects: service,
   });
-  return {service, settings, store, baseUrl, dispatch, calls, events};
+  return {root, service, settings, store, baseUrl, dispatch, calls, events};
 }
 
 test('Filament Library stores real slicer settings, opacity (translucent/clear), stays backwards-compatible, and rejects bad ranges', async t => {
@@ -432,4 +434,177 @@ test('estimate with libraryFilamentId sends real customFilaments to the slicer a
   await service.estimate(created.id, {libraryFilamentId: petg.id});
   assert.equal(calls.estimate.length, 2, 'edited temperature must re-slice instead of reusing stale estimate');
   assert.equal(calls.estimate[1].slicer.customFilaments[0].settings.nozzleTemp, 253);
+});
+
+
+const label = {name:'Inland Silk Pink PLA', material:'PLA', finish:'Silk', vendor:'Inland',
+  colour:'#fe4a99', confidence:'high', diameterMm:1.75, notes:'1 kg', nozzleTempMin:190, nozzleTempMax:230,
+  bedTempMin:45, bedTempMax:60};
+const profiles = [
+  ['PLA','Bambu PLA Basic'], ['PLA','Generic PLA Silk'], ['PLA','Bambu PLA Wood'],
+  ['PLA-GF','PLA-GF'], ['PLA-CF','Generic PLA-CF'], ['PETG','Generic PETG'],
+  ['PETG','Bambu PETG HF'], ['PETG','Bambu PETG Translucent'], ['TPU','TPU 90A HF'], ['TPU','TPU 95A HF'],
+].map(([material,displayName])=>({material,displayName,id:displayName+' @BBL H3C',source:'system',vendor:'Generic',
+  settings:{flowRatio:0.95, wipe:true, nozzleTemp:245, nozzleTempInitial:180, bedTempSmooth:42,bedTempTextured:55,
+    bedTempEng:90,bedTempTexturedInitial:68,requiredNozzleHrc:40,dryingHours:5}}));
+
+test('spool photo uses installed sub-materials and refuses cross-family or invented ids',()=>{
+  for (const [material,finish,expected] of [
+    ['PLA','Silk',1],['PLA','Wood',2],['PLA','Carbon Fiber',4],['PLA','CF',4],['PLA-CF',undefined,4],
+    ['PLA','Glass Fiber',3],['PETG','HF',6],['PETG','High Flow',6],['PETG','Translucent',7],['TPU 95A','HF',9],
+  ]) {
+    for (const basePreset of ['invented',profiles[0].id,profiles[5].id]) {
+      const result=normalizeFilamentReading({...label,material,finish,basePreset},profiles);
+      assert.equal(result.matchedPreset.id,profiles[expected].id);
+      assert.equal(result.draft.basePreset,profiles[expected].id);
+      if (expected===4) assert.equal(result.draft.material,'PLA-CF');
+    }
+  }
+  const plain=normalizeFilamentReading({...label,finish:undefined,basePreset:profiles[2].id},profiles);
+  assert.equal(plain.matchedPreset.id,profiles[0].id);
+  const none=normalizeFilamentReading({...label,material:'ASA',basePreset:profiles[0].id},profiles);
+  assert.equal(none.draft.basePreset,undefined);
+  assert.equal(none.draft.settings.nozzleTemp,210);
+  assert.ok(none.warnings.length);
+});
+
+test('spool photo preserves profile settings, clamps targets and produces a saveable draft',()=>{
+  const {draft}=normalizeFilamentReading(label,profiles);
+  assert.equal(draft.colour,'#FE4A99');
+  assert.equal(draft.id,undefined);
+  assert.deepEqual(draft.settings,{...profiles[1].settings,nozzleTempMin:190,nozzleTempMax:230,
+    nozzleTemp:230,nozzleTempInitial:190,diameterMm:1.75,bedTempSmooth:45,bedTempEng:60,
+    bedTempTexturedInitial:60,bedTempSmoothInitial:53,bedTempEngInitial:53});
+  assert.ok(spareEdit.safeParse(draft).success);
+  const other=normalizeFilamentReading({...label,opacity:'clear',bedTemp:200,nozzleTemp:-5,diameterMm:99,
+    nozzleTempInitial:214,bedTempMin:undefined},profiles);
+  assert.equal(other.draft.colour,'#00000000');
+  assert.equal(other.draft.settings.nozzleTempInitial,214);
+  assert.equal(other.draft.settings.bedTempEng,60);
+  assert.equal(other.draft.settings.diameterMm,undefined);
+  assert.ok(other.warnings.length);
+  for (const bad of [null,'not JSON',{}, {...label,material:'unknown'}, {...label,colour:'blue'},
+    {...label,settings:{flowRatio:1.4}}, {...label,nozzleTempMin:242}, {...label,bedTempMax:41}])
+    assert.throws(()=>normalizeFilamentReading(bad,profiles),/read the spool label/);
+});
+
+test('photo HTTP and local control share a private snapshot, grounded worker and cleanup on all exits',async t=>{
+  const scopes=[], dirs=[], photo=Buffer.from([255,216,255,1,2,3]);
+  let mode='ok';
+  const modelAccess={projectWorker:()=>async (inv,options)=>{
+    dirs.push(inv.cwd);
+    assert.equal(options.timeoutMs,45000);
+    assert.deepEqual(inv.mcpConfig.mcpServers,{});
+    assert.match(inv.args.at(-1),/Bambu PETG Translucent @BBL H3C/);
+    const filename=join(inv.cwd,options.visionImage);
+    assert.deepEqual(await readFile(filename),photo);
+    assert.equal((await stat(filename)).mode & 0o077,0);
+    if(mode==='throw')throw Error('private diagnostic');
+    return {exitCode:0,resultEvent:{structured_output:mode==='ok'?{...label,material:'PETG',finish:'Translucent'}:{}}};
+  }};
+  const {root,baseUrl,dispatch,settings}=await setupHarness(t,{modelAccess,authorize:async scope=>scopes.push(scope)});
+  const post=(body=photo,type='image/jpeg')=>fetch(baseUrl+'/v1/filaments/identify?destinationId=h3c-1',
+    {method:'POST',body,headers:{'content-type':type}});
+  const result=await post();
+  assert.equal(result.status,200);
+  assert.deepEqual(scopes,['projects:write']);
+  assert.equal((await result.json()).draft.basePreset,'Bambu PETG Translucent @BBL H3C');
+  const path=join(root,'photo.jpg');
+  await writeFile(path,photo);
+  assert.equal((await dispatch('filaments.identify',{path})).draft.finish,'Translucent');
+  assert.equal((await dispatch('status.get',{})).capabilities.filamentPhotoScan,true);
+  assert.equal((await dispatch('health',{})).capabilities.filamentPhotoScan,true);
+  await symlink(path,path+'.jpg');
+  await assert.rejects(dispatch('filaments.identify',{path:path+'.jpg'}));
+  assert.equal((await post(photo,'application/json')).status,415);
+  assert.equal((await post(photo,'image/png')).status,409);
+  assert.equal((await post(Buffer.alloc(MAX_SPOOL_PHOTO+1))).status,413);
+  mode='bad';
+  assert.equal((await post()).status,409);
+  mode='throw';
+  assert.match(await (await post()).text(),/Settings → AI/);
+  assert.equal(dirs.length,4);
+  for(const dir of dirs) await assert.rejects(stat(dir),{code:'ENOENT'});
+  assert.deepEqual(await readFile(path),photo);
+  assert.deepEqual(await settings.spares(),[]);
+});
+
+test('photo identification with AI off offers manual entry',async t=>{
+  const {service}=await setupHarness(t);
+  await assert.rejects(service.identifyFilament({type:'image/jpeg',bytes:Buffer.from([255,216,255])}),/Settings → AI.*manually/);
+});
+
+test('configured vision endpoint receives one image, the catalog and only the structured result tool', async t => {
+  const {runProjectModel}=await import('../dist/project-worker.js');
+  const requests=[];
+  const endpoint=createServer(async (req,res)=>{
+    const chunks=[];
+    for await(const chunk of req) chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.end(JSON.stringify({choices:[{message:{tool_calls:[{function:{name:'finish',arguments:JSON.stringify(label)}}]}}]}));
+  });
+  await new Promise(resolve=>endpoint.listen(0,'127.0.0.1',resolve));
+  t.after(()=>endpoint.close());
+  const access={kind:'endpoint',model:'fixture',url:'http://127.0.0.1:'+endpoint.address().port};
+  const modelAccess={projectWorker:()=>async (inv,options)=>runProjectModel({...inv,...options},{access},options.signal)};
+  const {service}=await setupHarness(t,{modelAccess});
+  const bytes=Buffer.from([255,216,255,0,1,2]);
+  const result=await service.identifyFilament({bytes,type:'image/jpeg'});
+  assert.equal(result.draft.finish,'Silk');
+  assert.equal(requests.length,1);
+  assert.deepEqual(requests[0].tools.map(t=>t.function.name),['finish']);
+  const [image,prompt]=requests[0].messages.at(-1).content;
+  assert.equal(image.image_url.url,'data:image/jpeg;base64,'+bytes.toString('base64'));
+  assert.match(prompt.text,/Inland PETG - Copy/);
+});
+
+test('HEIC is converted to a private JPEG for vision', {skip: process.platform !== 'darwin' && !process.env.SCAN_TO_MAKE_CAPTURE_PYTHON}, async t=>{
+  const bytes=await readFile(new URL('./fixtures/touchup/photo.heic',import.meta.url));
+  const modelAccess={projectWorker:()=>async (inv,options)=>{
+    const jpeg=await readFile(join(inv.cwd,options.visionImage));
+    assert.equal(options.visionImage,'spool.jpeg');
+    assert.equal(jpeg.subarray(0,3).toString('hex'),'ffd8ff');
+    return {exitCode:0,resultEvent:{structured_output:label}};
+  }};
+  const {service}=await setupHarness(t,{modelAccess});
+  const result=await service.identifyFilament({bytes,type:'image/heic'});
+  assert.equal(result.draft.finish,'Silk');
+});
+
+test('login CLI vision workers attach the image directly and expose no CAD or shell tools',async t=>{
+  const {runProjectModel}=await import('../dist/project-worker.js');
+  const {chmod}=await import('node:fs/promises');
+  const root=await tempDir('spool-login-');
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const auth=join(root,'auth.json');
+  await writeFile(auth,'{}');
+  const bytes=Buffer.from([255,216,255,1,2,3]);
+  const cli=join(root,'fixture-cli');
+  await writeFile(cli,`#!${process.execPath}
+const fs=require('node:fs'), assert=require('node:assert/strict');
+const args=process.argv.slice(2);
+const value=k=>args[args.indexOf(k)+1];
+const answer=${JSON.stringify(label)};
+if(args.includes('exec')){
+  assert.equal(value('--sandbox'),'read-only');
+  assert.ok(args.includes('features.shell_tool=false'));
+  assert.equal(fs.readFileSync(value('--image')).toString('base64'),'${bytes.toString('base64')}');
+  fs.writeFileSync(value('-o'),JSON.stringify(answer));
+}else{
+  assert.equal(value('--tools'),'');
+  assert.equal(value('--input-format'),'stream-json');
+  const msg=JSON.parse(fs.readFileSync(0,'utf8')).message;
+  assert.equal(msg.content[0].source.data,'${bytes.toString('base64')}');
+  assert.match(msg.content[1].text,/Inland PETG - Copy/);
+  console.log(JSON.stringify({type:'result',structured_output:answer}));
+}`);
+  await chmod(cli,0o700);
+  for(const kind of ['codex-cli','claude-code']) {
+    const modelAccess={projectWorker:()=>async (inv,options)=>runProjectModel({...inv,...options},{
+      access:{kind},env:{HOME:root},codexAuthSource:auth,codexPath:cli,claudePath:cli,
+    },options.signal)};
+    const {service}=await setupHarness(t,{modelAccess});
+    const result=await service.identifyFilament({bytes,type:'image/jpeg'});
+    assert.equal(result.draft.finish,'Silk');
+  }
 });

@@ -48,6 +48,11 @@ function fakeAgent() {
       case 'session/set_model': return send({id,result:{}});
       case 'session/prompt': {
         promptCount++;
+        if (fixture.mode==='vision') {
+          audit({attachment:params.prompt[1]});
+          update(answer('{"material":"PLA","finish":"Silk"}'));
+          return send({id,result:{stopReason:'end_turn'}});
+        }
         if (fixture.mode==='stall') {
           process.on('SIGTERM',()=>{});
           setInterval(()=>{},30000);
@@ -178,6 +183,21 @@ test('cancelling a stuck ACP request reaps the worker before removing its profil
   await cancelled;
   assert.ok(log.some(r=>r.method==='session/prompt'));
   assert.throws(()=>process.kill(log[0].pid,0),{code:'ESRCH'});
+  await cleaned();
+});
+
+test('label vision uses one ACP prompt with a direct image and no MCPs',async()=>{
+  const {params,audit,cleaned}=await fixture({mode:'vision'});
+  const photo=Buffer.from([255,216,255]);
+  await writeFile(join(params.cwd,'spool.jpeg'),photo);
+  const result=await runProjectModel({cwd:params.cwd,visionImage:'spool.jpeg',mcpConfig:{mcpServers:{}},
+    args:['--tools','','--json-schema','{"type":"object"}','Read the label']},
+    {env:params.env,access:{kind:'antigravity-cli'},antigravityPath:params.executable},params.signal);
+  assert.equal(result.resultEvent.structured_output?.finish,'Silk');
+  const requests=await audit();
+  assert.equal(requests.filter(row=>row.method==='session/prompt').length,1);
+  assert.deepEqual(requests.find(row=>row.method==='session/new').servers,[]);
+  assert.deepEqual(requests.at(-1).attachment,{type:'image',mimeType:'image/jpeg',data:photo.toString('base64')});
   await cleaned();
 });
 

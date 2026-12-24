@@ -1,4 +1,4 @@
-import { FilamentLibrary } from "./FilamentLibrary";
+import { FilamentLibrary, ScanSlotPhoto } from "./FilamentLibrary";
 import { addressField, AUTO_UPDATE_LABEL, AUTO_UPDATE_WORDS, autoUpdatePatch, autoUpdateSwitch, folderModel, keepFields, mcpMoveNotice, mcpPackageIds, isDefaultPrinter, isMonitoring, printerSoftwareRow, printerStatus, resolvedPrinter, obtainControl, obtainValue, setupField, slicerControls, slotUpdateOutcome, typeSerial, codeEngineRow, type CodeEngineView } from "./domain";
 import { deviceConnected } from "./device-presence";
 import { useEffect, useRef, useState } from "react";
@@ -1518,8 +1518,8 @@ function PrinterInventory({ printer, close }: { printer: Printer; close: () => v
   }, [printer.id, reload]);
   const selected = library.find((s) => s.id === profile);
   const valid = target !== "ams" || (/^\d+$/.test(ams) && Number(ams) <= 135 && /^[0-8]$/.test(tray));
-  async function declare() {
-    if (busy || !valid || !selected) return;
+  async function declare(spool = selected) {
+    if (busy || !valid || !spool) return;
     setBusy(true);
     setMessage("");
     setError("");
@@ -1535,7 +1535,7 @@ function PrinterInventory({ printer, close }: { printer: Printer; close: () => v
       const reply = await setPrinterSlot({
         destinationId: printer.id,
         ...address,
-        libraryFilamentId: selected.id,
+        libraryFilamentId: spool.id,
       });
       if (reply.spools) setInventory(reply.spools);
       const outcome = slotUpdateOutcome(reply);
@@ -1629,7 +1629,19 @@ function PrinterInventory({ printer, close }: { printer: Printer; close: () => v
                     </select>
                     {selected && <Swatch colour={selected.colour} opacity={selected.opacity} />}
                   </label>
-                  {!library.length && <p>Add a profile in the Filament Library first.</p>}
+                  <ScanSlotPhoto key={printer.id} destinationId={printer.id}
+                    disabled={!valid || busy || printer.state === "offline" || library.length >= 256}
+                    onReading={setBusy}
+                    unconfirmed={() => {
+                      setInventory(undefined);
+                      setError("Couldn’t confirm the save. Refresh to check the library before assigning.");
+                    }}
+                    assign={(spools) => {
+                      setLibrary(spools);
+                      setProfile(spools.at(-1)!.id);
+                      void declare(spools.at(-1));
+                    }}
+                  />
                   <button
                     disabled={!valid || !selected || printer.state === "offline"}
                     onClick={() => void declare()}

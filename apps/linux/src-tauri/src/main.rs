@@ -565,6 +565,29 @@ async fn read_reconstruction_preview(
         .map_err(|_| "Preview reader stopped.")??;
     Ok(tauri::ipc::Response::new(bytes))
 }
+// Intentionally outside the renderer's control allowlist. Only the native picker supplies a path.
+#[tauri::command]
+async fn identify_filament_photo(app: tauri::AppHandle, destination_id: Option<String>) -> Result<Value> {
+    let mut params = json!({});
+    if let Some(id) = destination_id {
+        params["destinationId"] = json!(id);
+        protocol::validate("filaments.presets", &params)?;
+    }
+    let state = app.state::<Bridge>();
+    let _permit = state.regular.try_acquire().map_err(|_| "Try again in a moment.")?;
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Choose Spool Photo")
+        .add_filter("Spool photo", &["jpeg", "jpg", "png", "webp", "heic"])
+        .pick_file().await else { return Ok(Value::Null) };
+    let path = file.path();
+    let meta = tokio::fs::symlink_metadata(path).await.map_err(|_| "Couldn’t read the photo.")?;
+    if !meta.is_file() || !path.is_absolute() || !(1..=15 * 1024 * 1024).contains(&meta.len()) {
+        return Err("Choose a photo up to 15 MB.".into());
+    }
+    params["path"] = json!(path.to_str().ok_or("Choose a photo with a UTF-8 filename.")?);
+    request(&app, "filaments.identify", params).await
+}
+
 #[tauri::command]
 async fn preview_file() -> Result<tauri::ipc::Response> {
     let file = rfd::AsyncFileDialog::new()
@@ -934,6 +957,7 @@ fn main() {
             store_credential,
             read_artifact,
             read_reconstruction_preview,
+            identify_filament_photo,
             preview_file,
             import_files,
             pick_inputs,

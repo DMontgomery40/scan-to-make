@@ -74,6 +74,7 @@ export type AskAnswer = {bestGuess?: boolean; text?: string; photoNames?: string
 import {AskSchema, type Fit} from '@scan-to-make/contracts/counterpart';
 import {displayedStop, lastDesignPass, passResume, stopHint, withPassEnded, type PassEnd} from './pass-end.js';
 import {conflictingSpools, readFilamentProposal, type FilamentProposal, type ProposalTray, type SpoolDecision, type UnavailableTray} from './filament-proposal.js';
+import {identifySpool, type SpoolPhoto} from './filament-identify.js';
 import {defaultReconstructRunner, RECONSTRUCTION_FAILED, ReconstructionReviewNeeded, type Reconstruct, type ReconstructInputs, type ScanToStl} from './reconstruct.js';
 import {captureCameraDigest, validateCaptureCamera} from './capture-camera.js';
 import {clearReconstructionInputs, publicReview, reconstructionInputs, reconstructionPaths, saveReviewPreview, writeCaptureCamera, writeMeasurement, writeObjectRegion} from './reconstruction.js';
@@ -854,6 +855,11 @@ export class ObjectService {
     const spools = await settings.changeSpare(change);
     await this.#emit({id: randomUUID(), type: 'settings.changed', data: {keys: ['spareFilaments']}});
     return spools;
+  }
+
+  identifyFilament(photo:SpoolPhoto, destinationId?:string) {
+    return identifySpool(photo,this.#deps.modelAccess,async () =>
+      (await this.filamentPresets(destinationId ? {destinationId} : {})).presets);
   }
 
   /** Read installed slicer system and user filament presets with pre-filled defaults from the printer MCP. */

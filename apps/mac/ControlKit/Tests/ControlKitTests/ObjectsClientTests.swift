@@ -90,6 +90,25 @@ final class ObjectsClientTests: XCTestCase {
         withExtendedLifetime([list, add, edit, remove]) {}
     }
 
+    func testIdentifyFilamentIsLocalAndReturnsANewDraft() async throws {
+        let server = try UnixFixture { request in
+            XCTAssertEqual(request["method"] as? String, "filaments.identify")
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            XCTAssertEqual(params["destinationId"] as? String, "h3c")
+            XCTAssertEqual(params["path"] as? String, "/tmp/spool.png")
+            return [try reply(request, result: [
+                "draft": ["material": "PLA", "colour": "#FF439C", "finish": "Silk", "settings": ["flowRatio": 0.97]],
+                "confidence": "high", "warnings": [],
+            ])]
+        }
+        let result = try await ControlClient(socketPath: server.path).identifyFilament(path: "/tmp/spool.png", destinationId: "h3c")
+        XCTAssertEqual(result.draft.finish, "Silk")
+        XCTAssertEqual(result.draft.settings.flowRatio, 0.97)
+        XCTAssertNil(result.draft.id)
+        XCTAssertGreaterThan(ControlClient.timeout(for: "filaments.identify"), 120)
+        withExtendedLifetime(server) {}
+    }
+
     func testFilamentPresetsImportPrinterSpoolsSlotAndCancelPassRPCs() async throws {
         let presetsServer = try UnixFixture { request in
             XCTAssertEqual(request["method"] as? String, "filaments.presets")

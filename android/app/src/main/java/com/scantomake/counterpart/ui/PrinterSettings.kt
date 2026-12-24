@@ -96,7 +96,7 @@ fun PrinterSettingsControls(printer: PrinterDestination, state: AppState) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (printer.canPreparePrint && printer.capabilities?.filaments == "ams") {
             androidx.compose.runtime.key(printer.id, printer.backend) {
-                PrinterSpools(printer, "filamentLibrary" in capabilities)
+                PrinterSpools(printer, "filamentLibrary" in capabilities, "filamentPhotoScan" in capabilities)
             }
         }
         McpCopiesPanel(printer.id, state)
@@ -287,7 +287,8 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
 }
 
 @Composable
-private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
+private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean, canScan: Boolean) {
+    var scan by remember(printer.id) { mutableStateOf<com.scantomake.counterpart.api.CompanionClient.PhotoScan?>(null) }
     val client = Counterpart.instance.companion
     val scope = rememberCoroutineScope()
     var report by remember { mutableStateOf<LoadedSpools?>(null) }
@@ -334,7 +335,7 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
             enabled = !busy && printer.state == "ready") {
             runChange {
                 library = client.spareFilaments()
-                if (library.isEmpty()) message = "Add a profile in the Filament Library first."
+                if (library.isEmpty() && !canScan) message = "Add a profile in the Filament Library first."
                 else { profile = null; editing = true }
             }
         }
@@ -354,7 +355,7 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
             }
             ProfilePicker(library, profile, null, !busy, "Choose a profile") { profile = it }
             val valid = external || (ams.toIntOrNull() in 0..135 && tray.toIntOrNull() in 0..8)
-            PrimaryButton("Assign to Slot", Modifier.fillMaxWidth(), enabled = !busy && valid && profile != null && printer.state == "ready") {
+            fun assign() {
                 runChange {
                     val reply = client.setPrinterSlot(printer.id, ams.toIntOrNull().takeUnless { external },
                         tray.toIntOrNull().takeUnless { external }, external,
@@ -369,6 +370,21 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean) {
                         message = outcome.text
                     }
                 }
+            }
+            if (canScan) {
+                SpoolPhotoPicker("Scan New Spool Photo…", printer.id, !busy && valid && printer.state == "ready",
+                    { busy = it }) { scan = it }
+                scan?.let { result ->
+                    ScannedSlotEditor(result, library.size, { scan = null }) { saved ->
+                        scan = null
+                        library = saved
+                        profile = saved.last().id
+                        assign()
+                    }
+                }
+            }
+            PrimaryButton("Assign to Slot", Modifier.fillMaxWidth(), enabled = !busy && valid && profile != null && printer.state == "ready") {
+                assign()
             }
             TextButton({ editing = false }, enabled = !busy) { Text("Cancel") }
         }

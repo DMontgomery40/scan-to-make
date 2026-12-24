@@ -66,6 +66,7 @@ async function withDesktop(
       if (companion.readArtifact) return companion.readArtifact(id, path);
       throw new Error("artifact not mocked");
     }
+    if (command === "identify_filament_photo") return answer(command, args as Record<string, unknown>);
     assert.equal(command, "control");
     const { method, params } = args as {
       method: string;

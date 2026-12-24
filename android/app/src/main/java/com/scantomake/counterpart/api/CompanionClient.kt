@@ -133,7 +133,7 @@ class CompanionClient(
                     if (path == "/v1/filaments") return "projects:write"
                 }
                 "POST" -> {
-                    if (path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
+                    if (path == "/v1/filaments/identify" || path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
                     if (POST_BLENDER.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
                     // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
@@ -402,6 +402,20 @@ class CompanionClient(
     private fun spools(o: JsonObject): List<SpareFilament> = o["spools"]?.let {
         try { WireJson.decodeFromJsonElement<List<SpareFilament>>(it) } catch (_: Exception) { null }
     } ?: throw invalid()
+
+    data class PhotoScan(val draft: SpareFilamentForm, val warnings: List<String>, val confidence: String)
+
+    suspend fun identifyFilament(bytes: ByteArray, type: String, destinationId: String? = null): PhotoScan {
+        if (bytes.isEmpty() || bytes.size > 15 * 1024 * 1024 || type !in setOf("image/jpeg", "image/png", "image/heic", "image/webp"))
+            throw CompanionException("invalid-photo", "Choose a JPEG, PNG, HEIC or WebP up to 15 MB.")
+        val path = "/v1/filaments/identify" + (destinationId?.let { "?destinationId=" + encodeURIComponent(it) } ?: "")
+        val result = decode(send("POST", path, bytes, type, timeoutMs = 130_000), path)
+        val draft = result["draft"].obj ?: throw invalid()
+        // A draft uses the stored profile shape without a library identity.
+        val spool = WireJson.decodeFromJsonElement<SpareFilament>(JsonObject(draft + ("id" to JsonPrimitive(""))))
+        return PhotoScan(SpareFilamentForm.editing(spool).copy(id = null),
+            result["warnings"].arr.orEmpty().mapNotNull { it.str }, result["confidence"].str ?: throw invalid())
+    }
 
     suspend fun filamentPresets(destinationId: String? = null, material: String? = null, query: String? = null): FilamentPresetsCatalog {
         val params = listOf("destinationId" to destinationId, "material" to material, "query" to query)

@@ -1079,6 +1079,23 @@ class H3cParityClientTests {
         assertNull(CompanionClient.scope("GET", "/v1/objects/plate"))
     }
 
+    @Test fun labelScanPostsPhotoAndPrefillsANewProfile() = runBlocking {
+        val bytes = byteArrayOf(-1, -40, -1)
+        val fake = FakeTransport { request, _ ->
+            assertTrue(request.url.endsWith("/v1/filaments/identify?destinationId=h3c"))
+            assertTrue(bytes.contentEquals(request.body))
+            HttpReply(200, kitFixture("filament-photo.json").readBytes())
+        }
+        assertEquals("projects:write", CompanionClient.scope("POST", "/v1/filaments/identify"))
+        val scan = client(fake).identifyFilament(bytes, "image/jpeg", "h3c")
+        assertEquals("Silk", scan.draft.finish)
+        assertEquals("Generic PLA Silk", scan.draft.basePreset)
+        assertEquals(215, scan.draft.settings.nozzleTemp)
+        assertEquals(true, scan.draft.settings.wipe)
+        assertNull(scan.draft.id)
+        assertEquals("Check the plate temperature.", scan.warnings.single())
+    }
+
     @Test fun slicerLibraryRoutesAndBothSlotScopes() = runBlocking {
         val printer = "/v1/objects/printers/h3c"
         assertEquals("projects:read", CompanionClient.scope("GET", "/v1/filaments/presets"))

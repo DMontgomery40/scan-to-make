@@ -1219,3 +1219,74 @@ test("PrintSheet clears prior automatic selection on redesign to material-not-lo
     },
   );
 });
+
+test("spool photo is reviewed before save and assignment uses the new id at the selected address", async () => {
+  const writes: unknown[] = [];
+  const draft = { ...fromPreset(preset), finish: "Silk", notes: "1 kg" };
+  await withDesktop(
+    (method, params) => {
+      if (method === "printers.mcps") return { packages: [] };
+      if (method === "printers.filaments") return loaded;
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "filaments.presets") return { presets: [], fallbackDefaults: {} };
+      if (method === "identify_filament_photo") {
+        expect(params).toEqual({ destinationId: "p" });
+        return { draft, confidence: "medium", warnings: ["Check the plate."] };
+      }
+      if (method === "filaments.save") {
+        writes.push(params);
+        return { spools: [profile] };
+      }
+      if (method === "printers.setSlot") {
+        writes.push(params);
+        return { spools: loaded };
+      }
+      return {};
+    },
+    async (page, show) => {
+      await show(<Settings printers={[printer]} onClose={() => {}} onRefresh={async () => {}}
+        onPair={async () => {}} mcpNotices={{}} recordMcpNotice={() => {}} />);
+      await press(page, "Loaded filaments…");
+      await fillInput(page, '.slot-editor input[max="135"]', "32");
+      await fillInput(page, '.slot-editor input[max="8"]', "8");
+      await press(page, "Scan New Spool Photo…");
+      expect(input(page, "Nozzle other layers").value).toBe("248");
+      expect(page.textContent).toContain("Check the plate.");
+      expect(writes).toEqual([]);
+      await press(page, "Save and Assign");
+      expect(writes).toEqual([draft, { destinationId: "p", amsId: 32, trayId: 8, libraryFilamentId: profile.id }]);
+    },
+    { capabilities: { filamentPhotoScan: true } },
+  );
+});
+
+test("library scan prefills a new editor and cancelling a second picker preserves edits", async () => {
+  const draft = { ...fromPreset(preset), finish: "Silk", notes: "1 kg" };
+  const writes: unknown[] = [];
+  let first = true;
+  await withDesktop(
+    (method, params) => {
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "filaments.presets") return { presets: [], fallbackDefaults: {} };
+      if (method === "identify_filament_photo") {
+        if (!first) return null;
+        first = false;
+        return { draft, confidence: "high", warnings: [] };
+      }
+      writes.push([method, params]);
+      return { spools: [profile] };
+    },
+    async (page, show) => {
+      await show(<Library settingsVersion={0} onClose={() => {}} />);
+      await press(page, "Choose Spool Photo…");
+      expect(input(page, "Vendor").value).toBe("Studio");
+      await fillInput(page, '[aria-label="Vendor"]', "Inland");
+      await press(page, "Choose Spool Photo…");
+      expect(input(page, "Vendor").value).toBe("Inland");
+      expect(writes).toEqual([]);
+      await press(page, "Save");
+      expect(writes).toEqual([["filaments.save", { ...draft, vendor: "Inland" }]]);
+    },
+    { capabilities: { filamentPhotoScan: true } },
+  );
+});
