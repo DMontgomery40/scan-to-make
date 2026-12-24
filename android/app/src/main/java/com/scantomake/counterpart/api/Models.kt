@@ -21,6 +21,18 @@ inline fun <reified T> JsonObject.opt(key: String): T? {
     return try { WireJson.decodeFromJsonElement<T>(element) } catch (_: Exception) { null }
 }
 
+@Serializable
+data class CaptureDeclaration(
+    val source: String, val images: List<String>, val run: String? = null, val canStartIncomplete: Boolean? = null,
+)
+
+data class IncompleteCapture(val received: Int, val total: Int, val run: String?, val canStart: Boolean) {
+    val enough get() = received >= 20
+    val action get() = "Start with $received photos"
+    val summary get() = "$received of $total scan photos arrived."
+    val confirmation get() = "$summary The remaining ${total - received} will be skipped. The model may have gaps."
+}
+
 /**
  * One thing you want made, as the Mac keeps it at `/v1/objects` (docs/protocols/objects-api.md). Port of
  * CounterpartKit `Project`. Wire names are the companion's; unknown fields are ignored; unknown states decode as
@@ -63,11 +75,21 @@ data class Project(
     /** A rebuild waiting on the person: which part is the object, or how big it is. */
     val reconstructionReview: ReconstructionReview? = null,
     val raw: JsonObject = JsonObject(emptyMap()),
+    val captureDeclared: CaptureDeclaration? = null,
 ) {
     enum class State(val wire: String) {
         New("new"), TouchingUp("touching-up"), NeedsCloseup("needs-closeup"), Ready("ready"), Printing("printing"),
         Printed("printed"), Sent("sent"), Confirmed("confirmed"), Failed("failed"), Unknown("unknown");
         companion object { fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: Unknown }
+    }
+
+    val incompleteCapture: IncompleteCapture? get() {
+        val declared = captureDeclared ?: return null
+        val frames = capture.orEmpty()
+        if (state != State.New || declared.source != "object-capture" || frames.isEmpty() || frames.size >= declared.images.size) return null
+        val names = declared.images.toSet()
+        if (frames.distinct().size != frames.size || !names.containsAll(frames)) return null
+        return IncompleteCapture(frames.size, declared.images.size, declared.run, declared.canStartIncomplete == true)
     }
 
     val hasScan: Boolean get() = scan != null || !capture.isNullOrEmpty()
@@ -106,7 +128,7 @@ data class Project(
             return Project(
                 id = id, createdAtMs = created, updatedAtMs = updated, state = State.of(state),
                 instructions = o.opt("instructions"), scan = o.opt("scan"), photos = o.opt<List<String>>("photos") ?: emptyList(),
-                capture = o.opt("capture"), captureDepth = o.opt("captureDepth"), progress = o.opt("progress"),
+                capture = o.opt("capture"), captureDeclared = o.opt("captureDeclared"), captureDepth = o.opt("captureDepth"), progress = o.opt("progress"),
                 passes = o.opt<List<Pass>>("passes") ?: emptyList(), current = o.opt("current"), question = o.opt("question"),
                 failure = o.opt("failure"), canRetryCleanup = o.opt("canRetryCleanup"), print = o.opt("print"),
                 printerDestinationId = o.opt("printerDestinationId"), printConfirmation = o.opt("printConfirmation"),
