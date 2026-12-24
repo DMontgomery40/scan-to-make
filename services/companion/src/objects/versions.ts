@@ -28,7 +28,7 @@ export async function hash(file: string): Promise<string> {
 
 /** A worker compares the merged STL. Adding, replacing or removing a colour
  * project can change what prints without changing a single triangle. */
-export async function colourFileChanged(previous: DesignVersion | undefined, threeMF: string | undefined): Promise<boolean> {
+export async function colourFileChanged(previous: Pick<DesignVersion, 'result' | 'modelSha256'> | undefined, threeMF: string | undefined): Promise<boolean> {
   if (!previous) return false;
   const hadColours = previous.result.model.toLowerCase().endsWith('.3mf');
   if (!threeMF || !hadColours) return hadColours !== !!threeMF;
@@ -66,15 +66,14 @@ const isFolder = (path: string) => stat(path).then(s => s.isDirectory(), () => f
  * Copy a finished result into a sealed folder before publishing its record. No links to mutable current/. The copy is
  * made in `versions/<id>.sealing` and renamed into place whole; a folder already sealed under the same id is reused.
  * `created` collects the ids this call sealed anew, so a caller that fails later can remove exactly those.
- * The newest design's own bytes are that design, returned as it was, unless the caller found they are now declared or
- * judged otherwise (`distinct`): then it is a design of its own, and the earlier one stays as it was sealed.
+ * The newest design's own bytes are that design, returned as it was, unless the caller knows which design this is (`id`,
+ * the one it already goes by): then it is a design of its own, and the earlier one stays as it was sealed.
  */
-export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>; distinct?: boolean}): Promise<DesignVersion> {
+export async function sealVersion(object: StmObject, dir: string, result: NonNullable<StmObject['current']>, pass: {id?: string; startedAtMs?: number; endedAtMs: number; note?: string; created?: Set<string>}): Promise<DesignVersion> {
   const modelSha256 = await hash(join(dir, result.model));
   const previous = object.versions?.at(-1);
-  if (!pass.distinct && previous?.modelSha256 === modelSha256) return previous;
-  // With no pass to tell two designs of the same bytes apart, when it was sealed does.
-  const id = designId(object.id, pass.startedAtMs ?? (pass.distinct ? `current ${pass.endedAtMs}` : 'current'), modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
+  if (!pass.id && previous?.modelSha256 === modelSha256) return previous;
+  const id = pass.id ?? designId(object.id, pass.startedAtMs ?? 'current', modelSha256), prefix = join('versions', id), temp = join(dir, `${prefix}.sealing`);
   const reused = await isFolder(join(dir, prefix));
   // A temp folder left by an interrupted copy is never trusted: start it again.
   await rm(temp, {recursive: true, force: true});

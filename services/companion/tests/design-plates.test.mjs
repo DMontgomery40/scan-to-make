@@ -597,3 +597,144 @@ test('returning to an earlier file with other materials starts its plates over',
   assert.equal(back.versions.length, 3);
   assert.equal((await f.shown()).plates[0].status, 'not-printed');
 });
+
+// Dec 24 (Astra's review): a pass that stops at a limit seals nothing, so the design on the page isn't always the newest one
+// kept. What prints, what is said of it and which plates have printed are that design's own.
+const LIMIT = {kind: 'absolute', value: 3_600_000};
+const RED = [{...COLOURS[0], colour: '#FF0000'}, COLOURS[1]];
+const statuses = object => object.plates.map(plate => plate.status);
+
+test('a duplicate of a designer’s file keeps its answer, its plate and its finish when a pass leaves the same bytes', async t => {
+  const original = platedDesign(['small', 'large'], {plateNames: ['Small', 'Large']}), file = sha256(original.bytes);
+  // With the plates its receipt gives, and from an MCP that gives none.
+  for (const project of [original.project, undefined]) for (const duplicated of [true, false]) {
+    const label = `${project ? 'plates said' : 'no plates said'}, ${duplicated ? 'duplicate' : 'the import itself'}`;
+    const f = await setup(t, [{bytes: original.bytes, project, receipt: {final: false, draft_reasons: [REASON]}}], {start: false});
+    f.object = await f.service.create(undefined, 'copy');
+    await f.service.addScan(f.object.id, 'scan.3mf', original.bytes);
+    const asking = await f.service.start(f.object.id);
+    await f.service.answerAsk(f.object.id, asking.ask.id, ['0:1']);
+    await f.service.partsMeshed();
+    if (duplicated) { f.object = await f.service.duplicate(f.object.id); await f.service.partsMeshed(); }
+    assert.match((await f.service.get(f.object.id)).current.model, /^original\//, label);
+    await f.service.setStatus(f.object.id, 'works');
+    const before = await f.service.get(f.object.id), after = await f.correct('Is it still right?');
+    assert.deepEqual([after.state, after.outcome, after.current.draft], ['confirmed', 'works', undefined], label);
+    assert.equal(after.versions.length, 1, label);
+    if (duplicated) assert.deepEqual(after.versions[0].outcome, 'works', label);
+    if (duplicated) assert.equal(after.versions[0].id, before.versions[0].id, label);
+    assert.equal(after.versions[0].result.draft, undefined, label);
+    assert.deepEqual(chosen(await f.shown()), [[0, 'Small', false, 'not-printed'], [1, 'Large', true, 'printed']], label);
+    assert.deepEqual((await f.shown()).plates.map(plate => plate.id), [`${file}:0`, `${file}:1`], label);
+    assert.deepEqual(chosen(publicObject(await (await f.reopen()).get(f.object.id))), chosen(await f.shown()), label);
+  }
+});
+
+test('a duplicate’s first declared colours are another design, and the designer’s file keeps the answer', async t => {
+  const original = platedDesign(['small', 'large']);
+  const f = await setup(t, [{...original, colours: COLOURS, receipt: run()}], {start: false});
+  f.object = await f.service.create(undefined, 'copy');
+  await f.service.addScan(f.object.id, 'scan.3mf', original.bytes);
+  const asking = await f.service.start(f.object.id);
+  await f.service.answerAsk(f.object.id, asking.ask.id, ['0:1']);
+  f.object = await f.service.duplicate(f.object.id);
+  await f.service.partsMeshed();
+  await f.service.setStatus(f.object.id, 'works');
+  const after = await f.correct('Make it black and yellow');
+  assert.deepEqual(after.versions.map(version => [version.outcome, version.result.filaments]), [['works', undefined], [undefined, COLOURS]]);
+  assert.deepEqual([after.state, after.outcome, after.publishedSelection.plateIndex], ['ready', undefined, 1]);
+  assert.deepEqual(statuses(await f.shown()), ['not-printed', 'not-printed']);
+});
+
+test('what is said of a design a stopped pass left is kept with that design, never the one before it', async t => {
+  const plain = {...platedDesign(['stand', 'pads'], NAMES), receipt: run()};
+  for (const status of ['works', 'printed', 'needs-changes']) {
+    const f = await setup(t, [plain, {...plain, colours: COLOURS, limit: LIMIT}]);
+    const [first] = f.object.versions;
+    const stopped = await f.correct('Declare its colours');
+    assert.deepEqual([stopped.state, stopped.versions, stopped.current.filaments], ['failed', [first], COLOURS], 'a stopped pass seals nothing');
+    await f.service.selectPlate(f.object.id, 0, 1);
+    await f.service.setStatus(f.object.id, status);
+    const said = await f.service.get(f.object.id);
+    assert.equal(said.versions.length, 2, status);
+    assert.deepEqual(said.versions[0], first, `${status}: the unlabelled design is as it was`);
+    assert.deepEqual(said.versions[1].result.filaments, COLOURS);
+    assert.equal(said.versions[1].outcome, status === 'printed' ? undefined : status);
+    assert.equal(!!said.versions[1].printedAtMs, status !== 'needs-changes', status);
+    assert.deepEqual(statuses(await f.shown()), ['not-printed', status === 'needs-changes' ? 'not-printed' : 'printed'], status);
+    // Said again, it is the same design; taken back, only its own.
+    await f.service.setStatus(f.object.id, 'not-printed');
+    const taken = await f.service.get(f.object.id);
+    assert.deepEqual([taken.versions.length, taken.versions[0], taken.versions[1].outcome, taken.versions[1].printedAtMs], [2, first, undefined, undefined], status);
+    assert.deepEqual((await (await f.reopen()).get(f.object.id)).versions, taken.versions);
+  }
+  // Hidden, or never printed, there is nothing to keep of it.
+  const f = await setup(t, [plain, {...plain, colours: COLOURS, limit: LIMIT}]);
+  await f.service.setStatus(f.object.id, 'works');
+  const [works] = (await f.service.get(f.object.id)).versions;
+  await f.correct('Declare its colours');
+  for (const status of ['not-printed', 'archived']) await f.service.setStatus(f.object.id, status);
+  assert.deepEqual((await f.service.get(f.object.id)).versions, [works], 'and the earlier design keeps the answer it was given');
+});
+
+test('an answer after a stopped pass went back to an earlier design is that design’s', async t => {
+  const a = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: run()};
+  const f = await setup(t, [a, {...a, colours: RED}, {...a, limit: LIMIT}, {...a, sameMesh: true}, {...a, colours: RED}]);
+  await f.correct('Make the stand red');
+  await f.service.setStatus(f.object.id, 'works');
+  const {versions: [first, red]} = await f.service.get(f.object.id);
+  const back = await f.correct('Black again');
+  assert.deepEqual([back.versions, back.outcome], [[first, red], undefined], 'the red one works, and nobody said so of this one');
+  await f.service.setStatus(f.object.id, 'needs-changes');
+  const said = await f.service.get(f.object.id);
+  assert.deepEqual([said.versions[0].outcome, said.versions[1]], ['needs-changes', red]);
+  // Named by its id, the newest design is answered on its own and the page keeps its status.
+  await f.service.setProjectSettings(f.object.id, {versionId: red.id, status: 'needs-changes'});
+  await f.service.setProjectSettings(f.object.id, {versionId: red.id, status: 'works'});
+  assert.deepEqual([(await f.service.get(f.object.id)).outcome, (await f.service.get(f.object.id)).versions.map(version => version.outcome)], ['needs-changes', ['needs-changes', 'works']]);
+  // The next pass starts from the design on the page: leaving it alone makes no third one, and the red one again is the red one.
+  const checked = await f.correct('Is it still right?');
+  assert.deepEqual([checked.versions.map(version => version.id), checked.passes.at(-1).status], [[first.id, red.id], 'unchanged']);
+  const again = await f.correct('Red after all');
+  assert.deepEqual([again.versions.map(version => version.id), again.outcome, again.state], [[first.id, red.id], 'works', 'confirmed']);
+});
+
+test('the plates and status an app is sent are those of the design on the page, kept or not', async t => {
+  const a = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: run()};
+  const newOne = /^New one ready · printed /;
+  // Stopped at a limit: the red one isn't kept yet, and nothing of it has printed.
+  const f = await setup(t, [a, {...a, colours: RED, limit: LIMIT}]);
+  await f.printed(sha256(a.bytes), 0);
+  await f.correct('Make the stand red');
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.service.setStatus(f.object.id, 'not-printed');
+  const unkept = await f.shown();
+  assert.deepEqual([unkept.versions.length, statuses(unkept)], [1, ['not-printed', 'not-printed']]);
+  assert.match(unkept.status.text, newOne);
+  // Stopped once it was back at the first design: that one printed, though the newest never did.
+  const g = await setup(t, [a, {...a, colours: RED}, {...a, limit: LIMIT}]);
+  await g.printed(sha256(a.bytes), 0);
+  await g.correct('Make the stand red');
+  assert.match((await g.shown()).status.text, newOne);
+  await g.correct('Black again');
+  await g.service.selectPlate(g.object.id, 0, 1);
+  await g.service.setStatus(g.object.id, 'not-printed');
+  const back = await g.shown();
+  assert.deepEqual([back.versions.length, statuses(back)], [2, ['printed', 'not-printed']]);
+  assert.equal(back.status.phase, 'ready');
+  assert.doesNotMatch(back.status.text, newOne);
+});
+
+test('the design on the page is recorded for the companion alone', async t => {
+  const a = {...platedDesign(['stand', 'pads'], NAMES), colours: COLOURS, receipt: run()};
+  const f = await setup(t, [a, {...a, colours: RED, limit: LIMIT}]);
+  assert.deepEqual(f.object.pageDesign, {id: f.object.versions[0].id, model: 'current/model.3mf'});
+  const stopped = await f.correct('Make the stand red');
+  assert.ok(!stopped.versions.some(version => version.id === stopped.pageDesign.id), 'the id it will be kept under');
+  await f.service.setStatus(f.object.id, 'works');
+  const kept = await f.service.get(f.object.id);
+  assert.equal(kept.versions[1].id, stopped.pageDesign.id);
+  const copy = await f.service.duplicate(f.object.id);
+  assert.deepEqual([copy.pageDesign.id, copy.versions.length], [copy.versions[0].id, 1], 'a copy’s is its own');
+  for (const object of [kept, copy]) assert.ok(!('pageDesign' in publicObject(object)));
+});

@@ -220,7 +220,8 @@ export interface StatusSource extends TitleSource {
   progress?: string;
   question?: {closeup?: string};
   ask?: {question: string; status: string};
-  current?: {sizeMm?: readonly number[]; draft?: object};
+  current?: {model?: string; sizeMm?: readonly number[]; draft?: object};
+  pageDesign?: {id: string; model: string};
   failure?: string;
   passes?: {stages?: {words: string; endedAtMs?: number}[]; estimate?: {remainingSec: number}; endedAtMs?: number}[];
   print?: {destination?: {name: string}; dispatchedAt?: string; sentVia?: string;
@@ -260,12 +261,15 @@ export const printedOut = (p: {monitor?: {endState?: string; checkSent?: boolean
 export function objectStatus(object: StatusSource, updatedAtMs?: number): ObjectStatus {
   // #788: a draft is never presented as finished, also when an earlier design was printed.
   if (object.state === 'ready' && object.current?.draft) return {phase: 'ready', text: DRAFT_LINE, symbol: 'exclamationmark.triangle', tint: 'orange'};
-  // #616: the newest design is unprinted and unanswered while an earlier one was printed. Both are true, so the line says
-  // both. Every other case keeps today's words (a one-design project reads exactly as before; Done stays Done).
-  const latest = object.versions?.at(-1);
-  if (latest && object.versions!.length > 1 && !latest.outcome && !['new', 'touching-up', 'needs-closeup', 'printing', 'failed', 'sent', 'confirmed', 'printed'].includes(object.state)) {
-    const printed = (version: typeof latest) => version.printedAtMs ?? object.prints?.filter(p => p.versionId === version.id && printedOut(p)).map(p => p.monitor?.endedAt ? Date.parse(p.monitor.endedAt) : p.startedAtMs).filter(Number.isFinite).sort((a,b) => b-a)[0];
-    const earlier = printed(latest) === undefined ? object.versions!.slice(0,-1).map(printed).filter((n): n is number => n !== undefined).sort((a,b) => b-a)[0] : undefined;
+  // #616: the design on the page is unprinted and unanswered while another one was printed. Both are true, so the line says
+  // both. Every other case keeps today's words (a one-design project reads exactly as before; Done stays Done). It is the
+  // newest one, unless a pass stopped at a limit went back to an earlier one or left one not kept yet.
+  const page = object.pageDesign?.model === object.current?.model ? object.pageDesign : undefined;
+  const shown = page ? object.versions?.find(version => version.id === page.id) : object.versions?.at(-1);
+  const others = object.versions?.filter(version => version !== shown) ?? [];
+  if (others.length && !shown?.outcome && !['new', 'touching-up', 'needs-closeup', 'printing', 'failed', 'sent', 'confirmed', 'printed'].includes(object.state)) {
+    const printed = (version: (typeof others)[number]) => version.printedAtMs ?? object.prints?.filter(p => p.versionId === version.id && printedOut(p)).map(p => p.monitor?.endedAt ? Date.parse(p.monitor.endedAt) : p.startedAtMs).filter(Number.isFinite).sort((a,b) => b-a)[0];
+    const earlier = !shown || printed(shown) === undefined ? others.map(printed).filter((n): n is number => n !== undefined).sort((a,b) => b-a)[0] : undefined;
     if (earlier !== undefined) {
       const when = formatDate(new Date(earlier).toISOString());
       return {phase: 'ready', text: `New one ready · printed ${when}`, detail: `New design · the one printed ${when} is unchanged`, symbol: 'checkmark.seal', tint: 'accent'};

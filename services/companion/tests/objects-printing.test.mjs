@@ -2587,3 +2587,160 @@ test('a capped pass that first declares materials prints on its own revision', a
   assert.equal(after.versions.length, 2);
   assert.equal(after.prints.at(-1).versionId, after.versions[1].id);
 });
+
+// Dec 24 (Astra's review of the generated plates): the design on the page isn't always the newest one kept.
+const LIMIT = {kind: 'absolute', value: 3_600_000};
+const PLAIN = [{name: 'stand', colour: '#111111', material: 'PETG'}, {name: 'pads', colour: '#FFD200', material: 'PLA'}];
+const RED = [{...PLAIN[0], colour: '#FF0000'}, PLAIN[1]];
+
+for (const kind of ['plated', 'one-piece']) {
+  test(`a ${kind} preview belongs to the design it was drawn for, even when a recheck leaves the same bytes`, async t => {
+    const refusal = 'Spread the load.', model = kind === 'plated' ? platedDesign() : {colours: undefined};
+    for (const previewed of [false, true]) {
+      const f = await plated(t, [{...model, receipt: {ready: true}},
+        {...model, sameMesh: true, receipt: {ready: false, final: false, final_refused: [refusal], draft_reasons: [refusal]}}]);
+      const {id} = f.object;
+      f.deps.print.services.runner.estimate = async () => ({...shownSlice('identical'), estimate: {seconds: 60, grams: 1}, settings: {}, previewSupported: true});
+      const choose = async () => {
+        if (kind === 'one-piece') return {filament: (await f.service.filamentMenu(id)).filaments.find(tray => tray.slot === 1)};
+        const sheet = await f.service.colourMapping(id);
+        return {filaments: [sheet.trays.find(tray => tray.slot === 1)], filamentsModelVersion: sheet.modelVersion, expectedPlate: (await f.shown()).plates[0].id};
+      };
+      const estimate = async ({expectedPlate: _plate, ...choices}) => (await f.service.estimate(id, choices)).sliceSha256;
+      const old = await choose(), sliceSha256 = await estimate(old);
+      const [first] = (await f.service.get(id)).versions;
+      await rm(join(f.store.dir(id), first.result.design.result));
+      const refused = await f.correct();
+      assert.deepEqual([refused.versions.length, refused.current.draft], [2, {reasons: [refusal]}]);
+      // The new draft's own sheet can show the very same sliced file.
+      if (previewed) assert.equal(await estimate(await choose()), sliceSha256);
+      // One spool and one plate say nothing of the design: only its own preview does, until both have the same one.
+      if (kind === 'plated' || !previewed) await assert.rejects(f.service.printUnshown(id, {...old, sliceSha256}), /The model (or its print settings )?changed since/);
+      if (!previewed) await assert.rejects(f.service.printUnshown(id, {...await choose(), sliceSha256}), /changed since the preview/, 'choosing the spools again is not seeing it');
+      assert.deepEqual([f.runs.length, (await f.service.get(id)).prints ?? []], [0, []], 'nothing is sent, or credited to the draft');
+      const now = await choose();
+      assert.equal(await estimate(now), sliceSha256);
+      f.queue.splice(0, f.queue.length, status('RUNNING', 10));
+      await f.service.printUnshown(id, {...now, sliceSha256}); await f.approve(); await f.service.settled(id);
+      assert.equal((await f.service.get(id)).print.versionId, refused.versions[1].id);
+    }
+  });
+}
+
+test('a stopped pass that goes back to a design under another part name prints that design', async t => {
+  const model = platedDesign(), cradle = [{...PLAIN[0], name: 'Cradle'}, PLAIN[1]];
+  const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED}, {...model, colours: cradle, limit: LIMIT}]);
+  await f.correct();
+  const stopped = await f.correct();
+  assert.equal(stopped.state, 'failed');
+  await f.finish();
+  const {versions, prints} = await f.service.get(f.object.id);
+  assert.deepEqual(versions.map(version => version.result.filaments), [PLAIN, RED], 'no third design');
+  assert.equal(prints.at(-1).versionId, versions[0].id);
+});
+
+test('a name that places a declaration is still another design, after a stopped pass too', async t => {
+  const model = platedDesign(['stand', 'pads'], {settings: false}), on = name => [{name, colour: '#111111', material: 'PETG'}];
+  const f = await plated(t, [{...model, colours: on('stand')}, {...model, colours: on('pads'), limit: LIMIT}]);
+  f.deps.print.services.runner.modelPlates = async () => ({plates: model.project.plates.map(plate => ({
+    ...plate, sliced: false, objects: plate.parts.map(part => part.name),
+    parts: plate.parts.map(({name, filament, object_id}) => ({name, filament, object: object_id}))}))});
+  await f.correct();
+  await f.finish();
+  const {versions, prints} = await f.service.get(f.object.id);
+  assert.deepEqual(versions.map(version => version.result.filaments), [on('stand'), on('pads')]);
+  assert.equal(prints.at(-1).versionId, versions[1].id);
+});
+
+test('each design of one file keeps its own printed plates, whichever is on the page', async t => {
+  const model = platedDesign();
+  const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED}, {...model, colours: PLAIN, limit: LIMIT}, {...model, colours: RED, limit: LIMIT}]);
+  await f.finish();
+  await f.correct();
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.finish();
+  assert.deepEqual(plateStates(await f.shown()), [[false, 'not-printed'], [true, 'printed']], 'the red one’s second');
+  await f.correct();
+  assert.deepEqual(plateStates(await f.shown()), [[false, 'printed'], [true, 'not-printed']], 'the first design’s first');
+  await f.service.selectPlate(f.object.id, 0, 0);
+  await f.finish();
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'not-printed']], 'printed again, and still only that one');
+  await f.correct();
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'not-printed'], [false, 'printed']], 'the red one’s are as they were');
+  const {versions, prints} = await f.service.get(f.object.id), [first, red] = versions.map(version => version.id);
+  assert.deepEqual(prints.map(print => [print.versionId, print.plate.plateIndex]), [[first, 0], [red, 1], [first, 0]]);
+});
+
+test('plates learned later never give a recoloured design the print of the one before it', async t => {
+  const a = platedDesign(), b = platedDesign(['stand', 'pads'], {mark: 'taller'}), quiet = {bytes: a.bytes};
+  // `between` prints the other file too, so the last print is no longer the first design's.
+  for (const between of [false, true]) {
+    const f = await plated(t, [{...quiet, colours: PLAIN}, {bytes: b.bytes, colours: PLAIN}, {...quiet, colours: RED}, {...a, colours: RED, sameMesh: true}, {...a, colours: PLAIN, limit: LIMIT}]);
+    await f.finish();
+    await f.correct();
+    if (between) await f.finish();
+    const red = await f.correct();
+    assert.equal(red.current.plateFile, undefined);
+    await f.correct();
+    const shown = await f.shown();
+    assert.equal(shown.versions.length, 3);
+    assert.deepEqual(plateStates(shown), [[true, 'not-printed'], [false, 'not-printed']]);
+    await f.correct();
+    assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'not-printed']], 'the first design’s print is still its own');
+  }
+});
+
+test('a send that may have reached the printer is checked for once, on any design of that file', async t => {
+  const model = platedDesign();
+  const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED}, {...model, colours: PLAIN, limit: LIMIT}, {...model, colours: RED, limit: LIMIT}]);
+  const uncertain = () => f.store.update(f.object.id, o => ({...o, state: 'failed', print: {...o.print, uncertain: true, monitor: undefined, live: undefined}}));
+  await f.finish(); await uncertain();
+  await f.correct();
+  // Printing the other plate says nothing of this one, though the printer was checked for that.
+  await f.service.selectPlate(f.object.id, 0, 1);
+  await f.finish({checked: true});
+  await f.service.selectPlate(f.object.id, 0, 0);
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'unknown'], [false, 'printed']]);
+  await assert.rejects(f.service.print(f.object.id), /The printer may already be printing this/);
+  await f.finish({checked: true});
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'printed']]);
+  // Back on the design that send was of: the printer has been checked since.
+  await f.correct();
+  assert.ok(!(await f.shown()).plates.some(plate => plate.uncertain));
+  await f.finish(); await uncertain();
+  await f.correct();
+  assert.deepEqual((await f.shown()).plates.map(plate => [plate.status, plate.uncertain]), [['unknown', true], ['printed', undefined]], 'also over a plate that printed in these colours');
+  await assert.rejects(f.service.print(f.object.id), /The printer may already be printing this/);
+  // The person says what came of it, and nothing asks again.
+  await f.service.setStatus(f.object.id, 'not-printed');
+  assert.ok(!(await f.shown()).plates.some(plate => plate.uncertain));
+  await f.finish();
+});
+
+test('a stopped pass’s design prints twice from one preview, before and after it is kept', async t => {
+  const model = platedDesign();
+  const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED, limit: LIMIT}]);
+  const {id} = f.object, stopped = await f.correct();
+  assert.equal(stopped.versions.length, 1);
+  const {sliceSha256} = await f.service.estimate(id), sheet = await f.service.colourMapping(id);
+  await f.finish({sliceSha256}); await f.finish({sliceSha256});
+  const {versions, prints} = await f.service.get(id);
+  assert.deepEqual(versions.map(version => version.result.filaments), [PLAIN, RED]);
+  assert.deepEqual(prints.map(print => print.versionId), [versions[1].id, versions[1].id]);
+  assert.equal((await f.service.colourMapping(id)).modelVersion, sheet.modelVersion, 'and the spools chosen for it stay chosen');
+});
+
+test('a design kept before its page was recorded prints, and is said to work, as itself', async t => {
+  const model = platedDesign();
+  const f = await plated(t, [{...model, colours: PLAIN}, {...model, colours: RED}, {...model, colours: PLAIN, limit: LIMIT}]);
+  const forget = () => f.store.update(f.object.id, o => ({...o, pageDesign: undefined}));
+  await f.correct(); await f.correct(); await forget();
+  await f.finish();
+  const printed = await f.service.get(f.object.id);
+  assert.deepEqual([printed.versions.length, printed.print.versionId, printed.pageDesign.id], [2, printed.versions[0].id, printed.versions[0].id]);
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'not-printed']]);
+  await forget();
+  assert.deepEqual(plateStates(await f.shown()), [[true, 'printed'], [false, 'not-printed']]);
+  await f.service.setStatus(f.object.id, 'works');
+  assert.deepEqual((await f.service.get(f.object.id)).versions.map(version => version.outcome), ['works', undefined]);
+});

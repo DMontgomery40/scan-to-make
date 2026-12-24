@@ -212,6 +212,13 @@ export interface StmObject {
   /** What the Mac is doing right now, in words, while it is longer than a moment (building a handheld scan). */
   progress?: string;
   passes: ObjectPass[];
+  /**
+   * Which design `current` is, while its model is still `model`: the `versions` entry it was kept as, or the id it will be
+   * kept under. A pass stopped at a limit keeps no version, so the design on the page can be an earlier one, or one not
+   * kept yet. Its previews, prints, answers and printed plates are that design's. Absent on a project saved before this
+   * was recorded, and on an imported file until it prints. Store only: never sent to clients.
+   */
+  pageDesign?: {id: string; model: string};
   current?: {model: string; renders: string[]; sizeMm?: [number, number, number]; summary?: string;
     /** #769: the merged mesh beside a multi-part design's 3MF (`current/model.stl`, or a sealed design's
      * `versions/<id>/model.stl`), listed only while that file is there (read from disk as the project is read). */

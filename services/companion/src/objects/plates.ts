@@ -1,6 +1,7 @@
 import {basename} from 'node:path';
 import {failedPass} from './pass-end.js';
 import type {StmObject} from './store.js';
+import {sameFilaments} from './versions.js';
 
 export interface PlateIdentity {sha256: string; plateIndex: number}
 export interface PlateProgress {
@@ -16,7 +17,13 @@ export interface ProjectPlate extends PlateProgress {
   id: string; fileIndex: number; plateIndex: number; name: string; fileName: string;
   thumbnail?: string; selected: boolean; sliced: boolean;
 }
-const key = (plate: PlateIdentity) => `${plate.sha256}:${plate.plateIndex}`;
+/**
+ * A kept file's plate goes by its file and number. A design's goes by the design too: the same file declared in other
+ * colours, or judged otherwise, is another design, and one design's prints and answers say nothing of the other's plates.
+ */
+const key = (plate: PlateIdentity, revision?: string) => `${plate.sha256}:${plate.plateIndex}${revision ? `:${revision}` : ''}`;
+/** Whether a saved row is this plate's, on whichever design of its file. */
+const ofPlate = (id: string, plate: PlateIdentity) => id === key(plate) || id.startsWith(`${key(plate)}:`);
 /** The files whose plates this project prints: its kept originals, or the one 3MF its own design laid out on plates. */
 function plateFiles(object: StmObject): Pick<NonNullable<NonNullable<StmObject['files']>['receipts']>[number], 'sha256' | 'path' | 'name' | 'plates'>[] {
   if (keptFile(object)) return object.files?.receipts ?? [];
@@ -28,26 +35,43 @@ export function selectedPlateIdentity(object: StmObject): PlateIdentity | undefi
   const file = selected && plateFiles(object)[selected.fileIndex];
   return file && selected ? {sha256: file.sha256, plateIndex: selected.plateIndex} : undefined;
 }
+/** The design recorded as the one on the page, while its model is still there. */
+export function recordedDesign({pageDesign, current}: Pick<StmObject, 'pageDesign' | 'current'>): string | undefined {
+  return pageDesign?.model === current?.model ? pageDesign?.id : undefined;
+}
 /**
- * The plate the last print was of. Older builds did not freeze a plate on the print. A kept file's selection could not
- * change during printing, so it is that one. A design had no plates to choose and printed its first: that counts for the
- * plates of this model only when the version it printed is this very file, never for an earlier one's.
+ * The design on the page: the one recorded with its model. A project saved before that was recorded shows the newest kept
+ * design of its file, colours and finish; the service settles which one it is before anything more is said of it.
  */
-function printedPlate(object: StmObject): PlateIdentity | undefined {
-  const print = object.print, file = object.current?.plateFile;
-  if (!print || print.plate) return print?.plate;
-  if (keptFile(object)) return selectedPlateIdentity(object);
-  const design = object.versions?.find(version => version.id === print.versionId);
+function pageRevision(object: StmObject): string | undefined {
+  const {current, versions} = object;
+  return recordedDesign(object) ?? [...(versions ?? [])].reverse().find(({modelSha256, result}) =>
+    modelSha256 === current?.plateFile?.sha256 && !result.draft === !current.draft && sameFilaments(result.filaments, current.filaments))?.id;
+}
+/**
+ * The plate a print was of. Older builds did not freeze a plate on the print. A design had no plates to choose and
+ * printed its first: that counts only when the version it printed is this very file, never for an earlier one's.
+ */
+function designPlate(object: StmObject, print: Pick<NonNullable<StmObject['print']>, 'plate' | 'versionId'>): PlateIdentity | undefined {
+  if (print.plate) return print.plate;
+  const file = object.current?.plateFile, design = object.versions?.find(version => version.id === print.versionId);
   return file && design?.modelSha256 === file.sha256 ? {sha256: file.sha256, plateIndex: 0} : undefined;
 }
+/** The last print's plate and the row that keeps it: its own design's, whichever is on the page by now. A kept file's
+ *  selection could not change during printing, so an older print of one is of that plate. */
+function printedPlate(object: StmObject): {plate: PlateIdentity; id: string} | undefined {
+  const print = object.print, kept = keptFile(object);
+  const plate = print && (kept ? print.plate ?? selectedPlateIdentity(object) : designPlate(object, print));
+  return plate && {plate, id: key(plate, kept ? undefined : print!.versionId)};
+}
 
-/** Save one result per file hash + plate, never one per attempt. The in-flight print owns its identity. */
+/** Save one result per plate of a kept file or a design, never one per attempt. The in-flight print owns its identity. */
 export function retainedPlateProgress(object: StmObject): Record<string, PlateProgress> {
   const saved = {...object.plateProgress};
   const print = object.print;
-  const plate = printedPlate(object);
-  if (!print || !plate) return saved;
-  const previous = saved[key(plate)];
+  const id = printedPlate(object)?.id;
+  if (!print || !id) return saved;
+  const previous = saved[id];
   if (previous?.acknowledgedAtMs !== undefined && previous.printId === print.printId) return saved;
   const end = print.monitor?.endState;
   const active = object.state === 'printing';
@@ -61,21 +85,60 @@ export function retainedPlateProgress(object: StmObject): Record<string, PlatePr
     : object.state === 'failed' ? 'failed' : 'unknown';
   const ended = print.monitor?.endedAt ? Date.parse(print.monitor.endedAt) : object.updatedAtMs;
   const completedAtMs = previous?.completedAtMs ?? (status === 'printed' ? (Number.isFinite(ended) ? ended : object.updatedAtMs) : undefined);
-  saved[key(plate)] = {status, ...(print.printId ? {printId: print.printId} : {}), ...(completedAtMs !== undefined ? {completedAtMs} : {}),
+  saved[id] = {status, ...(print.printId ? {printId: print.printId} : {}), ...(completedAtMs !== undefined ? {completedAtMs} : {}),
     ...(print.uncertain && !active ? {uncertain: true as const} : {})};
   return saved;
 }
 
 /**
- * Another design of the very same file (other colours, another purpose): what printed was the one before it, so its plates
- * start again, as a changed file's do. `prints` keeps every attempt with the design it was of. A send that may have
- * reached the printer stays on its plate: printing that one still asks the person to check the printer first.
+ * The project's plate history with the page known to be the design `revision` of the file `sha256`. Rows kept by file alone
+ * (a kept file's, or a design's from before the page's design was recorded) are what was said of that design, so they are
+ * its own from here: the design a pass makes of the same bytes starts with nothing printed.
  */
-export function platesStartAgain(object: StmObject): Pick<StmObject, 'plateProgress' | 'print' | 'printConfirmation'> {
-  const {print, printConfirmation} = object, sha256 = object.current?.plateFile?.sha256;
-  if (!sha256) return {plateProgress: object.plateProgress, print, printConfirmation};
-  const plateProgress = Object.fromEntries(Object.entries(retainedPlateProgress(object)).filter(([id, row]) => row.uncertain || !id.startsWith(`${sha256}:`)));
-  return {plateProgress, ...(print?.uncertain || printedPlate(object)?.sha256 !== sha256 ? {print, printConfirmation} : {print: undefined, printConfirmation: undefined})};
+export function progressOf(object: StmObject, revision: string, sha256: string): Pick<StmObject, 'plateProgress'> {
+  const saved = Object.entries(retainedPlateProgress(object)), known = new Set(saved.map(([id]) => id));
+  const plateProgress = Object.fromEntries(saved.flatMap(([id, row]) => {
+    if (id.split(':').length !== 2 || !id.startsWith(`${sha256}:`)) return [[id, row]];
+    return known.has(`${id}:${revision}`) ? [] : [[`${id}:${revision}`, row]];
+  }));
+  return saved.length ? {plateProgress} : {};
+}
+/**
+ * The last print, once another design of the very same file is on the page: it was of the one before it. `prints` keeps
+ * every attempt with the design it was of. A send that may have reached the printer stays until the person has checked.
+ */
+export function lastPrintOf(object: StmObject): Pick<StmObject, 'print' | 'printConfirmation'> {
+  const {print, printConfirmation, current} = object, sha256 = current?.plateFile?.sha256;
+  const others = !!print && !print.uncertain && !!sha256 && print.versionId !== recordedDesign(object) && printedPlate(object)?.plate.sha256 === sha256;
+  return others ? {print: undefined, printConfirmation: undefined} : {print, printConfirmation};
+}
+/** The person has checked the printer, or said what came of this plate: no send of it is in doubt any more, on any design of its file. */
+export function plateChecked(progress: Record<string, PlateProgress>, plate: PlateIdentity | undefined): Record<string, PlateProgress> {
+  return Object.fromEntries(Object.entries(progress).map(([id, row]) => {
+    if (!row.uncertain || !plate || !ofPlate(id, plate)) return [id, row];
+    const {uncertain: _uncertain, ...checked} = row;
+    return [id, checked];
+  }));
+}
+/**
+ * What is known of a plate of the file on the page. A design's is its own, or what its prints say (its plates were learned
+ * after it printed). A send in doubt is the printer's, not the design's: it is checked for whichever design prints next.
+ */
+function plateRow(object: StmObject, progress: Record<string, PlateProgress>, plate: PlateIdentity): PlateProgress | undefined {
+  const revision = keptFile(object) ? undefined : pageRevision(object);
+  const own = progress[key(plate, revision)] ?? (recordedDesign(object) ? undefined : progress[key(plate)]) ?? (revision ? printedBefore(object, plate, revision) : undefined);
+  const doubt = own?.uncertain ? undefined : Object.entries(progress).find(([id, row]) => row.uncertain && ofPlate(id, plate))?.[1];
+  return doubt ? {...own, status: 'unknown', ...(doubt.printId ? {printId: doubt.printId} : {}), uncertain: true} : own;
+}
+function printedBefore(object: StmObject, plate: PlateIdentity, revision: string): PlateProgress | undefined {
+  const done = object.prints?.filter(print => {
+    if (print.versionId !== revision || print.monitor?.endState !== 'done') return false;
+    const of = designPlate(object, print);
+    return of && key(of) === key(plate);
+  }).at(-1);
+  if (!done) return undefined;
+  const ended = done.monitor?.endedAt ? Date.parse(done.monitor.endedAt) : NaN;
+  return {status: 'printed', ...(done.printId ? {printId: done.printId} : {}), completedAtMs: Number.isFinite(ended) ? ended : done.startedAtMs};
 }
 
 /**
@@ -95,7 +158,7 @@ export function projectPlates(object: StmObject): ProjectPlate[] {
       id: `${file.sha256}:${plate.index}`, fileIndex, plateIndex: plate.index, name: plate.name, fileName: file.name,
       ...(plate.thumbnail ? {thumbnail: plate.thumbnail} : {}), sliced: plate.sliced,
       selected: object.publishedSelection?.fileIndex === fileIndex && object.publishedSelection.plateIndex === plate.index,
-      status: 'not-printed' as const, ...progress[`${file.sha256}:${plate.index}`],
+      status: 'not-printed' as const, ...plateRow(object, progress, {sha256: file.sha256, plateIndex: plate.index}),
     })));
   // Older projects can retain the same original bytes under multiple download names.
   const unique = new Map<string, ProjectPlate>();
@@ -169,12 +232,12 @@ export function sealedParts(object: StmObject, {modelSha256, result}: NonNullabl
 
 /** An explicit user acknowledgement, including a part printed outside Counterpart. */
 export function acknowledgePlate(object: StmObject, status: 'printed' | 'not-printed'): Record<string, PlateProgress> {
-  const saved = retainedPlateProgress(object), plate = selectedPlateIdentity(object);
-  if (!plate) return saved;
-  const now = Date.now(), printed = printedPlate(object);
-  saved[key(plate)] = {status, acknowledgedAtMs: now,
-    ...(object.print?.printId && printed && key(printed) === key(plate) ? {printId: object.print.printId} : {}),
-    ...(status === 'printed' ? {completedAtMs: saved[key(plate)]?.completedAtMs ?? now} : {})};
+  const progress = retainedPlateProgress(object), plate = selectedPlateIdentity(object);
+  if (!plate) return progress;
+  const saved = plateChecked(progress, plate), now = Date.now(), id = key(plate, keptFile(object) ? undefined : pageRevision(object));
+  saved[id] = {status, acknowledgedAtMs: now,
+    ...(object.print?.printId && printedPlate(object)?.id === id ? {printId: object.print.printId} : {}),
+    ...(status === 'printed' ? {completedAtMs: plateRow(object, progress, plate)?.completedAtMs ?? now} : {})};
   return saved;
 }
 
