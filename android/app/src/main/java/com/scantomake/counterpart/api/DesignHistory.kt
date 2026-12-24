@@ -42,6 +42,7 @@ class DesignHistory(val project: Project) {
     /** The page's own design among the kept ones: null for one not kept there yet, which is never the newest kept one
      *  whatever its file. An older companion doesn't name it, and shows its newest. */
     val shown: DesignVersion? = project.current?.designId.let { id -> if (id == null) versions.lastOrNull() else versions.firstOrNull { it.id == id } }
+    val hasNewerVersion: Boolean = shown != null && shown.id != versions.lastOrNull()?.id
     /** Every kept design but the page's own, oldest first. */
     private val others: List<DesignVersion> = versions.filter { it.id != shown?.id }
     /** Every design that was printed or answered It works, newest first (the page's own included: it is printed too). */
@@ -94,7 +95,7 @@ class DesignHistory(val project: Project) {
         return others.mapNotNull { printedAt(it) }.maxOrNull()
     }
     val phase: ProjectPhase? get() = if (twoTruths == null) null else ProjectPhase.Ready
-    val line: String? get() = twoTruths?.let { "New one ready · printed ${date(it)}" }
+    val line: String? get() = twoTruths?.let { if (hasNewerVersion) "Ready · another design printed ${date(it)}" else "New one ready · printed ${date(it)}" }
 
     /** Activity's mark on the pass that sealed a design: "This became the Nov 4 design". */
     fun sealedLine(passStartedAtMs: Double): String? {

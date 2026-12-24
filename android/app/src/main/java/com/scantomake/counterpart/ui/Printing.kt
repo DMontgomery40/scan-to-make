@@ -152,7 +152,10 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     var mappingFrom by remember { mutableStateOf<List<Any?>?>(null) }
     var feedAttempt by remember { mutableStateOf(0) }
     var feedProblem by remember { mutableStateOf<String?>(null) }
-    var estimate by remember { mutableStateOf<SliceEstimate?>(null) }
+    var received by remember { mutableStateOf<SliceEstimate?>(null) }
+    val pageId = project.current?.designId
+    val estimate = received?.takeUnless { pageId != null && it.designId != null && it.designId != pageId }
+    val wrongDesign = received != null && estimate == null
     var estimating by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -272,17 +275,17 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
     }
     LaunchedEffect(estimateChoice.estimateBody(destinationId).toString(), spoolLabels, readyToSlice, project.mediaVersion, plateId, designChanges) {
         val read = estimateReads.start(destinationId, plateId, project.mediaVersion)
-        estimate = null; sliceRefusal = null; estimating = readyToSlice
+        received = null; sliceRefusal = null; estimating = readyToSlice
         if (!readyToSlice) { estimateReads.cancel(); return@LaunchedEffect }
         try {
             delay(600) // typing pause layers slices once, after the last keystroke
             val answer = app.companion.estimate(id, destinationId, estimateChoice)
             // Sliced from a design this sheet hasn't heard of: read the project first, so what it says about the design
             // is about this one too. If that is another design here as well, this read ends and the next one slices it.
-            // Print still sends the estimate's own design, and the computer decides.
+            // The page may still be stale after a reload. Only show a matching preview.
             val design = project.current?.designId
             if (estimateReads.isCurrent(read) && design != null && answer.designId != null && answer.designId != design) state.reload(id)
-            if (estimateReads.isCurrent(read)) estimate = answer
+            if (estimateReads.isCurrent(read)) received = answer
         }
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         // HTTPS exposes slicer refusals as invalid-state; retain the companion's own words.
@@ -491,6 +494,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
             problem?.let { Text(it, color = Palette.failed) }
             printerProblem?.let { Text(it, color = Palette.failed) }
             sliceRefusal?.let { Text(it, color = Palette.failed) }
+            if (wrongDesign) Text("The model changed. Reopen Print and review it.", color = Palette.failed)
         }
         // Beside Print, never under the scroll: what to load by hand is read before anything is sent.
         loadedByHand.forEach { spool ->

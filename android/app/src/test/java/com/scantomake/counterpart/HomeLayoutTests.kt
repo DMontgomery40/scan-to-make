@@ -475,6 +475,7 @@ class HomeLayoutTests {
         show(wider)
         compose.onNodeWithTag("design-$newest").performScrollTo().performClick()
         compose.onNodeWithTag("viewing-earlier-design").assertExists()
+        compose.onNodeWithText("Show current design").assertExists()
         compose.onNodeWithTag("print").performScrollTo().assertIsNotEnabled()
     }
 
@@ -3041,11 +3042,13 @@ class HomeLayoutTests {
         assertEquals("two", computer.print()["designId"]!!.jsonPrimitive.content)
     }
 
-    /** Print sends the estimate's own design as it came, even where the page's is another; an older computer names neither. */
-    @Test fun printSendsTheDesignItsPreviewNamedWithProjectsPresent() {
+    @Test fun aMismatchedDesignStaysBlockedAfterOneReloadWithProjectsPresent() {
         val computer = DesignComputer("one", slicedAs = "from-the-slice").openPrint()
-        computer.waitForPreview(1)
-        assertEquals("from-the-slice", computer.print()["designId"]!!.jsonPrimitive.content)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("The model changed. Reopen Print and review it.").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(printButton).assertIsNotEnabled()
+        assertEquals(0, computer.asked("print"))
         assertEquals("read once, not over and over", 1, computer.transport.paths.count { it == "GET /v1/objects/$PROJECT" })
     }
 

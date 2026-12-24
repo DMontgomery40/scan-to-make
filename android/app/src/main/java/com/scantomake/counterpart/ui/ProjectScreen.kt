@@ -316,7 +316,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             if (version == null) {
                 Text(words.earlierPrintLine ?: words.status, fontSize = 17.sp)
             } else {
-                Text("Show the newest design to print or ask for changes.", color = Palette.secondary, fontSize = 14.sp)
+                Text(if (DesignHistory(project).hasNewerVersion) "Show the current design to print or ask for changes." else "Show the newest design to print or ask for changes.", color = Palette.secondary, fontSize = 14.sp)
             }
             if (away) Row(Modifier.fillMaxWidth().testTag("project-away"), verticalAlignment = Alignment.CenterVertically) {
                 Text(KnownProjects.awayLine(heard[id]), Modifier.weight(1f), color = Palette.secondary, fontSize = 14.sp)

@@ -136,7 +136,7 @@ class DesignHistoryTests {
         assertEquals(listOf(newest), back.earlier.map { it.id })
         assertEquals(newest, back.earlierOnStage(newest)?.id)
         assertNull(back.earlierOnStage(wider))
-        assertEquals(line, back.line)
+        assertEquals("Ready · another design printed Nov 4", back.line)
         // The page's own design was printed: there is no new one.
         assertNull(DesignHistory(showing(first)).line)
         // Not kept yet, beside one kept design: two designs, and the kept one opens.

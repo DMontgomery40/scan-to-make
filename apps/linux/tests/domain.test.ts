@@ -1266,7 +1266,8 @@ test("the page's design is the one the computer names: an earlier one, or one no
   assert.deepEqual(ids(designHistory(back).earlier), [newestDesign!.id]);
   assert.equal(earlierOnStage(back, newestDesign!.id)?.id, newestDesign!.id);
   assert.equal(earlierOnStage(back, widerDesign!.id), undefined);
-  assert.equal(twoTruthsLine(back, "UTC"), versionsDoc.expected.line);
+  assert.equal(twoTruthsLine(back, "UTC"), "Ready · another design printed Nov 4");
+  assert.match(viewingLine(back, newestDesign!, "UTC"), /^Saved design · /);
   // The page's own design was printed, or answered: there is no new one.
   assert.equal(twoTruthsLine(showing(firstDesign!.id)), undefined);
   // A pass stopped at its limit: nothing kept is the page's, even with one kept design of the very same file.
@@ -3132,9 +3133,24 @@ test("naming the design the sheet already shows reads and slices nothing again, 
   });
 });
 
+test("a slice from a different design cannot be printed, even if the model and slice bytes match", async () => {
+  await designSheet("one",() => "two", async ({page, sent}) => {
+    await waitForSlice();
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.match(page.textContent!, /The model changed/);
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+  });
+  await designSheet(undefined,() => "one", async ({page, sent, become}) => {
+    await waitForSlice();
+    await become("two");
+    assert.ok(desktopButton(page,"Print on H3C").disabled);
+    assert.ok(!methodsOf(sent).includes("objects.print"));
+  });
+});
+
 test("Print sends back the design its preview was sliced from, as it came", async () => {
-  // The slice names its own design even where the page's is another, or none; an older companion names neither.
-  for (const [shown,slicedAs] of [["one","from-the-slice"],[undefined,"one"],["one",undefined],[undefined,undefined]] as const)
+  // Older companions may omit the identifier from either response.
+  for (const [shown,slicedAs] of [["one","one"],[undefined,"one"],["one",undefined],[undefined,undefined]] as const)
     await designSheet(shown,() => slicedAs,async ({page,sent}) => {
       await waitForSlice();
       await press(page,"Print on H3C");

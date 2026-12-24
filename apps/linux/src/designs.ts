@@ -28,7 +28,13 @@ export function pageDesign(p: Project): DesignVersion | undefined {
   const id = p.current?.designId;
   return id === undefined ? p.versions?.at(-1) : p.versions?.find((v) => v.id === id);
 }
-/** Every kept design but the page's own, oldest first. */
+/** A stopped pass can return to a saved design that has a later sibling. */
+export function hasNewerVersion(p: Project): boolean {
+  const current = pageDesign(p);
+  return !!current && current.id !== p.versions?.at(-1)?.id;
+}
+
+/** Every saved design except the one on the page, oldest first. */
 function otherDesigns(p: Project): DesignVersion[] {
   const page = pageDesign(p)?.id;
   return (p.versions ?? []).filter((v) => v.id !== page);
@@ -103,7 +109,8 @@ export function twoTruthsLine(p: Project, timeZone?: string): string | undefined
   if (page && (page.outcome !== undefined || printedAt(p, page) !== undefined)) return undefined;
   if (RUNNING_OR_WAITING.includes(p.state)) return undefined;
   const earlier = otherDesigns(p).map((v) => printedAt(p, v)).filter((at): at is number => at !== undefined);
-  return earlier.length ? `New one ready · printed ${designDate(Math.max(...earlier), timeZone)}` : undefined;
+  const title = hasNewerVersion(p) ? "Ready · another design printed" : "New one ready · printed";
+  return earlier.length ? `${title} ${designDate(Math.max(...earlier), timeZone)}` : undefined;
 }
 
 /** Activity's mark on the pass that sealed a design: "This became the Nov 4 design" (only with two or more designs). */
@@ -173,7 +180,7 @@ export function showingDesign(p: Project, id: string | undefined): Project {
 
 /** The bar over an earlier design on the stage: "Earlier design · Printed Nov 4 · Workshop printer". */
 export function viewingLine(p: Project, version: DesignVersion, timeZone?: string): string {
-  return `Earlier design · ${printedLine(p, version, timeZone)}`;
+  return `${hasNewerVersion(p) ? "Saved design" : "Earlier design"} · ${printedLine(p, version, timeZone)}`;
 }
 
 /** The picture a design's row shows: its own picture, else its first render. Undefined shows the placeholder. */

@@ -63,7 +63,7 @@ fun DesignHistorySection(project: Project, enabled: Boolean, select: (String) ->
             }
         }
         if (history.earlier.isNotEmpty()) {
-            SectionTitle("Earlier designs")
+            SectionTitle(if (history.hasNewerVersion) "Other designs" else "Earlier designs")
             history.earlier.forEach { version ->
                 Row(Modifier.fillMaxWidth().testTag("design-${version.id}")
                     .clickable(role = Role.Button) { select(version.id) }.padding(vertical = 6.dp),
@@ -87,10 +87,12 @@ fun DesignHistorySection(project: Project, enabled: Boolean, select: (String) ->
 fun ViewingEarlierDesignBar(project: Project, version: DesignVersion, showNewest: () -> Unit) {
     // The caption gets the full width (a printer's name makes it long on a phone); the way back sits beside the design.
     Column(Modifier.fillMaxWidth().testTag("viewing-earlier-design")) {
-        Text("Earlier design · ${DesignHistory(project).printedLine(version)}", color = Palette.secondary, fontSize = 12.sp)
+        val history = DesignHistory(project)
+        val title = if (history.hasNewerVersion) "Saved design" else "Earlier design"
+        Text("$title · ${history.printedLine(version)}", color = Palette.secondary, fontSize = 12.sp)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(version.label, Modifier.weight(1f), fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            TextButton(showNewest, Modifier.testTag("show-newest")) { Text("Show the Newest") }
+            TextButton(showNewest, Modifier.testTag("show-newest")) { Text(if (history.hasNewerVersion) "Show current design" else "Show the Newest") }
         }
     }
 }

@@ -32,7 +32,7 @@ import {
   draftReasons,
 } from "./domain";
 import { Picture, Stage } from "./Stage";
-import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
+import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, hasNewerVersion, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
 import { Question } from "./Question";
 import { PrintSheet } from "./PrintSheet";
 import { ReconstructionReviewCard } from "./ReconstructionReview";
@@ -423,7 +423,7 @@ function DesignHistorySection({ project, viewing, select, answer }: {
           )}
         </div>
       ))}
-      {history.earlier.length > 0 && <h3>Earlier designs</h3>}
+      {history.earlier.length > 0 && <h3>{hasNewerVersion(project) ? "Other designs" : "Earlier designs"}</h3>}
       {history.earlier.map((version) => (
         <button key={version.id} className="design-row earlier" data-testid={`design-${version.id}`} aria-pressed={viewing === version.id} onClick={() => select(version.id)}>
           <span className="muted design-date">{designDate(version.sealedAtMs)}</span>
@@ -505,7 +505,8 @@ export function ProjectPage({
   // Mac's `blocked` does. The design rows' own It works / Needs changes, and the running print's controls, stay live.
   const earlier = earlierOnStage(p, viewing);
   const shown = earlier ? showingDesign(p, earlier.id) : p;
-  const waitNewest = earlier ? NEWEST_WAITS : undefined;
+  const restored = hasNewerVersion(p);
+  const waitNewest = earlier ? (restored ? "Show the current design to print it, answer for it or ask for changes." : NEWEST_WAITS) : undefined;
   const waits = !!earlier;
   const [note, setNote] = useState("");
   const [attached, setAttached] = useState<string[]>([]);
@@ -568,7 +569,7 @@ export function ProjectPage({
                 <small>{viewingLine(p, earlier)}</small>
                 <p>{designHistory(p).label(earlier)}</p>
               </div>
-              <button onClick={() => setViewing(undefined)}>Show the newest</button>
+              <button onClick={() => setViewing(undefined)}>{restored ? "Show current design" : "Show the newest"}</button>
             </div>
           )}
           <DesignHistorySection project={p} viewing={viewing}

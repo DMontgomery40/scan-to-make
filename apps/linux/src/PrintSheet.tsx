@@ -295,18 +295,19 @@ function ProjectPrint({
   const key = JSON.stringify([source, choices]);
   const currentKey = useRef(key);
   currentKey.current = key;
-  const shown = shownSlice(estimate);
+  const wrongDesign = designChanged(project, estimate?.designId);
+  const shown = wrongDesign ? undefined : shownSlice(estimate);
   const noneUsable = !filaments.length && (!!feedLimits?.unavailable?.length || !!feedLimits?.problem);
   const nothingListed = loadedFor === source && !filaments.length && !noneUsable;
   const spoolNote = selectedSpool?.suggestion ?? estimate?.spoolNote ??
     (nothingListed && caps?.filaments === "single"
       ? "Check the loaded spool against the slicer’s preset before printing." : undefined);
-  const ensureCurrent = async () => {
+  const ensureCurrent = async (estimatedDesign?: string) => {
     const { object } = await call<{ object: Project }>("objects.get", {
       id: project.id,
     });
     guardPlate(object, frozen);
-    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current))
+    if (object.current?.model !== frozenModel || designChanged(object, frozenDesign.current) || designChanged(object, estimatedDesign))
       throw new Error("The model changed. Reopen Print and review it.");
     if (object.state === "printing")
       throw new Error(
@@ -333,7 +334,7 @@ function ProjectPrint({
       if (ticket !== sequence.current || currentKey.current !== submittedKey) return;
       if (value.destinationId && value.destinationId !== destination)
         throw new Error("The preview belongs to another printer. Slice again.");
-      await ensureCurrent();
+      await ensureCurrent(value.designId);
       if (ticket === sequence.current && currentKey.current === submittedKey)
         setEstimate(value);
     } catch (e) {
@@ -630,7 +631,7 @@ function ProjectPrint({
           </>}
         </div>
       </div>
-      {stale && (
+      {(stale || wrongDesign) && (
         <p role="alert" className="error">
           The plate or model changed on another device. Close Print and review
           the current selection.
@@ -679,7 +680,7 @@ function ProjectPrint({
           }
           onError={setError}
           run={async () => {
-            await ensureCurrent();
+            await ensureCurrent(estimate?.designId);
             if (offers("layerPauses")) parseLayers(pauses, estimate?.layers);
             if (!shown || currentKey.current !== key)
               throw new Error("Open Print to see what will print.");
