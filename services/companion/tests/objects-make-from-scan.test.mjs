@@ -703,3 +703,72 @@ test('Try Again after an initial pass failure still protects requestPhotos over 
     assert.ok(retryPhotos.some(p => p.includes(`caliper_${i}`)), `expected caliper_${i} preserved on Try Again`);
   }
 });
+
+test('concurrent uploads never reuse a filename even when a store read is delayed across another upload completion', async t => {
+  const {service, store} = await fixture(t);
+  const project = await service.create('Concurrent uploads.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]);
+  const bytesA = Buffer.concat([jpg, Buffer.from('upload-A')]);
+  const bytesB = Buffer.concat([jpg, Buffer.from('upload-B')]);
+  const origGet = store.get.bind(store);
+  const origAddFile = store.addFile.bind(store);
+  let releaseAAddFile;
+  const aAddFileBlocked = new Promise(resolve => { releaseAAddFile = resolve; });
+  let aAddFileEntered;
+  const aAddFileStarted = new Promise(resolve => { aAddFileEntered = resolve; });
+  let releaseBGet;
+  const bGetBlocked = new Promise(resolve => { releaseBGet = resolve; });
+  let bGetEntered;
+  const bGetStarted = new Promise(resolve => { bGetEntered = resolve; });
+  let getCalls = 0;
+  store.addFile = async (id, kind, name, bytes) => {
+    if (id === project.id && bytes.equals(bytesA)) {
+      aAddFileEntered();
+      await aAddFileBlocked;
+    }
+    return origAddFile(id, kind, name, bytes);
+  };
+  store.get = async id => {
+    const snap = await origGet(id);
+    if (id === project.id && ++getCalls === 2) {
+      bGetEntered();
+      await bGetBlocked;
+    }
+    return snap;
+  };
+  const uploadA = service.addPhotoReceipt(project.id, 'side.jpg', bytesA, false);
+  await aAddFileStarted;
+  // uploadB snapshots reservations and reads stale `photos: []` while uploadA is still writing.
+  const uploadB = service.addPhotoReceipt(project.id, 'side.jpg', bytesB, false);
+  await bGetStarted;
+  // Now let uploadA finish writing, commit to store, and release its reservation BEFORE uploadB's stale read resumes.
+  releaseAAddFile();
+  const rA = await uploadA;
+  releaseBGet();
+  const rB = await uploadB;
+  assert.equal(rA.photoName, 'side.jpg');
+  assert.equal(rB.photoName, 'side-2.jpg');
+  const final = await origGet(project.id);
+  assert.ok(final.photos.includes('side.jpg') && final.photos.includes('side-2.jpg'));
+  const diskA = await readFile(join(store.dir(project.id), 'photos', 'side.jpg'));
+  const diskB = await readFile(join(store.dir(project.id), 'photos', 'side-2.jpg'));
+  assert.ok(diskA.equals(bytesA));
+  assert.ok(diskB.equals(bytesB));
+});
+
+test('local import of a 100-char filename matching an existing pending photo preserves requestPhotos ownership', async t => {
+  const {service, store} = await fixture(t);
+  const project = await service.create('Long local filename.', 'fit');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xaa, 0xbb]);
+  const stem100 = 'a'.repeat(100);
+  const name100 = `${stem100}.jpg`;
+  await service.addPhoto(project.id, name100, jpg, true);
+  const root = await tempDir('long-local-photo-');
+  const localPath = join(root, name100);
+  await writeFile(localPath, jpg);
+  const receipt = await service.addFileReceipt(project.id, 'photos', localPath, false);
+  assert.equal(receipt.photoName, `${stem100}-2.jpg`);
+  const after = await store.get(project.id);
+  assert.deepEqual(after.pendingPhotos, [name100]);
+  assert.deepEqual(after.requestPhotos, [`${stem100}-2.jpg`]);
+});

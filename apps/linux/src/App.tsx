@@ -573,6 +573,8 @@ function NewProject({
   const [explicitDestinationId, setExplicitDestinationId] = useState<string>();
   const [draft, setDraft] = useState<Project>();
   const [seededDraft, setSeededDraft] = useState<Project>();
+  const [seedSubmitting, setSeedSubmitting] = useState(false);
+  const [seedPicking, setSeedPicking] = useState(false);
   const [inputs, setInputs] = useState<PickedInput[]>([]);
   const [error, setError] = useState("");
   const defaultListedId =
@@ -593,7 +595,7 @@ function NewProject({
         aria-label="Target printer"
         data-testid="new-project-target-printer"
         value={displayedDestinationId}
-        disabled={!!draft || !!seededDraft}
+        disabled={!!draft || !!seededDraft || seedSubmitting}
         onChange={(e) => setExplicitDestinationId(e.target.value)}
       >
         {printers.map((p) => (
@@ -608,8 +610,9 @@ function NewProject({
     const fitWithoutWords = scanUse === "fit" && !instructions.trim();
     const sizeMissing = scanUse === "fit" ? fitMissing(fitChoice) : undefined;
     const seedPhotos = inputs.filter((i) => i.kind === "photos");
-    const locked = !!seededDraft;
+    const locked = !!seededDraft || seedSubmitting;
     const closeSeed = () => {
+      if (seedSubmitting) return;
       if (inputs.length) void releaseInputs(inputs.map((i) => i.token));
       onClose();
     };
@@ -659,15 +662,20 @@ function NewProject({
         </label>
         <div className="actions">
           <Action
-            disabled={seedPhotos.length >= 24}
+            disabled={seedSubmitting || seedPicking || seedPhotos.length >= 24}
             onError={setError}
             run={async () => {
-              const picked = await pickInputs("photos");
-              const room = Math.max(0, 24 - seedPhotos.length);
-              const keep = picked.slice(0, room);
-              const overflow = picked.slice(room);
-              if (overflow.length) void releaseInputs(overflow.map((i) => i.token));
-              if (keep.length) setInputs((all) => [...all, ...keep]);
+              setSeedPicking(true);
+              try {
+                const picked = await pickInputs("photos");
+                const room = Math.max(0, 24 - seedPhotos.length);
+                const keep = picked.slice(0, room);
+                const overflow = picked.slice(room);
+                if (overflow.length) void releaseInputs(overflow.map((i) => i.token));
+                if (keep.length) setInputs((all) => [...all, ...keep]);
+              } finally {
+                setSeedPicking(false);
+              }
             }}
           >
             Add photos{seedPhotos.length ? ` (${seedPhotos.length})` : ""}…
@@ -680,6 +688,7 @@ function NewProject({
                 {i.name}{" "}
                 <button
                   type="button"
+                  disabled={seedSubmitting || seedPicking}
                   onClick={() => {
                     void releaseInputs([i.token]);
                     setInputs((all) => all.filter((x) => x.token !== i.token));
@@ -698,57 +707,62 @@ function NewProject({
         </p>
         {error && <p className="error">{error}</p>}
         <div className="dialog-actions">
-          <button onClick={closeSeed}>Cancel</button>
-          <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing} onError={setError}
+          <button disabled={seedSubmitting} onClick={closeSeed}>Cancel</button>
+          <Action className="primary" disabled={!scanUse || fitWithoutWords || !!sizeMissing || seedPicking} onError={setError}
             run={async () => {
-              let targetToSend: string | undefined;
-              if (resolvedExplicitId) {
-                if (supportsTargetOnCreate) {
-                  targetToSend = resolvedExplicitId;
-                } else if (resolvedExplicitId !== defaultListedId) {
+              setSeedSubmitting(true);
+              try {
+                let targetToSend: string | undefined;
+                if (resolvedExplicitId) {
+                  if (supportsTargetOnCreate) {
+                    targetToSend = resolvedExplicitId;
+                  } else if (resolvedExplicitId !== defaultListedId) {
+                    throw new Error(
+                      "Update Counterpart on this computer to choose a target printer when making something from an existing scan.",
+                    );
+                  }
+                }
+                if (seedPhotos.length > 0 && !supportsMakeFromScanPhotos) {
                   throw new Error(
-                    "Update Counterpart on this computer to choose a target printer when making something from an existing scan.",
+                    "Update Counterpart on this computer to attach extra photos when making something from an existing scan.",
                   );
                 }
-              }
-              if (seedPhotos.length > 0 && !supportsMakeFromScanPhotos) {
-                throw new Error(
-                  "Update Counterpart on this computer to attach extra photos when making something from an existing scan.",
-                );
-              }
-              const hadDeferred = !!seededDraft;
-              const deferred = hadDeferred || seedPhotos.length > 0;
-              let object = seededDraft;
-              if (!object) {
-                const created = await call<{ object: Project }>(
-                  "objects.makeFromScan",
-                  makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred),
-                );
-                object = created.object;
-                if (deferred) setSeededDraft(object);
-              }
-              let finalObject = object;
-              if (seedPhotos.length > 0) {
-                const tokens = seedPhotos.map((i) => i.token);
-                const tokenSet = new Set(tokens);
-                try {
-                  const imported = await importSelected(object.id, tokens);
-                  if (imported.object) {
-                    finalObject = imported.object;
-                    setSeededDraft(imported.object);
-                  }
-                  if (imported.errors.length) throw new Error(imported.errors.join("\n"));
-                } finally {
-                  // import_selected consumes the picker grants up front; remove them so a retry never submits expired tokens.
-                  setInputs((all) => all.filter((x) => !tokenSet.has(x.token)));
+                const hadDeferred = !!seededDraft;
+                const deferred = hadDeferred || seedPhotos.length > 0;
+                let object = seededDraft;
+                if (!object) {
+                  const created = await call<{ object: Project }>(
+                    "objects.makeFromScan",
+                    makeFromScanParams(seed.id, scanUse!, instructions, fitChoice, targetToSend, deferred),
+                  );
+                  object = created.object;
+                  if (deferred) setSeededDraft(object);
                 }
+                let finalObject = object;
+                if (seedPhotos.length > 0) {
+                  const tokens = seedPhotos.map((i) => i.token);
+                  const tokenSet = new Set(tokens);
+                  try {
+                    const imported = await importSelected(object.id, tokens);
+                    if (imported.object) {
+                      finalObject = imported.object;
+                      setSeededDraft(imported.object);
+                    }
+                    if (imported.errors.length) throw new Error(imported.errors.join("\n"));
+                  } finally {
+                    // import_selected consumes the picker grants up front; remove them so a retry never submits expired tokens.
+                    setInputs((all) => all.filter((x) => !tokenSet.has(x.token)));
+                  }
+                }
+                if (deferred) {
+                  const started = await call<{ object: Project }>("objects.start", { id: object.id });
+                  finalObject = started.object;
+                }
+                setSeededDraft(undefined);
+                onCreated(finalObject);
+              } finally {
+                setSeedSubmitting(false);
               }
-              if (deferred) {
-                const started = await call<{ object: Project }>("objects.start", { id: object.id });
-                finalObject = started.object;
-              }
-              setSeededDraft(undefined);
-              onCreated(finalObject);
             }}>
             {!scanUse ? "Choose what this scan becomes" : fitWithoutWords ? "Say what it should hold or fit" : scanUse === "copy" ? COPY_CHOICE : "Make it"}
           </Action>
