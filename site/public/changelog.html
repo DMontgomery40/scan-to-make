@@ -43,6 +43,20 @@
 <h1>Changelog</h1>
 <p class="lede">What changed in each Counterpart beta across Mac, Linux, iPhone, iPad and Android. Printer protocol, slicing and code-CAD changes ship alongside in <a href="https://dmontgomery40.github.io/bambu-printer-mcp/project/changelog">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/project/changelog">mcp-3D-printer-server</a>.</p>
 
+<section id="v2-0-beta-11" aria-labelledby="v2-0-beta-11-title">
+<h2 id="v2-0-beta-11-title">2.0 Beta 11 · December 28, 2026</h2>
+<p>Matches <strong>bambu-printer-mcp 1.1.141</strong> and <strong>mcp-3d-printer-server 1.2.113</strong>. Ships on Mac (build 202612280553), TestFlight 2.0 (11) for iPhone and iPad, Android (version code 7) and Linux (.deb and AppImage).</p>
+<ul>
+<li><strong>Try colours before slicing.</strong> Pick a spool and the 3D preview changes immediately, even for clear and translucent filament. Adjust quality, strength and copies without waiting for the slicer. Choose <strong>Slice to Print</strong> to check time and filament use, then choose <strong>Print on</strong> followed by your printer’s name.</li>
+<li><strong>Print Together</strong> now accepts single-part 3MF models alongside STLs. Put several copies of a project on one plate and give each a different colour.</li>
+<li><strong>Choose a default printer</strong> for new projects. Existing projects keep their printer. The Print sheet shows every loaded spool and explains why a spool is unavailable for your plate. The Filament Library can import presets from your slicer.</li>
+<li><strong>Bambu Lab H3C</strong> owners can use external 1.75 mm spools on both Standard and High Flow docks.</li>
+<li><strong>Smaller downloads.</strong> The Mac download fell from 171.8 to 78.8 MB and the installed app from 616.9 to 201.6 MB. On Linux, the .deb went from 131.8 to 81.6 MB and the AppImage from 202.5 to 159.7 MB. Removing Apple’s unused tutorial videos cut the iPhone app from 27.1 to 16.7 MB.</li>
+<li><strong>Faster Mac helper.</strong> On the same Mac, the background helper started in 161 ms, down from 239 ms (median of 9 runs). Memory use dropped from 96 to 65 MB.</li>
+</ul>
+<p><em>Verification note:</em> Counterpart now reads scans with LightUSD instead of OpenUSD. On the notarized Mac build, 13 real scans up to 201 MB produced byte-for-byte identical files. Scans sent over the phone connection imported on both a fresh setup and one carried over from an older install. Beta 10 updated itself to Beta 11. We didn’t make a physical print or click through the Mac windows with this build. We didn’t run the iPhone build on a phone before upload. Android and Linux packages passed automated checks but weren’t run on a device.</p>
+</section>
+
 <section id="v2-0-beta-10" aria-labelledby="v2-0-beta-10-title">
 <h2 id="v2-0-beta-10-title">2.0 Beta 10 · December 23, 2026</h2>
 <p>Matches <strong>bambu-printer-mcp 1.1.125</strong> and <strong>mcp-3d-printer-server 1.2.99</strong>. Ships on Mac, TestFlight 2.0 (10) for iPhone and iPad, Android (version code 6) and Linux (.deb and AppImage).</p>
