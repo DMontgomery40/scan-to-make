@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -201,6 +202,23 @@ class ConvertTests(unittest.TestCase):
                            ("float3 xformOp:scale = (1, 0, 1)", '"!invert!xformOp:scale"')):
             with self.subTest(order), self.assertRaises(RuntimeError):
                 self._convert_ops(ops, order)
+
+    def test_a_package_too_big_for_lightusds_report_is_checked_from_its_outline(self):
+        # The real threshold is 512 MB; lowering it sends the ordinary fixtures the same way.
+        import lightusd
+        import usd_lightusd
+        for name in ("two_layer", "nested_multi", "external_ref", "missing_ref"):
+            with self.subTest(name):
+                results = []
+                for limit in (usd_lightusd.REPORT_MAX_BYTES, 0):
+                    with mock.patch.object(usd_lightusd, "REPORT_MAX_BYTES", limit), \
+                         mock.patch.object(usd_lightusd, "_package_outline", wraps=usd_lightusd._package_outline) as outline:
+                        try:
+                            results.append(usd_lightusd.check_asset_boundary(lightusd, self.fx[name]))
+                        except RuntimeError as refusal:
+                            results.append(str(refusal))
+                        self.assertEqual(outline.called, limit == 0)
+                self.assertEqual(results[0], results[1])
 
     def test_both_tools_ship_the_same_transform_code(self):
         other = HERE.parent / "linux-reconstruct" / "usd_xform.py"

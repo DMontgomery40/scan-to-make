@@ -3,11 +3,13 @@ import hashlib
 import io
 import json
 import math
+import struct
 import zipfile
 from pathlib import Path
 
 from textures import SURFACE_MAPS, UnsupportedTexture, safe_stem
 from usd_xform import GPRIM_TYPES, authored_default, has_time_varying_xform, world_transform
+
 
 def _split_package_path(src, ident):
     """Split a package-relative identifier '<outer>[<inner>]' into (outer, inner), or (ident, '')."""
@@ -86,13 +88,41 @@ def _layer_digest(src, ident):
     return src.name, digest.hexdigest(), size
 
 
+# LightUSD's dependency_report() refuses a package over 512 MB and has no setting for it; the app takes 1 GB.
+REPORT_MAX_BYTES = 512 * 1024 * 1024
+LAYER_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
+
+
+def _package_outline(src):
+    """The same package with every non-layer entry (textures) emptied: all a dependency report reads."""
+    outline = io.BytesIO()
+    with zipfile.ZipFile(src) as package, zipfile.ZipFile(outline, "w", zipfile.ZIP_STORED) as out:
+        for entry in package.infolist():
+            if entry.compress_type != zipfile.ZIP_STORED:
+                raise RuntimeError(f"asset boundary: compressed USDZ entry: {entry.filename}")
+            layer = entry.filename.lower().endswith(LAYER_SUFFIXES)
+            info = zipfile.ZipInfo(entry.filename)
+            # USDZ needs each entry's data on a 64-byte boundary; the padding is an extra field of at least 4 bytes.
+            pad = -(outline.tell() + 30 + len(entry.filename.encode())) % 64
+            pad += 64 if 0 < pad < 4 else 0
+            info.extra = struct.pack("<HH", 0x1986, pad - 4) + bytes(pad - 4) if pad else b""
+            out.writestr(info, package.read(entry) if layer else b"\0")
+    return outline.getvalue()
+
+
+def _dependency_report(lightusd, src):
+    resolver = lightusd.AssetResolver()
+    if src.stat().st_size > REPORT_MAX_BYTES and zipfile.is_zipfile(src):
+        resolver.register_memory(str(src), _package_outline(src))
+    return resolver.dependency_report(str(src))
+
+
 def check_asset_boundary(lightusd, src):
     """Verify every USD dependency resolves inside src before composing the stage.
 
     Returns (contributing_layers, resolved_assets_map).
     """
-    ar = lightusd.AssetResolver()
-    rep_json, ok = ar.dependency_report(str(src))
+    rep_json, ok = _dependency_report(lightusd, src)
     rep = json.loads(rep_json)
     deps = rep.get("dependencies", [])
     unresolved = []

@@ -27,6 +27,11 @@ def _load_lightusd():
     return _lightusd
 
 
+def _load_stage(lu, path):
+    # LightUSD refuses files over 512 MB by default; a large textured scan can be bigger.
+    return lu.load(str(path), composed=True, max_memory=max(512 * 1024 * 1024, Path(path).stat().st_size * 4))
+
+
 def check_runtime():
     """Verify the USD runtime imports the exact modules export/qualify load."""
     lu = _load_lightusd()
@@ -144,7 +149,7 @@ def read_usdz_mesh(usdz_path):
     """
     lu = _load_lightusd()
     try:
-        stage = lu.load(str(usdz_path), composed=True)
+        stage = _load_stage(lu, usdz_path)
     except Exception as e:
         raise RuntimeError("input USDZ does not open: " + str(e)) from e
     vertices, faces = [], []
@@ -196,7 +201,7 @@ def read_usdz_mesh(usdz_path):
 def validate_usdz(usdz_path, expect_vertices=None, expect_faces=None):
     lu = _load_lightusd()
     try:
-        stage = lu.load(str(usdz_path), composed=True)
+        stage = _load_stage(lu, usdz_path)
     except Exception as e:
         raise RuntimeError("exported USDZ does not reopen: " + str(e)) from e
     try:
