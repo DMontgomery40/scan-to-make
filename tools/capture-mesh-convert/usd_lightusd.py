@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import struct
 import zipfile
 from pathlib import Path
@@ -280,34 +281,50 @@ def _has_material_bind_subsets(prim):
     return False
 
 
-def _strong_bindings(src):
-    """Paths whose material:binding overrides their descendants' own (bindMaterialAs = strongerThanDescendants)."""
+def _file_key(src):
     status = Path(src).stat()
-    return _read_strong_bindings(str(src), status.st_mtime_ns, status.st_size)
+    return str(src), status.st_mtime_ns, status.st_size
 
 
-@functools.lru_cache(maxsize=1)
-def _read_strong_bindings(src, _modified, size):
-    # LightUSD 1.0.0 keeps a relationship's metadata but has no call to read it. In a copy without attribute data, a
-    # binding is strong when removing it also removes the setting from the written stage.
+def _load_without_attributes(src, size, composed):
+    """A second copy of the stage, small enough to write out as text, and its prims."""
     import lightusd
-    stage = lightusd.load(src, composed=True, preserve_native_instances=True, max_memory=max(512 * 1024 * 1024, size * 4))
-    bound, pending = [], list(stage.root_prims)
+    stage = lightusd.load(src, composed=composed, preserve_native_instances=composed, max_memory=max(512 * 1024 * 1024, size * 4))
+    prims, pending = [], list(stage.root_prims)
     while pending:
         prim = pending.pop()
+        prims.append(prim)
         pending.extend(prim.children)
         for name in list(prim.attributes):
             prim.remove_property(name)
-        if "material:binding" in prim.relationships:
-            bound.append(prim)
+    return stage, prims
+
+
+@functools.lru_cache(maxsize=1)
+def _can_have_instances(src, _modified, size):
+    """Whether the file composes anything. Without that, a prim marked instanceable is an ordinary prim."""
+    stage, _ = _load_without_attributes(src, size, composed=False)
+    text = stage.export_usda()
+    stage.close()
+    return re.search(r"\b(references|payload|inherits|specializes|variantSets|variants|subLayers)\s*=", text) is not None
+
+
+@functools.lru_cache(maxsize=1)
+def _strong_bindings(src, _modified, size):
+    """Paths whose material:binding overrides their descendants' own (bindMaterialAs = strongerThanDescendants)."""
+    # LightUSD 1.0.0 keeps a relationship's metadata but has no call to read it. A binding is strong when removing it
+    # also removes the setting from the written stage.
+    stage, prims = _load_without_attributes(src, size, composed=True)
 
     def count():
         return stage.export_usda().count('bindMaterialAs = "strongerThanDescendants"')
 
     strong, left = set(), count()
-    for prim in bound:
+    for prim in prims:
         if not left:
             break
+        if "material:binding" not in prim.relationships:
+            continue
         path = prim.path
         prim.relationship("material:binding").remove()
         remaining = count()
@@ -340,7 +357,7 @@ def _bound_material(stage, prim, src):
         return None
     chosen = bound[-1][1]
     if len({target for _, target in bound}) > 1:
-        strong = _strong_bindings(src)
+        strong = _strong_bindings(*_file_key(src))
         chosen = next((target for path, target in bound if path in strong), chosen)
     material = stage.get_prim_at(chosen)
     return material if material is not None and material.type_name == "Material" else None
@@ -707,7 +724,7 @@ def convert_lightusd(lightusd, src, out_obj, *, geometry_only, helpers):
             return
         if in_instance:
             return
-        if prim.metadata("instanceable"):
+        if prim.metadata("instanceable") and _can_have_instances(*_file_key(src)):
             unsupported.append({
                 "feature": "nativeInstancing",
                 "prim": path,

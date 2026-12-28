@@ -222,6 +222,37 @@ uniform token subdivisionScheme = "none"
             with self.subTest(root=root, child=child, mesh=mesh):
                 self.assertEqual(self._convert_children(root, "Xform", child, mesh)[1], expected)
 
+    def test_instanceable_means_nothing_in_a_file_that_composes_nothing(self):
+        mesh = """def Mesh "M"
+{
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}"""
+        for arc, instance in (("", False), ("prepend references = </Source>", True), ("prepend inherits = </Source>", True)):
+            with self.subTest(arc=arc):
+                src = self.dir / "instanceable.usda"
+                src.write_text(f"""#usda 1.0
+(
+    metersPerUnit = 1
+)
+def Xform "Source"
+{{
+{mesh}
+}}
+def Xform "I" (
+    instanceable = true
+    {arc}
+)
+{{
+{mesh}
+}}
+""")
+                report = convert(src, self.dir / "instanceable.obj")
+                self.assertEqual([m["prim"] for m in report["meshes"]], ["/Source/M"] + ([] if instance else ["/I/M"]))
+                self.assertEqual([u["feature"] for u in report["unsupportedFeatures"]], ["nativeInstancing"] if instance else [])
+
     def test_every_shape_that_is_not_a_mesh_is_reported(self):
         for kind in ("Cube", "Volume", "HermiteCurves", "ParticleField3DGaussianSplat"):
             with self.subTest(kind=kind):
