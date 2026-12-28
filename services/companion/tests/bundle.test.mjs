@@ -83,6 +83,12 @@ test('one copy of zod serves every package, and dependencies leave only their na
   assert.deepEqual((await files(shipped)).filter(path => path.endsWith('.d.ts')), []);
 });
 
+test('the slimmed companion bundle stays within its shipped size limits', () => {
+  const checker = join(repo, 'scripts/package_size_limits.py');
+  execFileSync('python3', [checker, 'companion-source', shipped], {stdio: 'pipe'});
+  execFileSync('python3', [checker, 'companion-bundle', join(shipped, 'services/companion/dist/bundle')], {stdio: 'pipe'});
+});
+
 test('the shipped server starts, signs in and answers', async t => {
   const dist = join(shipped, 'services/companion/dist'), data = join(home, 'd');
   await mkdir(join(data, 'capture'), {recursive: true, mode: 0o700});

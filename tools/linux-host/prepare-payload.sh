@@ -104,6 +104,9 @@ printf 'g%s-node%s-py%s-%s-r%s\n' "${commit:0:12}" "$node_version" "$python_vers
 chmod -R go-w "$stage"
 # These links must survive packaging: the workspace packages and npm (Settings → Printers → Download/Update).
 find "$stage" -type l -not -path '*/node_modules/.bin/*' -printf '%P -> %l\n' | sort > "$stage/SYMLINKS"
+if [ -z "${RECONSTRUCTION_PAYLOAD:-}" ]; then
+  python3 "$repo/scripts/package_size_limits.py" linux-payload "$stage"
+fi
 rmdir "$out" 2>/dev/null || true
 mv "$stage" "$out"
 echo "Prepared $(cat "$out/BUILD-ID") in $out ($(du -sh "$out" | cut -f1))"

@@ -41,5 +41,6 @@ trap 'rm -rf "$inspection"' EXIT
 /usr/bin/ditto -x -k "${ipas[0]}" "$inspection"
 python3 "$repo/scripts/verify_apple_distribution.py" "$inspection/Payload/ScanToMake.app" \
   --platform ios --build "$BUILD_NUMBER"
+python3 "$repo/scripts/package_size_limits.py" ios-app "$inspection/Payload/ScanToMake.app"
 echo "Verified IPA: ${ipas[0]} (not uploaded; production service delivery still requires device acceptance)"
 bash "$repo/apps/mobile/scripts/device-checks.sh" "$BUILD_NUMBER" "$head" > "$RELEASE_DIR/device-checks.md"
