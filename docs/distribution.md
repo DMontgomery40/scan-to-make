@@ -5,6 +5,13 @@ install the companion, its independent cleanup workers, or the printer MCPs.
 The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, and
 `com.scantomake.widgets`; the Mac remains `com.scantomake.mac`, team `X7F5F9LR24`.
 
+## Distribution verified December 28, 2026
+
+- [Beta 11](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.11) from clean `main` `b55752e8af5d` carries Mac `2.0 (202612280553)` (Developer ID notarized as `88ec114e-547f-4a76-8f15-926646791114`, stapled, signed Sparkle feed), Android `2.0` (`versionCode 7`, signed with cert SHA-256 `15e9d0b6004a834e58129a4b615ee29e5a96c2c3225768cbe1a97aa56862c649`), and Linux x86_64 `.deb` and `.AppImage`. The public downloads were fetched again and match `SHA256SUMS`. Archives are stored in `/Volumes/Spillover/counterpart-release-archives/mac-2.0-202612280553-beta11.xcarchive` and `ios-2.0-11-testflight.xcarchive`.
+- App Store Connect lists Counterpart 3D `2.0 (11)` (build ID `53e5213f-0d46-48f6-9b7b-c5f62e97f415`) as `VALID`, `usesNonExemptEncryption: false`, `What to Test` saved, `internalBuildState: READY_FOR_BETA_TESTING` (`Counterpart Team`), and `externalBuildState: READY_FOR_BETA_SUBMISSION`. Submitting it to `Counterpart Public Beta` needs an App Manager / Admin click in App Store Connect; the API key gets 403.
+- Matching printer MCPs published on npm: `bambu-printer-mcp` `1.1.141` (with `bambu-printer-mcp.mcpb` on GitHub Release `v1.1.141`) and `mcp-3d-printer-server` `1.2.113` (GitHub Release `v1.2.113`). Both installed from npm into an empty folder, started, listed their tools and passed `counterpart_self_check`.
+- Sizes, Beta 10 to Beta 11: Mac download 171.8 to 78.8 MB, Mac app 616.9 to 201.6 MB, iPhone IPA 27.1 to 16.7 MB, `.deb` 131.8 to 81.6 MB, AppImage 202.5 to 159.7 MB.
+
 ## Distribution verified December 23, 2026
 
 - [Beta 10](https://github.com/DMontgomery40/scan-to-make/releases/tag/v2.0-beta.10) from clean `main` `19f9cadccfc2` carries Mac `2.0 (202612231911)` (Developer ID notarized, stapled, signed Sparkle feed), Android `2.0` (`versionCode 6`, signed with cert SHA-256 `15e9d0b6004a834e58129a4b615ee29e5a96c2c3225768cbe1a97aa56862c649`), and Linux x86_64 `.deb` and `.AppImage`. Archives are stored in `/Volumes/Spillover/counterpart-release-archives/mac-2.0-202612231911-beta10.xcarchive` and `ios-2.0-10-testflight.xcarchive`.
