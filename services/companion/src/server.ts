@@ -26,6 +26,7 @@ import {
   RemoteAuthStore,
   type RemoteScope,
 } from './remote-auth.js';
+import {sendJson} from './http-compression.js';
 
 const MAX_PAIR_REQUEST_BYTES = 4096;
 const McpUpdateRequestSchema = z.strictObject({ fresh: z.boolean().optional() });
@@ -327,7 +328,7 @@ export async function startCompanionServer(
         // Additive: older phones read only status and protocolVersion. Health never waits on a readiness probe
         // (#751): a capability still being checked is false and named in `checking`.
         const reconstruction = options.objects ? reconstructionReadinessNow() : { ok: false };
-        response.end(JSON.stringify({ status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, makeFromScanPhotos: !!options.objects, makePlate: !!options.objects, filamentPhotoScan: !!options.objects, filamentLibrary: !!options.objects, filamentPresets: !!options.objects, filamentProfiles: !!options.objects, printerFilaments: !!options.objects, printerSlotDeclare: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, blenderAddon: !!options.blenderAddon, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, targetPrinterOnCreate: !!options.objects && !!options.printerSetup, defaultPrinter: !!options.objects?.defaultPrinterAvailable, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, allowIncompleteCapture: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) }));
+        await sendJson(request, response, 200, { status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, makeFromScanPhotos: !!options.objects, makePlate: !!options.objects, filamentPhotoScan: !!options.objects, filamentLibrary: !!options.objects, filamentPresets: !!options.objects, filamentProfiles: !!options.objects, printerFilaments: !!options.objects, printerSlotDeclare: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, blenderAddon: !!options.blenderAddon, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, targetPrinterOnCreate: !!options.objects && !!options.printerSetup, defaultPrinter: !!options.objects?.defaultPrinterAvailable, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, allowIncompleteCapture: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) });
         return;
       }
       if(captureRoutes&&request.url?.startsWith('/v1/saved-projects/')){
@@ -345,7 +346,7 @@ export async function startCompanionServer(
           if(input!==null&&(typeof input!=='object'||Array.isArray(input)||Object.keys(input).length))throw new ServerFailure('invalid-request');
         }
         const blender=action==='update'?options.blenderAddon.update():action==='check'?options.blenderAddon.requestCheck():options.blenderAddon.current();
-        response.writeHead(200,{'content-type':'application/json'});response.end(JSON.stringify({blender}));return;
+        await sendJson(request,response,200,{blender});return;
       }
       if(objectRoutes&&(request.url==='/v1/objects'||request.url?.startsWith('/v1/objects/')||request.url?.startsWith('/v1/objects?')||request.url==='/v1/settings'||request.url?.startsWith('/v1/settings/')||request.url==='/v1/filaments'||request.url?.startsWith('/v1/filaments/'))){
         await objectRoutes.handle(request,response,authorize,name=>singleHeader(request,name));return;
@@ -363,7 +364,7 @@ export async function startCompanionServer(
         if (listing) {
           const legacy = await auth.legacyDeviceIds();
           const current = credential().deviceId;
-          response.end(JSON.stringify({devices: await Promise.all(devices.map(async device => {
+          await sendJson(request, response, 200, {devices: await Promise.all(devices.map(async device => {
             const seen = await options.presence?.get(device.deviceId);
             return {
               deviceId: device.deviceId, deviceName: device.deviceName,
@@ -374,7 +375,7 @@ export async function startCompanionServer(
               ...(seen?.lastSeenAt !== undefined ? {lastSeenAt: new Date(seen.lastSeenAt).toISOString()} : {}),
               legacy: legacy.has(device.deviceId), current: device.deviceId === current,
             };
-          }))}));
+          }))});
         } else {
           const parsed = z.uuid().safeParse(deviceRoute![1]);
           if (!parsed.success) throw new ServerFailure('invalid-request');
@@ -382,7 +383,7 @@ export async function startCompanionServer(
           await auth.revoke(parsed.data);
           await options.liveActivityTokens?.removeDevice(parsed.data).catch(() => undefined);
           await options.presence?.forget(parsed.data).catch(() => undefined);
-          response.end(JSON.stringify({removed: true}));
+          await sendJson(request, response, 200, {removed: true});
         }
         return;
       }
@@ -399,13 +400,13 @@ export async function startCompanionServer(
         if(!parsed.success)throw new ServerFailure('invalid-request');
         await authorize('projects:write');
         await options.liveActivityTokens.store(credential().deviceId!,parsed.data);
-        response.end(JSON.stringify({stored:true}));return;
+        await sendJson(request,response,200,{stored:true});return;
       }
       if(options.printerSetup && (request.url === '/v1/printers/mcps' || request.url === '/v1/printers/mcps?retry=1')){
         if(request.method !== 'GET')throw new ServerFailure('method-not-allowed');
         await authorize('projects:read');
         const {packages}=await options.printerSetup.mcps({retry:request.url.endsWith('?retry=1')});
-        response.end(JSON.stringify({packages}));return;
+        await sendJson(request,response,200,{packages});return;
       }
       const setupCall=/^\/v1\/printers\/setup\/(discover|check|obtain|add)$/.exec(request.url??'')?.[1] as PhoneSetupMethod|undefined;
       if(options.printerSetup&&setupCall){
@@ -421,13 +422,13 @@ export async function startCompanionServer(
         let input:unknown={};
         try{if(request.headers['content-length']!=='0'&&request.headers['content-type'])input=await readBody(request,controller.signal,16*1024);}finally{response.off('close',abort);}
         try{
-          response.end(JSON.stringify(await phoneSetupCall(setup,setupCall,input??{},discoveredFolders)));
+          await sendJson(request,response,200,await phoneSetupCall(setup,setupCall,input??{},discoveredFolders));
         }catch(error){
           const {PrinterSetupError}=await import('./printing/setup.js');
           if(error instanceof PrinterSetupError){
-            response.statusCode=error.code==='not-found'?404:error.code==='invalid'?400:error.code==='conflict'?409:503;
+            const status=error.code==='not-found'?404:error.code==='invalid'?400:error.code==='conflict'?409:503;
             // Written for the person ("Download mcp-3D-printer-server first, then add the printer."): the phone shows it as is.
-            response.end(JSON.stringify({error:{code:error.code==='invalid'?'invalid-request':error.code,message:error.message,sentence:error.message}}));return;
+            await sendJson(request,response,status,{error:{code:error.code==='invalid'?'invalid-request':error.code,message:error.message,sentence:error.message}});return;
           }
           throw error;
         }
@@ -447,11 +448,10 @@ export async function startCompanionServer(
         await authorize('projects:write');
         try{
           const update=await options.mcpUpdates.update(mcpUpdate[1]!,parsed.data);
-          response.end(JSON.stringify({update}));
+          await sendJson(request,response,200,{update});
         }catch(error){
           if(!(error instanceof McpUpdateError))throw error;
-          response.statusCode=error.code==='not-found'?404:503;
-          response.end(JSON.stringify({error:{code:error.code,message:error.message}}));
+          await sendJson(request,response,error.code==='not-found'?404:503,{error:{code:error.code,message:error.message}});
         }
         return;
       }

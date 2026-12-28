@@ -38,6 +38,11 @@ async function setup(t, {tools = ['counterpart_printer_info', 'counterpart_print
   const calls = [], events = [], runs = [];
   let endControl;
   const queue = [...reports];
+  let lastObservedMs = 0;
+  const pending = [];
+  const clock = {t: Date.now(), now() { return this.t; }, sleep(ms, signal) {
+    return new Promise(resolve => { pending.push({ms, resolve}); signal.addEventListener('abort', resolve, {once: true}); });
+  }};
   const relay = new InMemoryElicitationRelay({timeoutMs: 5000});
   // Copies come from the MCP's own capabilities.slicing (bambu-printer-mcp 1.1.58+), as the real servers report it.
   // Every capability comes from counterpart_printer_info: this is what bambu-printer-mcp answers for a P1S with an
@@ -57,7 +62,9 @@ async function setup(t, {tools = ['counterpart_printer_info', 'counterpart_print
       if (name === 'counterpart_print_progress') {
         const next = queue.length > 1 ? queue.shift() : queue[0];
         if (!next) throw Object.assign(new Error('down'), {code: 'tool-failed'});
-        const report = {contract: 'counterpart/1', observedAt: new Date().toISOString(), ...next};
+        const observedMs = Math.max(Date.now(), clock.now(), lastObservedMs + 1);
+        lastObservedMs = observedMs;
+        const report = {contract: 'counterpart/1', observedAt: new Date(observedMs).toISOString(), ...next};
         return {content: [{type: 'text', text: JSON.stringify(report)}], structuredContent: report};
       }
       if (name === 'camera_snapshot') return {content: [{type: 'text', text: JSON.stringify({format: 'jpeg', base64: JPEG.toString('base64')})}]};
@@ -118,10 +125,6 @@ async function setup(t, {tools = ['counterpart_printer_info', 'counterpart_print
   showingRunner(runner);
   const services = {store: bundles, relay, runner, selection: config.selection};
   const store = new ObjectStore(join(root, 'objects'));
-  const pending = [];
-  const clock = {t: Date.now(), now() { return this.t; }, sleep(ms, signal) {
-    return new Promise(resolve => { pending.push({ms, resolve}); signal.addEventListener('abort', resolve, {once: true}); });
-  }};
   // Releases the monitor's next wait; when the monitor has ended there is none, and that's fine.
   const tick = async ms => { if (!await until(() => pending.length > 0).then(() => true, () => false)) return; const entry = pending.shift(); clock.t += ms ?? entry.ms; entry.resolve(); await flush(); };
   const settings = new CompanionSettingsStore(join(root, 'settings.json'));

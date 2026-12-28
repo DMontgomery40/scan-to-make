@@ -1057,3 +1057,64 @@ test('both health routes require authorization and advertise partial start only 
     assert.equal(reply.body.capabilities.allowIncompleteCapture, true);
   }
 });
+
+test('stat-pinned auth cache hits skip disk/Zod re-parsing, renameDevice no-op skips writes, and external edits/revocations invalidate immediately', async (t) => {
+  const { chmod, rename: fsRename, symlink } = await import('node:fs/promises');
+  const { store, directory, clock } = await fixture(t);
+  const phone = await exchange(store, 'alice@example.test', ['projects:read', 'generation:health']);
+  const authPath = join(directory, 'auth.json');
+
+  // Warm the cache on first read.
+  await store.authorize('alice@example.test', phone.deviceId, phone.token, 'projects:read');
+
+  let parses = 0;
+  const origParse = JSON.parse;
+  JSON.parse = (...args) => { parses++; return origParse(...args); };
+  try {
+    for (let i = 0; i < 10; i++) {
+      await store.authorize('alice@example.test', phone.deviceId, phone.token, 'projects:read');
+    }
+    assert.equal(parses, 0, 'repeated authorize hits stat-pinned cache without re-reading or parsing auth.json');
+    // Still rejects bad tokens and missing scopes using timingSafeEqual.
+    await denied(() => store.authorize('alice@example.test', phone.deviceId, 'x'.repeat(43), 'projects:read'));
+    await denied(() => store.authorize('alice@example.test', phone.deviceId, phone.token, 'projects:write'), 'forbidden');
+    assert.equal(parses, 0, 'rejected tokens/scopes also hit cache without disk reload');
+
+    // Matching name in renameDevice is a pure no-op: no disk read, no Zod parse, no rewrite.
+    const statBefore = await stat(authPath);
+    assert.equal(await store.renameDevice(phone.deviceId, 'Test phone'), false);
+    assert.equal(parses, 0, 'renameDevice matching cached name skips disk read + Zod parse');
+    const statAfter = await stat(authPath);
+    assert.equal(statAfter.ino, statBefore.ino);
+
+    // External modification to auth.json (via another store instance) invalidates cache immediately.
+    const external = await authModule.RemoteAuthStore.open(directory, clock);
+    assert.equal(await external.renameDevice(phone.deviceId, 'Renamed Phone'), true);
+    parses = 0;
+    const listed = await store.listDevices();
+    assert.equal(listed.find((d) => d.deviceId === phone.deviceId)?.deviceName, 'Renamed Phone');
+    assert.equal(parses, 1, 'external rename invalidated stat-pinned cache and reloaded once');
+
+    // External revocation invalidates cache immediately.
+    await external.revoke(phone.deviceId);
+    parses = 0;
+    await denied(() => store.authorize('alice@example.test', phone.deviceId, phone.token, 'projects:read'));
+    assert.equal(parses, 1, 'external revocation immediately rejected token after single reload');
+  } finally {
+    JSON.parse = origParse;
+  }
+
+  // Permission regression still fails closed even after cache warm-up.
+  const second = await exchange(store, 'alice@example.test', ['projects:read']);
+  await store.authorize('alice@example.test', second.deviceId, second.token, 'projects:read');
+  await chmod(authPath, 0o644);
+  await denied(() => store.authorize('alice@example.test', second.deviceId, second.token, 'projects:read'), 'auth-unavailable');
+  await chmod(authPath, 0o600);
+  await store.authorize('alice@example.test', second.deviceId, second.token, 'projects:read');
+
+  // Symlink swap still fails closed immediately on cached store.
+  const moved = join(directory, 'real-auth.json');
+  await fsRename(authPath, moved);
+  await symlink(moved, authPath);
+  await denied(() => store.authorize('alice@example.test', second.deviceId, second.token, 'projects:read'), 'auth-unavailable');
+});

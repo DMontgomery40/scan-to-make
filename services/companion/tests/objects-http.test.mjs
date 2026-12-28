@@ -26,7 +26,7 @@ async function fixture(t, {denied = [], reconstruct, reportsCompletion, camera, 
     return {status: 'done', summary: 'Fixed.', model: join(out, 'touched.stl'), renders: [join(out, 'front.png')], checkpoints: [], stats: {seconds: 1, toolCalls: 1}, passDir: join(root, 'pass')};
   };
   const events = [];
-  const service = new ObjectService({store, runTouchup, reportsCompletion, camera, printers, printerCatalog, ...(settings ? {settings} : {}), ...(print ? {print} : {}), stlInfo: async () => [60.6, 45.2, 21.7], claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(reconstruct ? {reconstruct} : {}),
+  const service = new ObjectService({store, runTouchup, reportsCompletion, camera, printers, printerCatalog, receiveDebounceMs: 0, ...(settings ? {settings} : {}), ...(print ? {print} : {}), stlInfo: async () => [60.6, 45.2, 21.7], claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(reconstruct ? {reconstruct} : {}),
     ...(mac ? {objectCaptureRebuild: true, scanToStl: async (_scan, stl) => { await writeFile(stl, STL); }} : {}),
     events: {emit: async draft => { events.push(draft); }}});
   const routes = createObjectRoutes(service, {scanThumbnail});
@@ -1388,4 +1388,114 @@ test('a legacy declaration with no owner permits the paired phone to confirm', a
   await service.declareCapture(id, {version: 1, source: 'object-capture', images: ['0001.heic'], depthRequired: false});
   const draft = (await call('GET', '/v1/objects/' + id)).json.object;
   assert.equal(draft.captureDeclared.canStartIncomplete, true);
+});
+
+test('GET /v1/objects and /v1/objects/:id return ETag + 304 + gzip; STL gzips while compressed media skips gzip; media routes use snapshotForMedia', async t => {
+  const {request: httpRequest} = await import('node:http');
+  const {gunzipSync} = await import('node:zlib');
+  const {service, store} = await fixture(t);
+  const routes = createObjectRoutes(service);
+  t.after(() => routes.close());
+  const server = createServer(async (request, response) => {
+    await routes.handle(request, response, async () => {}, name => typeof request.headers[name] === 'string' ? request.headers[name] : undefined);
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => server.close());
+  const raw = (path, headers = {}) => new Promise((resolve, reject) => {
+    const req = httpRequest({host: '127.0.0.1', port: server.address().port, path, method: 'GET', headers}, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks)}));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+  const obj = await service.create('Make a sturdy bracket for a desk cable channel.');
+  await mkdir(join(service.dir(obj.id), 'current'), {recursive: true});
+  await mkdir(join(service.dir(obj.id), 'pictures'), {recursive: true});
+  await mkdir(join(service.dir(obj.id), 'asks'), {recursive: true});
+  await mkdir(join(service.dir(obj.id), 'prints', '11111111-1111-4111-8111-111111111111', 'frames'), {recursive: true});
+  await mkdir(join(service.dir(obj.id), 'versions', '22222222-2222-4222-8222-222222222222'), {recursive: true});
+  const bigStl = Buffer.from(STL.repeat(20));
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1]);
+  const jpgBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
+  await writeFile(join(service.dir(obj.id), 'current', 'model.stl'), bigStl);
+  await writeFile(join(service.dir(obj.id), 'pictures', 'part-11111111-22222222.png'), pngBytes);
+  await writeFile(join(service.dir(obj.id), 'asks', '33333333-3333-4333-8333-333333333333.jpg'), pngBytes);
+  await writeFile(join(service.dir(obj.id), 'prints', '11111111-1111-4111-8111-111111111111', 'frames', '44444444-4444-4444-8444-444444444444.jpg'), jpgBytes);
+  await writeFile(join(service.dir(obj.id), 'versions', '22222222-2222-4222-8222-222222222222', 'model.stl'), bigStl);
+  await store.update(obj.id, o => ({
+    ...o,
+    state: 'ready',
+    current: {model: 'current/model.stl', renders: []},
+    pictures: {part: 'pictures/part-11111111-22222222.png'},
+    ask: {id: '33333333-3333-4333-8333-333333333333', type: 'choice', question: 'Which side?', photo: 'asks/33333333-3333-4333-8333-333333333333.jpg', status: 'open', askedAtMs: Date.now()},
+    versions: [{id: '22222222-2222-4222-8222-222222222222', createdAtMs: Date.now(), result: {model: 'versions/22222222-2222-4222-8222-222222222222/model.stl', renders: []}}],
+  }));
+
+  // GET /v1/objects -> ETag + gzip + Vary + Cache-Control: no-store + 304
+  const list1 = await raw('/v1/objects', {'accept-encoding': 'gzip'});
+  assert.equal(list1.status, 200);
+  assert.equal(list1.headers['content-encoding'], 'gzip');
+  assert.match(list1.headers.vary ?? '', /Accept-Encoding/i);
+  assert.match(list1.headers['cache-control'] ?? '', /no-store/);
+  assert.ok(list1.headers.etag);
+  const parsedList = JSON.parse(gunzipSync(list1.body).toString('utf8'));
+  assert.equal(parsedList.objects.length, 1);
+  const list304 = await raw('/v1/objects', {'accept-encoding': 'gzip', 'if-none-match': list1.headers.etag});
+  assert.equal(list304.status, 304);
+  assert.equal(list304.body.length, 0);
+
+  // GET /v1/objects/:id -> ETag + gzip + 304
+  const item1 = await raw(`/v1/objects/${obj.id}`, {'accept-encoding': 'gzip'});
+  assert.equal(item1.status, 200);
+  assert.equal(item1.headers['content-encoding'], 'gzip');
+  assert.ok(item1.headers.etag);
+  assert.equal(JSON.parse(gunzipSync(item1.body).toString('utf8')).object.id, obj.id);
+  const item304 = await raw(`/v1/objects/${obj.id}`, {'accept-encoding': 'gzip', 'if-none-match': item1.headers.etag});
+  assert.equal(item304.status, 304);
+  assert.equal(item304.body.length, 0);
+
+  // Media routes must NOT invoke service.get()!
+  let getCalls = 0;
+  const origGet = service.get.bind(service);
+  service.get = async (...args) => { getCalls++; return origGet(...args); };
+  try {
+    // STL gzips with Vary: Accept-Encoding and honors 304 on model.stl and versions/
+    const stlRes = await raw(`/v1/objects/${obj.id}/model.stl`, {'accept-encoding': 'gzip'});
+    assert.equal(stlRes.status, 200);
+    assert.equal(stlRes.headers['content-encoding'], 'gzip');
+    assert.match(stlRes.headers.vary ?? '', /Accept-Encoding/i);
+    assert.deepEqual(gunzipSync(stlRes.body), bigStl);
+    assert.equal((await raw(`/v1/objects/${obj.id}/model.stl`, {'accept-encoding': 'gzip', 'if-none-match': stlRes.headers.etag})).status, 304);
+
+    const verRes = await raw(`/v1/objects/${obj.id}/versions/22222222-2222-4222-8222-222222222222/model.stl`, {'accept-encoding': 'gzip'});
+    assert.equal(verRes.status, 200);
+    assert.equal(verRes.headers['content-encoding'], 'gzip');
+    assert.equal((await raw(`/v1/objects/${obj.id}/versions/22222222-2222-4222-8222-222222222222/model.stl`, {'if-none-match': verRes.headers.etag})).status, 304);
+
+    // pictures/, asks/ (with PNG sniffing), prints/ skip gzip and honor 304 via exportFile
+    const picRes = await raw(`/v1/objects/${obj.id}/pictures/part-11111111-22222222.png`, {'accept-encoding': 'gzip'});
+    assert.equal(picRes.status, 200);
+    assert.equal(picRes.headers['content-encoding'], undefined, 'PNG is not re-compressed');
+    assert.equal(picRes.headers['content-type'], 'image/png');
+    assert.equal((await raw(`/v1/objects/${obj.id}/pictures/part-11111111-22222222.png`, {'if-none-match': picRes.headers.etag})).status, 304);
+
+    const askRes = await raw(`/v1/objects/${obj.id}/asks/33333333-3333-4333-8333-333333333333.jpg`, {'accept-encoding': 'gzip'});
+    assert.equal(askRes.status, 200);
+    assert.equal(askRes.headers['content-encoding'], undefined);
+    assert.equal(askRes.headers['content-type'], 'image/png', 'PNG bytes in asks/*.jpg still sniff as image/png');
+    assert.equal((await raw(`/v1/objects/${obj.id}/asks/33333333-3333-4333-8333-333333333333.jpg`, {'if-none-match': askRes.headers.etag})).status, 304);
+
+    const printRes = await raw(`/v1/objects/${obj.id}/prints/11111111-1111-4111-8111-111111111111/frames/44444444-4444-4444-8444-444444444444.jpg`, {'accept-encoding': 'gzip'});
+    assert.equal(printRes.status, 200);
+    assert.equal(printRes.headers['content-encoding'], undefined, 'JPEG is not re-compressed');
+    assert.equal(printRes.headers['content-type'], 'image/jpeg');
+    assert.equal((await raw(`/v1/objects/${obj.id}/prints/11111111-1111-4111-8111-111111111111/frames/44444444-4444-4444-8444-444444444444.jpg`, {'if-none-match': printRes.headers.etag})).status, 304);
+
+    assert.equal(getCalls, 0, 'media routes used snapshotForMedia instead of full service.get()');
+  } finally {
+    service.get = origGet;
+  }
 });

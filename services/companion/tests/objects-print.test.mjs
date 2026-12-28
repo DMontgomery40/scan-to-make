@@ -531,7 +531,7 @@ test('an existing failed attempt shows the estimate saved with its print, and th
 test('live printer status identifies its own job and omits stale progress for a failed job', async () => {
   const report={observedAt:new Date().toISOString(),state:'failed',job:{name:'Previous caliper',progress:23,remainingSec:66*60},problems:[],source:'counterpart'};
   const {service,store,object}=await setup({printerReport:report});
-  await store.update(object.id,o=>({...o,print:{bundleId:'00000000-0000-4000-8000-000000000001',destination:{id:'default',name:'P1S'}}}));
+  await store.update(object.id,o=>({...o,state:'printing',print:{bundleId:'00000000-0000-4000-8000-000000000001',destination:{id:'default',name:'P1S'}}}));
   const loaded=await service.get(object.id);
   assert.equal(loaded.print.printerStatus.state,'FAILED');
   assert.equal(loaded.print.printerStatus.job,'Previous caliper');
@@ -543,7 +543,7 @@ test('live printer status identifies its own job and omits stale progress for a 
 test('the printer\'s time left is shown for its running job', async () => {
  const report={observedAt:new Date().toISOString(),state:'printing',job:{name:'Checked mount',progress:3,remainingSec:42*60},problems:[],source:'counterpart'};
  const {service,store,object}=await setup({printerReport:report});
- await store.update(object.id,o=>({...o,print:{bundleId:'00000000-0000-4000-8000-000000000001',destination:{id:'default',name:'P1S'}}}));
+ await store.update(object.id,o=>({...o,state:'printing',print:{bundleId:'00000000-0000-4000-8000-000000000001',destination:{id:'default',name:'P1S'}}}));
  const loaded=await service.get(object.id);
  assert.equal(loaded.print.printerStatus.percent,3);
  assert.equal(loaded.print.printerStatus.remainingMinutes,42);

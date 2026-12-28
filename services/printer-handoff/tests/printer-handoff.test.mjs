@@ -1133,3 +1133,52 @@ test('concurrent connection requests own one MCP, and a cancelled waiter leaves 
   await client.connect();
   assert.equal(stderr.split('fixture stderr ready').length - 1, 2);
 });
+
+test('HandoffBundleStore.prune removes only old unreferenced terminal bundles and never touches active, in-progress, uncertain, or preserved bundles', async t => {
+  const {readdir, mkdir} = await import('node:fs/promises');
+  const f = await setup(t);
+  const store = new HandoffBundleStore(join(f.root, 'prune-bundles'));
+  const now = Date.now();
+  const oldMs = now - 30 * 24 * 60 * 60 * 1000;
+  const make = async (status, ageMs = oldMs) => {
+    const m = await store.create({stl, prompt: status, backend: 'bambu-printer-mcp'});
+    if (status !== 'ready') await store.setStatus(m.id, status);
+    const p = join(store.directory(m.id), 'handoff.json');
+    const data = JSON.parse(await readFile(p, 'utf8'));
+    data.createdAtMs = ageMs;
+    await writeFile(p, JSON.stringify(data) + '\n');
+    return m.id;
+  };
+  // Non-terminal & uncertain statuses must NEVER be deleted even when very old.
+  const keepReady = await make('ready');
+  const keepClaimed = await make('claimed');
+  const keepDesigned = await make('designed');
+  const keepSliced = await make('sliced');
+  const keepUncertain = await make('uncertain');
+  // Referenced/preserved terminal bundle must NEVER be deleted.
+  const keepPreserved = await make('printed');
+  // Recent terminal bundles (within keepTerminalCount or within maxAgeMs) must be kept.
+  const keepRecentPrinted = await make('printed', now - 1000);
+  const keepYoungFailed = await make('failed', now - 60_000);
+  // Old unreferenced terminal bundles beyond keepTerminalCount should be pruned.
+  const oldPrinted = await make('printed', oldMs - 2000);
+  const oldFailed = await make('failed', oldMs - 1000);
+  // Corrupt/unreadable bundle directory fails closed and is never deleted.
+  const corruptId = '99999999-9999-4999-8999-999999999999';
+  await mkdir(join(f.root, 'prune-bundles', corruptId), {recursive: true});
+  await writeFile(join(f.root, 'prune-bundles', corruptId, 'handoff.json'), '{not-json');
+
+  const result = await store.prune({
+    keepTerminalCount: 1,
+    maxAgeMs: 14 * 24 * 60 * 60 * 1000,
+    preserveIds: [keepPreserved],
+    now: () => now,
+  });
+  assert.deepEqual(result.removed.sort(), [oldFailed, oldPrinted].sort());
+  const onDisk = new Set(await readdir(join(f.root, 'prune-bundles')));
+  for (const id of [keepReady, keepClaimed, keepDesigned, keepSliced, keepUncertain, keepPreserved, keepRecentPrinted, keepYoungFailed, corruptId]) {
+    assert.ok(onDisk.has(id), `expected ${id} to be preserved`);
+  }
+  assert.ok(!onDisk.has(oldPrinted));
+  assert.ok(!onDisk.has(oldFailed));
+});

@@ -18,7 +18,7 @@ import { computerName, discoverAddresses, localHostName, macDisplayName } from '
 import { RemoteAuthStore } from './remote-auth.js';
 import { createPrintHandoffServices, type PrintHandoffServices } from './print-handoff-http.js';
 import { remoteDestinationsFor } from './remote-mcp-http.js';
-import { PrinterMcpClient, PrinterClientScope, PrinterSessionPool, printerHandoffConfigSchema, readPrinterHandoffConfig, toolResultJson } from '@scan-to-make/printer-handoff';
+import { PrinterHandoffRunner, PrinterMcpClient, PrinterClientScope, PrinterSessionPool, printerHandoffConfigSchema, readPrinterHandoffConfig, toolResultJson } from '@scan-to-make/printer-handoff';
 import { PrinterDirectory } from './printing/directory.js';
 import { CameraFrames } from './printing/camera.js';
 import { CompanionSettingsStore, autoUpdatesMcps } from './settings.js';
@@ -56,6 +56,7 @@ import {PrinterSetup,findMcpFolders} from './printing/setup.js';
 import {homedir} from 'node:os';
 import {ControlFailure} from './local-control-protocol.js';
 import {NO_PRINTER,NO_SOFTWARE_FOR_CODE_ENGINE,noSoftwareToCheck} from './no-printer.js';
+import {pruneDoorCopies} from './retention.js';
 
 /** A single companion process. The signed Mac parent and the standalone
  * CLI use the same signal, including during migration and listener startup. */
@@ -194,7 +195,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const eventLog=remoteAuth?await new EventLog(join(dataRoot,'events.ndjson'),{context:async draft=>{
     // An event about the Mac (mcp.update.*) has no project; its words come from the draft.
     if(!draft.projectId)return {title:'Counterpart'};
-    const object=await objectStoreForEvents?.get(draft.projectId).catch(()=>undefined);
+    const object=await objectStoreForEvents?.snapshot(draft.projectId).catch(()=>undefined);
     if(!object)return {title:'Your project'};
     const size=sizeText(object.current?.sizeMm);
     return {title:projectTitle(object),...(size?{size}:{}),...(object.question?.closeup?{question:`Can you take a close-up of ${object.question.closeup}?`}:{}),
@@ -269,6 +270,7 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     }
     const now=new Set(catalog.entries().map(entry=>entry.id));
     for(const id of before)if(!now.has(id)&&id!=='current'){await services.get(id)?.runner.session?.close().catch(()=>undefined);services.delete(id);}
+    mcpUpdates?.invalidateCache();
   };
   const printerSetup=mcpUpdates?new PrinterSetup({env:printerEnv,gate:printGate,configs:()=>printerCatalog?.entries()??[],
     effective:(id,config)=>mcpUpdates!.effective(id,config),autoReason:id=>mcpUpdates!.autoReason(id),download:pkg=>mcpUpdates!.download(pkg),
@@ -491,6 +493,25 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   signal.throwIfAborted();
   // Background traffic starts only after both listeners have been acquired.
   if (objects) reconstructionReadinessNow();
+  // Safe disk retention: prune old terminal handoff bundles (never active/in-progress/uncertain/referenced) and stale door-copies.
+  if (remoteAuth) {
+    const runRetention = async () => {
+      await pruneDoorCopies(join(dataRoot, 'door-copies')).catch(() => undefined);
+      if (!printHandoff) return;
+      const preserveIds = new Set<string>(PrinterHandoffRunner.activeBundles(printHandoff.store));
+      if (objectStoreForEvents) {
+        const stored = await objectStoreForEvents.list({snapshots: true}).catch(() => []);
+        for (const item of stored) {
+          if (item.print?.bundleId) preserveIds.add(item.print.bundleId);
+          for (const attempt of item.prints ?? []) if (attempt.bundleId) preserveIds.add(attempt.bundleId);
+        }
+      }
+      await printHandoff.store.prune({preserveIds}).catch(() => undefined);
+    };
+    void runRetention();
+    const retentionTimer = setInterval(() => void runRetention(), 6 * 60 * 60 * 1000).unref();
+    own(() => clearInterval(retentionTimer));
+  }
   mcpUpdates?.start();
   mcpAutoUpdates?.start();
   if (printerCatalog && printerSetup) {

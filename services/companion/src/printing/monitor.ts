@@ -100,8 +100,8 @@ export interface MonitorDeps {
   read(signal: AbortSignal): Promise<PrintReport>;
   /** A camera frame for event `eventId`, saved under the project; resolves to its relative path. */
   frame?(eventId: string, signal: AbortSignal): Promise<string | undefined>;
-  /** Persists the monitor's state and the latest report of our job. */
-  save(monitor: PrintMonitor, live: PrintLive | undefined): Promise<void>;
+  /** Persists the monitor's state and the latest report of our job. `persist: false` means routine in-memory live telemetry. */
+  save(monitor: PrintMonitor, live: PrintLive | undefined, options?: {persist?: boolean}): Promise<void>;
   /** Our job ended (or never started, or was replaced). Called once. */
   end(state: MonitorEnd, report: PrintReport | undefined, monitor: PrintMonitor): Promise<void>;
   emit(draft: EventDraft): Promise<void>;
@@ -206,6 +206,8 @@ export class PrintMonitorRunner {
   #lastStatus?: {at: number; progress?: number; state: string; layer?: number; stage?: string; problems: string};
   #lastState?: string;
   #live?: PrintLive;
+  #lastPersistedAt?: number;
+  #lastPersistedColour?: string;
   /** The camera check running now (one at a time), and the frames already judged or tried (one try each). */
   #check?: RunningCheck;
   #checked = new Set<string>();
@@ -254,7 +256,13 @@ export class PrintMonitorRunner {
     await this.#deps.emit(draft);
   }
 
-  async #save() { await this.#deps.save(this.state, this.#live); }
+  async #save(persist = true) {
+    if (persist) {
+      this.#lastPersistedAt = this.#clock.now();
+      this.#lastPersistedColour = this.#live?.activeFilament?.color;
+    }
+    await this.#deps.save(this.state, this.#live, {persist});
+  }
 
   async #finish(end: MonitorEnd, report: PrintReport | undefined, signal: AbortSignal) {
     const now = this.#clock.now();
@@ -382,7 +390,10 @@ export class PrintMonitorRunner {
     const changed = recovered || !last || last.state !== status.state || last.layer !== status.layer || last.stage !== status.stage || last.problems !== status.problems
       || (status.progress !== undefined && (last.progress === undefined || Math.abs(status.progress - last.progress) >= 1))
       || now - last.at >= MONITOR.statusEveryMs;
-    await this.#save();
+    const colourChanged = this.#live?.activeFilament?.color !== this.#lastPersistedColour;
+    const shouldPersist = recovered || colourChanged || this.#lastPersistedAt === undefined
+      || now - this.#lastPersistedAt >= MONITOR.statusEveryMs;
+    await this.#save(shouldPersist);
     if (changed) {
       this.#lastStatus = {at: now, ...(status.progress !== undefined ? {progress: status.progress} : {}), state: status.state,
         ...(status.layer !== undefined ? {layer: status.layer} : {}), ...(status.stage !== undefined ? {stage: status.stage} : {}), problems: status.problems};

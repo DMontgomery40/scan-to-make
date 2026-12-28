@@ -63,23 +63,59 @@ async function packageAt(dir: string): Promise<FoundFolder | undefined> {
   } catch { return undefined; }
 }
 
+const FIND_MCP_CONCURRENCY = 16;
+
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (!items.length) return [];
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({length: Math.min(concurrency, items.length)}, worker));
+  return results;
+}
+
 /**
  * Copies of either MCP in the home folder and one level below it (~/mcp-3D-printer-server, ~/src/bambu-printer-mcp).
  * Hidden folders and the ones macOS protects are skipped; at most MAX_ENTRIES are looked at per level.
  */
 export async function findMcpFolders(home: string): Promise<FoundFolder[]> {
-  const found: FoundFolder[] = [];
   const children = async (dir: string) => {
     try { return (await readdir(dir, {withFileTypes: true})).filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && !SKIP.has(entry.name)).slice(0, MAX_ENTRIES); }
     catch { return []; }
   };
-  for (const first of await children(home)) {
-    const dir = join(home, first.name);
+  const top = await children(home);
+  const firstPass = await mapBounded(top, FIND_MCP_CONCURRENCY, async entry => {
+    const dir = join(home, entry.name);
     const here = await packageAt(dir);
-    if (here) { found.push(here); continue; }
-    for (const second of await children(dir)) {
-      const nested = await packageAt(join(dir, second.name));
-      if (nested) found.push(nested);
+    if (here) return {here, nestedDirs: [] as string[]};
+    const subdirs = await children(dir);
+    return {here: undefined, nestedDirs: subdirs.map(second => join(dir, second.name))};
+  });
+  const nestedQueue: {parentIndex: number; dir: string}[] = [];
+  for (let i = 0; i < firstPass.length; i++) {
+    for (const dir of firstPass[i]!.nestedDirs) nestedQueue.push({parentIndex: i, dir});
+  }
+  const nestedFound = await mapBounded(nestedQueue, FIND_MCP_CONCURRENCY, item => packageAt(item.dir));
+  const nestedByParent = new Map<number, FoundFolder[]>();
+  for (let i = 0; i < nestedQueue.length; i++) {
+    const match = nestedFound[i];
+    if (!match) continue;
+    const list = nestedByParent.get(nestedQueue[i]!.parentIndex) ?? [];
+    list.push(match);
+    nestedByParent.set(nestedQueue[i]!.parentIndex, list);
+  }
+  const found: FoundFolder[] = [];
+  for (let i = 0; i < firstPass.length; i++) {
+    const {here} = firstPass[i]!;
+    if (here) found.push(here);
+    else {
+      const list = nestedByParent.get(i);
+      if (list) found.push(...list);
     }
   }
   return found;
@@ -501,6 +537,27 @@ export class PrinterSetup {
     const file = statSync(entry, {throwIfNoEntry: false});
     return JSON.stringify([entry, file?.dev, file?.ino, file?.mtimeMs, file?.ctimeMs]);
   }
+  #recordSetup(
+    key: string,
+    probe: number,
+    cached: {at: number; confirmed?: number; setup?: McpSetup; failed?: boolean} | undefined,
+    answer: {value: McpSetup | undefined} | undefined,
+  ): McpSetup | undefined {
+    // Rank confirmed answers, not starts. Discovery has a shorter deadline
+    // than Settings. Its timeout must not discard a valid concurrent reply.
+    const current = this.#setupCache.get(key);
+    if ((current?.confirmed ?? 0) > probe) return current?.setup;
+    if (!answer) {
+      // An overlapping Settings read may have succeeded while discovery
+      // was waiting. Keep its full lifetime whichever one finished first.
+      if (current?.confirmed !== cached?.confirmed) return current?.setup;
+      this.#setupCache.set(key, {...current, at: Date.now(), failed: true});
+      return current?.setup;
+    }
+    this.#setupCache.set(key, {at: Date.now(), confirmed: probe, ...(answer.value ? {setup: answer.value} : {})});
+    return answer.value;
+  }
+
   /**
    * One copy's own setup fields (`counterpart_setup_fields`), kept ten minutes per copy and version: an Update
    * replaces the files in place, so the entry's modification time is part of the key. None from a copy without the tool.
@@ -515,19 +572,7 @@ export class PrinterSetup {
     const answer = await this.#probe(pkg, entry, async (client, tools, remainingMs) => tools.has('counterpart_setup_fields')
       ? readMcpSetup(toolResultJson(await client.callTool('counterpart_setup_fields', {}, {timeoutMs: Math.min(10_000, remainingMs())}))) : undefined,
       options.budgetMs);
-    // Rank confirmed answers, not starts. Discovery has a shorter deadline
-    // than Settings. Its timeout must not discard a valid concurrent reply.
-    const current = this.#setupCache.get(key);
-    if ((current?.confirmed ?? 0) > probe) return current?.setup;
-    if (!answer) {
-      // An overlapping Settings read may have succeeded while discovery
-      // was waiting. Keep its full lifetime whichever one finished first.
-      if (current?.confirmed !== cached?.confirmed) return current?.setup;
-      this.#setupCache.set(key, {...current, at: Date.now(), failed: true});
-      return current?.setup;
-    }
-    this.#setupCache.set(key, {at: Date.now(), confirmed: probe, ...(answer.value ? {setup: answer.value} : {})});
-    return answer.value;
+    return this.#recordSetup(key, probe, cached, answer);
   }
   /**
    * Each MCP's own setup fields (`counterpart_setup_fields`), from the copy an added printer would run, kept ten
@@ -664,34 +709,62 @@ export class PrinterSetup {
   async #discover(): Promise<{found: SetupCandidate[]; network: DiscoveryNetwork; options: SetupOptions}> {
     // All of it inside the request's 15 s: what doesn't fit is left out, never the whole answer.
     const until = Date.now() + (this.deps.discoverBudgetMs ?? 13_000), remainingMs = () => Math.max(0, until - Date.now());
-    const [folders, saved, setups] = await Promise.all([
+    const [folders, saved, resolvedEntries] = await Promise.all([
       (this.deps.folders?.() ?? Promise.resolve([])).catch(() => []),
       readProfiles(this.#profilesPath),
-      // Asked again each time (#851): Add printer… opens with this, right after the person may have installed the slicer.
-      this.#setups({fresh: true, budgetMs: Math.round((this.deps.discoverBudgetMs ?? 13_000) * 6 / 13)}),
+      Promise.all(MCP_PACKAGES.map(async item => ({item, entry: await this.#entry(item.package).catch(() => undefined)}))),
     ]);
-    const options = setupOptions(setups);
     const runs = [...this.#runs(), ...saved.profiles.map(profile => profile.process.cwd)];
     // A configured folder's own fields are read while the MCPs listen, not after: a slow network never hides it.
     const configured = folders.filter(folder => folder.hasEnv && !runs.some(path => path === folder.dir || path.startsWith(folder.dir + sep)));
     const reading = Promise.all(configured.map(folder => this.#folder(folder.dir, {budgetMs: remainingMs()}).catch(() => undefined)));
     const announced: {package: PrinterBackend; printer: DiscoveredPrinter}[] = [];
+    const installedItems = resolvedEntries.filter((entry): entry is {item: (typeof MCP_PACKAGES)[number]; entry: string} => !!entry.entry);
     // No printer software on this computer: nothing could listen, and the clients say to install it first (#826).
-    let network: DiscoveryNetwork = setups.some(item => item.installed) ? 'unavailable' : 'no-software';
-    // Each MCP gets an equal share of the time left, so a stalled first one can't take the second's.
-    const listening = setups.filter(item => item.entry && item.setup);
-    for (const [i, item] of listening.entries()) {
-      const share = Math.floor(remainingMs() / (listening.length - i));
-      if (share < 2_500) continue;
-      const answer = await this.#probe(item.package, item.entry!, async (client, tools, left) => tools.has('counterpart_discover_printers')
-        ? DiscoverySchema.safeParse(toolResultJson(await client.callTool('counterpart_discover_printers',
-          {duration_ms: Math.max(500, Math.min(3_000, left() - 1_500))}, {timeoutMs: left()}))) : undefined, share);
-      const result = answer?.value;
-      if (!result?.success) continue;
-      if (result.data.network === 'complete') network = 'complete';
-      for (const printer of result.data.printers) {
+    let network: DiscoveryNetwork = installedItems.length ? 'unavailable' : 'no-software';
+    const setups: SetupSnapshot[] = [];
+    // Run counterpart_setup_fields + counterpart_discover_printers on ONE #probe client per MCP package,
+    // sequentially so two MCPs never listen on the same network port, each getting an equal share of time left.
+    let installedIndex = 0;
+    for (const {item, entry} of resolvedEntries) {
+      if (!entry) {
+        setups.push({package: item.package, label: item.label, installed: false});
+        continue;
+      }
+      const share = Math.floor(remainingMs() / (installedItems.length - installedIndex));
+      installedIndex++;
+      const copyKey = this.#setupKey(entry);
+      const cached = this.#setupCache.get(copyKey);
+      const probe = ++this.#nextSetupProbe;
+      let setupAnswer: {value: McpSetup | undefined} | undefined;
+      let discoveryResult: ReturnType<typeof DiscoverySchema.safeParse> | undefined;
+      if (share >= 500) {
+        await this.#probe(item.package, entry, async (client, tools, left) => {
+          const parsedSetup = tools.has('counterpart_setup_fields')
+            ? readMcpSetup(toolResultJson(await client.callTool('counterpart_setup_fields', {}, {timeoutMs: Math.min(10_000, left())})))
+            : undefined;
+          // Capture the confirmed setup reply before starting network discovery so a stalled discovery
+          // never discards the setup fields we already received on this connection.
+          setupAnswer = {value: parsedSetup};
+          if (parsedSetup && tools.has('counterpart_discover_printers') && left() >= 1_000) {
+            try {
+              const raw = await client.callTool('counterpart_discover_printers',
+                {duration_ms: Math.max(500, Math.min(3_000, left() - 1_500))}, {timeoutMs: left()});
+              discoveryResult = DiscoverySchema.safeParse(toolResultJson(raw));
+            } catch { /* discovery timed out or failed; keep the confirmed setup fields */ }
+          }
+          return true;
+        }, share);
+      }
+      const setup = this.#recordSetup(copyKey, probe, cached, setupAnswer);
+      const record = this.#setupCache.get(copyKey);
+      const probeState = !record ? 'checking' : record.failed ? 'unanswered' : undefined;
+      setups.push({package: item.package, label: item.label, entry, copyKey, installed: true, ...(setup ? {setup} : probeState ? {probe: probeState} : {})});
+      if (!discoveryResult?.success) continue;
+      if (discoveryResult.data.network === 'complete') network = 'complete';
+      for (const printer of discoveryResult.data.printers) {
         if (printer.url !== undefined) {
-          const kind = item.setup?.kinds.find(kind => kind.kind === printer.kind);
+          const kind = setup?.kinds.find(kind => kind.kind === printer.kind);
           const address = field(kind, 'host');
           if (address?.input !== 'url' || !webAddress(printer.url) || !printer.port || printer.serial) continue;
           const url = new URL(printer.url);
@@ -703,6 +776,10 @@ export class PrinterSetup {
         announced.push({package: item.package, printer});
       }
     }
+    const save = this.#setupWrites.then(() => this.#saveSetups(setups));
+    this.#setupWrites = save.catch(() => undefined);
+    await save;
+    const options = setupOptions(setups);
     const catalog = this.deps.catalog?.();
     const known = new Set((catalog?.entries() ?? []).map(entry => catalog!.choiceKey(entry.id)).filter((key): key is string => !!key));
     const found: SetupCandidate[] = [];

@@ -6,10 +6,11 @@ import {once} from 'node:events';
 import {ScanThumbnails, type ScanThumbnail} from './scan-thumbnails.js';
 import {createHash} from 'node:crypto';
 import type {IncomingMessage, ServerResponse} from 'node:http';
-import {readFile, realpath, open} from 'node:fs/promises';
+import {realpath, open} from 'node:fs/promises';
 import {pipeline} from 'node:stream/promises';
 import {constants} from 'node:fs';
 import {basename, join, isAbsolute, sep} from 'node:path';
+import {acceptsGzip, addVaryAcceptEncoding, GZIP_MIN_BYTES, gzipStream, sendJson, sendJsonBytes} from '../http-compression.js';
 import type {RemoteScope} from '../remote-auth.js';
 import {InvalidAnswerError, InvalidCaptureCameraError, InvalidCaptureManifestError, InvalidStateError, passKind, projectStatus, type ObjectService} from './service.js';
 import {CameraUnavailableError, type CameraFrame} from '../printing/camera.js';
@@ -52,16 +53,26 @@ class HttpFailure extends Error {
  * file came again). Hashing is remembered per file identity (device, inode, size, change time), so a file is read for its
  * hash once, not on every request. A rewritten file with the same bytes keeps its tag.
  */
+const FILE_TAGS_MAX = 4096;
 const fileTags = new Map<string, string>();
-async function fileTag(file: Awaited<ReturnType<typeof open>>, stat: {dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number}): Promise<string> {
-  const identity = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+async function fileTag(file: Awaited<ReturnType<typeof open>>, stat: {dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint}): Promise<string> {
+  const identity = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   const known = fileTags.get(identity);
-  if (known) return known;
+  if (known) {
+    // Refresh recency for LRU eviction.
+    fileTags.delete(identity);
+    fileTags.set(identity, known);
+    return known;
+  }
   const hash = createHash('sha256');
   for await (const chunk of file.createReadStream({start: 0, autoClose: false})) hash.update(chunk as Buffer);
   const tag = `"${hash.digest('base64url')}"`;
-  if (fileTags.size > 4096) fileTags.clear();
+  if (fileTags.has(identity)) fileTags.delete(identity);
   fileTags.set(identity, tag);
+  while (fileTags.size > FILE_TAGS_MAX) {
+    const oldest = fileTags.keys().next().value;
+    if (oldest !== undefined) fileTags.delete(oldest);
+  }
   return tag;
 }
 export function bytesTag(bytes: Uint8Array): string { return `"${createHash('sha256').update(bytes).digest('base64url')}"`; }
@@ -71,7 +82,16 @@ export function tagMatches(match: string | undefined, tag: string): boolean {
   return match.split(',').map(value => value.trim().replace(/^W\//, '')).some(value => value === '*' || value === tag);
 }
 
-async function exportFile(response: ServerResponse, directory: string, relative: string, headers: Record<string, string>, match?: string, previews?: ScanThumbnails): Promise<void> {
+async function exportFile(
+  request: IncomingMessage,
+  response: ServerResponse,
+  directory: string,
+  relative: string,
+  headers: Record<string, string>,
+  match?: string,
+  previews?: ScanThumbnails,
+  options: {sniffImageType?: boolean} = {},
+): Promise<void> {
   if (isAbsolute(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) throw new HttpFailure(404, 'not-found');
   let file: Awaited<ReturnType<typeof open>>;
   let size: number;
@@ -81,11 +101,17 @@ async function exportFile(response: ServerResponse, directory: string, relative:
     file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) { if (error instanceof HttpFailure) throw error; throw new HttpFailure(404, 'not-found'); }
   let tag: string;
+  let sniffedType: string | undefined;
   try {
-    const stat = await file.stat();
+    const stat = await file.stat({bigint: true});
     if (!stat.isFile()) throw new HttpFailure(404, 'not-found');
-    if (stat.size > MAX_SCAN) throw new HttpFailure(413, 'file-too-large');
-    size = stat.size;
+    if (stat.size > BigInt(MAX_SCAN)) throw new HttpFailure(413, 'file-too-large');
+    size = Number(stat.size);
+    if (options.sniffImageType) {
+      const head = Buffer.alloc(2);
+      const read = await file.read(head, 0, 2, 0);
+      sniffedType = read.bytesRead >= 2 && head[0] === 0x89 && head[1] === 0x50 ? 'image/png' : 'image/jpeg';
+    }
     tag = await fileTag(file, stat);
   } catch (error) { await file.close(); if (error instanceof HttpFailure) throw error; throw new HttpFailure(404, 'not-found'); }
   if (previews && size <= MAX_PHOTO && !response.destroyed) {
@@ -110,7 +136,13 @@ async function exportFile(response: ServerResponse, directory: string, relative:
     }
   }
   for (const [name, value] of Object.entries(headers)) response.setHeader(name, value);
+  if (sniffedType) response.setHeader('content-type', sniffedType);
   response.setHeader('etag', tag);
+  // Only uncompressed meshes (model/stl) benefit from transfer compression; skip already-compressed
+  // formats (.3mf, .usdz, .jpg, .png, .heic).
+  const contentType = (sniffedType ?? headers['content-type'] ?? '').toLowerCase();
+  const compressible = contentType === 'model/stl';
+  if (compressible) addVaryAcceptEncoding(response);
   if (tagMatches(match, tag)) {
     // The phone has these bytes: nothing is sent.
     await file.close();
@@ -119,6 +151,11 @@ async function exportFile(response: ServerResponse, directory: string, relative:
     return;
   }
   response.statusCode = 200;
+  if (compressible && size >= GZIP_MIN_BYTES && acceptsGzip(request.headers['accept-encoding'])) {
+    response.setHeader('content-encoding', 'gzip');
+    await pipeline(file.createReadStream({start: 0}), gzipStream(), response).catch(() => undefined);
+    return;
+  }
   response.setHeader('content-length', String(size));
   // The stream closes the file when it ends or the phone goes away; a phone that leaves mid-way is not an error here.
   await pipeline(file.createReadStream({start: 0}), response).catch(() => undefined);
@@ -267,11 +304,7 @@ async function sendCameraStream(response: ServerResponse, authorize: () => Promi
   }
 }
 
-function send(response: ServerResponse, status: number, value: unknown): void {
-  response.statusCode = status;
-  response.setHeader('content-type', 'application/json');
-  response.end(JSON.stringify(value));
-}
+const publicJsonCache = new WeakMap<StmObject, string>();
 
 /** Phone-facing objects: start something, send its scan and photos, follow it, correct it, print it. */
 export function createObjectRoutes(service: ObjectService, options: {printerSetup?: Pick<PrinterSetup, 'chooseMcp'>; scanThumbnail?: ScanThumbnail} = {}) {
@@ -279,10 +312,24 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
   return {
     close: () => previews.close(),
     async handle(request: IncomingMessage, response: ServerResponse, authorize: (scope: RemoteScope) => Promise<void>, header: (name: string) => string | undefined): Promise<void> {
+      const send = (res: ServerResponse, status: number, value: unknown) => sendJson(request, res, status, value);
       const url = new URL(request.url ?? '/', 'http://localhost');
       const match = PATH.exec(url.pathname);
       // Use the same identity as the authorized upload and start routes, including for list responses.
       const shown = (object: StmObject) => publicObject(service.named(object), {deviceId: header('x-scan-device')});
+      const shownJson = (object: StmObject) => {
+        const named = service.named(object);
+        // Frozen snapshots without device-scoped captureDeclared serialize identically for every caller.
+        if (Object.isFrozen(named) && !named.captureDeclared) {
+          let cached = publicJsonCache.get(named);
+          if (!cached) {
+            cached = JSON.stringify(publicObject(named, {}));
+            publicJsonCache.set(named, cached);
+          }
+          return cached;
+        }
+        return JSON.stringify(publicObject(named, {deviceId: header('x-scan-device')}));
+      };
       try {
         if (url.pathname === '/v1/objects/printers') {
           if (request.method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
@@ -458,7 +505,22 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           return send(response, 200, {settings: projectSettingsView(updated), object: shown(updated)});
         }
         if (!id) {
-          if (method === 'GET') { await authorize(READ); return send(response, 200, {objects: (await service.list()).map(shown)}); }
+          if (method === 'GET') {
+            await authorize(READ);
+            const ifNoneMatch = header('if-none-match');
+            const list = await service.list({incremental: !!ifNoneMatch});
+            const payload = Buffer.from(`{"objects":[${list.map(shownJson).join(',')}]}`, 'utf8');
+            const tag = bytesTag(payload);
+            response.setHeader('etag', tag);
+            if (!response.getHeader('cache-control')) response.setHeader('cache-control', 'no-store');
+            if (tagMatches(ifNoneMatch, tag)) {
+              addVaryAcceptEncoding(response);
+              response.statusCode = 304;
+              response.end();
+              return;
+            }
+            return sendJsonBytes(request, response, 200, payload);
+          }
           if (method === 'POST') {
             await authorize(WRITE);
             const input = await json<{instructions?: unknown; kind?: unknown; url?: unknown; starterId?: unknown; fit?: unknown; destinationId?: unknown}>(request);
@@ -499,7 +561,18 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           }
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          return send(response, 200, {object: shown(await service.view(id))});
+          const ifNoneMatch = header('if-none-match');
+          const payload = Buffer.from(`{"object":${shownJson(await service.view(id))}}`, 'utf8');
+          const tag = bytesTag(payload);
+          response.setHeader('etag', tag);
+          if (!response.getHeader('cache-control')) response.setHeader('cache-control', 'no-store');
+          if (tagMatches(ifNoneMatch, tag)) {
+            addVaryAcceptEncoding(response);
+            response.statusCode = 304;
+            response.end();
+            return;
+          }
+          return sendJsonBytes(request, response, 200, payload);
         }
         if (action === 'plate-selection') {
           if (method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
@@ -530,13 +603,13 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
           const index = Number(action.slice('original/'.length));
-          const object = await service.get(id) as StmObject & {files?: {original?: unknown[]}};
+          const object = await service.snapshotForMedia(id) as StmObject & {files?: {original?: unknown[]}};
           const path = Number.isSafeInteger(index) ? object.files?.original?.[index] : undefined;
           if (typeof path !== 'string' || isAbsolute(path) || path.split('/').some(part => !part || part === '.' || part === '..')) throw new HttpFailure(404, 'not-found');
           const extension = path.split('.').at(-1)?.toLowerCase();
           const type = extension === 'stl' ? 'model/stl' : extension === '3mf' ? 'model/3mf' : extension === 'usdz' ? 'model/vnd.usdz+zip' : undefined;
           if (!type) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), path, {'content-type': type, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
+          await exportFile(request, response, service.dir(id), path, {'content-type': type, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('photos/') || action.startsWith('capture/') || action.startsWith('scan/')) {
@@ -553,17 +626,18 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             : kind === 'scan' && extension === 'usdz' ? 'model/vnd.usdz+zip'
             : kind === 'scan' && extension === 'stl' ? 'model/stl'
             : kind === 'scan' && extension === '3mf' ? 'model/3mf' : undefined;
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           // A scan file is one the project lists (its scan, and the phone's own model kept beside a Mac rebuild).
-          if (!type || !(kind === 'scan' ? object.scanFiles?.some(file => file.name === name) : object[kind]?.includes(name))) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'),
+          const scanAllowed = object.scanFiles?.some(file => file.name === name) || object.scan === name || name === 'phone-preview.usdz';
+          if (!type || !(kind === 'scan' ? scanAllowed : object[kind]?.includes(name))) throw new HttpFailure(404, 'not-found');
+          await exportFile(request, response, service.dir(id), `${kind}/${name}`, {'content-type': type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store'}, header('if-none-match'),
             kind === 'capture' && url.searchParams.get('size') === 'grid' ? previews : undefined);
           return;
         }
         if (action.startsWith('current/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           // #769: what a stage turns and AR is written from: the current model, and a multi-part design's merged mesh
           // beside its 3MF (current/model.stl). A designer's published 3MF has none. Nothing else under current/ is
           // served here (renders by name under renders/). model.stl stays the file that prints.
@@ -573,65 +647,44 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
             // #691: each part's own mesh, drawn in its colour (a designer's 3MF's too).
             ...(galleryParts(object, projectPlates(object)) ?? []).map(part => part.mesh)];
           if (!allowed.includes(action)) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), action, {'content-type': action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
+          await exportFile(request, response, service.dir(id), action, {'content-type': action.toLowerCase().endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('versions/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           // A sealed design's own files: its model (and the merged STL sealed beside a multi-part 3MF), renders and pictures.
           const allowed = object.versions?.flatMap(v => [v.result.model, `${v.result.model.split('/').slice(0, -1).join('/')}/model.stl`, ...v.result.renders, ...Object.values(v.pictures ?? {}),
             ...(v.result.parts ?? []).map(part => part.mesh)]);
           if (!allowed?.includes(action)) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), action, {'content-type': action.endsWith('.png') ? 'image/png' : action.endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff'});
+          await exportFile(request, response, service.dir(id), action, {'content-type': action.endsWith('.png') ? 'image/png' : action.endsWith('.3mf') ? 'model/3mf' : 'model/stl', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('pictures/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           // Only the project's own current pictures, never another file under it.
           if (!Object.values(object.pictures ?? {}).includes(action)) throw new HttpFailure(404, 'not-found');
-          const bytes = await readFile(join(service.dir(id), action)).catch(() => { throw new HttpFailure(404, 'not-found'); });
-          const tag = bytesTag(bytes);
-          response.statusCode = tagMatches(header('if-none-match'), tag) ? 304 : 200;
-          response.setHeader('etag', tag);
-          response.setHeader('content-type', 'image/png');
-          response.setHeader('cache-control', 'private, max-age=86400');
-          response.setHeader('x-content-type-options', 'nosniff');
-          response.end(response.statusCode === 304 ? undefined : bytes);
+          await exportFile(request, response, service.dir(id), action, {'content-type': 'image/png', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action.startsWith('asks/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           // The Ask's own picture only, never another file under the project.
           if (!object.ask?.photo || object.ask.photo !== action) throw new HttpFailure(404, 'not-found');
-          const bytes = await readFile(join(service.dir(id), action)).catch(() => { throw new HttpFailure(404, 'not-found'); });
-          const tag = bytesTag(bytes);
-          response.statusCode = tagMatches(header('if-none-match'), tag) ? 304 : 200;
-          response.setHeader('etag', tag);
           // JPEG, except on a host without sips, where a PNG render is passed on as it is.
-          response.setHeader('content-type', bytes[0] === 0x89 && bytes[1] === 0x50 ? 'image/png' : 'image/jpeg');
-          response.setHeader('cache-control', 'private, no-store');
-          response.setHeader('x-content-type-options', 'nosniff');
-          response.end(response.statusCode === 304 ? undefined : bytes);
+          await exportFile(request, response, service.dir(id), action, {'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'), undefined, {sniffImageType: true});
           return;
         }
         if (action.startsWith('prints/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          await service.get(id);
-          const bytes = await readFile(join(service.dir(id), action)).catch(() => { throw new HttpFailure(404, 'not-found'); });
-          const tag = bytesTag(bytes);
-          response.statusCode = tagMatches(header('if-none-match'), tag) ? 304 : 200;
-          response.setHeader('etag', tag);
-          response.setHeader('content-type', 'image/jpeg');
-          response.setHeader('cache-control', 'private, max-age=86400');
-          response.setHeader('x-content-type-options', 'nosniff');
-          response.end(response.statusCode === 304 ? undefined : bytes);
+          await service.snapshotForMedia(id);
+          await exportFile(request, response, service.dir(id), action, {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action === 'camera.jpg') {
@@ -662,17 +715,17 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           if (!/^[0-9a-f-]{36}$/i.test(reviewId)) throw new HttpFailure(404, 'not-found');
           // Only the current review's own preview; the service refuses any other id.
           const relative = await service.reconstructionPreview(id, reviewId);
-          await exportFile(response, service.dir(id), relative, {'content-type': 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'});
+          await exportFile(request, response, service.dir(id), relative, {'content-type': 'model/stl', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff'}, header('if-none-match'));
           return;
         }
         if (action === 'model.stl' || action.startsWith('renders/')) {
           if (method !== 'GET') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(READ);
-          const object = await service.get(id);
+          const object = await service.snapshotForMedia(id);
           const relative = action === 'model.stl' ? object.current?.model
             : [...(object.current?.renders ?? []), ...(object.files?.receipts?.flatMap(file => file.plates.flatMap(plate => plate.thumbnail ? [plate.thumbnail] : [])) ?? [])].find(render => basename(render) === decodeURIComponent(action.slice('renders/'.length)));
           if (!relative) throw new HttpFailure(404, 'not-found');
-          await exportFile(response, service.dir(id), relative, {'content-type': action === 'model.stl' ? (relative?.endsWith('.3mf') ? 'model/3mf' : 'model/stl') : 'image/png'}, header('if-none-match'));
+          await exportFile(request, response, service.dir(id), relative, {'content-type': action === 'model.stl' ? (relative?.endsWith('.3mf') ? 'model/3mf' : 'model/stl') : 'image/png'}, header('if-none-match'));
           return;
         }
         if (action === 'capture-manifest' && method === 'DELETE') {

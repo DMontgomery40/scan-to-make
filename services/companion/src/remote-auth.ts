@@ -180,8 +180,12 @@ export function deviceNameFromHeader(value: string | undefined): string | undefi
 }
 const hash = (secret: string) =>
   createHash('sha256').update(secret).digest('hex');
+const hashBytes = (secret: string) =>
+  createHash('sha256').update(secret).digest();
 const matches = (secret: string, digest: string) =>
-  timingSafeEqual(Buffer.from(hash(secret), 'hex'), Buffer.from(digest, 'hex'));
+  timingSafeEqual(hashBytes(secret), Buffer.from(digest, 'hex'));
+const matchesBuffer = (secret: string, digestBytes: Buffer) =>
+  timingSafeEqual(hashBytes(secret), digestBytes);
 
 export class RemoteAuthFailure extends Error {
   readonly status: number;
@@ -218,19 +222,55 @@ async function checkDirectory(directory: string) {
     (process.getuid && info.uid !== process.getuid())
   )
     throw new Error('Private owned directory required');
+  return info;
 }
-type Stored = { state: State; v1Bytes?: Buffer };
-async function readPrivate(path: string): Promise<Buffer> {
+function checkPrivateFileStat(info: import('node:fs').BigIntStats) {
+  if (
+    !info.isFile() ||
+    (info.mode & 0o777n) !== 0o600n ||
+    (process.getuid && info.uid !== BigInt(process.getuid())) ||
+    info.size > BigInt(MAX_STORE_BYTES)
+  )
+    throw new Error('Invalid private state');
+}
+function stateStamp(
+  dir: { mode: number; uid: number },
+  file: import('node:fs').BigIntStats
+): string {
+  return `${dir.mode}:${dir.uid}:${file.dev}:${file.ino}:${file.size}:${file.ctimeNs}:${file.mtimeNs}`;
+}
+type CachedDevice = {
+  device: State['devices'][number];
+  tokenHashBuf: Buffer;
+};
+type CachedState = {
+  stamp: string;
+  state: State;
+  devicesById: Map<string, CachedDevice>;
+};
+function indexState(stamp: string, state: State): CachedState {
+  const devicesById = new Map<string, CachedDevice>();
+  for (const device of state.devices) {
+    devicesById.set(device.deviceId, {
+      device,
+      tokenHashBuf: Buffer.from(device.tokenHash, 'hex'),
+    });
+  }
+  return { stamp, state, devicesById };
+}
+type Stored = {
+  state: State;
+  v1Bytes?: Buffer;
+  dirInfo: import('node:fs').Stats;
+  fileInfo: import('node:fs').BigIntStats;
+};
+async function readPrivateWithStat(
+  path: string
+): Promise<{ bytes: Buffer; info: import('node:fs').BigIntStats }> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    const info = await file.stat();
-    if (
-      !info.isFile() ||
-      (info.mode & 0o777) !== 0o600 ||
-      (process.getuid && info.uid !== process.getuid()) ||
-      info.size > MAX_STORE_BYTES
-    )
-      throw new Error('Invalid private state');
+    const info = await file.stat({ bigint: true });
+    checkPrivateFileStat(info);
     const bytes = Buffer.alloc(MAX_STORE_BYTES + 1);
     let length = 0;
     while (length < bytes.length) {
@@ -244,20 +284,34 @@ async function readPrivate(path: string): Promise<Buffer> {
       length += result.bytesRead;
     }
     if (length > MAX_STORE_BYTES) throw new Error('State limit exceeded');
-    return Buffer.from(bytes.subarray(0, length));
+    return { bytes: Buffer.from(bytes.subarray(0, length)), info };
   } finally {
     await file.close();
   }
 }
+async function readPrivate(path: string): Promise<Buffer> {
+  return (await readPrivateWithStat(path)).bytes;
+}
 async function readState(directory: string): Promise<Stored> {
-  await checkDirectory(directory);
-  const raw = await readPrivate(join(directory, 'auth.json'));
+  const dirInfo = await checkDirectory(directory);
+  const { bytes: raw, info: fileInfo } = await readPrivateWithStat(
+    join(directory, 'auth.json')
+  );
   const value: unknown = JSON.parse(raw.toString('utf8'));
-  // Any other version, including a future one, fails closed.
+  // Fast path: check v2 before attempting v1Schema so steady-state loads run one Zod parse.
+  // Any other version, including a future one, still fails closed via stateSchema.parse.
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    (value as { version?: unknown }).version === 2
+  ) {
+    return { state: stateSchema.parse(value), dirInfo, fileInfo };
+  }
   const v1 = v1StateSchema.safeParse(value);
   return v1.success
-    ? { state: migrateV1(v1.data), v1Bytes: raw }
-    : { state: stateSchema.parse(value) };
+    ? { state: migrateV1(v1.data), v1Bytes: raw, dirInfo, fileInfo }
+    : { state: stateSchema.parse(value), dirInfo, fileInfo };
 }
 /**
  * The first write after migration keeps the exact version 1 bytes, for a rollback by hand:
@@ -321,11 +375,15 @@ async function writeState(directory: string, state: State) {
 
 /** Host-local administration. Never expose these methods as HTTP administration routes. */
 export class RemoteAuthStore {
+  private readonly configJson: string;
+  private cache?: CachedState;
   private constructor(
     readonly directory: string,
     private readonly configuration: RemoteConfiguration,
     private readonly clock: () => number
-  ) {}
+  ) {
+    this.configJson = JSON.stringify(configuration);
+  }
   get host() {
     return this.configuration.host;
   }
@@ -365,9 +423,15 @@ export class RemoteAuthStore {
   static async open(directory: string, clock = Date.now) {
     let store;
     try {
-      const { state, v1Bytes } = await readState(directory);
-      store = new RemoteAuthStore(directory, state.configuration, clock);
-      if (!v1Bytes) return store;
+      const stored = await readState(directory);
+      store = new RemoteAuthStore(directory, stored.state.configuration, clock);
+      if (!stored.v1Bytes) {
+        store.cache = indexState(
+          stateStamp(stored.dirInfo, stored.fileInfo),
+          stored.state
+        );
+        return store;
+      }
     } catch {
       throw new RemoteAuthFailure('auth-unavailable');
     }
@@ -378,13 +442,38 @@ export class RemoteAuthStore {
   private now() {
     return timeSchema.parse(this.clock());
   }
-  private async read() {
+  private async readFresh() {
     const stored = await readState(this.directory);
-    if (
-      JSON.stringify(stored.state.configuration) !== JSON.stringify(this.configuration)
-    )
+    if (JSON.stringify(stored.state.configuration) !== this.configJson)
       throw new Error('Configuration changed; restart required');
     return stored;
+  }
+  /**
+   * Stat-pinned read cache: verifies private directory and `auth.json` metadata via `lstat`
+   * on every call (never follows symlinks, immediately fails closed on permission/uid/size
+   * changes) and reloads through `readPrivate` (`O_NOFOLLOW`) on any stat mismatch.
+   */
+  private async readCached(): Promise<CachedState> {
+    try {
+      const dirInfo = await checkDirectory(this.directory);
+      const fileInfo = await lstat(join(this.directory, 'auth.json'), {
+        bigint: true,
+      });
+      checkPrivateFileStat(fileInfo);
+      const stamp = stateStamp(dirInfo, fileInfo);
+      if (this.cache && this.cache.stamp === stamp) return this.cache;
+      const stored = await this.readFresh();
+      const entry = indexState(
+        stateStamp(stored.dirInfo, stored.fileInfo),
+        stored.state
+      );
+      if (!stored.v1Bytes) this.cache = entry;
+      else this.cache = undefined;
+      return entry;
+    } catch (error) {
+      this.cache = undefined;
+      throw error;
+    }
   }
   private async mutate<T>(
     action: (state: State, now: number) => T
@@ -403,7 +492,7 @@ export class RemoteAuthStore {
         }
       }
       locked = true;
-      const { state, v1Bytes } = await this.read(),
+      const { state, v1Bytes } = await this.readFresh(),
         now = this.now();
       state.codes = state.codes.filter((x) => x.expiresAt > now);
       state.devices = state.devices.filter((x) => x.expiresAt > now);
@@ -411,8 +500,10 @@ export class RemoteAuthStore {
       const result = action(state, now);
       if (v1Bytes) await backupV1(this.directory, v1Bytes);
       await writeState(this.directory, state);
+      this.cache = undefined;
       return result;
     } catch (error) {
+      this.cache = undefined;
       if (error instanceof RemoteAuthFailure) throw error;
       throw new RemoteAuthFailure('auth-unavailable');
     } finally {
@@ -465,7 +556,7 @@ export class RemoteAuthStore {
   async isPairingActive(code: string): Promise<boolean> {
     if (!/^[A-Za-z0-9_-]{32}$/.test(code)) return false;
     try {
-      const { state } = await this.read();
+      const { state } = await this.readCached();
       return state.codes.some(x => x.expiresAt > this.now() && matches(code, x.codeHash));
     } catch {
       return false;
@@ -552,6 +643,24 @@ export class RemoteAuthStore {
       throw new RemoteAuthFailure('unauthorized');
     return device;
   }
+  private validCached(
+    cached: CachedState,
+    login: string,
+    deviceId: string | undefined,
+    token: string | undefined
+  ) {
+    const entry = deviceId ? cached.devicesById.get(deviceId) : undefined;
+    if (
+      !this.allowsLogin(login) ||
+      !entry ||
+      !token ||
+      !/^[A-Za-z0-9_-]{43}$/.test(token) ||
+      entry.device.expiresAt <= this.now() ||
+      !matchesBuffer(token, entry.tokenHashBuf)
+    )
+      throw new RemoteAuthFailure('unauthorized');
+    return entry.device;
+  }
   /**
    * Rolling refresh: a valid credential gets another full lifetime from now, with the
    * same token. An expired or revoked credential stays dead; pair again.
@@ -571,8 +680,8 @@ export class RemoteAuthStore {
       });
     // Validate without the lock first, so bad or repeated requests never contend for it.
     try {
-      const { state } = await this.read();
-      const device = this.valid(state, login, deviceId, token);
+      const cached = await this.readCached();
+      const device = this.validCached(cached, login, deviceId, token);
       if (this.now() - device.lastRefreshedAt < REFRESH_INTERVAL) return credential(device);
     } catch (error) {
       if (error instanceof RemoteAuthFailure) throw error;
@@ -592,8 +701,8 @@ export class RemoteAuthStore {
     scope: RemoteScope
   ) {
     try {
-      const { state } = await this.read();
-      const device = this.valid(state, login, deviceId, token);
+      const cached = await this.readCached();
+      const device = this.validCached(cached, login, deviceId, token);
       if (!device.scopes.includes(scope))
         throw new RemoteAuthFailure('forbidden');
     } catch (error) {
@@ -604,8 +713,8 @@ export class RemoteAuthStore {
   /** The paired device a credential belongs to (name and scopes), for routes that act per device (`/v1/mcp`). */
   async device(login: string, deviceId: string | undefined, token: string | undefined) {
     try {
-      const { state } = await this.read();
-      const { deviceName, scopes } = this.valid(state, login, deviceId, token);
+      const cached = await this.readCached();
+      const { deviceName, scopes } = this.validCached(cached, login, deviceId, token);
       return { deviceId: deviceId!, deviceName, scopes: [...scopes] };
     } catch (error) {
       if (error instanceof RemoteAuthFailure) throw error;
@@ -619,11 +728,15 @@ export class RemoteAuthStore {
    */
   async listDevices() {
     try {
-      const { state } = await this.read();
+      const { state } = await this.readCached();
       const now = this.now();
       return state.devices
         .filter((device) => device.expiresAt > now)
-        .map(({ tokenHash: _secret, installationKeyHash: _installation, ...device }) => device);
+        .map(({ tokenHash: _secret, installationKeyHash: _installation, scopes, pairedVia, ...device }) => ({
+          ...device,
+          scopes: [...scopes],
+          pairedVia: { ...pairedVia },
+        }));
     } catch (error) {
       if (error instanceof RemoteAuthFailure) throw error;
       throw new RemoteAuthFailure('auth-unavailable');
@@ -636,8 +749,11 @@ export class RemoteAuthStore {
   async renameDevice(deviceId: string, header: string): Promise<boolean> {
     const name = deviceNameFromHeader(header);
     if (!name) return false;
-    const { state } = await this.read();
-    if (!state.devices.some((device) => device.deviceId === deviceId && device.deviceName !== name)) return false;
+    // Fast path: when the stat-pinned cache already holds this device with the matching name,
+    // skip the second disk read and double Zod parse completely.
+    const cached = await this.readCached();
+    const entry = cached.devicesById.get(deviceId);
+    if (!entry || entry.device.deviceName === name) return false;
     return this.mutate((latest) => {
       const device = latest.devices.find((x) => x.deviceId === deviceId);
       if (!device || device.deviceName === name) return false;
@@ -650,7 +766,7 @@ export class RemoteAuthStore {
     return new Set((await this.legacyDevices()).map(device => device.deviceId));
   }
   async legacyDevices(): Promise<{ deviceId: string; pairedAt: number; lastRefreshedAt: number }[]> {
-    const { state } = await this.read();
+    const { state } = await this.readCached();
     return state.devices.filter(device => !device.installationKeyHash)
       .map(({ deviceId, pairedAt, lastRefreshedAt }) => ({ deviceId, pairedAt, lastRefreshedAt }));
   }

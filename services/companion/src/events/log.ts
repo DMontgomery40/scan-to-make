@@ -23,6 +23,7 @@ export class EventLog {
   readonly #context: (draft: EventDraft) => Promise<WordsContext>;
   #events: CounterpartEvent[] = [];
   #lastSeq = 0;
+  #metaSeq = 0;
   #writing: Promise<unknown> = Promise.resolve();
   readonly #waiters = new Set<() => void>();
   #timer?: ReturnType<typeof setInterval>;
@@ -45,7 +46,10 @@ export class EventLog {
     await mkdir(dirname(this.#path), {recursive: true, mode: 0o700});
     try {
       const meta = JSON.parse(await readFile(this.#metaPath, 'utf8')) as {lastSeq?: unknown};
-      if (typeof meta.lastSeq === 'number' && Number.isSafeInteger(meta.lastSeq) && meta.lastSeq > 0) this.#lastSeq = meta.lastSeq;
+      if (typeof meta.lastSeq === 'number' && Number.isSafeInteger(meta.lastSeq) && meta.lastSeq > 0) {
+        this.#lastSeq = meta.lastSeq;
+        this.#metaSeq = meta.lastSeq;
+      }
     } catch { /* no meta yet */ }
     let text = '';
     try { text = await readFile(this.#path, 'utf8'); } catch { /* no log yet */ }
@@ -66,10 +70,17 @@ export class EventLog {
     return this;
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.#closed = true;
     if (this.#timer) clearInterval(this.#timer);
     for (const wake of this.#waiters) wake();
+    // Flush the latest seq to events.meta.json on clean shutdown; append() avoids a per-event
+    // temp-file + rename because open() already takes Math.max(meta.lastSeq, events.at(-1).seq).
+    const flushing = this.#writing.catch(() => undefined).then(async () => {
+      if (this.#lastSeq > this.#metaSeq) await this.#writeMeta().catch(() => undefined);
+    });
+    this.#writing = flushing;
+    return flushing;
   }
 
   /** Drops events older than 7 days, rewriting the file atomically. Runs in the write queue, after any append in flight. */
@@ -96,9 +107,11 @@ export class EventLog {
   }
 
   async #writeMeta() {
+    const seq = this.#lastSeq;
     const temporary = `${this.#metaPath}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify({lastSeq: this.#lastSeq}) + '\n', {mode: 0o600});
+    await writeFile(temporary, JSON.stringify({lastSeq: seq}) + '\n', {mode: 0o600});
     await rename(temporary, this.#metaPath);
+    this.#metaSeq = seq;
   }
 
   /** Adds the words and a seq, writes the line, and wakes every waiting reader. */
@@ -121,7 +134,6 @@ export class EventLog {
       this.#lastSeq = event.seq;
       this.#events.push(event);
       if (this.#events.length > MAX_EVENTS_IN_MEMORY) { this.#events.splice(0, this.#events.length - MAX_EVENTS_IN_MEMORY); this.#compactPending = true; }
-      await this.#writeMeta();
       return event;
     });
     this.#writing = written;

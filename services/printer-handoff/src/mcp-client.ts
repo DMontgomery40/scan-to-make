@@ -61,6 +61,39 @@ const MAX_PAGES = 20;
 const MAX_TOOLS = 256;
 const MAX_RESULT_BYTES = 1024 * 1024;
 const MAX_FORWARDED_BYTES = 8 * 1024 * 1024;
+const MAX_SCHEMA_CACHE = 512;
+
+/**
+ * Shared Ajv instance and LRU cache of compiled tool input validators so short-lived
+ * setup/CAD/inspection clients avoid instantiating Ajv and compiling identical schemas repeatedly.
+ */
+const sharedAjv = new Ajv({strict: false});
+const compiledSchemas = new Map<string, ValidateFunction>();
+
+function compileToolSchema(schema: Tool['inputSchema']): ValidateFunction {
+  const key = JSON.stringify(schema);
+  const cached = compiledSchemas.get(key);
+  if (cached) {
+    compiledSchemas.delete(key);
+    compiledSchemas.set(key, cached);
+    return cached;
+  }
+  let compiled: ValidateFunction;
+  try {
+    const copy = structuredClone(schema);
+    // Schemas declaring $id register globally on an Ajv instance; isolate them to prevent cross-server collisions.
+    const compiler = typeof (copy as {$id?: unknown}).$id === 'string' ? new Ajv({strict: false}) : sharedAjv;
+    compiled = compiler.compile(copy);
+  } catch (error) {
+    fail('invalid-tool-schema', error);
+  }
+  compiledSchemas.set(key, compiled);
+  if (compiledSchemas.size > MAX_SCHEMA_CACHE) {
+    const oldest = compiledSchemas.keys().next().value;
+    if (oldest !== undefined) compiledSchemas.delete(oldest);
+  }
+  return compiled;
+}
 
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object') {
@@ -150,7 +183,6 @@ export class PrinterMcpClient {
   #elicitationContext: ElicitationContext = {};
   #declinedElicitations = 0;
   readonly #validators = new Map<Tool, ValidateFunction>();
-  readonly #ajv = new Ajv({strict: false});
   readonly #onStderr?: (chunk: string) => void;
   readonly #onClose?: () => void;
   readonly #outstandingElicitations = new Set<string>();
@@ -294,8 +326,7 @@ export class PrinterMcpClient {
   #validate(tool: Tool, args: Record<string, unknown>): void {
     let compiled = this.#validators.get(tool);
     if (!compiled) {
-      try { compiled = this.#ajv.compile(structuredClone(tool.inputSchema)); }
-      catch (error) { fail('invalid-tool-schema', error); }
+      compiled = compileToolSchema(tool.inputSchema);
       this.#validators.set(tool, compiled);
     }
     if (!compiled(args)) fail('invalid-tool-arguments');
