@@ -80,7 +80,7 @@ import CounterpartKit
     // MARK: Library
 
     func testMaterialsCompareByPolymerAsTheMacDoes() {
-        for (material, family) in ["PLA Wood": "PLA", "pla+": "PLA", "PLA-CF": "PLA-CF", "PLA CF": "PLA-CF", "PETG Translucent": "PETG", "PETG-GF": "PETG-CF", "PA6-CF": "PA-CF",
+        for (material, family) in ["PLA Wood": "PLA", "pla+": "PLA", "PLA-CF": "PLA-CF", "PLA CF": "PLA-CF", "PETG Translucent": "PETG", "PET-G": "PETG", "PET-G Translucent": "PETG", "PET-G+": "PETG", "PET-G CF": "PETG-CF", "PETG-GF": "PETG-CF", "PET-GF": "PET-GF", "PA6-CF": "PA-CF",
                                    "Nylon": "PA", "PAHT": "PA", "PC": "PC", "PCTG": "PCTG", "TPU 85A": "TPU", "ASA": "ASA", " hips ": "HIPS"] {
             XCTAssertEqual(FilamentWords.family(material), family, material)
         }

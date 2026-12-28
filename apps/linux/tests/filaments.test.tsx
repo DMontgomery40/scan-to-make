@@ -276,8 +276,9 @@ test("nine docks and 8-Ext have separate groups and non-RFID assignment sends th
 });
 
 test("live AMS filters by polymer family, fixed and unknown feeds accept all profiles", () => {
-  const profiles = [profile, other, { ...profile, material: "PETG-CF" }];
-  expect(compatibleProfiles(profiles, "ams", rack[0])).toEqual([profile]);
+  const hyphenPetg = { ...profile, id: "petg-hyphen", material: "PET-G Translucent" };
+  const profiles = [profile, hyphenPetg, other, { ...profile, material: "PETG-CF" }, { ...profile, material: "PET-G CF" }, { ...profile, material: "PET-GF" }];
+  expect(compatibleProfiles(profiles, "ams", rack[0])).toEqual([profile, hyphenPetg]);
   for (const feed of ["single", "none", undefined])
     expect(compatibleProfiles(profiles, feed)).toEqual(profiles);
 });

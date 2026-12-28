@@ -84,12 +84,12 @@ export type FilamentPresetsResponse = z.infer<typeof FilamentPresetsResponseSche
 export function polymerFamily(material: string): string {
   const cleaned = material.trim().toUpperCase().replace(/\s+/g, ' ');
   if (/^PLA[- ]?(CF|GF)\b/.test(cleaned)) return 'PLA-CF';
-  if (/^PETG[- ]?(CF|GF)\b/.test(cleaned)) return 'PETG-CF';
+  if (/^PET[- ]?G[- ]?(CF|GF)\b/.test(cleaned)) return 'PETG-CF';
   if (/^ABS[- ]?(CF|GF)\b/.test(cleaned)) return 'ABS-GF';
   if (/^ASA[- ]?(CF|GF)\b/.test(cleaned)) return 'ASA-CF';
   if (/^(PA|PA6|PA12|PAHT)[- ]?(CF|GF)\b/.test(cleaned)) return 'PA-CF';
   if (/^PLA\b/.test(cleaned) || cleaned === 'PLA+') return 'PLA';
-  if (/^PETG\b/.test(cleaned) || cleaned === 'PETG+') return 'PETG';
+  if (/^PET[- ]?G\b/.test(cleaned) || cleaned === 'PETG+' || cleaned === 'PET-G+') return 'PETG';
   if (/^TPU\b/.test(cleaned)) return 'TPU';
   if (/^ABS\b/.test(cleaned)) return 'ABS';
   if (/^ASA\b/.test(cleaned)) return 'ASA';
@@ -181,11 +181,14 @@ export function buildSetAmsSlotArgs(
   const spoolName = trimmedName
     ? (trimmedVendor && !trimmedName.toLowerCase().startsWith(trimmedVendor.toLowerCase()) ? `${trimmedVendor} ${trimmedName}` : trimmedName)
     : trimmedVendor;
+  const normalizedMaterial = spool.material.trim().replace(/^PET[- ]G(?=$|[\s+_/-])/i, 'PETG');
+  const trayType = matchedPreset?.material?.trim()
+    || (/^PETG\b/i.test(normalizedMaterial) && !/^PETG[- ]?(CF|GF)\b/i.test(normalizedMaterial) ? 'PETG' : normalizedMaterial);
   return {
     ...slotArgs,
     ...(filamentProfile ? {filament_profile: filamentProfile} : {}),
     ...(filamentId ? {tray_info_idx: filamentId} : {}),
-    tray_type: spool.material,
+    tray_type: trayType,
     color: colour,
     ...(spoolName ? {spool_name: spoolName.slice(0, 120)} : {}),
     ...(tempRange ?? {}),

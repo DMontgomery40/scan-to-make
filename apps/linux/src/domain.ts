@@ -1505,10 +1505,14 @@ export function slicerSummary(s?: FilamentSlicerSettings) {
 // Mirror the companion's polymer families for display. It checks the live spool again at dispatch.
 export function polymerFamily(material: string) {
   const name = material.trim().toUpperCase().replace(/\s+/g, " ");
-  const composite = /^(PLA|PETG|ABS|ASA|PA(?:6|12|HT)?)[- ]?(CF|GF)\b/.exec(name);
-  if (composite) return (composite[1].startsWith("PA") ? "PA" : composite[1]) + "-CF";
+  const composite = /^(PLA|PET[- ]?G|ABS|ASA|PA(?:6|12|HT)?)[- ]?(CF|GF)\b/.exec(name);
+  if (composite) {
+    const base = composite[1].startsWith("PA") ? "PA" : composite[1].startsWith("PET") ? "PETG" : composite[1];
+    return base + "-CF";
+  }
   if (/^(PA|PA6|PA12|PAHT|NYLON)\b/.test(name)) return "PA";
-  return /^(PLA|PETG|TPU|ABS|ASA|PC|PVA|BVOH|HIPS|PP)\b/.exec(name)?.[1] ?? name;
+  if (/^PET[- ]?G\b/.test(name)) return "PETG";
+  return /^(PLA|TPU|ABS|ASA|PC|PVA|BVOH|HIPS|PP)\b/.exec(name)?.[1] ?? name;
 }
 
 export function plateEligible(project: Project) {

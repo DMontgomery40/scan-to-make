@@ -352,6 +352,24 @@ test('filaments.presets, filaments.import, printers.filaments, and printers.setS
   assert.equal(calls.setAmsSlot[0].nozzle_temp_max, 265);
   assert.ok(slotReply.spools);
 
+  // A manual hyphenated "PET-G Translucent" entry with no basePreset or filamentId resolves
+  // via the MCP catalog without an exact-material filter, sends canonical tray_type "PETG",
+  // and passes polymer compatibility against loaded PETG.
+  const hyphenSpools = await dispatch('filaments.save', {
+    material: 'PET-G Translucent',
+    colour: '#FFFFFF',
+    opacity: 'translucent',
+    vendor: 'Inland',
+    name: 'PET-G Translucent',
+  });
+  const hyphenPetg = hyphenSpools.spools.find(s => s.material === 'PET-G Translucent');
+  await dispatch('printers.setSlot', {destinationId: 'h3c-1', amsId: 32, trayId: 0, libraryFilamentId: hyphenPetg.id});
+  assert.equal(calls.setAmsSlot.length, 2);
+  assert.equal(calls.setAmsSlot[1].filament_profile, 'Bambu PETG Translucent @BBL H3C');
+  assert.equal(calls.setAmsSlot[1].tray_type, 'PETG');
+  assert.equal(calls.presets.at(-1).material, undefined, 'setPrinterSlot must not pass an exact material filter that drops descriptive labels');
+  assert.equal(calls.presets.at(-1).match?.material, 'PET-G Translucent');
+
   // A custom PA-CF spool with no basePreset, no filamentId, and no matching MCP preset fails closed
   // instead of inventing PLA 200-240C fallback temperatures or Bambu-specific SKU IDs.
   const pacfSpools = await dispatch('filaments.save', {
@@ -364,7 +382,7 @@ test('filaments.presets, filaments.import, printers.filaments, and printers.setS
     dispatch('printers.setSlot', {destinationId: 'h3c-1', amsId: 32, trayId: 2, libraryFilamentId: pacf.id}),
     /no slicer preset or filament ID/i,
   );
-  assert.equal(calls.setAmsSlot.length, 1, 'unconfigured PA-CF must not send PLA fallback limits to MCP');
+  assert.equal(calls.setAmsSlot.length, 2, 'unconfigured PA-CF must not send PLA fallback limits to MCP');
 });
 
 test('estimate with libraryFilamentId sends real customFilaments to the slicer and refuses mismatched polymers', async t => {
