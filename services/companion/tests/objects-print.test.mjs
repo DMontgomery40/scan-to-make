@@ -1288,3 +1288,29 @@ test('a transient printer-info failure asks to reconnect, while a missing tool n
     assert.equal(f.runs.length, 0);
   }
 });
+
+test('Astra #9: generated monochrome 4-object 1-filament 3MF inherits declared PETG design material even if 3MF omits material', async () => {
+  const f = await setup();
+  const modelPath = join(f.store.dir(f.object.id), 'current', 'model.3mf');
+  await writeFile(modelPath, Buffer.from('PK\x03\x04fake-monochrome-4obj-3mf'));
+  await f.store.update(f.object.id, o => ({
+    ...o,
+    state: 'ready',
+    passes: [{id: 'pass-1', startedAtMs: 1, finishedAtMs: 2, status: 'done', engine: 'code'}],
+    current: {model: 'current/model.3mf', renders: [], material: 'PETG'},
+  }));
+  f.runner.modelPlates = async () => ({
+    plateCount: 1,
+    plates: [{index: 0, name: 'Plate 1', sliced: false, filaments: [{index: 1, name: 'Cradle'}]}],
+    projectFilaments: [{index: 1, name: 'Cradle'}],
+  });
+  let receivedFilaments;
+  const origPropose = f.runner.proposeFilaments.bind(f.runner);
+  f.runner.proposeFilaments = async input => {
+    receivedFilaments = input.filaments;
+    return origPropose(input);
+  };
+  const mapping = await f.service.colourMapping(f.object.id);
+  assert.deepEqual(receivedFilaments, [{index: 1, name: 'Cradle', material: 'PETG'}]);
+  assert.equal(mapping.filaments[0].material, 'PETG');
+});

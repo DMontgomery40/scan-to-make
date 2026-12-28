@@ -2021,14 +2021,20 @@ export class ObjectService {
       return {filaments:fromFile.map((entry,i) => ({...entry, name:declared[i]!.name ?? entry.name})),slots,version};
     }
     if (!fromFile.length) return {filaments: [], slots: 0, version};
+    // A generated single-filament multi-object 3MF (kept as a 3MF for per-object Skip Object)
+    // still inherits its declared PURPOSE material when the 3MF itself omitted materials=[...].
+    const singleDesignMaterial = generated && !plate?.sliced && fromFile.length === 1 && !fromFile[0]!.material
+      ? await this.#declaredDesignMaterial(object)
+      : undefined;
     const filaments = fromFile.map(filament => {
       const declaredEntry = lookup(filament.name, filament.index);
       // Use the same colour as the part mesh for a generated design. A sliced file keeps its own settings.
       const colour = generated && !plate?.sliced ? declaredEntry?.colour ?? filament.colour : filament.colour ?? declaredEntry?.colour;
+      const material = filament.material ?? declaredEntry?.material ?? singleDesignMaterial;
       return {index: filament.index,
         ...((filament.name ?? declaredEntry?.name) ? {name: filament.name ?? declaredEntry!.name} : {}),
         ...(colour ? {colour} : {}),
-        ...((filament.material ?? declaredEntry?.material) ? {material: filament.material ?? declaredEntry!.material} : {})};
+        ...(material ? {material} : {})};
     });
     return {filaments, slots, version, ...(object.publishedSelection?.sliced ? {slicedProject:{bytes, plateIndex}} : {})};
   }
@@ -4192,8 +4198,7 @@ export class ObjectService {
    * falling back to `current/design/touched.result.json` for projects created before `material`
    * was persisted on `object.json` (e.g., pre-1.1.128 TPU designs).
    */
-  async #designMaterial(object: StmObject): Promise<string | undefined> {
-    if (isMultipart(object)) return undefined;
+  async #declaredDesignMaterial(object: StmObject): Promise<string | undefined> {
     if (object.current?.material) return object.current.material;
     const design = object.current?.design;
     const receiptPath = design && isCodeDesign(design) ? design.result : undefined;
@@ -4204,6 +4209,11 @@ export class ObjectService {
     } catch {
       return undefined;
     }
+  }
+
+  async #designMaterial(object: StmObject): Promise<string | undefined> {
+    if (isMultipart(object)) return undefined;
+    return this.#declaredDesignMaterial(object);
   }
 
   /**
