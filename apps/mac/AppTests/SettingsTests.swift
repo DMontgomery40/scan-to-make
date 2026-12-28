@@ -272,6 +272,6 @@ final class SetupNeedsTests: XCTestCase {
         XCTAssertEqual(other, .unavailable)
         XCTAssertFalse(plain.contains("ControlRemoteError"), plain)
         XCTAssertEqual(FusionSetup.Row.afterCheck(failed: FusionSetup.Failure.busy).0, .unchecked)
-        XCTAssertEqual(SetupNeeds.cleanupGuide.absoluteString, "https://counterpart.dtmont.com/beta.html#cleanup")
+        XCTAssertEqual(SetupNeeds.designGuide.absoluteString, "https://counterpart.dtmont.com/beta.html#cleanup")
     }
 }

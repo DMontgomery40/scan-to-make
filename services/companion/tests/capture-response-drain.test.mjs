@@ -4,13 +4,11 @@ import {createServer,request} from 'node:http';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {savedProjectETag} from '@scan-to-make/project';
 import {createCaptureRoutes} from '../dist/capture-http.js';
-import {fixture,cleanupRunner} from './fixtures/scan-processing.mjs';
+import {captureFixture,cube} from './fixtures/capture.mjs';
 
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 for(const action of ['download','disconnect','shutdown'])test(`response drain: ${action} while the previous download releases its project lock`,async t=>{
- const f=await fixture(t,cleanupRunner()),{job}=await f.store.start(f.input);await f.store.wait();
- assert.equal((await f.store.load(f.input,job.jobId)).job.status,'succeeded');
- const routes=createCaptureRoutes({storage:f.storage,captures:f.captures,scanProcessing:f.store});
+ const f=await captureFixture(),routes=createCaptureRoutes({storage:f.storage,captures:f.captures});
  const held=deferred(),release=deferred(),secondArrived=deferred(),secondHandled=deferred(),secondClosed=deferred();let firstResponse,requests=0,paused=false,secondEntered=false,storageCalls=0;
  const withCurrent=f.storage.withCurrentProject.bind(f.storage);
  f.storage.withCurrentProject=(id,revision,fn,...rest)=>{
@@ -30,7 +28,7 @@ for(const action of ['download','disconnect','shutdown'])test(`response drain: $
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  t.after(async()=>{release.resolve();await routes.close();await new Promise(r=>server.close(r));});
- const path=`/v1/saved-projects/test/captures/${f.input.captureId}/scan-processing/${job.jobId}/artifacts/repaired.stl?projectRevision=0`;
+ const path=`/v1/saved-projects/test/captures/${f.captureId}/artifacts/derived?projectRevision=0`;
  const headers={'if-match':savedProjectETag(await f.storage.read('test'))};
  let secondRequest;
  const get=()=>new Promise((resolve,reject)=>{
@@ -39,7 +37,7 @@ for(const action of ['download','disconnect','shutdown'])test(`response drain: $
   });if(requests)secondRequest=req;req.on('error',reject);req.end();
  });
  try{
-  const first=await get();assert.equal(first.status,200);await held.promise;
+  const first=await get();assert.equal(first.status,200);assert.deepEqual(first.bytes,cube);await held.promise;
   const next=get();next.catch(()=>{});await secondArrived.promise;await nextTurn();
   assert.equal(secondEntered,false,'next request entered the still-held project lock');
   let closing;

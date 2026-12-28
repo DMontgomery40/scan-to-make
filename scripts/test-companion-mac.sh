@@ -7,7 +7,5 @@ trap 'rm -rf -- "$work"' EXIT
 "${CI_LOCAL_PYTHON_3_12:-python3.12}" -m venv "$work/python"
 export CAPTURE_TEST_PYTHON="$work/python/bin/python"
 "$CAPTURE_TEST_PYTHON" -m pip install --disable-pip-version-check \
-  -r tools/capture-mesh-convert/requirements.txt -r tools/scan-correct/requirements.txt
-# Only CAPTURE_TEST_BLENDER opts into the legacy integration tests.
-unset BLENDER
+  -r tools/capture-mesh-convert/requirements.txt -r services/companion/python/requirements.txt
 npm test --prefix services/companion

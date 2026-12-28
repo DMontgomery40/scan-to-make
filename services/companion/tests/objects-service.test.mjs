@@ -106,11 +106,11 @@ test('new photos after a failed correction remain pending when a current model e
 });
 
 test('an engine error becomes failed with its message', async () => {
-  const {service, object} = await setup(undefined, {throws: "Blender isn't set up in your printer MCP."});
+  const {service, object} = await setup(undefined, {throws: "Fusion isn't set up in your printer MCP."});
   await service.start(object.id);
   const settled = await service.settled(object.id);
   assert.equal(settled.state, 'failed');
-  assert.match(settled.failure, /Blender isn't set up/);
+  assert.match(settled.failure, /Fusion isn't set up/);
 });
 
 test('nothing to change is still ready to print', async () => {
@@ -399,16 +399,14 @@ test('runTouchup aborts a queued pass immediately without waiting for the runnin
   const root = await tempDir('touchup-queue-cancel-');
   const entered = Promise.withResolvers(), releaseFirst = Promise.withResolvers();
   const handoff = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}};
-  const first = runTouchup({root: join(root, 'a'), objectId: 'a', scan: [], photos: [], handoff, claudePath: '/c', preferredEngine: 'blender'}, {
-    ensureBlender: async () => { entered.resolve(); await releaseFirst.promise; throw new Error('stop'); },
-    lockPath: join(root, 'a.lock'),
+  const first = runTouchup({root: join(root, 'a'), objectId: 'a', scan: [], photos: [], handoff, claudePath: '/c'}, {
+    client: () => ({connect: async () => { entered.resolve(); await releaseFirst.promise; throw new Error('stop'); }, close: async () => {}}),
   }).catch(() => undefined);
   await entered.promise;
   const controller = new AbortController();
   let secondRan = false;
-  const second = runTouchup({root: join(root, 'b'), objectId: 'b', scan: [], photos: [], handoff, claudePath: '/c', preferredEngine: 'blender', signal: controller.signal}, {
-    ensureBlender: async () => { secondRan = true; },
-    lockPath: join(root, 'b.lock'),
+  const second = runTouchup({root: join(root, 'b'), objectId: 'b', scan: [], photos: [], handoff, claudePath: '/c', signal: controller.signal}, {
+    client: () => { secondRan = true; throw new Error('started'); },
   });
   controller.abort();
   await assert.rejects(second, {name: 'AbortError'});

@@ -2,7 +2,8 @@
 import SwiftUI
 
 /// The code design engine's row, the same on the Mac, iPhone and iPad: its state from the printer MCP's `cad_status`,
-/// and Set Up, which the computer runs (`cad_setup`) while this row shows its progress.
+/// and Set Up or Take Out, which the computer runs (`cad_setup`) while this row shows its progress. The computer sets the
+/// engine up by itself; Set Up repairs it or puts it back.
 public struct CodeEngineSettingsSection: View {
     private let request: @MainActor @Sendable (CodeEngineStatus.Action) async throws -> CodeEngineStatus?
     @State private var status: CodeEngineStatus?
@@ -33,9 +34,20 @@ public struct CodeEngineSettingsSection: View {
                             .accessibilityIdentifier("codeEngine.setUp")
                     }
                 }
-                if let size = status?.size {
-                    Label(size, systemImage: "internaldrive").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("codeEngine.size")
+                if status?.size != nil || status?.canTakeOut == true {
+                    HStack(spacing: 12) {
+                        if let size = status?.size {
+                            Label(size, systemImage: "internaldrive").font(.caption).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("codeEngine.size")
+                        }
+                        Spacer()
+                        if status?.canTakeOut == true {
+                            Button("Take Out", role: .destructive) { takeOut() }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .accessibilityHint("Frees its space on your computer. Your designs stay.")
+                                .accessibilityIdentifier("codeEngine.takeOut")
+                        }
+                    }
                 }
                 if let result = status?.result {
                     Label(result.message, systemImage: result.ok ? "checkmark.circle.fill" : "exclamationmark.circle")
@@ -51,12 +63,13 @@ public struct CodeEngineSettingsSection: View {
     }
     private var footer: String {
         let server = status?.server ?? "your printer MCP"
-        return "Designs new parts and cleans up scans as a script, without opening Blender or Fusion, and a later change starts from that script. It runs inside \(server) on your computer; Set Up downloads it there. Printing an existing model or reprinting never needs it."
+        return "Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside \(server) on your computer, which sets it up by itself. Take Out frees its space: your designs stay, and it stays out until you press Set Up. Printing an existing model or reprinting never needs it."
     }
     private func setUp() { action = .setup; revision += 1 }
+    private func takeOut() { action = .remove; revision += 1 }
     @MainActor private func run() async {
         let requested = action
-        action = .status // A view reappearance only reads; an explicit button consumes one Set Up.
+        action = .status // A view reappearance only reads; an explicit button consumes one Set Up or Take Out.
         problem = nil
         do {
             status = try await request(requested)

@@ -92,7 +92,6 @@ class CompanionClient(
         private val PATCH_SETTINGS = Pattern("$ONE/settings")
         private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
         private val PUT_SCAN = Pattern("$ONE/scan")
-        private val POST_BLENDER = Pattern("/v1/blender/(check|update)")
         private val POST_IMPORT = Pattern("$ONE/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
         private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
@@ -108,7 +107,7 @@ class CompanionClient(
         fun scope(method: String, path: String): String? {
             when (method) {
                 "GET" -> {
-                    if (path == "/v1/printers/mcps" || path == "/v1/blender") return "projects:read"
+                    if (path == "/v1/printers/mcps") return "projects:read"
                     if (path == "/v1/objects" || path == "/v1/objects/printers" || ONE_PATTERN.matches(path) || GET_PASS_ACTIVITY.matches(path)) return "projects:read"
                     if (path == "/healthz") return "generation:health"
                     if (path == "/v1/events" || path == "/v1/settings" || path == "/v1/settings/cad" || path == "/v1/devices") return "projects:read"
@@ -134,7 +133,6 @@ class CompanionClient(
                 }
                 "POST" -> {
                     if (path == "/v1/filaments/identify" || path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
-                    if (POST_BLENDER.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
                     // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
                     if (path == "/v1/objects/plate") return "captures:import"
@@ -522,8 +520,8 @@ class CompanionClient(
     suspend fun changeSettings(patch: JsonObject): JsonObject = request("PATCH", "/v1/settings", patch)["settings"].obj ?: throw invalid()
     /** Settings → the code design engine's row, read fresh (the plain settings read never starts the printer MCP). */
     suspend fun codeEngine(): JsonObject? = request("GET", "/v1/settings/cad")["cad"].obj
-    /** Settings → the code design engine's Set Up: the computer starts the printer MCP's cad_setup and returns at once. */
-    suspend fun setUpCodeEngine(): JsonObject = request("POST", "/v1/settings/cad/setup", jsonOf())["settings"].obj ?: throw invalid()
+    /** Settings → the code design engine's Set Up, or Take Out ([remove]): the computer starts the printer MCP's cad_setup and returns at once. */
+    suspend fun setUpCodeEngine(remove: Boolean = false): JsonObject = request("POST", "/v1/settings/cad/setup", if (remove) jsonOf("remove" to true) else jsonOf())["settings"].obj ?: throw invalid()
     suspend fun devices(): List<JsonObject> = request("GET", "/v1/devices")["devices"].arr?.mapNotNull { it.obj } ?: emptyList()
 
     suspend fun events(after: Int, wait: Int, limit: Int): EventsPage {

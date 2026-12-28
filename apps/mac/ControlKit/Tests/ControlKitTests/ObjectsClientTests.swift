@@ -310,22 +310,12 @@ final class ObjectsClientTests: XCTestCase {
         }
     }
 
-    func testBlenderRepairUsesCompanionStatusAndActions() async throws {
-        let server = try UnixFixture { request in
-            XCTAssertEqual(request["method"] as? String, "blender.update")
-            return [try reply(request, result: ["blender": ["state": "updating", "message": "Updating…", "canUpdate": false]])]
-        }
-        let status = try await ControlClient(socketPath: server.path).blenderAddon(.update)
-        XCTAssertTrue(status.isWorking)
-        XCTAssertFalse(status.canUpdate)
-        withExtendedLifetime(server) {}
-    }
-
     func testTheCodeDesignEngineRowReadsAndSetsUpThroughTheCompanion() async throws {
-        for (action, expected) in [(CodeEngineStatus.Action.status, "not-set-up"), (.setup, "setting-up")] {
+        for (action, expected) in [(CodeEngineStatus.Action.status, "not-set-up"), (.setup, "setting-up"), (.remove, "setting-up")] {
             let server = try UnixFixture { request in
-                XCTAssertEqual(request["method"] as? String, "cad." + action.rawValue)
-                return [try reply(request, result: ["cad": action == .setup
+                XCTAssertEqual(request["method"] as? String, action == .status ? "cad.status" : "cad.setup")
+                XCTAssertEqual((request["params"] as? [String: Any])?["remove"] as? Bool, action == .remove ? true : nil)
+                return [try reply(request, result: ["cad": action != .status
                     ? ["state": "setting-up", "message": "Setting up… 0 s so far.", "seconds": 0, "canSetUp": false]
                     : ["state": "not-set-up", "message": "Not set up yet.", "server": "bambu-printer-mcp", "canSetUp": true]])]
             }
@@ -868,8 +858,8 @@ final class ObjectsClientTests: XCTestCase {
         withExtendedLifetime(server) {}
     }
 
-    func testBlenderOpensTheMergedMeshOfAMultiColour3MF() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("controlkit-blender-\(UUID().uuidString)", isDirectory: true)
+    func testAMultiColour3MFOffersItsMergedMesh() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("controlkit-merged-\(UUID().uuidString)", isDirectory: true)
         let current = root.appendingPathComponent("current", isDirectory: true)
         try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -882,11 +872,11 @@ final class ObjectsClientTests: XCTestCase {
         }
         let designed = try project(model: "current/model.3mf")
         XCTAssertEqual(designed.modelURL?.path, current.appendingPathComponent("model.3mf").path, "printing keeps the 3MF")
-        XCTAssertNil(designed.blenderModelURL, "no merged mesh saved yet: nothing honest to send Blender")
+        XCTAssertNil(designed.mergedMeshURL, "no merged mesh saved yet")
         try Data("stl".utf8).write(to: current.appendingPathComponent("model.stl"))
-        XCTAssertEqual(designed.blenderModelURL?.path, current.appendingPathComponent("model.stl").path, "Blender gets the merged STL beside the 3MF")
+        XCTAssertEqual(designed.mergedMeshURL?.path, current.appendingPathComponent("model.stl").path, "the merged STL beside the 3MF")
         let plain = try project(model: "current/model.stl")
-        XCTAssertEqual(plain.blenderModelURL?.path, current.appendingPathComponent("model.stl").path, "an STL model opens itself")
+        XCTAssertEqual(plain.mergedMeshURL?.path, current.appendingPathComponent("model.stl").path, "an STL model is its own mesh")
     }
 
     /// The picture is the object alone as the Mac drew it, else the design's render; never a photo or a scan frame.

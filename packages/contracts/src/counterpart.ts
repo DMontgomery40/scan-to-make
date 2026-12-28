@@ -388,7 +388,7 @@ export type McpUpdate = z.infer<typeof McpUpdateSchema>;
 export const PASS_STAGES = ['building', 'preparing', 'working', 'saving'] as const;
 export const PassStageSchema = z.strictObject({
   id: z.enum(PASS_STAGES),
-  /** "Building the model from your photos", "Getting Blender ready", "Designing it", "Saving the result". */
+  /** "Building the model from your photos", "Designing it", "Saving the result". */
   words: text(120),
   startedAtMs: z.number().int().nonnegative(),
   endedAtMs: z.number().int().nonnegative().optional(),
@@ -540,7 +540,8 @@ export type ProjectStatus = z.infer<typeof ProjectStatusSchema>;
 /** Print and engine defaults apply to future work; notification choices affect future events. */
 export const ProjectPreferencesSchema = z.strictObject({
   printDefaults: PrintSettingsSchema.optional(),
-  designEngine: z.enum(['auto', 'blender', 'fusion']).optional(),
+  /** 'blender' is an old choice older apps can still send: it is the automatic one now. */
+  designEngine: z.enum(['auto', 'blender', 'fusion']).transform(engine => engine === 'blender' ? 'auto' : engine).optional(),
   notifications: z.enum(['all', 'problems']).optional(),
 });
 export type ProjectPreferences = z.infer<typeof ProjectPreferencesSchema>;

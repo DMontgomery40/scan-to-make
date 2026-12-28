@@ -294,22 +294,26 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                         result["suggestion"].str?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
                     }
                     codeEngineProblem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
-                    if (cad["canSetUp"].bool == true) SecondaryButton(
-                        if (settingUpCodeEngine) "Starting…" else if (cad["state"].str == "ready") "Set Up Again" else "Set Up",
-                        Modifier.fillMaxWidth().testTag("code-engine-setup"),
-                        enabled = !settingUpCodeEngine,
-                    ) {
-                        if (settingUpCodeEngine) return@SecondaryButton
+                    fun change(remove: Boolean) {
+                        if (settingUpCodeEngine) return
                         settingUpCodeEngine = true
                         scope.launch {
                             codeEngineProblem = null
-                            try { codeEngine = app.companion.setUpCodeEngine()["cad"].obj }
+                            try { codeEngine = app.companion.setUpCodeEngine(remove)["cad"].obj }
                             catch (e: CancellationException) { throw e }
                             catch (e: Exception) { codeEngineProblem = e.message ?: CompanionException.unreachable.message }
                             finally { settingUpCodeEngine = false }
                         }
                     }
-                    Text("Designs new parts and cleans up scans as a script, without opening Blender or Fusion, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer; Set Up downloads it there. Printing an existing model never needs it.",
+                    if (cad["canSetUp"].bool == true) SecondaryButton(
+                        if (settingUpCodeEngine) "Starting…" else if (cad["state"].str == "ready") "Set Up Again" else "Set Up",
+                        Modifier.fillMaxWidth().testTag("code-engine-setup"),
+                        enabled = !settingUpCodeEngine,
+                    ) { change(false) }
+                    if (cad["canTakeOut"].bool == true) SecondaryButton(
+                        "Take Out", Modifier.fillMaxWidth().testTag("code-engine-take-out"), color = Palette.failed, enabled = !settingUpCodeEngine,
+                    ) { change(true) }
+                    Text("Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer, which sets it up by itself. Take Out frees its space: your designs stay, and it stays out until you press Set Up. Printing an existing model never needs it.",
                         color = Palette.secondary, fontSize = 12.sp)
                 } }
             }

@@ -6,7 +6,6 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {z} from 'zod';
 import {CaptureBindingSchema} from '@scan-to-make/contracts/capture';
-import {ScanProcessingJobSchema, type ScanProcessingJob} from '@scan-to-make/contracts/scan-processing';
 import {SavedProjectSync} from '@scan-to-make/project';
 import {PrinterHandoffRunner, type HandoffManifest} from '@scan-to-make/printer-handoff';
 import type {CaptureServices} from './capture-http.js';
@@ -24,10 +23,10 @@ import type {createPrinterCheck} from './printer-check.js';
 import {ControlFailure, formatZodIssues, parameters, type ControlMethod, type DoorParameters, type JobParameters} from './local-control-protocol.js';
 
 interface JobItem {
-  kind: 'cleanup' | 'print';
+  kind: 'print';
   projectId: string | null;
   projectName: string | null;
-  job: ScanProcessingJob | HandoffManifest;
+  job: HandoffManifest;
 }
 export interface ControlServices {
   /** The objects list the Mac app shows (spec §5.6), the same one the phone sees. */
@@ -58,7 +57,6 @@ export interface ControlServices {
   events?: import('./events/log.js').EventLog;
   liveActivityTokens?: import('./devices/live-activity-tokens.js').LiveActivityTokenStore;
   presence?: import('./devices/presence.js').DevicePresence;
-  blenderAddon?: import('./touchup/addon-repair.js').BlenderAddonRepair;
   /** fusion_mcp_setup on the printer MCP as the companion runs it (with its Update override): the Mac's Fusion Set Up. */
   fusionSetup?: (install: boolean) => Promise<{setup: Record<string, unknown> | null; server: string; error?: string}>;
   /** fusion_mcp_status {launch: true} on the same printer MCP, its structured result as the MCP gives it (null without the tool). */
@@ -80,7 +78,7 @@ export function hostPlatform(platform: NodeJS.Platform = process.platform): 'mac
 
 /** What the Mac says of a new project while its first files arrive from the phone. */
 export const RECEIVING = 'Receiving files from your iPhone';
-const keyOf = (item: JobItem) => `${item.kind}:${item.kind === 'cleanup' ? (item.job as ScanProcessingJob).jobId : (item.job as HandoffManifest).id}`;
+const keyOf = (item: JobItem) => `${item.kind}:${item.job.id}`;
 async function entries(directory: string) {
   try { return await readdir(directory, {withFileTypes:true}); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
@@ -117,26 +115,12 @@ export function createControlDispatcher(services: ControlServices) {
     return rows.sort((a,b) => b.mtime-a.mtime || a.captureId.localeCompare(b.captureId));
   }
   async function activeJobs() {
-    const queued = capture?.scanProcessing?.activeJobs() ?? [];
-    const cleanup = await Promise.all(queued.map(async ({id, projectId, status}) => {
-      // A project may have been removed while its last operation winds down.
-      const saved = await projects?.get(projectId).catch(() => undefined);
-      return {kind:'cleanup', id, status, projectName:saved?.project.brief.object ?? null};
-    }));
     const sending = printHandoff ? PrinterHandoffRunner.activeBundles(printHandoff.store)
       .map(id => ({kind:'print', id, status:'running', projectName:null})) : [];
-    return {items:[...cleanup, ...sending]};
+    return {items:sending};
   }
   async function jobIndex(params: JobParameters) {
     const items: JobItem[] = [];
-    for (const row of await captureRows(params.projectId)) {
-      for (const entry of await entries(join(row.folder,'scan-processing'))) {
-        if (!entry.isFile() || !entry.name.endsWith('.json') || !z.uuid().safeParse(entry.name.slice(0,-5)).success) continue;
-        const job = ScanProcessingJobSchema.parse(JSON.parse((await readBoundedCaptureFile(join(row.folder,'scan-processing',entry.name),65536)).toString('utf8')));
-        if (job.captureId !== row.captureId || job.projectId !== row.project.id || job.projectRevision !== row.project.revision || entry.name !== job.jobId+'.json') throw new ControlFailure('unavailable');
-        items.push({kind:'cleanup',projectId:job.projectId,projectName:row.project.brief.object,job});
-      }
-    }
     if (printHandoff && params.projectId === undefined) {
       for (const job of await printHandoff.store.list()) items.push({kind:'print',projectId:null,projectName:null,job});
     }
@@ -155,14 +139,13 @@ export function createControlDispatcher(services: ControlServices) {
     return {items:page,...(remaining.length > page.length ? {nextCursor:Buffer.from(JSON.stringify({projectId:params.projectId ?? null,after:keyOf(page.at(-1)!)})).toString('base64url')} : {})};
   }
   async function prepareDoor(params: DoorParameters) {
-    const apps = {blender:'org.blenderfoundation.blender', 'bambu-studio':'com.bambulab.bambu-studio', orca:'com.softfever3d.orca-slicer'};
+    const apps = {'bambu-studio':'com.bambulab.bambu-studio', orca:'com.softfever3d.orca-slicer'};
     if (params.handoffId) {
       if (!printHandoff) throw new ControlFailure('unavailable');
       const manifest = await printHandoff.store.read(params.handoffId);
       const folder = printHandoff.store.directory(manifest.id);
       if (params.door === 'finder') return {action:'reveal',fileURL:pathToFileURL(await realpath(folder)).href,projectRevision:null};
-      const suffix = params.door === 'blender' ? '.blend' : '.3mf';
-      const artifacts = Object.values(manifest.artifacts).filter(artifact => artifact.file.toLowerCase().endsWith(suffix));
+      const artifacts = Object.values(manifest.artifacts).filter(artifact => artifact.file.toLowerCase().endsWith('.3mf'));
       if (artifacts.length !== 1) throw new ControlFailure('unavailable');
       const artifact = artifacts[0]!;
       const original = join(folder,artifact.file);
@@ -212,17 +195,10 @@ export function createControlDispatcher(services: ControlServices) {
           // so the first status after an update answers at once (#751) and a later one has the settled value.
           const reconstruction = services.objects ? reconstructionReadinessNow() : {ok:false};
           return {protocolVersion:1,companionVersion:services.companionVersion,...(services.appBuild?{appBuild:services.appBuild}:{}),...(services.appPayload?{appPayload:services.appPayload}:{}),platform:hostPlatform(),...(services.name?{name:services.name}:{}),transport:auth.transport,
-          pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:!!capture?.scanProcessing,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
+          pairedDeviceCount:(await auth.listDevices()).length,capabilities:{capture:!!capture?.captures,cleanup:false,printerHandoff:!!printHandoff,nearbyPairing:!!services.nearby,
             filamentPhotoScan:!!services.objects,objectsCreate:!!services.objects,allowIncompleteCapture:!!services.objects?.objectCaptureImages,printSettings:!!services.objects?.printSettingsAvailable,printControl:!!services.objects?.printSettingsAvailable,
-            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,makeFromScanPhotos:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,blenderAddon:!!services.blenderAddon,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
+            events:!!services.events&&!!services.liveActivityTokens,structuredPasses:!!services.objects,genericConfirmations:!!services.objects,materialChoice:!!services.objects,colourMapping:!!services.objects,projectSettings:!!services.objects,projectPreferences:!!services.objects,projectRename:!!services.objects,makeFromScan:!!services.objects,makeFromScanPhotos:!!services.objects,messagePhotos:!!services.objects,messageIds:!!services.objects,publishedModels:!!services.objects,fitFields:!!services.objects,mcpUpdates:!!services.mcpUpdates,printerSetup:!!services.printerSetup,printCopies:!!services.objects?.printCopiesAvailable,printerChoices:!!services.objects&&!!services.printerSetup,targetPrinterOnCreate:!!services.objects&&!!services.printerSetup,defaultPrinter:!!services.objects?.defaultPrinterAvailable,icloudEnrolment:!!services.icloudToken,reconstructionReviewV1:reconstruction!=='checking'&&reconstruction.ok},
             ...(reconstruction==='checking'?{checking:['reconstructionReviewV1']}:{})};
-        }
-        case 'blender.status':
-        case 'blender.check':
-        case 'blender.update': {
-          parameters[method].parse(raw);
-          if(!services.blenderAddon)throw new ControlFailure('unavailable');
-          return {blender:method==='blender.update'?services.blenderAddon.update():method==='blender.check'?services.blenderAddon.requestCheck():services.blenderAddon.current()};
         }
         case 'printers.updateMcp': {
           if(!services.mcpUpdates)throw new ControlFailure('unavailable');
@@ -319,9 +295,9 @@ export function createControlDispatcher(services: ControlServices) {
         case 'cad.status': case 'cad.setup': {
           if (method === 'cad.setup') admitSetup();
           if (!services.cadSettings) throw new ControlFailure('unavailable');
-          parameters[method].parse(raw);
+          const chosen = parameters[method].parse(raw);
           if (method === 'cad.status') return {cad: await services.cadSettings.view()};
-          try { return {cad: await services.cadSettings.setUp()}; }
+          try { return {cad: 'remove' in chosen && chosen.remove ? await services.cadSettings.takeOut() : await services.cadSettings.setUp()}; }
           catch (error) {
             if (error instanceof CadSetupRefused) throw new ControlFailure('conflict', error.message);
             throw error;

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {writeFile,readdir,readFile,rm,mkdir,chmod} from 'node:fs/promises';
 import {join} from 'node:path';
 import {converterPython,createCaptureConverter} from '../dist/capture-converter.js';
-import {createScanCleanupRunner} from '../dist/scan-processing.js';
 import {tempDir} from './support/temp.mjs';
 
 async function fixture(t,body,options={}) {
@@ -85,16 +84,8 @@ test('a converter stopped by the system names the signal, never an empty reason 
  await assert.rejects(f.worker.convertLocalScan(big),{message:/stopped by SIGKILL/});
 });
 
-test('the converter runs in the app\'s own Python; an environment kept for external tools runs only those',async t=>{
+test('the converter runs in the app\'s own Python',()=>{
  assert.equal(converterPython({SCAN_TO_MAKE_CONVERT_PYTHON:'/app/python3',SCAN_TO_MAKE_CAPTURE_PYTHON:'/old/python3'}),'/app/python3');
  assert.equal(converterPython({SCAN_TO_MAKE_CAPTURE_PYTHON:'/venv/python3'}),'/venv/python3');
  assert.equal(converterPython({}),'python3');
- const root=await tempDir('converter-python-test-');t.after(()=>rm(root,{recursive:true,force:true}));
- const fake=async name=>{const path=join(root,name);await writeFile(path,`#!/bin/sh\necho ${name}\n`);await chmod(path,0o755);return path;};
- const [app,old]=[await fake('app-python'),await fake('old-python')];
- const runner=createScanCleanupRunner({blender:'/blender',toolPath:'/old/repair.py',correctTool:'/old/correct.py',python:old,converterPython:app});
- const ctx={source:join(root,'s.usdz'),imported:join(root,'job/imported'),repaired:join(root,'job/repaired'),advice:join(root,'job/advice'),
-  corrected:join(root,'job/corrected'),stills:[],inputBytes:0,signal:new AbortController().signal};
- assert.equal((await runner.cleanup.run('import',ctx)).toString(),'app-python\n');
- assert.equal((await runner.cleanup.run('advise',ctx)).toString(),'old-python\n');
 });

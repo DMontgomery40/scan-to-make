@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
-import {mkdir,mkdtemp,rm,writeFile,realpath,lstat} from 'node:fs/promises';
-import {basename,join,resolve,dirname,relative,isAbsolute,sep} from 'node:path';
+import {mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {basename,join} from 'node:path';
 import {Readable,Writable} from 'node:stream';
 import {loginModel} from '@scan-to-make/contracts/model-access';
 import {reapWorkerGroup} from './worker-group.js';
@@ -18,8 +18,6 @@ interface Session {
   allowTool?:(server:string,tool:string)=>boolean;
   onTool?:(name:string,count:number)=>void;
   onActivity?:()=>void;
-  /** Only a sealed scan attempt can create or edit files. */
-  editWorkspace?:boolean;
 }
 
 // Antigravity publishes model IDs through a session/new extension. The
@@ -27,22 +25,6 @@ interface Session {
 type ModelMenu = {models?:{availableModels?:{modelId:string}[]}};
 const record=(value:unknown):Record<string,unknown> =>
   value && typeof value==='object' ? value as Record<string,unknown> : {};
-
-// The CLI can spell /var as /private/var. Resolve both sides and reject
-// links, hard links, non-files and paths outside the temporary attempt.
-async function insideWorkspace(cwd:string,path:unknown) {
-  if(typeof path!=='string'||!path)return false;
-  try{
-    const file=resolve(cwd,path);
-    const parent=relative(await realpath(cwd),await realpath(dirname(file)));
-    if(parent==='..'||parent.startsWith('..'+sep)||isAbsolute(parent))return false;
-    const info=await lstat(file).catch((error:NodeJS.ErrnoException)=>{
-      if(error.code!=='ENOENT')throw error;
-      return undefined;
-    });
-    return !info || info.isFile() && info.nlink===1;
-  }catch{return false;}
-}
 
 // Only messages authored here are safe to show verbatim.
 class SessionProblem extends Error {}
@@ -88,9 +70,7 @@ export async function antigravitySession(input:Session) {
         const operation=record(tool).name;
         const mcp=operation==='call_mcp_tool' && typeof server==='string' && typeof name==='string' &&
           Object.hasOwn(servers,server) && input.allowTool?.(server,name);
-        const edit=input.editWorkspace && tool.kind==='edit' &&
-          (operation==='write_file'||operation==='replace_file_content'||operation==='edit_file') && await insideWorkspace(cwd,args.Path);
-        if((mcp||edit) && !signal.aborted)return {outcome:{outcome:'selected',optionId:once.optionId}};
+        if(mcp && !signal.aborted)return {outcome:{outcome:'selected',optionId:once.optionId}};
       }
       // Deny one operation without cancelling the whole pass. Only target
       // this session. Older harnesses may not offer a one-time denial.
@@ -153,9 +133,7 @@ export async function antigravitySession(input:Session) {
           done.throwIfAborted();
           if(result.stopReason!=='end_turn')throw new SessionProblem('Antigravity stopped before finishing.');
           if(input.image || message.trim() || !deniedThisTurn || attempt===MAX_DENIED_TOOL_CONTINUATIONS)break;
-          nextPrompt=input.editWorkspace
-            ? 'That tool is not permitted in this session. Do not run shell commands or access tools outside this workspace and the configured MCP servers. Continue the task and return only the requested JSON object.'
-            : 'That tool is disabled in this session. Do not call run_command or edit workspace files directly. Continue the task using only read_file, web search/fetch, and the configured printer MCP tools, and return only the requested JSON object.';
+          nextPrompt='That tool is disabled in this session. Do not call run_command or edit workspace files directly. Continue the task using only read_file, web search/fetch, and the configured printer MCP tools, and return only the requested JSON object.';
         }
       }
       return {model,message,calls,denied,version:init.agentInfo?.version};

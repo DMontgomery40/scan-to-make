@@ -97,7 +97,7 @@ test('project.deleted keeps the title the project had, though the project can no
 });
 
 test('every event type has words within the limits, and the state line matches the PRD table', () => {
-  const context = {title: 'Mic mount', printer: 'Bambu Lab P1S', size: '60 × 45 × 22 mm', item: 'a spool', question: 'Can you take a close-up of the clip?', reason: 'Blender stopped responding.'};
+  const context = {title: 'Mic mount', printer: 'Bambu Lab P1S', size: '60 × 45 × 22 mm', item: 'a spool', question: 'Can you take a close-up of the clip?', reason: 'The design engine stopped responding.'};
   for (const type of Object.keys(NOTIFY)) {
     const words = eventWords(type, {progress: 25, remainingSec: 3900, layer: 9, totalLayers: 74, problems: [{code: 'x', message: 'AMS slot 1 ran out of filament'}]}, context);
     assert.ok(words.title.length > 0 && words.title.length <= 200, type);

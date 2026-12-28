@@ -653,16 +653,15 @@ export function ProjectPage({
           )}
           <Action run={() => openProject(p.id, "folder")}>Files</Action>
           <select
-            aria-label="Open in a modeling app"
+            aria-label="Open in a slicer"
             value=""
             onChange={(e) => {
               const value = e.target.value as
-                "blender" | "bambu-studio" | "orca";
+                "bambu-studio" | "orca";
               void openProject(p.id, value).catch((e) => setError(String(e)));
             }}
           >
             <option value="">Open in…</option>
-            <option value="blender">Blender</option>
             <option value="bambu-studio">Bambu Studio</option>
             <option value="orca">OrcaSlicer</option>
           </select>
@@ -1354,25 +1353,6 @@ function ProjectSettings({
           ))}
         </select>
       </label>
-      <label className="field">
-        Design engine
-        <select
-          value={p.settings?.designEngine === "blender" ? "blender" : "auto"}
-          onChange={(e) =>
-            void mutate("objects.settings.set", {
-              id: p.id,
-              designEngine: e.target.value,
-            }).catch((e) => setError(String(e)))
-          }
-        >
-          <option value="auto">Automatic</option>
-          <option value="blender">Blender</option>
-        </select>
-      </label>
-      <p>
-        Fusion is unavailable on Linux. Design uses Blender through your printer
-        MCP.
-      </p>
       <h3>Default print settings</h3>
       <div className="two-columns">
         <label className="field">

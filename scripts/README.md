@@ -6,7 +6,7 @@ Run from a committed repository checkout. Uncommitted tracked changes and untrac
 scripts/ci-local.sh companion
 scripts/ci-local.sh all --changed-only
 scripts/ci-local.sh all --changed-only --base origin/main --dry-run
-scripts/ci-local.sh mac-cleanup --mac-host mac
+scripts/ci-local.sh mac-installer --mac-host mac
 ```
 
 Selectors accept the workflow filename stem, filename, or display name. `--changed-only` uses committed `base...HEAD` changes (including both sides of renames) and ordered path filters from the pull-request trigger. `all` runs every selected job, including the Node 22 and 24 variants. An empty selection is reported as such; it is not a test pass. `--output /absolute/path` selects an evidence directory outside the repository. Reusing a nonempty directory creates a fresh `run-*` child, preserving earlier results; the command prints the new summary path.

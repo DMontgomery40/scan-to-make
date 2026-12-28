@@ -133,24 +133,22 @@ test('probe uses the personal ACP harness with credits off and never submits a p
   await cleaned();
 });
 
-test('only this pass can authorize a one-time MCP tool or an ordinary file inside sealed work',async()=>{
-  for(const editWorkspace of [false,true]){
-    const {root,params,audit,cleaned}=await fixture({mode:'permission'});
-    await symlink(join(root,'fixture.json'),join(params.cwd,'link'));
-    await symlink(root,join(params.cwd,'alias'));
-    const seen=[];
-    const out=await antigravitySession({...params,prompt:'fixture',editWorkspace,
-      servers:{printer:{command:'fake',args:['example'],env:{KEY:'blocked'}}},
-      allowTool:(server,name)=>server==='printer'&&name==='get_dimension', onTool:name=>seen.push(name)});
-    assert.equal(JSON.parse(out.message).summary,'47.13 mm ✓');
-    assert.deepEqual(seen,['get_dimension']);
-    const log=await audit();
-    assert.deepEqual(log.find(r=>r.servers)?.servers,[{name:'printer',command:'fake',args:['example'],env:[]}]);
-    const no='deny';
-    assert.deepEqual(log.find(r=>r.allowed)?.allowed,['single','cancelled',no,no,'cancelled',no,editWorkspace?'single':no,editWorkspace?'single':no,no,no,no,no]);
-    await cleaned();
-  }
-});
+test('only this pass can authorize a one-time MCP tool, and never a file change',async()=>{
+  const {root,params,audit,cleaned}=await fixture({mode:'permission'});
+  await symlink(join(root,'fixture.json'),join(params.cwd,'link'));
+  await symlink(root,join(params.cwd,'alias'));
+  const seen=[];
+  const out=await antigravitySession({...params,prompt:'fixture',
+    servers:{printer:{command:'fake',args:['example'],env:{KEY:'blocked'}}},
+    allowTool:(server,name)=>server==='printer'&&name==='get_dimension', onTool:name=>seen.push(name)});
+  assert.equal(JSON.parse(out.message).summary,'47.13 mm ✓');
+  assert.deepEqual(seen,['get_dimension']);
+  const log=await audit();
+  assert.deepEqual(log.find(r=>r.servers)?.servers,[{name:'printer',command:'fake',args:['example'],env:[]}]);
+  const no='deny';
+  assert.deepEqual(log.find(r=>r.allowed)?.allowed,['single','cancelled',no,no,'cancelled',no,no,no,no,no,no,no]);
+  await cleaned();
+ });
 
 test('a session without a progress listener still counts tool calls',async()=>{
   const {params,cleaned}=await fixture();

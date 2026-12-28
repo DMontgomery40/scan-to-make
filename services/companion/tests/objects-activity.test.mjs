@@ -94,7 +94,7 @@ test('a long worker pass keeps bounded activity and the final failure', async t 
 test('tool progress uses plain language while retained activity keeps exact tool names', async t => {
   const root = await tempDir('objects-progress-words-');
   t.after(() => rm(root, {recursive: true, force: true}));
-  const changes = [], names = ['mcp__printer__blender_mcp_call', 'Read', 'WebSearch', 'WebFetch', 'Bash'];
+  const changes = [], names = ['mcp__printer__cad_run', 'Read', 'WebSearch', 'WebFetch', 'Bash'];
   const service = new ObjectService({store: new ObjectStore(root), claudePath: '/unused', stlInfo: async () => undefined,
     handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, onChange: object => changes.push(object),
     runTouchup: async input => {
@@ -108,7 +108,7 @@ test('tool progress uses plain language while retained activity keeps exact tool
   // Stage changes also publish the object; consecutive repeats of one line are the same line.
   const lines = changes.filter(object => object.progress).map(object => object.progress).filter((line, index, all) => index === 0 || line !== all[index - 1] || all[index - 1] === 'Checking the reference material.');
   assert.deepEqual(lines, [
-    'Working on the model in Blender.', 'Checking the reference material.', 'Checking the reference material.',
+    'Working on your project.', 'Checking the reference material.', 'Checking the reference material.',
     'Checking the reference material.', 'Working on your project.',
   ]);
   assert.deepEqual(result.passes[0].activity.filter(entry => entry.kind === 'tool').map(entry => entry.text), names);

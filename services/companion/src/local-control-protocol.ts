@@ -70,9 +70,6 @@ const printChoices = {
 const oneColour = (args: {filament?: unknown; colour?: unknown}) => !(args.filament && args.colour);
 
 export const parameters = {
-  'blender.status': empty,
-  'blender.check': empty,
-  'blender.update': empty,
   'printer.check': z.strictObject({start:z.boolean().default(false)}),
   'modelAccess.get': empty,
   'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelPreferenceSchema}),
@@ -93,7 +90,7 @@ export const parameters = {
   'nearby.answer': z.strictObject({id: z.uuid(), allow: z.boolean()}),
   'confirmations.list': empty,
   'confirmations.answer': z.strictObject({id: z.uuid(), answer}),
-  'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'blender', 'bambu-studio', 'orca'])})
+  'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'bambu-studio', 'orca'])})
     .refine(p => (p.projectId === undefined) !== (p.handoffId === undefined)),
   'objects.list': z.strictObject({since: z.string().regex(/^[a-f0-9]{64}$/).optional()}),
   'objects.printers': empty,
@@ -165,9 +162,9 @@ export const parameters = {
   'fusion.setupDone': z.strictObject({requestId:z.uuid(), ok:z.boolean(), message:z.string().max(500).optional()}),
   'fusion.setup': z.strictObject({install:z.boolean()}),
   'fusion.status': empty,
-  // The printer MCP's code design engine: its cad_status, and Set Up (cad_setup), on every layout.
+  // The printer MCP's code design engine: its cad_status, and Set Up or Take Out (cad_setup), on every layout.
   'cad.status': empty,
-  'cad.setup': empty,
+  'cad.setup': z.strictObject({remove: z.literal(true).optional()}),
   'settings.get': empty,
   'filaments.list': empty,
   'filaments.identify': z.strictObject({

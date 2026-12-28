@@ -437,7 +437,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
     public struct Stage: Codable, Equatable, Sendable {
         /// building, preparing, working, saving
         public var id: String
-        /// "Building the model from your photos", "Getting Blender ready", "Designing it", "Saving the result".
+        /// "Building the model from your photos", "Getting the design engine ready", "Designing it", "Saving the result".
         public var words: String
         public var startedAtMs: Double
         public var endedAtMs: Double?
@@ -543,7 +543,7 @@ public struct Project: Codable, Identifiable, Equatable, Sendable {
         public var summary: String?
         /// What changed (PR 4).
         public var changes: [Change]?
-        /// blender or fusion
+        /// code or fusion (older designs may say blender)
         public var engine: String?
         /// This 3MF prints with the settings it carries (a designer's project), as its printer's MCP says. Nil until asked,
         /// or when the MCP doesn't say.

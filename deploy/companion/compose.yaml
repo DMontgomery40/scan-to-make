@@ -16,8 +16,6 @@ services:
       SCAN_TO_MAKE_REMOTE_AUTH_DIR: /data/auth
       SCAN_TO_MAKE_CAPTURE_DIR: /data/capture
       SCAN_TO_MAKE_CAPTURE_PYTHON: /opt/python/bin/python3
-      SCAN_TO_MAKE_SCAN_REPAIR_TOOL: /app/tools/scan-repair/repair.py
-      SCAN_TO_MAKE_SCAN_BLENDER: /opt/blender/blender
     volumes:
       - companion-data:/data
 volumes:

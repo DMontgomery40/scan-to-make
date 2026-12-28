@@ -359,7 +359,7 @@ struct ProjectDetail: View {
     /// this Mac: a designed 3MF a pass made before merged meshes were kept keeps its picture. Together's part too: an earlier
     /// design's seats never hold the newest design's mesh.
     private func mesh(_ path: String) -> URL? {
-        path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.blenderModelURL)
+        path == "model.stl" ? (stageObject.modelURL.flatMap { $0.pathExtension.lowercased() == "stl" ? $0 : nil } ?? stageObject.mergedMeshURL)
             : stageObject.projectFile(path).flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
 

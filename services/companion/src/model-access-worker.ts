@@ -13,12 +13,12 @@ export type ModelWorker = (choice:ModelAccessChoice,args:string[],options:ModelW
 export function createModelWorker(executable:string|undefined):ModelWorker {
   return async (choice,args,options) => {
     ModelAccessChoiceSchema.parse(choice);
-    if (!executable || !isAbsolute(executable) || !['check','run','project'].includes(args[0] ?? '')) throw new Error('Model worker unavailable');
+    if (!executable || !isAbsolute(executable) || !['check','project'].includes(args[0] ?? '')) throw new Error('Model worker unavailable');
     options.signal?.throwIfAborted();
     // Reuse the bridge's allowlisted child environment pattern. Never inherit
     // printer tokens, provider keys or arbitrary operator environment variables.
     const env:NodeJS.ProcessEnv = {};
-    if (!('keychainRef' in choice && choice.keychainRef)) for (const key of ['HOME','PATH','TMPDIR','LANG','SCAN_TO_MAKE_CLAUDE_PATH','SCAN_TO_MAKE_CODEX_PATH','SCAN_TO_MAKE_ANTIGRAVITY_PATH','SCAN_TO_MAKE_SCAN_BLENDER','SCAN_TO_MAKE_CAPTURE_PYTHON']) {
+    if (!('keychainRef' in choice && choice.keychainRef)) for (const key of ['HOME','PATH','TMPDIR','LANG','SCAN_TO_MAKE_CLAUDE_PATH','SCAN_TO_MAKE_CODEX_PATH','SCAN_TO_MAKE_ANTIGRAVITY_PATH','SCAN_TO_MAKE_CAPTURE_PYTHON']) {
       if (process.env[key]) env[key] = process.env[key];
     }
     if (choice.kind === 'claude-code' || choice.kind === 'codex-cli') for (const key of ['CODEX_HOME','CLAUDE_CONFIG_DIR']) {

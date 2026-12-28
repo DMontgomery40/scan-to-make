@@ -763,8 +763,8 @@ enum Fixtures {
                                                                        "endedAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2900 * 60))]]],
             ["id": ids.failed, "createdAtMs": ago(20), "updatedAtMs": ago(4), "state": "failed", "title": "Crochet potato", "instructions": potatoRequest,
              "scan": "scan.usdz", "photos": [], "capture": ["potato.jpg"],
-             "failure": "Blender closed on your Mac during the touch-up, before the stitches were restored. Open Blender on your Mac, then try again. Your scan and photos are kept.",
-             "passes": [["startedAtMs": ago(10), "endedAtMs": ago(4), "status": "failed", "summary": "blender_mcp_call · connection closed", "activityCount": 3,
+             "failure": "The design engine stopped during the touch-up, before the stitches were restored. Try again. Your scan and photos are kept.",
+             "passes": [["startedAtMs": ago(10), "endedAtMs": ago(4), "status": "failed", "summary": "cad_run · stopped", "activityCount": 3,
                          "stages": [["id": "preparing", "words": "Got your scan", "startedAtMs": ago(10), "endedAtMs": ago(9), "typicalSec": 30],
                                     ["id": "preparing", "words": "Filled the gaps", "startedAtMs": ago(9), "endedAtMs": ago(6), "typicalSec": 150],
                                     ["id": "working", "words": "Matching your photos", "startedAtMs": ago(6), "typicalSec": 300]]]]],
@@ -1433,10 +1433,23 @@ struct FixtureTransport: HTTPTransport {
         }
         if path == "/v1/devices" && method == "GET" { return json(["devices": Fixtures.devices]) }
         if path.hasPrefix("/v1/devices/") && method == "DELETE" { return json(["removed": true]) }
-        if path == "/v1/settings/cad" { return json(["cad": Fixtures.settings["cad"]!]) }
+        if path == "/v1/settings/cad" {
+            // As it is once the computer has set the engine up by itself: ready, with Take Out.
+            if ProcessInfo.processInfo.environment["COUNTERPART_CODE_ENGINE"] == "ready" {
+                return json(["cad": ["state": "ready", "message": "Ready. New designs and scan cleanups use it.", "server": "bambu-printer-mcp",
+                                     "canSetUp": true, "canTakeOut": true, "size": "Uses 518 MB on this computer."] as [String: Any]])
+            }
+            return json(["cad": Fixtures.settings["cad"]!])
+        }
         // The code design engine's Set Up: the computer starts it and the row follows its progress.
         if path == "/v1/settings/cad/setup" && method == "POST" {
             var settings = Fixtures.settings
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            if body["remove"] as? Bool == true {
+                settings["cad"] = ["state": "not-set-up", "message": "Taken out. Set it up to design parts and clean up scans again.", "server": "bambu-printer-mcp",
+                                   "canSetUp": true, "size": "Set Up downloads about 280 MB and uses about 550 MB on this computer."] as [String: Any]
+                return json(["settings": settings])
+            }
             settings["cad"] = ["state": "setting-up", "message": "Setting up… 0 s so far.", "seconds": 0, "server": "bambu-printer-mcp", "canSetUp": false]
             return json(["settings": settings])
         }
@@ -1616,8 +1629,8 @@ struct FixtureTransport: HTTPTransport {
                 return json(["activity": [
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 60_000, "kind": "message", "text": "Photo 3 shows stitches on the left side the scan smoothed over. Restoring them there only."],
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 50_000, "kind": "tool", "text": "look  photo-3.jpg  left side, stitch rows"],
-                    ["atMs": Date().timeIntervalSince1970 * 1000 - 40_000, "kind": "tool", "text": "blender  select_region  left_side  (1,412 faces)"],
-                    ["atMs": Date().timeIntervalSince1970 * 1000 - 30_000, "kind": "tool", "text": "blender  sculpt  draw_sharp  strength 0.25"],
+                    ["atMs": Date().timeIntervalSince1970 * 1000 - 40_000, "kind": "tool", "text": "cad_run  select left side  (1,412 faces)"],
+                    ["atMs": Date().timeIntervalSince1970 * 1000 - 30_000, "kind": "tool", "text": "cad_run  restore stitches  0.8 mm deep"],
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 20_000, "kind": "tool", "text": "render  front, left  → compare with photo 3"],
                 ]])
             }

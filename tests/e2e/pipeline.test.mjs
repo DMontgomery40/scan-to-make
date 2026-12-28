@@ -10,25 +10,17 @@ import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { FileSavedProjectStorage } from '@scan-to-make/project';
-import { SCAN_VIEW_NAMES } from '@scan-to-make/contracts/scan-processing';
 import { CaptureStore } from '@scan-to-make/companion/capture-import';
 import { DetailStillStore } from '@scan-to-make/companion/detail-stills';
-import { ScanProcessingStore, createScanRunner } from '@scan-to-make/companion/scan-processing';
 import { createCaptureConverter } from '@scan-to-make/companion/capture-converter';
 import { RemoteAuthStore } from '@scan-to-make/companion/remote-auth';
 import { startCompanionServer } from '@scan-to-make/companion';
-import { repoRoot } from './repo-root.mjs';
 import { generateSyntheticUsdz } from './generate-synthetic-usdz.mjs';
 import { generateSyntheticHeic } from './generate-synthetic-heic.mjs';
 import { startFakePrinterMcp } from './fake-printer-mcp.mjs';
 import { python } from './resolve-python.mjs';
 
 const execFileAsync = promisify(execFile);
-const blender = process.env.BLENDER;
-const scanRepairTool = join(repoRoot, 'tools/scan-repair/repair.py');
-const scanCorrectTool = join(repoRoot, 'tools/scan-correct/correct.py');
-const sandbox = join(repoRoot, 'tools/scan-correct/sandbox.py');
-
 const forwarded = JSON.parse(
   readFileSync(
     new URL(
@@ -40,19 +32,6 @@ const forwarded = JSON.parse(
 ).expected;
 
 const sha = (b) => createHash('sha256').update(b).digest('hex');
-
-async function blenderReady() {
-  if (!blender) return false;
-  try {
-    await access(blender);
-    const { stdout } = await execFileAsync(blender, ['--version'], {
-      encoding: 'utf8',
-    });
-    return /^Blender 5\.0\.1/m.test(stdout);
-  } catch {
-    return false;
-  }
-}
 
 async function pythonReady() {
   try {
@@ -101,23 +80,13 @@ async function waitCompanionSlot(baseUrl, authHeaders) {
   throw new Error('companion request slot stayed busy');
 }
 
-async function runPython(args, { cwd = repoRoot, env = process.env } = {}) {
-  const run = await execFileAsync(python, ['-I', sandbox, python, ...args], {
-    cwd,
-    env,
-    maxBuffer: 20 * 1024 * 1024,
-    timeout: 600_000,
-  });
-  return run.stdout;
-}
-
 test(
-  'synthetic USDZ → companion import → scan-repair → advise → scripted scan-correct',
+  'synthetic USDZ and HEIC close-up → companion import → the same bytes back',
   {
     skip:
-      (await blenderReady()) && (await pythonReady())
+      (await pythonReady())
         ? false
-        : 'Requires Blender 5.0.1 (BLENDER), lightusd/Pillow/pillow-heif (python3 on PATH or CAPTURE_TEST_PYTHON)',
+        : 'Requires lightusd/Pillow/pillow-heif (python3 on PATH or CAPTURE_TEST_PYTHON)',
     timeout: 900_000,
   },
   async (t) => {
@@ -162,20 +131,10 @@ test(
         temporaryRoot: join(root, 'workers'),
       })
     );
-    const scanProcessing = new ScanProcessingStore(
-      storage,
-      captures,
-      join(root, 'captures'),
-      createScanRunner({
-        blender: blender,
-        toolPath: scanRepairTool,
-        python,
-      })
-    );
     const server = await startCompanionServer({
       port: 0,
       remoteAuth,
-      capture: { storage, captures, scanProcessing, detailStills: new DetailStillStore(storage, join(root, 'captures')) },
+      capture: { storage, captures, detailStills: new DetailStillStore(storage, join(root, 'captures')) },
     });
     t.after(() => server.close());
 
@@ -265,113 +224,6 @@ test(
       `${heicStill.id}.img`
     );
     await access(heicStillPath);
-
-    const scanBase = `/v1/saved-projects/e2e-phone/captures/${captureId}/scan-processing`;
-    const queued = await wire(server.url, `${scanBase}?projectRevision=0`, {
-      method: 'POST',
-      headers: {
-        ...authHeaders,
-        'content-type': 'application/json',
-        'if-match': etag,
-      },
-      body: '{}',
-    });
-    assert.equal(queued.status, 202, queued.bytes.toString());
-    const { job } = JSON.parse(queued.bytes.toString());
-    assert.match(job.jobId, /^[0-9a-f-]{36}$/i);
-    // BE-2: the import already started this job; the POST dedupes onto it,
-    // so it may be queued or already running rather than freshly queued.
-    assert(['queued', 'running'].includes(job.status), job.status);
-    assert.equal(job.trigger, 'capture-import');
-
-    await scanProcessing.wait();
-    await waitCompanionSlot(server.url, authHeaders);
-
-    const status = await wire(
-      server.url,
-      `${scanBase}/${job.jobId}?projectRevision=0`,
-      { headers: { ...authHeaders, 'if-match': etag } }
-    );
-    assert.equal(status.status, 200, status.bytes.toString());
-    const savedJob = JSON.parse(status.bytes.toString()).job;
-    assert.equal(savedJob.status, 'succeeded');
-    assert.equal(savedJob.previewOnly, true);
-    assert.equal(savedJob.stages.length, 3);
-    assert.deepEqual(
-      savedJob.stages.map((s) => s.kind),
-      ['repair', 'measure', 'render']
-    );
-    assert(savedJob.stages.every((s) => s.status === 'succeeded'));
-    assert.equal(Object.keys(savedJob.artifacts ?? {}).length, 13);
-    for (const view of SCAN_VIEW_NAMES) {
-      assert(savedJob.artifacts[view], view);
-    }
-
-    const repairedObj = await wire(
-      server.url,
-      `${scanBase}/${job.jobId}/artifacts/repaired.obj?projectRevision=0`,
-      { headers: { ...authHeaders, 'if-match': etag } }
-    );
-    assert.equal(repairedObj.status, 200);
-    assert.equal(repairedObj.headers['x-content-sha256'], sha(repairedObj.bytes));
-    assert(repairedObj.bytes.length > 0);
-
-    const toolOut = join(root, 'tool-stages');
-    await rm(toolOut, { recursive: true, force: true });
-
-    const adviseStdout = await runPython([
-      scanCorrectTool,
-      'advise',
-      join(root, 'captures', captureId, 'scan-processing', job.jobId, 'repaired.obj'),
-      '--units',
-      'mm',
-      '--out',
-      join(toolOut, 'advise'),
-      '--max-targets',
-      '2',
-      '--resolution',
-      '64',
-    ]);
-    const adviseReport = JSON.parse(adviseStdout);
-    assert.ok(adviseReport.closeupAdvice);
-    assert.ok(Array.isArray(adviseReport.closeupAdvice.targets));
-    assert.equal(
-      (await readFile(join(toolOut, 'advise', 'advice.json'), 'utf8')).length > 10,
-      true
-    );
-
-    const scriptPath = join(toolOut, 'scripted-model.json');
-    await import('node:fs/promises').then(({ writeFile }) =>
-      writeFile(
-        scriptPath,
-        JSON.stringify([{ name: 'measure', arguments: {} }])
-      )
-    );
-    const correctStdout = await runPython([
-      scanCorrectTool,
-      'run',
-      join(root, 'captures', captureId, 'scan-processing', job.jobId, 'repaired.obj'),
-      '--units',
-      'mm',
-      '--out',
-      join(toolOut, 'correct'),
-      '--adapter',
-      'scripted',
-      '--script',
-      scriptPath,
-      '--still',
-      heicStillPath,
-      '--max-steps',
-      '4',
-      '--max-seconds',
-      '120',
-    ]);
-    const correctReport = JSON.parse(correctStdout);
-    assert.equal(correctReport.status, 'complete');
-    assert.ok(correctReport.final?.boxExtentsMm?.length === 3);
-    assert.equal(correctReport.detailStills?.length, 1);
-    assert.equal(correctReport.detailStills[0].sourceMediaType, 'image/heic');
-    await access(join(toolOut, 'correct', 'corrected.stl'));
   }
 );
 

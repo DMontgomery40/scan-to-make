@@ -23,9 +23,13 @@ public struct CodeEngineStatus: Codable, Sendable, Equatable {
     public let result: Result?
     /// Set Up is offered.
     public let canSetUp: Bool
+    /// Take Out is offered: the engine is on the computer and its printer MCP can remove it. Absent from older companions.
+    public let canTakeOut: Bool?
     public var isWorking: Bool { state == "checking" || state == "setting-up" }
-    public enum Action: String, Sendable { case status, setup }
-    public init(state: String, message: String, server: String? = nil, seconds: Int? = nil, size: String? = nil, result: Result? = nil, canSetUp: Bool) {
+    /// `remove` is Take Out: the engine leaves the computer, and saved designs stay.
+    public enum Action: String, Sendable { case status, setup, remove }
+    public init(state: String, message: String, server: String? = nil, seconds: Int? = nil, size: String? = nil, result: Result? = nil, canSetUp: Bool, canTakeOut: Bool? = nil) {
         self.state = state; self.message = message; self.server = server; self.seconds = seconds; self.size = size; self.result = result; self.canSetUp = canSetUp
+        self.canTakeOut = canTakeOut
     }
 }

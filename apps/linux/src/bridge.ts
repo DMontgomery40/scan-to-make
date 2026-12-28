@@ -38,7 +38,7 @@ export const exportDiagnostics = () =>
   );
 export const openProject = (
   id: string,
-  application: "folder" | "blender" | "bambu-studio" | "orca",
+  application: "folder" | "bambu-studio" | "orca",
 ) => invoke<void>("open_project", { id, application });
 export const previewFile = async () => {
   const data = await invoke<ArrayBuffer>("preview_file");

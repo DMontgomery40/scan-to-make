@@ -1115,7 +1115,7 @@ private struct ProjectPrintSheet: View {
            FileManager.default.fileExists(atPath: url.path) { return url }
         if let merged = object.current?.mergedMesh, let url = object.projectFile(merged),
            FileManager.default.fileExists(atPath: url.path) { return url }
-        if let url = object.blenderModelURL, FileManager.default.fileExists(atPath: url.path) { return url }
+        if let url = object.mergedMeshURL, FileManager.default.fileExists(atPath: url.path) { return url }
         return nil
     }
 

@@ -786,10 +786,6 @@ struct AISettings: View {
             }
             // The printer MCP's code design engine, first, because it designs and cleans up when it's set up.
             CodeEngineSettingsSection { [objects] action in try await objects.codeEngine(action) }
-            BlenderAddonSettingsSection { action in
-                let socket = ModelAccessModel.socketPath(for: Installation(bundle: .main))
-                return try await ControlClient(socketPath: socket).blenderAddon(action)
-            }
             Section {
                 HStack(alignment:.center, spacing:12) {
                     Image(systemName:"cube.transparent.fill").font(.title2).foregroundStyle(fusion == .notInstalled ? .secondary : Color.filament)
@@ -832,9 +828,9 @@ struct AISettings: View {
                 LabeledContent("Automatic design and scan cleanup", value: "Code design engine")
             } header: { Text("Design engine") } footer: {
                 VStack(alignment:.leading, spacing:4) {
-                    Text("Blender and Fusion are optional. Printing existing models and reprinting needs neither. Fusion and its licence are yours; its bridge is fusion360-mcp-server by Faust Machines (MIT).")
-                    // #827: where Blender, Fusion and the scan cleanup tools are installed, in the setup page's own guide.
-                    Link("Setting up Blender, Fusion and scan cleanup", destination:SetupNeeds.cleanupGuide)
+                    Text("Fusion is optional. Its licence is yours; its bridge is fusion360-mcp-server by Faust Machines (MIT).")
+                    // #827: how Fusion is set up, in the setup page's own guide.
+                    Link("Setting up Fusion", destination:SetupNeeds.designGuide)
                 }
                 .font(.caption).foregroundStyle(.secondary)
             }

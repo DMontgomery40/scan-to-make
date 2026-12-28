@@ -46,16 +46,3 @@ test('title and completion helpers use the selected worker with tools disabled',
  assert.equal(await reportsCompletion('It works','/must-not-run',access.projectWorker()),'works');
  assert(seen.every(s=>s.choice.kind==='codex-cli'&&s.input.args[s.input.args.indexOf('--tools')+1]===''&&Object.keys(s.input.mcpConfig.mcpServers).length===0));
 });
-
-test('cleanup dispatch snapshots the saved provider across a later switch and Off keeps deterministic cleanup',async t=>{
- const {createScanCleanupRunner}=await import('../dist/scan-cleanup-runner.js');
- const root=await tempDir('provider-cleanup-');t.after(()=>rm(root,{recursive:true,force:true}));const seen=[];
- const access=await ModelAccessService.open(root,async(choice,args)=>{seen.push({choice,args});return {exitCode:0,stdout:'{}'};});
- await access.set(access.get().revision,{kind:'codex-cli'});
- const snapshot=access.cleanupSnapshot();
- const runner=createScanCleanupRunner({toolPath:'/repair',blender:'/blender',correctTool:'/correct',selectAI:()=>access.cleanupSnapshot(),ai:{access:{kind:'none'},cli:'/cli',judgeTool:'/judge'}});
- const admitted=runner.snapshot();assert.equal(admitted.cleanup.adapter,'ai-tweak');
- await access.set(access.get().revision,{kind:'none'});
- assert.equal(runner.snapshot().cleanup.adapter,'scripted');assert.equal(admitted.cleanup.adapter,'ai-tweak');
- await snapshot.worker(['--mesh','/mesh'],{});assert.equal(seen[0].choice.kind,'codex-cli');assert.equal(seen[0].args[0],'run');
-});

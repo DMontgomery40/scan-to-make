@@ -668,7 +668,7 @@
      "model": "current/model.stl",
      "renders": []
     },
-    "failure": "Blender stopped."
+    "failure": "The app stopped."
    },
    "expected": {
     "main": null,

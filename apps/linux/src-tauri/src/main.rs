@@ -147,8 +147,6 @@ fn is_read_only_control(method: &str) -> bool {
             | "modelAccess.get"
             | "modelAccess.check"
             | "settings.get"
-            | "blender.status"
-            | "blender.check"
             | "cad.status"
     )
 }
@@ -897,7 +895,6 @@ async fn open_project(app: tauri::AppHandle, id: String, application: String) ->
         return launch("xdg-open", &[root.to_str().ok_or("Invalid project path.")?]).await;
     }
     let command = match application.as_str() {
-        "blender" => "blender",
         "bambu-studio" => "bambu-studio",
         "orca" => "orca-slicer",
         _ => return Err("Unsupported editor.".into()),

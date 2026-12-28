@@ -191,7 +191,7 @@ public enum ConfirmationAnswer: Sendable {
         }
     }
 }
-public enum ControlDoor: String, Sendable { case finder, blender, bambuStudio = "bambu-studio", orca }
+public enum ControlDoor: String, Sendable { case finder, bambuStudio = "bambu-studio", orca }
 public enum DoorTarget: Sendable { case project(String), handoff(String) }
 public struct PreparedDoor: Decodable, Sendable {
     public let action: String, fileURL: URL

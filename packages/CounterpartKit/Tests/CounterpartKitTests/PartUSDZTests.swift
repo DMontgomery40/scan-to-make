@@ -91,7 +91,7 @@ final class PartUSDZTests: XCTestCase {
         XCTAssertEqual(PartUSDZ.linear(0.02), 0.02 / 12.92, accuracy: 0.00001)
     }
 
-    /// #840, the exact crash input: sliver triangles from the merged mesh a Blender pass wrote beside David's Pink snap-lid
+    /// #840, the exact crash input: sliver triangles from the merged mesh an older pass wrote beside David's Pink snap-lid
     /// box 3MF (tris 5332, 5406, 5532, 34219, 34294 of `current/model.stl`) and his Guitar pick (tris 11562, 11718), byte
     /// for byte (STL corners, little-endian Float32). Each cross product is about 1e-20, so its squared length is subnormal:
     /// `simd_normalize` overflowed to `(nan, nan, ±inf)` and writing that normal (`Int64(NaN)`, PartUSDZ.swift:82) trapped.

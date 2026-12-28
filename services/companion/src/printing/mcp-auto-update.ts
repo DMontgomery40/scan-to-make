@@ -219,7 +219,7 @@ export class McpAutoUpdater {
  * of this feature's). Undefined when all of them say no; otherwise why not, in the first one that says yes.
  */
 export interface IdleSources {
-  /** Sends, slices, design and cleanup passes, answers, Moves and the Blender add-on's repair hold it (PrintGate.busy). */
+  /** Sends, slices, design passes, answers and Moves hold it (PrintGate.busy). */
   gate: {busy(): boolean};
   /** Update, Download, or another automatic update (McpUpdater.busy). */
   updates: {busy(): boolean};

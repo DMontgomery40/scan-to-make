@@ -824,7 +824,10 @@ test("all three shared limit reasons survive project words with projects present
 test("the code design engine row is reachable in Settings and shows the companion's words and Set Up", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
   const models = settings.slice(settings.indexOf("<h3>Design engine</h3>"));
-  assert.ok(models.indexOf("<CodeEngine />") > 0 && models.indexOf("<CodeEngine />") < models.indexOf("<Blender />"), "listed first under Design engine");
+  assert.ok(models.indexOf("<CodeEngine />") > 0, "listed under Design engine");
+  // Counterpart's own engine does the designing: no screen offers Blender, sets it up or opens it.
+  for (const file of ["../src/Settings.tsx", "../src/ProjectView.tsx", "../src/bridge.ts", "../src-tauri/src/main.rs", "../src-tauri/src/protocol.rs"])
+    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /blender/i, file);
   assert.match(settings, /call<\{ cad: CodeEngineView \}>\("cad\.status"\)/);
   assert.match(settings, /call<\{ cad: CodeEngineView \}>\("cad\.setup"\)/);
   const tauri = readFileSync(new URL("../src-tauri/src/protocol.rs", import.meta.url), "utf8");
@@ -840,6 +843,8 @@ test("the code design engine row is reachable in Settings and shows the companio
   assert.match(settings, /\{row\.size && <p>\{row\.size\}<\/p>\}/, "the size line is shown");
   assert.deepEqual(codeEngineRow({ state: "ready", message: "Ready. New designs and scan cleanups use it.", canSetUp: true, result: { ok: true, message: "CAD is ready." } }),
     { message: "Ready. New designs and scan cleanups use it.", action: "Set Up Again", working: false, result: { ok: true, message: "CAD is ready." } });
+  assert.deepEqual(codeEngineRow({ state: "ready", message: "Ready.", canSetUp: true, canTakeOut: true }), { message: "Ready.", action: "Set Up Again", takeOut: true, working: false });
+  assert.match(settings, /\("cad\.setup", \{ remove: true \}\)/, "Take Out asks for the removal");
   assert.deepEqual(codeEngineRow({ state: "setting-up", message: "Setting up… 12 s so far.", seconds: 12, canSetUp: false }), { message: "Setting up… 12 s so far.", working: true });
   assert.deepEqual(codeEngineRow({ state: "unavailable", message: "Update mcp-3D-printer-server in Settings → Printers to use its code design engine.", canSetUp: false }),
     { message: "Update mcp-3D-printer-server in Settings → Printers to use its code design engine.", working: false });

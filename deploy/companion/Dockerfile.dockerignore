@@ -22,10 +22,6 @@
 !tools/capture-pipeline/**
 !tools/capture-fit-eval/
 !tools/capture-fit-eval/**
-!tools/scan-repair/
-!tools/scan-repair/**
-!tools/scan-correct/
-!tools/scan-correct/**
 !deploy/
 !deploy/companion/
 !deploy/companion/**

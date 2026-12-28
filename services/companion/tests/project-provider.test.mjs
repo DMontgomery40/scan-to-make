@@ -68,9 +68,9 @@ test('Codex uses its own login and only the pass MCP; cancellation reaps the wor
 });
 
 test('a pass offers only its own engine\'s tools whichever worker runs it: Codex and API workers drop what the pass blocks, as Claude Code does (#609)',async t=>{
- // A Blender pass's request, as buildTouchupInvocation writes it: the printer MCP also lists the code engine's and Fusion's tools.
+ // A code pass's request, as buildTouchupInvocation writes it: the printer MCP also lists Fusion's and Blender's tools.
  const root=await fixture(t),req=request(root);
- req.args.splice(req.args.length-1,0,'--disallowedTools','mcp__printer__cad_*,mcp__printer__fusion_mcp_*');
+ req.args.splice(req.args.length-1,0,'--disallowedTools','mcp__printer__blender_mcp_*,mcp__printer__fusion_mcp_*');
  req.mcpConfig.mcpServers.printer.env.EXTRA_TOOLS='cad_status,cad_setup,cad_run,fusion_mcp_call,blender_mcp_call';
  // API and endpoint: the model is never offered a blocked tool.
  const offered=[];
@@ -78,7 +78,7 @@ test('a pass offers only its own engine\'s tools whichever worker runs it: Codex
   res.end(JSON.stringify({choices:[{message:{role:'assistant',content:null,tool_calls:[{id:'finish',type:'function',function:{name:'finish',arguments:JSON.stringify({status:'done',summary:'ok'})}}]}}]}));});
  const api=await runProjectModel(req,{access:{kind:'endpoint',url,model:'tools'},env:{HOME:root,PATH:process.env.PATH}});
  assert.equal(api.resultEvent.structured_output.summary,'ok');
- assert.deepEqual(offered[0].filter(name=>name.startsWith('mcp_')).sort(),['mcp_printer_blender_mcp_call','mcp_printer_design_view','mcp_printer_slice_stl']);
+ assert.deepEqual(offered[0].filter(name=>name.startsWith('mcp_')).sort(),['mcp_printer_cad_run','mcp_printer_cad_setup','mcp_printer_cad_status','mcp_printer_design_view','mcp_printer_slice_stl']);
  // Codex: the blocked tools are that server's disabled_tools in the config it reads.
  await mkdir(join(root,'.codex'));await writeFile(join(root,'.codex','auth.json'),'login-fixture');
  const cli=join(root,'codex'),receipt=join(root,'codex.json');
@@ -87,7 +87,7 @@ test('a pass offers only its own engine\'s tools whichever worker runs it: Codex
  assert.equal(codex.resultEvent.structured_output.summary,'Codex fixture');
  const config=await readFile(receipt,'utf8');
  const printer=config.slice(config.indexOf('[mcp_servers."printer"]')).split('\n[')[0];
- assert.match(printer,/^disabled_tools = \["cad_status","cad_setup","cad_run","fusion_mcp_call"\]$/m,config);
+ assert.match(printer,/^disabled_tools = \["fusion_mcp_call","blender_mcp_call"\]$/m,config);
  // A request that blocks nothing is unchanged.
  await runProjectModel(request(root),{access:{kind:'codex-cli'},codexPath:cli,env:{HOME:root}});
  assert.doesNotMatch(await readFile(receipt,'utf8'),/disabled_tools/);

@@ -1,24 +1,20 @@
 import {reportsCompletion} from './objects/completion-intent.js';
 import { randomUUID } from 'node:crypto';
-import {ModelSizeStore} from './model-size.js';
-import {createModelSizeRunner} from './model-size-runner.js';
 import {fusionCalls} from './fusion-calls.js';
 import {mkdir,readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {ScanProcessingStore,createScanCleanupRunner} from './scan-processing.js';
 import {dirname,isAbsolute,join} from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {FileSavedProjectStorage} from '@scan-to-make/project';
 import {CaptureStore} from './capture-import.js';
 import {DetailStillStore} from './detail-stills.js';
-import {converterPython, createCaptureConverter} from './capture-converter.js';
+import {createCaptureConverter} from './capture-converter.js';
 import { startCompanionServer } from './server.js';
 import { instanceName } from './bonjour.js';
 import { computerName, discoverAddresses, localHostName, macDisplayName } from './lan-addresses.js';
 import { RemoteAuthStore } from './remote-auth.js';
 import { createPrintHandoffServices } from './print-handoff-http.js';
 import { remoteDestinationsFor } from './remote-mcp-http.js';
-import { PrinterHandoffRunner, PrinterMcpClient, PrinterClientScope, PrinterSessionPool, printerHandoffConfigSchema, readPrinterHandoffConfig, toolResultJson } from '@scan-to-make/printer-handoff';
+import { PrinterHandoffRunner, PrinterClientScope, PrinterSessionPool, printerHandoffConfigSchema, readPrinterHandoffConfig } from '@scan-to-make/printer-handoff';
 import { PrinterDirectory } from './printing/directory.js';
 import { CameraFrames } from './printing/camera.js';
 import { CompanionSettingsStore, autoUpdatesMcps } from './settings.js';
@@ -46,11 +42,8 @@ import {PassTimings} from './touchup/stages.js';
 import {printerStlSize} from './objects/stl-size.js';
 import {findMacReconstruct,macScanToStl,reconstructionReadinessNow,stopReadinessProbes} from './objects/reconstruct.js';
 import {macDrawPicture} from './objects/pictures.js';
-import {runTouchup, acquireBlenderLock, CODE_LOCK_PATH} from './touchup/touchup.js';
+import {runTouchup, acquireEngineLock, CODE_LOCK_PATH} from './touchup/touchup.js';
 import {CadSettings, cadCalls} from './cad-settings.js';
-import {toolErrorText} from './touchup/blender.js';
-import {BlenderAddonRepair, BlenderSetupUnavailableError, type BlenderSetupReport} from './touchup/addon-repair.js';
-import {mcpPackageName} from './printing/print-settings.js';
 import {loadPrinterCatalog,type PrinterCatalog} from './objects/printers.js';
 import {PrinterSetup,findMcpFolders} from './printing/setup.js';
 import {homedir} from 'node:os';
@@ -114,15 +107,6 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const capture:CaptureServices|undefined=storage&&captureDirectory?{storage,captures:new CaptureStore(storage,join(captureDirectory,'captures'),createCaptureConverter({
    temporaryRoot:join(captureDirectory,'workers'),
   })),detailStills:new DetailStillStore(storage,join(captureDirectory,'captures'))}:undefined;
-  const scanTool=process.env.SCAN_TO_MAKE_SCAN_REPAIR_TOOL;
-  const scanBlender=process.env.SCAN_TO_MAKE_SCAN_BLENDER;
-  if(scanTool!==undefined||scanBlender!==undefined){
-   if(!capture||!captureDirectory||!scanTool||!scanBlender)throw new Error('Scan processing requires authenticated capture storage, tool and Blender paths');
-   Object.assign(capture,{scanProcessing:new ScanProcessingStore(capture.storage,capture.captures!,join(captureDirectory,'captures'),createScanCleanupRunner({toolPath:scanTool,blender:scanBlender,python:process.env.SCAN_TO_MAKE_CAPTURE_PYTHON??'python3',converterPython:converterPython(),correctTool:process.env.SCAN_TO_MAKE_SCAN_CORRECT_TOOL??join(dirname(scanTool),'../scan-correct/correct.py'),adapter:process.env.SCAN_TO_MAKE_CORRECTION_ADAPTER as 'scripted'|'anthropic'|'openai'|undefined,model:process.env.SCAN_TO_MAKE_CORRECTION_MODEL,baseUrl:process.env.SCAN_TO_MAKE_CORRECTION_BASE_URL,keyEnv:process.env.SCAN_TO_MAKE_CORRECTION_KEY_ENV,printable:{},
-    // The saved selection, including phone changes, is snapshotted when cleanup is admitted.
-    selectAI:()=>modelAccess?.cleanupSnapshot()??{access:{kind:'none'}},
-    ai:{access:{kind:'none'},cli:fileURLToPath(new URL('./ai-tweak-cli.js',import.meta.url)),judgeTool:process.env.SCAN_TO_MAKE_AI_JUDGE_TOOL??join(dirname(scanTool),'../ai-tweak-judge')}}))});
-  }
   const handoffConfigPath=process.env.SCAN_TO_MAKE_PRINTER_HANDOFF_CONFIG||undefined;
   const handoffDirectoryEnv=process.env.SCAN_TO_MAKE_PRINTER_HANDOFF_DIR||undefined;
   if((handoffConfigPath===undefined)!==(handoffDirectoryEnv===undefined))throw new Error('Printer handoff requires both its config path and bundle directory');
@@ -140,10 +124,9 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   const handoffConfig=handoffConfigPath===undefined?builtIn?.config:await readPrinterHandoffConfig(handoffConfigPath);
   const placeholderEntryPoint=process.env.SCAN_TO_MAKE_DEFAULT_PRINTER_ENTRY??builtIn?.entry;
   let mcpUpdates:McpUpdater|undefined;
-  let blenderAddon:BlenderAddonRepair|undefined;
   /**
    * Every process started from the Mac's own profile runs the version an Update installed. While `current` is only
-   * the placeholder (#834), design passes, the code engine, Fusion, the Blender check and STL sizes run through the
+   * the placeholder (#834), design passes, the code engine, Fusion and STL sizes run through the
    * listed default printer's MCP; with no printer listed, through Counterpart's own copy (the placeholder) when it
    * is installed, since none of them needs a printer; with neither, there is none (they say to download printer
    * software). Printing needs a listed printer whatever this returns (ObjectService.printerListed).
@@ -163,7 +146,8 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   // One long-lived MCP session per printer destination, shared by every call to it.
   own(() => printerCheck?.close());
   let printerDirectory:PrinterDirectory|undefined;
-  const onConnect=(destinationId:string)=>(catalog:import('@scan-to-make/printer-handoff').PrinterToolCatalog)=>printerDirectory?.connected(destinationId,catalog);
+  let engineRow:CadSettings|undefined;
+  const onConnect=(destinationId:string)=>(catalog:import('@scan-to-make/printer-handoff').PrinterToolCatalog)=>{engineRow?.connected();return printerDirectory?.connected(destinationId,catalog);};
   const printHandoff=handoffConfig===undefined?undefined:createPrintHandoffServices(handoffConfig,handoffDirectory!,{pool:printerPool,destinationId:'current',onConnect:onConnect('current')});
   // A print and an update of its printer's MCP never overlap (the phone's handoff route prints on `current`).
   const printGate=new PrintGate();
@@ -208,8 +192,9 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   // turn as a code pass, so it never starts while one runs. #827: with no printer yet the row is there and says to
   // add one (it comes with the printer MCP); nothing is started.
   const cadSettings=eventLog?new CadSettings({calls:cadCalls(()=>runningHandoff()!),emit:async draft=>{await eventLog.append(draft);},
-    lock:waitMs=>acquireBlenderLock(CODE_LOCK_PATH,{signal:AbortSignal.timeout(waitMs)}),
-    unavailable:()=>runningHandoff()===undefined?NO_SOFTWARE_FOR_CODE_ENGINE:undefined}):undefined;
+    lock:waitMs=>acquireEngineLock(CODE_LOCK_PATH,{signal:AbortSignal.timeout(waitMs)}),
+    unavailable:()=>runningHandoff()===undefined?NO_SOFTWARE_FOR_CODE_ENGINE:undefined,automatic:true}):undefined;
+  engineRow=cadSettings;
   own(() => cadSettings?.close());
   const liveActivityTokens=remoteAuth?new LiveActivityTokenStore(join(dataRoot,'live-activity-tokens.json')):undefined;
   const presence=remoteAuth?new DevicePresence(join(remoteAuth.directory,'device-presence.json')):undefined;
@@ -347,22 +332,6 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     const service=objects, directory=printerDirectory;
     printerBusy=async id=>await service.printerBusy(id)||(directory?await directory.printing(id):false);
     await mcpUpdates!.applyOverrides();
-    // The printer MCP checks and replaces the add-on (blender_mcp_setup); the companion keeps the gate and the lock.
-    blenderAddon=new BlenderAddonRepair({gate:printGate,
-      lock:()=>acquireBlenderLock(undefined,{signal:AbortSignal.timeout(10_000)}),
-      setup:async update=>{
-        const config=runningHandoff();
-        if(!config)throw new Error(noSoftwareToCheck('Blender'));
-        const client=new PrinterMcpClient(config);
-        const signal=AbortSignal.timeout(update?180_000:90_000);
-        try{
-          await client.connect(signal);
-          if(!client.hasTool('blender_mcp_setup'))throw new BlenderSetupUnavailableError(mcpPackageName(config.backend));
-          const result=await client.callTool('blender_mcp_setup',update?{update:true}:{},{signal});
-          if(result.isError)throw new Error(toolErrorText(result));
-          return toolResultJson<BlenderSetupReport>(result);
-        }finally{await client.close().catch(()=>{});}
-      }});
     signal.throwIfAborted();
     await objects.resume();
     signal.throwIfAborted();
@@ -388,15 +357,13 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     statePath:join(dataRoot,'printers','auto-update.json'),
     recovered:()=>mcpUpdates!.recoveredAutoUpdates(),
     log:line=>console.error(line),
-    // Each of the companion's own answers to "is anything working?": PrintGate (sends, slices, design and cleanup passes,
-    // Moves, the Blender add-on's repair), Update/Download, Add printer…, the code engine's and Fusion's Set Up, and
+    // Each of the companion's own answers to "is anything working?": PrintGate (sends, slices, design passes,
+    // Moves), Update/Download, Add printer…, the code engine's and Fusion's Set Up, and
     // printing (a project printing there, or the printer's own report).
     busy:()=>companionBusy({...localWorkSources,printers:()=>printerCatalog?.destinations??[],
       printing:async id=>printerBusy?await printerBusy(id):false}),
   }):undefined;
   own(() => mcpAutoUpdates?.close());
-  if(capture?.scanProcessing&&captureDirectory)capture.modelSize=new ModelSizeStore(capture.storage,capture.scanProcessing,join(captureDirectory,'captures'),
-   createModelSizeRunner(runningHandoff));
   // The port variable keeps its original name so existing operator setups still start.
   let lanTls;
   const certPath = process.env.SCAN_TO_MAKE_LAN_TLS_CERT;
@@ -442,7 +409,6 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
     ...(presence ? {presence} : {}),
     ...(mcpUpdates ? {mcpUpdates} : {}),
     ...(printerSetup ? {printerSetup} : {}),
-    ...(blenderAddon ? {blenderAddon} : {}),
     ...(icloud ? {icloud} : {}),
     remoteAuth,
     port:
@@ -468,7 +434,6 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
         ...(presence ? {presence} : {}),
         ...(mcpUpdates ? {mcpUpdates} : {}),
         ...(printerSetup ? {printerSetup} : {}),
-    ...(blenderAddon ? {blenderAddon} : {}),
         ...(fusionSetup ? {fusionSetup} : {}),
         ...(cadSettings ? {cadSettings} : {}),
         ...(fusionStatus ? {fusionStatus} : {}),

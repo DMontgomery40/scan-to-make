@@ -126,7 +126,7 @@ test('the rules ask for the fixes the photos show, not just caution', () => {
 test('every pass plans how it prints, with the printer MCP\'s own fdm_design and fdm_slicing guidance, for copies and new designs alike', async () => {
   const design = 'Design the finished object the user wants, with the manufacturing plan as part of the design.';
   const slicing = 'How this printer MCP slices. Its slicer is Some Slicer.';
-  for (const engine of ['blender', 'fusion']) {
+  for (const engine of ['fusion', 'code']) {
     const rules = systemRules({kind: 'fit', engine, request: true}, {design, slicing});
     assert.ok(rules.endsWith(`Manufacturing guidance from the printer MCP:\n${design}\n\nHow the printer MCP slices:\n${slicing}`), engine);
     assert.doesNotMatch(rules, /Don't do print preparation/, 'supports and orientation are design choices now');
@@ -179,10 +179,6 @@ test('a revised request without a completed model uses original inputs without c
   assert.ok(prompt.includes(p.scanPaths[0]));
 });
 
-test('the worker works only with objects in its own scene', () => {
-  for (const rules of [CLEANUP_RULES, FIT_RULES]) assert.match(rules, /current scene/);
-});
-
 test('a fit lookup is confirmed before fit-critical geometry', () => {
   assert.match(FIT_RULES, /manufacturer's own published dimensions/);
   assert.match(FIT_RULES, /stop with needs_closeup to confirm/);
@@ -196,7 +192,7 @@ test('a fit lookup is confirmed before fit-critical geometry', () => {
 // before any fit-critical geometry, each interface is sized from the measurements with a fit chosen by its function, and a
 // fit check is information.
 test('a fit settles a scan disagreement with the person before any fit-critical geometry, then sizes each interface from the measurements', () => {
-  for (const engine of ['blender', 'fusion', 'code']) {
+  for (const engine of ['fusion', 'code']) {
     const rules = systemRules({kind: 'fit', engine, request: true});
     const fit = rules.slice(rules.indexOf(RULE_SECTIONS.fitSizes), rules.indexOf('\n\n', rules.indexOf(RULE_SECTIONS.fitSizes)) >>> 0);
     const step = text => { const at = fit.indexOf(text); assert.ok(at >= 0, `${engine}: ${text}`); return at; };
@@ -228,7 +224,7 @@ test('a fit settles a scan disagreement with the person before any fit-critical 
 // Nov 10: 0.5 mm a side was right for a bottle holder bottles drop into and would ruin a mic clamp that must grip a pole.
 // The fit is chosen per interface from what it has to do, never one clearance offered as the example for everything.
 test('a fit is chosen per interface from its function, not one clearance for everything', () => {
-  for (const engine of ['blender', 'fusion', 'code']) {
+  for (const engine of ['fusion', 'code']) {
     const rules = systemRules({kind: 'fit', engine, request: true});
     const fit = rules.slice(rules.indexOf(RULE_SECTIONS.fitSizes), rules.indexOf('\n\n', rules.indexOf(RULE_SECTIONS.fitSizes)) >>> 0);
     assert.match(fit, /with a fit chosen by what that interface has to do/, `${engine}: function first`);
@@ -254,8 +250,8 @@ test('a fit is chosen per interface from its function, not one clearance for eve
 test('a fit with measurements and no scan is asked for no scan comparison, and a lookup is still confirmed first', async () => {
   const root = await tempDir('touchup-fit-noscan-');
   const pass = await prepareTouchupPass({root, objectId: 'fit', scan: [], photos: [], requirePhotos: false});
-  for (const engine of ['blender', 'fusion', 'code']) {
-    const inv = buildTouchupInvocation({pass, printer: {command: '/x'}, claudePath: '/c', kind: 'fit', engine: engine === 'blender' ? undefined : engine, documentId: 'd', handoff: {backend: 'bambu-printer-mcp', process: {command: '/x'}},
+  for (const engine of ['fusion', 'code']) {
+    const inv = buildTouchupInvocation({pass, printer: {command: '/x'}, claudePath: '/c', kind: 'fit', engine, documentId: 'd', handoff: {backend: 'bambu-printer-mcp', process: {command: '/x'}},
       instructions: 'A wall holder for a bottle. My calipers say 65 × 28 × 145 mm.'});
     assert.doesNotMatch(inv.args.at(-1), /- Scan:/, `${engine}: this pass has no scan`);
     const rules = inv.args[inv.args.indexOf('--append-system-prompt') + 1];
@@ -296,7 +292,8 @@ test("a copy of a designer's 3MF is told to edit that project in place and compa
   assert.ok(rules.includes(RULE_SECTIONS.designerCopy));
   assert.equal(rules.includes(RULE_SECTIONS.colours), false, 'the multi-colour rebuild rule does not apply to a designer\'s file');
   assert.equal(rules.includes(RULE_SECTIONS.captured), false, 'a designer\'s 3MF is not a scan to clean up');
-  assert.match(rules, /Never rebuild it from the merged mesh or with counterpart_make_3mf, never turn painted markings into separate parts/);
+  assert.match(rules, /working 3MF project as a declared input/);
+  assert.match(rules, /Preserve the other parts, plate placement, painted colours, print settings and all unrelated files\. Never rebuild from the merged mesh/);
   assert.match(rules, /Never design a substitute for a model the person named/);
 });
 
@@ -309,7 +306,7 @@ test('each pass gets the core and only the sections it needs', async () => {
     ['a copy revision of its current model', {kind: 'copy', request: true}, [S.captured, S.colours, S.namedModel]],
     ["a designer's 3MF with no words", {kind: 'copy', designerCopy: true}, [S.designerCopy]],
     ["a designer's 3MF with a request", {kind: 'copy', designerCopy: true, request: true}, [S.designerCopy, S.namedModel]],
-    ['a new design in Blender', {kind: 'fit', request: true}, [S.newDesign, S.fitSizes, S.colours, S.namedModel]],
+    ['a new design on the design engine', {kind: 'fit', request: true}, [S.newDesign, S.fitSizes, S.colours, S.namedModel]],
     ['a new design in Fusion', {kind: 'fit', engine: 'fusion', request: true}, [S.newDesign, S.fitSizes, S.colours, S.namedModel]],
     ['a new design revision', {kind: 'fit', request: true}, [S.newDesign, S.fitSizes, S.colours, S.namedModel]],
     // docs/protocols/seats.md: a part made to fit the scanned object says where that object sits.
@@ -347,7 +344,7 @@ test('a copy is made in the colours its photos show, and the code engine makes t
     assert.ok(ruleSections(shape).includes('colours'), JSON.stringify(shape));
   assert.ok(!ruleSections({kind: 'fit'}).includes('colours'), 'a new design with no words has no colours to make');
   assert.ok(!ruleSections({kind: 'copy', designerCopy: true}).includes('colours'), 'a designer\'s 3MF keeps its own colours');
-  for (const engine of ['blender', 'fusion', 'code']) {
+  for (const engine of ['fusion', 'code']) {
     const rules = systemRules({kind: 'copy', engine});
     const colours = rules.slice(rules.indexOf(`\n\n${S.colours}\n`)).split(/\n\n(?=\S)/)[1];
     assert.match(colours, /When the person leaves the colours up to you, match a copy to its original\. When its photos plainly show it made of more than one material or colour/, engine);
@@ -392,15 +389,13 @@ test('an MCP that takes each part\'s colour (capabilities.partMeshes) gets color
   const oldCode = coloursOf('code', {});
   assert.match(oldCode, /same cad_run as the model: build\(\) in the run you mark final returns project_3mf\(\)/);
   assert.doesNotMatch(oldCode, /color=|needs-more-filaments/);
-  // Blender and Fusion: counterpart_make_3mf's parts[].color only on the new MCP.
-  for (const engine of ['blender', 'fusion']) {
-    const made = coloursOf(engine, {partColours: true});
-    assert.match(made, /counterpart_make_3mf into out\/touched\.3mf, one part per colour \(part 1 on filament 1, and so on\), each named as the person would name it and given its colour from the request or the photos as color: "#RRGGBB"/, engine);
-    assert.match(made, /needs-more-filaments, say its slicer_report\.message/, engine);
-    const older = coloursOf(engine, {});
-    assert.match(older, /counterpart_make_3mf into out\/touched\.3mf, one part per colour/, engine);
-    assert.doesNotMatch(older, /color:|needs-more-filaments/, engine);
-  }
+  // Fusion: counterpart_make_3mf's parts[].color only on the new MCP.
+  const made = coloursOf('fusion', {partColours: true});
+  assert.match(made, /counterpart_make_3mf into out\/touched\.3mf, one part per colour \(part 1 on filament 1, and so on\), each named as the person would name it and given its colour from the request or the photos as color: "#RRGGBB"/);
+  assert.match(made, /needs-more-filaments, say its slicer_report\.message/);
+  const older = coloursOf('fusion', {});
+  assert.match(older, /counterpart_make_3mf into out\/touched\.3mf, one part per colour/);
+  assert.doesNotMatch(older, /color:|needs-more-filaments/);
   assert.equal(systemRules({kind: 'copy'}, {partColours: false}), systemRules({kind: 'copy'}), 'false is the same as not said');
 });
 
@@ -438,15 +433,13 @@ test('a scan sent with no words gets one sentence that states the job', async ()
 // missed comes from the colour texture on that material only; never printed graphics. Flat regions and lost
 // features are found by colour, and a lost line becomes one cord along its curve.
 test('cleanup rules: relief from the normal map and, for a textile, the colour; regions and placed features from colour', () => {
-  for (const engine of ['blender', 'code']) {
-    const rules = systemRules({kind: 'copy', engine});
-    assert.match(rules, /normal map \(the scan file named \*_normal_N\.png\), at the height the scan measured/);
-    assert.match(rules, /fabric, knit or crochet in relief that the scan didn't capture, raise that material's stitch or weave pattern from the colour texture at a modest height, on that material only, and list it in changes as assumed/);
-    assert.match(rules, /Never raise printed graphics, labels or other colour changes/);
-    assert.match(rules, /Printed graphics, labels and colour changes are ink, not shape/);
-    assert.match(rules, /choosing that region by the scan's colour/);
-    assert.match(rules, /a round one as a bead, a line as a cord that follows its own curve/);
-  }
+  const rules = systemRules({kind: 'copy'});
+  assert.match(rules, /normal map \(the scan file named \*_normal_N\.png\), at the height the scan measured/);
+  assert.match(rules, /fabric, knit or crochet in relief that the scan didn't capture, raise that material's stitch or weave pattern from the colour texture at a modest height, on that material only, and list it in changes as assumed/);
+  assert.match(rules, /Never raise printed graphics, labels or other colour changes/);
+  assert.match(rules, /Printed graphics, labels and colour changes are ink, not shape/);
+  assert.match(rules, /choosing that region by the scan's colour/);
+  assert.match(rules, /a round one as a bead, a line as a cord that follows its own curve/);
   assert.doesNotMatch(systemRules({kind: 'fit', request: true}), /normal map/, 'a new design has no scan to clean');
 });
 

@@ -239,18 +239,6 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(fake.calls.count, 3, "invalid tokens never leave the phone")
     }
 
-    func testBlenderActionsUseMatchingMethodsAndDecodeTheCompanionStatus() async throws {
-        let fake = FakeTransport { _, _ in json(200, ["blender": ["state": "restart-needed", "message": "Restart Blender when your work is saved.", "canUpdate": false]]) }
-        let mac = try client(fake)
-        for action in [BlenderAddonStatus.Action.status, .check, .update] {
-            let status = try await mac.blenderAddon(action)
-            XCTAssertEqual(status.state, "restart-needed")
-            XCTAssertFalse(status.canUpdate)
-        }
-        XCTAssertEqual(fake.calls.map { $0.request.httpMethod }, ["GET", "POST", "POST"])
-        XCTAssertEqual(fake.calls.map { $0.request.url?.path }, ["/v1/blender", "/v1/blender/check", "/v1/blender/update"])
-    }
-
     /// The code design engine's row: read with the settings, and Set Up, which the computer starts.
     func testTheCodeDesignEngineRowReadsTheSettingsAndSetsUpOnTheComputer() async throws {
         let ready = ["state": "not-set-up", "message": "Not set up yet.", "server": "bambu-printer-mcp", "canSetUp": true,
@@ -269,6 +257,13 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(setUp?.isWorking, true)
         XCTAssertEqual(fake.calls.map { $0.request.httpMethod }, ["GET", "POST"])
         XCTAssertEqual(fake.calls.map { $0.request.url?.path }, ["/v1/settings/cad", "/v1/settings/cad/setup"])
+        // Take Out is the same request, saying so; Set Up sends nothing to remove.
+        _ = try await mac.codeEngine(.remove)
+        let bodies = try fake.calls.dropFirst().map { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap($0.request.httpBody)) as? [String: Bool]) }
+        XCTAssertEqual(bodies, [[:], ["remove": true]])
+        XCTAssertNil(status?.canTakeOut, "an older companion offers no Take Out")
+        let removable = try JSONDecoder().decode(CodeEngineStatus.self, from: Data(#"{"state":"ready","message":"Ready.","canSetUp":true,"canTakeOut":true}"#.utf8))
+        XCTAssertEqual(removable.canTakeOut, true)
         // A computer whose companion predates the engine: no row.
         let older = FakeTransport { _, _ in json(404, ["error": ["code": "not-found", "message": "Not found"]]) }
         let none = try await client(older).codeEngine()
@@ -482,7 +477,7 @@ final class CompanionClientTests: XCTestCase {
     func testProjectPreferencesAndDuplicateUseTheSharedCompanionContract() async throws {
         let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
         let object: [String: Any] = ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "photos": [], "passes": [],
-            "settings": ["status": "not-printed", "archived": false, "printDefaults": ["quality": "fine", "copies": 3], "designEngine": "blender", "notifications": "problems"]]
+            "settings": ["status": "not-printed", "archived": false, "printDefaults": ["quality": "fine", "copies": 3], "designEngine": "fusion", "notifications": "problems"]]
         let fake = FakeTransport { _, _ in json(200, ["object": object]) }
         let c = try client(fake)
         let saved = try await c.setProjectSettings(id, ["printDefaults": .object(["quality": .string("fine"), "copies": .number(3)])])

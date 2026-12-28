@@ -15,8 +15,8 @@ struct SetupNeeds {
         let place: Place, title: String, text: String, action: String
         var id: Place { place }
     }
-    /// The setup page's cleanup tools section (Blender, Fusion and the cleanup workers).
-    static let cleanupGuide = URL(string: "https://counterpart.dtmont.com/beta.html#cleanup")!
+    /// The setup page's design tools section.
+    static let designGuide = URL(string: "https://counterpart.dtmont.com/beta.html#cleanup")!
     /// `nil` is not known yet (the companion hasn't answered): nothing is claimed missing then.
     static func lines(printers: Int?, aiChosen: Bool?) -> [Line] {
         var lines: [Line] = []

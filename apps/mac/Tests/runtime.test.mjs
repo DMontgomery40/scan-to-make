@@ -37,7 +37,7 @@ async function runAgent(t, workerEnvironment = {}, configuration = '', prepare =
   await writeFile(join(server, 'companion-runtime.js'), `
     exports.serveCompanion = () => require('node:fs').writeFileSync(require('node:path').join(process.env.STM_STATE, 'receipt.json'),
       JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-        key.startsWith('SCAN_TO_MAKE_') || key === 'BLENDER'))));
+        key.startsWith('SCAN_TO_MAKE_')))));
   `);
   // Hermetic: this Mac's own HOME, login shell and Claude never leak into the result.
   const home = join(root, 'home');
@@ -50,13 +50,11 @@ async function runAgent(t, workerEnvironment = {}, configuration = '', prepare =
   return {env:JSON.parse(await readFile(join(state, 'receipt.json'), 'utf8')), resources, state, root, home};
 }
 
-test('fresh agent uses bundled Python without inventing optional worker paths', async t => {
+test('fresh agent uses bundled Python and its own folders', async t => {
   const {env, resources, state} = await runAgent(t);
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, join(resources, 'Payload/python/bin/python3'));
   assert.equal(env.SCAN_TO_MAKE_CONVERT_PYTHON, join(resources, 'Payload/python/bin/python3'));
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_DIR, join(state, 'capture'));
-  assert.equal(env.SCAN_TO_MAKE_SCAN_REPAIR_TOOL, undefined);
-  assert.equal(env.SCAN_TO_MAKE_SCAN_BLENDER, undefined);
 });
 
 test('app-owned printer runtime cannot be redirected by retained companion.env', async t => {
@@ -64,16 +62,13 @@ test('app-owned printer runtime cannot be redirected by retained companion.env',
   assert.equal(env.SCAN_TO_MAKE_PRINTER_NODE,process.execPath);
 });
 
-test('migrated agent preserves external worker executables and Python', async t => {
-  const paths = {
+test('migrated agent keeps the old Python and none of its cleanup workers', async t => {
+  const {env, resources} = await runAgent(t, {
     SCAN_TO_MAKE_CAPTURE_PYTHON:'/external worker/.venv/bin/python3',
     SCAN_TO_MAKE_SCAN_REPAIR_TOOL:'/external worker/repair.py',
-    SCAN_TO_MAKE_SCAN_CORRECT_TOOL:'/external worker/correct.py',
-    SCAN_TO_MAKE_SCAN_BLENDER:'/Applications/Blender.app/Contents/MacOS/Blender',
-    BLENDER:'/Applications/Blender.app/Contents/MacOS/Blender',
-  };
-  const {env, resources} = await runAgent(t, paths);
-  for (const [key, value] of Object.entries(paths)) assert.equal(env[key], value);
+  });
+  assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, '/external worker/.venv/bin/python3');
+  assert.equal(env.SCAN_TO_MAKE_SCAN_REPAIR_TOOL, undefined);
   // Made for an older release, that Python lacks what this one's converter reads scans with.
   assert.equal(env.SCAN_TO_MAKE_CONVERT_PYTHON, join(resources, 'Payload/python/bin/python3'));
 });
@@ -84,12 +79,9 @@ test('retained companion.env cannot redirect the scan converter from the app\'s 
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, '/chosen/python3');
 });
 
-test('explicit companion configuration overrides migrated worker paths', async t => {
-  const {env} = await runAgent(t, {
-    SCAN_TO_MAKE_CAPTURE_PYTHON:'/old/python3', SCAN_TO_MAKE_SCAN_REPAIR_TOOL:'/old/repair.py',
-  }, 'SCAN_TO_MAKE_CAPTURE_PYTHON=/chosen/python3\nSCAN_TO_MAKE_SCAN_REPAIR_TOOL=/chosen/repair.py\n');
+test('explicit companion configuration overrides the migrated Python', async t => {
+  const {env} = await runAgent(t, {SCAN_TO_MAKE_CAPTURE_PYTHON:'/old/python3'}, 'SCAN_TO_MAKE_CAPTURE_PYTHON=/chosen/python3\n');
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, '/chosen/python3');
-  assert.equal(env.SCAN_TO_MAKE_SCAN_REPAIR_TOOL, '/chosen/repair.py');
 });
 
 test('objects get the Claude Code the user runs in their login shell', async t => {

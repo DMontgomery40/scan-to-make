@@ -56,8 +56,8 @@ import ControlKit
         }
         let tools: [[String: Any]] = [
             ["atMs": now - 120_000, "kind": "tool", "text": "look       photo-3.jpg  left side, stitch rows"],
-            ["atMs": now - 103_000, "kind": "tool", "text": "blender    select_region  left_side  (1,412 faces)"],
-            ["atMs": now - 101_000, "kind": "tool", "text": "blender    sculpt  draw_sharp  strength 0.25"],
+            ["atMs": now - 103_000, "kind": "tool", "text": "cad_run    select left side  (1,412 faces)"],
+            ["atMs": now - 101_000, "kind": "tool", "text": "cad_run    restore stitches  0.8 mm deep"],
             ["atMs": now - 94_000, "kind": "tool", "text": "render     front, left  → compare with photo 3"],
             ["atMs": now - 82_000, "kind": "tool", "text": "check      stitch depth 0.8 mm (photo est. 0.8 mm)"],
         ]

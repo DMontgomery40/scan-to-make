@@ -419,30 +419,6 @@ def Xform "Root"
             convert(corrupt,self.output/'capture.obj')
         self.assertEqual(list(self.output.iterdir()),[])
 
-    @unittest.skipUnless(os.environ.get('BLENDER'), 'set BLENDER for actual OBJ/MTL/PNG import check')
-    def test_blender_imports_serialized_uvs_and_texture(self):
-        package,_,_ = self.fixture()
-        out = self.output/'capture.obj'
-        convert(package,out)
-        script = self.base/'check_import.py'
-        script.write_text("""import bpy, sys
-bpy.ops.object.select_all(action='SELECT')
-bpy.ops.object.delete(use_global=False)
-bpy.ops.wm.obj_import(filepath=sys.argv[-1],forward_axis='Y',up_axis='Z')
-obj = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
-assert len(obj.data.polygons) == 12
-assert len(obj.data.uv_layers.active.data) == 36
-images = [n.image for slot in obj.material_slots for n in slot.material.node_tree.nodes
-          if n.type == 'TEX_IMAGE' and n.image]
-assert len(images) == 1
-assert tuple(images[0].size) == (2,2)
-assert images[0].filepath.endswith('capture_basecolor_0.png')
-""")
-        result = subprocess.run([os.environ['BLENDER'],'--background','--factory-startup',
-                                 '--python-exit-code','1','--python',str(script),'--',str(out)],
-                                capture_output=True,text=True)
-        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-
     def test_cli_report_cannot_overwrite_artifacts(self):
         package,_,_ = self.fixture()
         for report in (package,self.output/'capture.obj',self.output/'capture.mtl',self.output/'capture_basecolor_0.png'):

@@ -24,7 +24,7 @@ export const TOUCHUP_RESULT_SCHEMA = {
   properties: {
     status: {enum: ['done', 'needs_closeup', 'failed']},
     closeup: {type: 'string', description: 'What to photograph, in a few plain words'},
-    summary: {type: 'string', description: 'What you changed, in one or two plain sentences the person will read: no file names, tool or Blender details. When status is failed: what went wrong, in one sentence.'},
+    summary: {type: 'string', description: 'What you changed, in one or two plain sentences the person will read: no file names, or tool details. When status is failed: what went wrong, in one sentence.'},
     title: {type: 'string', maxLength: 40, description: 'A short name for the thing, two to four words and at most 40 characters, like "Mic mount" or "Crochet potato"'},
     changes: {type: 'array', maxItems: 12, description: 'What changed, one short line each, for the person to check',
       items: {type: 'object', additionalProperties: false, required: ['tag', 'text'], properties: {
@@ -69,18 +69,15 @@ export const TOUCHUP_RESULT_SCHEMA = {
   },
 } as const;
 
-/**
- * The design engine for a pass: the printer MCP's code engine whenever it is there and set up; otherwise Blender for
- * copies, and Fusion for new designs when it's connected.
- */
-export type DesignEngine = 'blender' | 'fusion' | 'code';
+/** The design engine for a pass: the printer MCP's own code engine, or Fusion when the project asks for it. */
+export type DesignEngine = 'fusion' | 'code';
+/** The engine a saved pass or project names. Blender is history: such a project continues on the code engine. */
+export type SavedEngine = DesignEngine | 'blender';
 
 /**
- * The first line of every pass's rules says which engine it runs on (#609: a Blender pass hunted across ~20 cad_run
- * calls for a folder the code engine would write to). The other engines' tools aren't offered either (`--disallowedTools`).
+ * The first line of every pass's rules says which engine it runs on (#609). The other engines' tools aren't offered either (`--disallowedTools`).
  */
 const ON_ENGINE = {
-  blender: "- This pass runs on Blender. The printer MCP's code design engine isn't part of this pass.",
   fusion: "- This pass runs on Fusion. The printer MCP's code design engine isn't part of this pass.",
   code: "- This pass runs on the printer MCP's code design engine.",
 } as const;
@@ -111,7 +108,7 @@ const EXPORT_RULES = {
  * The worker's rules, composed per pass: a shared core, then only the sections that pass needs. Every pass gets the
  * core; the rest depend on the pass's kind, its inputs and whether the person wrote anything.
  */
-const CORE_RULES = (engine: string, exports: string = EXPORT_RULES.app, stuck = 'for example Blender stops responding') => `You are making a useful 3D object for a person. Understand what they want it to do, the things it must fit, and how they will assemble and use it. Deliver a complete model that answers that request.
+const CORE_RULES = (engine: string, exports: string = EXPORT_RULES.app, stuck = 'for example Fusion stops responding') => `You are making a useful 3D object for a person. Understand what they want it to do, the things it must fit, and how they will assemble and use it. Deliver a complete model that answers that request.
 ${engine}
 - Read every numbered photo overview first, then open the individual photos to inspect details and resolve different orientations. Read every supplied reference photo and the user's request before modeling.
 - Use measured or published dimensions when available. Distinguish measurements from estimates. Make reasonable choices for noncritical details; ask for a close-up or measurement when a missing interface dimension prevents a useful fit.
@@ -139,9 +136,9 @@ const NEW_DESIGN_RULES = (engineName: string) => `${RULE_SECTIONS.newDesign}
 - When you inspect it, check the attachment interfaces and the assembly path as well.
 - In the final summary, explain what the part does and any remaining fit assumptions.`;
 
-const CAPTURED_RULES = (tools: string) => `${RULE_SECTIONS.captured}
+const CAPTURED_RULES = `${RULE_SECTIONS.captured}
 - First say what the object is and name its parts from the photos, for example: a bottle with a body, a shoulder, a cap with ribs and a printed label; or a sign with separate letters standing on a base. Plan every fix from that.
-- Fix defects supported by the photos with targeted edits: raise features that are missing or too faint, and flatten or smooth surfaces the photos show are flat or smooth, choosing that region by the scan's colour (a white card, a label). Keep real surface detail the photos confirm, including texture, stitches and edges.${tools}
+- Fix defects supported by the photos with targeted edits: raise features that are missing or too faint, and flatten or smooth surfaces the photos show are flat or smooth, choosing that region by the scan's colour (a white card, a label). Keep real surface detail the photos confirm, including texture, stitches and edges.
 - Manufactured features are regular in the real object, so scan wobble on them is a defect. Where the photos show one, rebuild it regular: flat faces flat, straight edges straight, cylinders round, mirrored halves mirrored, and repeated features (ribs, teeth, threads, the letters of one typeface) equal and evenly spaced, with their count taken from the photos. A feature the scan lost or smeared, like a cap's ribs, is rebuilt from the photos.
 - Printed graphics, labels and colour changes are ink, not shape. Keep that surface smooth unless the photos show real relief: a raised label is a scan defect, not surface detail the photos confirm.
 - Organic and handmade surfaces (fabric, crochet, carving, clay) stay as scanned.
@@ -186,12 +183,9 @@ ${code
 - Say it plainly in the summary's first sentence, naming colours, not materials you can't confirm, for example: "Made as the original is: black letters in a wood-colour base. Prints as one piece in two colours."
 - Counterpart prints the 3MF and puts each part on a spool; never tell the person how to slice, which filament slot to use or which layer height to pick.`;
 
-const DESIGNER_CODE_RULES = `${RULE_SECTIONS.designerCopy}
+const DESIGNER_COPY_RULES = `${RULE_SECTIONS.designerCopy}
 - Give the working 3MF project as a declared input to cad_run. Use the printer MCP's instructions for editing an existing 3MF in mesh mode. Return that edited project from the final run so its 3MF, combined STL and views stay together. Counterpart copies the results.
 - Change only what the person requested. Preserve the other parts, plate placement, painted colours, print settings and all unrelated files. Never rebuild from the merged mesh or create a new project. Compare the result against the designer's original. If the edit would discard any other detail, explain the limitation and stop.`;
-
-const DESIGNER_COPY_RULES = `${RULE_SECTIONS.designerCopy}
-- The files list names a designer's 3MF project: that project is the thing being copied, and it prints with the designer's own parts, plate placement, painted colours and print settings. Change only what the person asked for, inside that project: edit its object models in place (for example re-paint or add faces with the same colour attributes the designer used, or change one object's mesh) and write the whole project, every other file unchanged, to out/touched.3mf. Never rebuild it from the merged mesh or with counterpart_make_3mf, never turn painted markings into separate parts, and never move, turn or rescale what the designer laid out. Export the merged mesh to out/touched.stl as well, for the renders. Check it against the designer's own file: everything the designer's file prints must still print. Counterpart refuses a copy whose print settings differ from the designer's file.`;
 
 const NAMED_MODEL_RULES = `${RULE_SECTIONS.namedModel}
 - When the person asks you to copy, change or print an existing model and you can't get its file (a login, a missing download), set status to failed and say which file to add. Never design a substitute for a model the person named.`;
@@ -313,13 +307,10 @@ function locatePrompt(pass: TouchupPass, instructions?: string, summary?: string
 }
 
 /**
- * The tools a pass on each engine doesn't get: the other engines'. Nov 11 (#609): a Blender pass ran cad_setup twice and
- * about twenty cad_run calls hunting for a folder the code engine would write to; a Blender pass with Fusion's tools
- * could open an unbound Fusion document without the Fusion lock. Claude Code's own rule syntax (a trailing * is a
+ * The tools a pass on each engine doesn't get: the other engines' (#609), and never the MCP's old Blender bridge. Claude Code's own rule syntax (a trailing * is a
  * prefix; checked against 2.1.322), carried in the request's --disallowedTools to every worker.
  */
 export const OTHER_ENGINES_TOOLS: Record<DesignEngine, readonly string[]> = {
-  blender: ['mcp__printer__cad_*', 'mcp__printer__fusion_mcp_*'],
   fusion: ['mcp__printer__cad_*', 'mcp__printer__blender_mcp_*'],
   code: ['mcp__printer__blender_mcp_*', 'mcp__printer__fusion_mcp_*'],
 };
@@ -332,7 +323,6 @@ export function toolBlocked(args: readonly string[], server: string, tool: strin
   return (args[flag + 1] ?? '').split(/[\s,]+/).filter(Boolean).some(rule => rule.endsWith('*') ? name.startsWith(rule.slice(0, -1)) : name === rule);
 }
 
-export const BLENDER_RULES = `${ON_ENGINE.blender}\n` + "- Reach Blender only through the printer MCP's blender_mcp_* tools. Start in the empty scene you are given, and work only with objects in the current scene (bpy.context.scene.objects).";
 /**
  * The printer MCP's own guidance for a pass: how to design for its printers and how its slicer orients, supports and
  * checks a slice. The app holds no slicer knowledge.
@@ -382,21 +372,21 @@ export function ruleSections(pass: PassRules): (keyof typeof RULE_SECTIONS)[] {
 
 /** The system rules for one pass: the core, the sections it needs, then the printer MCP's own guidance. */
 export function systemRules(pass: PassRules, guidance: DesignGuidance = {}): string {
-  const engine = pass.engine ?? 'blender', code = engine === 'code';
-  const engineName = engine === 'fusion' ? 'in Fusion through the printer MCP (only its fusion_mcp_* tools)' : code ? "with the printer MCP's code design engine" : 'using Blender through MCP';
+  const code = (pass.engine ?? 'code') === 'code';
+  const engineName = code ? "with the printer MCP's code design engine" : 'in Fusion through the printer MCP (only its fusion_mcp_* tools)';
   const text: Record<keyof typeof RULE_SECTIONS, () => string> = {
-    newDesign: () => NEW_DESIGN_RULES(engineName), captured: () => CAPTURED_RULES(code ? '' : " Use Blender's existing sculpt, modelling and modifier tools for that cleanup."),
+    newDesign: () => NEW_DESIGN_RULES(engineName), captured: () => CAPTURED_RULES,
     fitSizes: () => FIT_SIZE_RULES(code ? CODE_FIT_CHECK : ''),
-    colours: () => COLOUR_RULES(code, guidance.partColours === true), designerCopy: () => code ? DESIGNER_CODE_RULES : DESIGNER_COPY_RULES, namedModel: () => NAMED_MODEL_RULES,
+    colours: () => COLOUR_RULES(code, guidance.partColours === true), designerCopy: () => DESIGNER_COPY_RULES, namedModel: () => NAMED_MODEL_RULES,
     seats: () => SEAT_RULES(code),
   };
-  if (pass.locate) return [code ? CODE_LOCATE_CORE : BLENDER_RULES, LOCATE_RULES(code)].join('\n\n')
+  if (pass.locate) return [code ? CODE_LOCATE_CORE : FUSION_RULES, LOCATE_RULES(code)].join('\n\n')
     + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine:\n${guidance.cad.trim()}` : '');
   const topics = guidance.onDemandTool && guidance.onDemand?.length
     ? [`Use ${guidance.onDemandTool} with the matching name whenever these conditions apply.`,
         ...guidance.onDemand.map(topic => `- ${topic.name} when ${topic.when}`)].join('\n')
     : '';
-  const core = code ? CORE_RULES(CODE_RULES, EXPORT_RULES.code, 'for example cad_run keeps failing') : CORE_RULES(engine === 'fusion' ? FUSION_RULES : BLENDER_RULES);
+  const core = code ? CORE_RULES(CODE_RULES, EXPORT_RULES.code, 'for example cad_run keeps failing') : CORE_RULES(FUSION_RULES);
   return [core, ...ruleSections(pass).map(section => text[section]()), topics].filter(Boolean).join('\n\n')
     + (code && guidance.cad?.trim() ? `\n\nThe printer MCP's code design engine:\n${guidance.cad.trim()}` : '')
     + (guidance.design?.trim() ? `\n\nManufacturing guidance from the printer MCP:\n${guidance.design.trim()}` : '')
@@ -452,7 +442,7 @@ export function buildTouchupInvocation(input: {resumeSessionId?: string; pass: T
     '--tools', 'Read,WebSearch,WebFetch',
     '--allowedTools', 'Read,WebSearch,WebFetch,mcp__printer',
     // Only this pass's engine's tools. Every worker reads this flag: Claude Code itself, Codex and API workers through toolBlocked.
-    '--disallowedTools', OTHER_ENGINES_TOOLS[input.engine ?? 'blender'].join(','),
+    '--disallowedTools', OTHER_ENGINES_TOOLS[input.engine ?? 'code'].join(','),
     '--disable-slash-commands',
     '--setting-sources', '',
     '--settings', '{"disableAllHooks":true}',

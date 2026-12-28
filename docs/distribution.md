@@ -52,8 +52,7 @@ The iPhone identifiers remain `com.scantomake`, `com.scantomake.notifications`, 
 - **Printer software:** Download/Update installs npm’s latest independently of the app release.
   Add the printer in the computer app first when using this matching release pair; adding a printer
   from the phone landed later on main (#392). Printer behavior belongs in the MCPs.
-- **Cleanup workers:** independent of the signed Mac payload; follow the cleanup tools guide on
-  the beta setup page. Printing an existing STL/3MF does not require AI, Blender or scan cleanup.
+- **Design engine:** part of the printer MCP, installed by it. Printing an existing STL/3MF needs no AI and no engine.
 
 **Beta scope:** get more people testing their own printers and sending logs.
 Other printer models are the purpose of the beta, not an acceptance prerequisite. In-hand scanning

@@ -53,7 +53,6 @@ fn environments_match_the_shared_contract() {
         let expected: BTreeMap<String, String> = serde_json::from_value(case["environment"].clone()).unwrap();
         let produced: BTreeMap<String, String> = env.iter().filter(|(k, _)| k.starts_with("SCAN_TO_MAKE_AI_") || *k == "SCAN_TO_MAKE_MODEL_KEY").map(|(k, v)| (k.clone(), v.clone())).collect();
         assert_eq!(produced, expected, "{}", case["choice"]);
-        assert_eq!(env["SCAN_TO_MAKE_MODEL_STATE"], "/home/fixture/.local/share/counterpart");
         if choice.reference().is_some() {
             assert_eq!(env["HOME"], "/home/fixture");
             assert_eq!(env["PATH"], "/usr/local/bin:/usr/bin:/bin");
@@ -145,12 +144,12 @@ fn scans_convert_in_the_bundled_python_whatever_python_was_saved() {
 
 #[test]
 fn unkeyed_requests_keep_only_the_allowlisted_environment() {
-    let base: BTreeMap<String, String> = [("HOME", "/h"), ("PATH", "/p"), ("ANTHROPIC_API_KEY", "x"), ("CODEX_HOME", "/c"), ("SCAN_TO_MAKE_MODEL_STATE", "/evil")]
+    let base: BTreeMap<String, String> = [("HOME", "/h"), ("PATH", "/p"), ("ANTHROPIC_API_KEY", "x"), ("CODEX_HOME", "/c"), ("SCAN_TO_MAKE_SCAN_BLENDER", "/evil")]
         .into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let env = environment(&Choice::CodexCli, &base, &Memory::default(), &account(), &installation()).unwrap();
     assert_eq!(env.get("ANTHROPIC_API_KEY"), None);
     assert_eq!(env["CODEX_HOME"], "/c");
-    assert_eq!(env["SCAN_TO_MAKE_MODEL_STATE"], "/home/fixture/.local/share/counterpart");
+    assert_eq!(env.get("SCAN_TO_MAKE_SCAN_BLENDER"), None);
     let env = environment(&Choice::None, &base, &Memory::default(), &account(), &installation()).unwrap();
     assert_eq!(env.get("CODEX_HOME"), None);
 }
@@ -180,7 +179,7 @@ fn worker_arguments_match_the_mac_helper() {
     let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert!(valid_arguments(&args(&["check"])));
     assert!(!valid_arguments(&args(&["check", "extra"])));
-    assert!(valid_arguments(&args(&["run", "--mesh", "a"])));
+    assert!(!valid_arguments(&args(&["run", "--mesh", "a"])), "the old scan cleanup worker is gone");
     assert!(valid_arguments(&args(&["project", "/tmp/r.json"])));
     assert!(!valid_arguments(&args(&["pick"])));
     assert!(!valid_arguments(&args(&[])));
@@ -235,23 +234,13 @@ fn the_applied_build_record_round_trips_and_refuses_garbage() {
 
 #[test]
 fn modeling_and_printing_block_an_upgrade_restart() {
-    use crate::host::{cleanup_jobs_busy, objects_busy};
+    use crate::host::objects_busy;
     assert_eq!(objects_busy(&json!({"objects": [{"state": "ready"}, {"state": "touching-up"}]})), Some(true));
     assert_eq!(objects_busy(&json!({"objects": [{"state": "ready"}, {"state": "printing"}, {"state": "new"}]})), Some(true));
     assert_eq!(objects_busy(&json!({"objects": [{"state": "ready"}, {"state": "printed"}, {"state": "new"}]})), Some(false));
     assert_eq!(objects_busy(&json!({"objects": [{}]})), None);
     assert_eq!(objects_busy(&json!({"objects": [{"state": "future-active-state"}]})), None);
     assert_eq!(objects_busy(&json!({"unexpected": true})), None, "a malformed list is unknown, never idle");
-    for status in ["queued", "running"] {
-        assert_eq!(cleanup_jobs_busy(&json!({"items": [{"kind": "cleanup", "job": {"status": status}}]})), Some(true), "{status}");
-    }
-    assert_eq!(cleanup_jobs_busy(&json!({"items": [
-        {"kind": "cleanup", "job": {"status": "succeeded"}},
-        {"kind": "cleanup", "job": {"status": "failed"}},
-        {"kind": "print", "job": {"status": "running"}},
-    ]})), Some(false));
-    assert_eq!(cleanup_jobs_busy(&json!({"items": [{"kind": "cleanup", "job": {}}]})), None);
-    assert_eq!(cleanup_jobs_busy(&json!({})), None);
 }
 
 #[test]

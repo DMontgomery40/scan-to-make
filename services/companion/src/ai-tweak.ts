@@ -1,17 +1,13 @@
 import {loginModel,ModelAccessEnvironment as accessEnv} from '@scan-to-make/contracts/model-access';
 import {execFile,spawn} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
-import {createReadStream,createWriteStream,existsSync,type WriteStream} from 'node:fs';
-import {chmod,copyFile,lstat,mkdir,mkdtemp,open,readdir,readFile,realpath,rename,rm,rmdir,stat,writeFile} from 'node:fs/promises';
+import {createWriteStream,existsSync,type WriteStream} from 'node:fs';
+import {copyFile,lstat,mkdir,mkdtemp,open,readdir,readFile,rename,rm,rmdir,stat,writeFile} from 'node:fs/promises';
 import {homedir,tmpdir,userInfo} from 'node:os';
-import {dirname,isAbsolute,join,relative,resolve,sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {dirname,isAbsolute,join,relative,sep} from 'node:path';
 import {promisify} from 'node:util';
-import {materialLibrary,meshTextLines,textureMap} from './mesh-materials.js';
 
-/** David's sentence (KAN-177). The only prompt text an attempt ever receives. */
-export const AI_TWEAK_PROMPT='Look at the pictures of this, and then tweak the scan based on that.';
-export const AI_TWEAK_SCHEMA='scan-to-make.ai-tweak/0.1';
+/** The one model setting every AI job uses, and the sealed call behind Settings' "Connected" check. */
 const CHECK_PROMPT='Reply with the single word OK.';
 
 /** The companion's one model setting (journey.md §3.6). Secrets are referenced by env-var name, never stored. */
@@ -23,28 +19,15 @@ export type ModelAccess=
  /** Any server speaking the OpenAI Responses API (Codex 0.166 dropped chat completions), run through Codex. */
  |{kind:'endpoint';url:string;model:string;keyEnv?:string;reasoningEffort?:string};
 
-export interface AiTweakInput {
- /** Absolute path to the textured OBJ; its MTL and texture files are copied with it. */
- mesh:string;
- /** Optional original capture, offered to the agent as original.usdz. */
- usdz?:string;
- /** Absolute paths to close-up photos (JPEG, PNG, WebP or HEIC). */
- stills:string[];
-}
-
 export interface AiTweakOptions {
  access:ModelAccess;
- attempts?:number;
  /** Per-attempt wall clock, at most 30 minutes. */
  timeoutMs?:number;
- concurrency?:number;
  claudePath?:string;
  codexPath?:string;
  antigravityPath?:string;
  /** The login shell's PATH when the CLI was found only there; appended so its runtime (nvm's node, say) resolves. */
  searchPath?:string;
- /** Blender binary exposed to the agent as `blender` on PATH. */
- blender?:string;
  /** Python with Pillow (and pillow-heif for HEIC); its bin directory is also on the agent's PATH. */
  python?:string;
  /** Source of HOME, USER and the env var named by keyEnv. Never copied wholesale into a child. */
@@ -54,48 +37,29 @@ export interface AiTweakOptions {
  /** Claude Code reads its login from the login keychain, which only a GUI (Aqua) session can open. */
  requireGuiSession?:boolean;
  signal?:AbortSignal;
- keepWorkspaces?:boolean;
  workspaceLimitBytes?:number;
  workspaceLimitFiles?:number;
  logLimitBytes?:number;
 }
 
-export type AttemptOutcome='changed'|'unchanged'|'other-format-only'|'invalid-output'|'failed'|'auth-failed'|'needs-gui-session'|'timed-out'|'cancelled';
+export type AttemptOutcome='unchanged'|'failed'|'auth-failed'|'needs-gui-session'|'timed-out'|'cancelled';
 
-export interface FileRef {sha256:string;bytes:number}
 export interface AttemptResult {
- index:number; cli:'claude'|'codex'|'agy'; cliVersion?:string; startedAt:string; wallMs:number;
+ cliVersion?:string; startedAt:string; wallMs:number;
  exitCode:number|null; signal:string|null; outcome:AttemptOutcome; reason?:string;
- inputsModified:string[];
- /** Present when a changed OBJ bundle was collected: paths are relative to the manifest directory. */
- result?:{dir:string;obj:string;sourcePath:string;files:Record<string,FileRef>};
- alternates:string[]; otherOutputs:string[];
  finalMessage?:string;
  usage?:Record<string,unknown>;
  seal:Record<string,unknown>;
  logs:Record<string,string>;
  auth?:{refreshed:boolean;writtenBack:boolean;conflict:boolean};
 }
-export interface AiTweakManifest {
- schema:typeof AI_TWEAK_SCHEMA; prompt:string; access:Record<string,unknown>; skipped?:'access-none';
- /** One tiny sealed call made before parallel Codex attempts, so a sign-in refresh happens once. */
- warmup?:{outcome:AttemptOutcome;auth?:AttemptResult['auth']};
- inputs:Record<string,FileRef>; attempts:AttemptResult[];
-}
 
 const run=promisify(execFile);
 const MODEL=/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const EFFORT=/^(minimal|low|medium|high|xhigh|max)$/;
 const ENV_NAME=/^[A-Z_][A-Z0-9_]{0,127}$/;
-const SAFE_NAME=/^[A-Za-z0-9][A-Za-z0-9._ -]{0,127}$/;
-const MESH_EXT=/\.(glb|gltf|usdz|usd|usdc|usda|ply|stl|fbx|3mf)$/i;
 const AUTH_FAILURE=/not logged in|please run \/login|invalid api key|invalid x-api-key|authentication_error|unauthorized|\b401\b|login required|please log in|no auth credentials|sign in again|token (?:is )?expired/i;
 const DEFAULT_TIMEOUT=1800000;
-
-const sha256File=(path:string)=>new Promise<string>((ok,fail)=>{
- const hash=createHash('sha256');createReadStream(path).on('error',fail).on('data',chunk=>hash.update(chunk)).on('end',()=>ok(hash.digest('hex')));
-});
-const fileRef=async(path:string):Promise<FileRef>=>({sha256:await sha256File(path),bytes:(await stat(path)).size});
 
 /** Parse the operator/Mac-app environment contract; unknown or partial settings fail closed. */
 export function modelAccessFromEnv(env:NodeJS.ProcessEnv=process.env):ModelAccess{
@@ -120,12 +84,6 @@ export function validateAccess(access:ModelAccess){
   if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!MODEL.test(access.model))fail();
   if(access.keyEnv!==undefined&&!ENV_NAME.test(access.keyEnv))fail();
  }else if(!['none','claude-code','codex-cli','antigravity-cli'].includes(access.kind))fail();
-}
-
-/** What the manifest may record about access: kind, provider, model, endpoint host; never a key. */
-function describeAccess(access:ModelAccess):Record<string,unknown>{
- if(access.kind==='endpoint')return {kind:access.kind,host:new URL(access.url).host,model:access.model,keyEnv:access.keyEnv};
- return {...access};
 }
 
 const cliFor=(access:ModelAccess)=>access.kind==='antigravity-cli'?'agy':access.kind==='claude-code'||access.kind==='api'&&access.provider==='anthropic'?'claude':'codex';
@@ -225,99 +183,6 @@ export async function inGuiSession():Promise<boolean>{
  try{return (await run('launchctl',['managername'],{timeout:5000})).stdout.trim()==='Aqua';}catch{return false;}
 }
 
-// ---- inputs ---------------------------------------------------------------------------------
-
-interface ObjBundle {obj:string;files:string[];missing:string[];escaped:boolean;absolute:{from:string;raw:string;target:string}[]}
-
-/**
- * Resolve an OBJ's mtllib and texture references. Every path must stay inside `root` with no symlink in
- * any component. Absolute references are recorded so a copied bundle can be made relative.
- */
-async function objBundle(root:string,obj:string,limit=64):Promise<ObjBundle>{
- const files=[obj],missing:string[]=[],absolute:ObjBundle['absolute']=[];let escaped=false;
- const rootReal=await realpath(root);
- const inside=(path:string)=>{const rel=relative(root,path);return rel!==''&&!rel.startsWith('..')&&!isAbsolute(rel);};
- // The real path must equal the lexical one: a symlinked directory anywhere on the way would escape.
- const unlinked=async(path:string)=>{try{return (await realpath(path))===join(rootReal,relative(root,path));}catch{return false;}};
- if(!inside(obj)||!(await unlinked(obj)))return {obj,files,missing,escaped:true,absolute};
- // An agent's absolute paths come from its real cwd (macOS: /private/var/... for /var/...).
- const lexical=(path:string)=>path===rootReal||path.startsWith(rootReal+sep)?join(root,relative(rootReal,path)):path;
- const reference=async(from:string,name:string)=>{
-  const raw=name.replace(/\\/g,'/'),target=lexical(resolve(dirname(from),raw));
-  if(!inside(target)){escaped=true;return undefined;}
-  try{const info=await lstat(target);if(!info.isFile()){missing.push(relative(root,target));return undefined;}}
-  catch{missing.push(relative(root,target));return undefined;}
-  if(!(await unlinked(target))){escaped=true;return undefined;}
-  if(isAbsolute(raw))absolute.push({from,raw:name,target});
-  if(!files.includes(target)){if(files.length>=limit){escaped=true;return undefined;}files.push(target);}
-  return target;
- };
- // A file too large to read for references is an invalid bundle, never a texture-less valid one.
- if((await stat(obj)).size>256*1024*1024)return {obj,files,missing,escaped:true,absolute};
- // Same line and name rules as the converter check in capture-import (mesh-materials.ts).
- for(const line of meshTextLines(await readFile(obj))){
-  const name=materialLibrary(line);if(name===undefined)continue;
-  if(!name){escaped=true;continue;}
-  const mtl=await reference(obj,name);if(!mtl)continue;
-  if((await stat(mtl)).size>4*1024*1024){escaped=true;continue;}
-  for(const entry of meshTextLines(await readFile(mtl))){
-   if(!/^(map_\w+|bump|disp|decal|refl|norm)\s/i.test(entry))continue;
-   // Options such as `-clamp off` or `-bm 1.0` precede a filename that may contain spaces.
-   const map=textureMap(entry);if(!map){escaped=true;continue;}
-   await reference(mtl,map.file);
-  }
- }
- return {obj,files,missing,escaped,absolute};
-}
-
-/** Copy a bundle under `dest`, keeping layout relative to `base` and rewriting absolute references. */
-async function copyBundle(bundle:ObjBundle,base:string,dest:string){
- const target=(path:string)=>join(dest,relative(base,path));
- for(const path of bundle.files){
-  await mkdir(dirname(target(path)),{recursive:true,mode:0o700});await copyFile(path,target(path));
-  const refs=bundle.absolute.filter(ref=>ref.from===path);
-  if(!refs.length)continue;
-  let text=await readFile(target(path),'utf8');
-  for(const ref of refs)text=text.split(ref.raw).join(relative(dirname(target(path)),target(ref.target)).split(sep).join('/'));
-  await writeFile(target(path),text);
- }
-}
-
-/** Pristine inputs: the mesh bundle by its own names, the capture, and upright full-resolution JPEG stills. */
-async function prepareInputs(input:AiTweakInput,dir:string,python:string,home:string,signal?:AbortSignal){
- if(!isAbsolute(input.mesh)||!input.mesh.toLowerCase().endsWith('.obj'))throw Error('Mesh must be an absolute OBJ path');
- if(input.usdz!==undefined&&!isAbsolute(input.usdz))throw Error('USDZ must be absolute');
- if(input.stills.length>64||input.stills.some(path=>!isAbsolute(path)))throw Error('Stills must be absolute paths (at most 64)');
- await mkdir(dir,{mode:0o700});
- const meshRoot=dirname(input.mesh),bundle=await objBundle(meshRoot,input.mesh);
- if(bundle.escaped||bundle.missing.length)throw Error('Mesh bundle references missing, outside or oversized files');
- for(const file of bundle.files)if(!relative(meshRoot,file).split(sep).every(part=>SAFE_NAME.test(part)))throw Error('Unsupported mesh bundle filename');
- await copyBundle(bundle,meshRoot,dir);
- if(input.usdz)await copyFile(input.usdz,join(dir,'original.usdz'));
- if(input.stills.length){
-  const helper=fileURLToPath(new URL('../python/ai_tweak_stills.py',import.meta.url));
-  // Not -I: it implies -s, and a Pillow installed with `pip install --user` lives in the user site.
-  // -E ignores PYTHON* variables and -P keeps the script directory off sys.path; the real HOME locates the user site.
-  const args=['-E','-P',helper,'--out',dir];
-  for(const [index,path] of input.stills.entries()){
-   const name=`still_${String(index).padStart(2,'0')}_${(await sha256File(path)).slice(0,8)}.jpg`;args.push('--still',path,name);
-  }
-  await run(python,args,{timeout:300000,signal,maxBuffer:1024*1024,env:{PATH:'/usr/bin:/bin',HOME:home}});
- }
- const inputs:Record<string,FileRef>={};
- for(const name of await listFiles(dir))inputs[name]=await fileRef(join(dir,name));
- return {inputs,obj:relative(meshRoot,input.mesh)};
-}
-
-async function listFiles(root:string,prefix=''):Promise<string[]>{
- const out:string[]=[];
- for(const entry of (await readdir(join(root,prefix),{withFileTypes:true})).sort((a,b)=>a.name.localeCompare(b.name))){
-  const rel=prefix?join(prefix,entry.name):entry.name;
-  if(entry.isDirectory())out.push(...await listFiles(root,rel));else if(entry.isFile())out.push(rel);
- }
- return out;
-}
-
 // ---- process supervision ---------------------------------------------------------------------
 
 interface ProcessRow {pid:number;ppid:number;pgid:number}
@@ -346,8 +211,8 @@ async function markedProcesses(marker:string):Promise<Set<number>>{
 }
 
 /**
- * Tracks every descendant of a detached CLI, including workers that call setsid (Codex shells,
- * Blender), so none outlive the attempt: by parent links while it runs, and by an environment
+ * Tracks every descendant of a detached CLI, including workers that call setsid (Codex shells),
+ * so none outlive the attempt: by parent links while it runs, and by an environment
  * marker every descendant inherits. Tree pids are killed only if their process group is unchanged.
  */
 class Descendants {
@@ -393,58 +258,6 @@ async function workspaceUsage(root:string,limitFiles:number){
   }
  };
  await walk(root);return {bytes,files};
-}
-
-// ---- collection ------------------------------------------------------------------------------
-
-async function walkWorkspace(root:string,limitFiles:number){
- const files:string[]=[];
- const walk=async(dir:string):Promise<void>=>{
-  for(const entry of await readdir(dir,{withFileTypes:true})){
-   // Hidden folders hold agents' scratch work (.work, .scan_work); symlinks are never followed.
-   if(entry.name.startsWith('.')||entry.isSymbolicLink())continue;
-   const full=join(dir,entry.name);
-   if(entry.isDirectory())await walk(full);else if(entry.isFile()){files.push(full);if(files.length>limitFiles)throw Error('Workspace file limit');}
-  }
- };
- await walk(root);return files;
-}
-
-async function collect(workspace:string,inputs:Record<string,FileRef>,inputObj:string,resultDir:string,limitFiles:number){
- const files=await walkWorkspace(workspace,limitFiles);
- const inputShas=new Map(Object.entries(inputs).map(([name,ref])=>[name,ref.sha256]));
- const inputSignature=[...new Set([inputObj,...Object.keys(inputs).filter(name=>!name.startsWith('still_')&&name!=='original.usdz')])].map(name=>inputShas.get(name)).sort().join();
- const inputsModified:string[]=[];
- for(const [name,sha] of inputShas){
-  try{if(await sha256File(join(workspace,name))!==sha)inputsModified.push(name);}catch{inputsModified.push(name);}
- }
- const candidates:{bundle:ObjBundle;mtime:number}[]=[],alternates:string[]=[];let invalid=false;
- for(const file of files.filter(path=>path.toLowerCase().endsWith('.obj'))){
-  const bundle=await objBundle(workspace,file);
-  if(bundle.escaped||bundle.missing.length){invalid=true;continue;}
-  const shas=await Promise.all(bundle.files.map(sha256File));
-  if(shas.sort().join()===inputSignature)continue;
-  let mtime=0;for(const path of bundle.files)mtime=Math.max(mtime,(await stat(path)).mtimeMs);
-  candidates.push({bundle,mtime});
- }
- candidates.sort((a,b)=>b.mtime-a.mtime||a.bundle.obj.length-b.bundle.obj.length);
- const otherOutputs:string[]=[];
- for(const file of files)if(MESH_EXT.test(file)){
-  // A copied-but-unchanged input (a backup the agent made) is not an output.
-  const digest=await sha256File(file);if([...inputShas.values()].includes(digest))continue;otherOutputs.push(relative(workspace,file));
- }
- const chosen=candidates[0];
- for(const other of candidates.slice(1))alternates.push(relative(workspace,other.bundle.obj));
- if(!chosen)return {inputsModified,alternates,otherOutputs,outcome:(otherOutputs.length?'other-format-only':invalid?'invalid-output':'unchanged') as AttemptOutcome};
- // Preserve relative references by copying from the bundle's common ancestor.
- let common=dirname(chosen.bundle.obj);
- while(!chosen.bundle.files.every(path=>!relative(common,path).startsWith('..')))common=dirname(common);
- const copied:Record<string,FileRef>={};let total=0;
- for(const path of chosen.bundle.files){total+=(await stat(path)).size;if(total>512*1024*1024)throw Error('Result bundle too large');}
- await copyBundle(chosen.bundle,common,resultDir);
- for(const path of chosen.bundle.files){const rel=relative(common,path);copied[rel]=await fileRef(join(resultDir,rel));}
- return {inputsModified,alternates,otherOutputs,outcome:'changed' as AttemptOutcome,
-  result:{obj:relative(common,chosen.bundle.obj),sourcePath:relative(workspace,chosen.bundle.obj),files:copied}};
 }
 
 // ---- logs and seal evidence ------------------------------------------------------------------
@@ -538,14 +351,11 @@ async function logEnds(path:string,head=4*1024*1024,tail=16*1024*1024){
 
 // ---- one attempt -----------------------------------------------------------------------------
 
-interface AttemptContext {index:number;access:Exclude<ModelAccess,{kind:'none'}>;options:AiTweakOptions;inputsDir:string;inputs:Record<string,FileRef>;inputObj:string;out:string;prompt:string;collectResult:boolean;
- /** Reads the sealed folder after the run, before it is deleted (the visual pick's verdict file). */
- onFinished?:(workspace:string)=>Promise<void>}
+interface AttemptContext {access:Exclude<ModelAccess,{kind:'none'}>;options:AiTweakOptions;out:string;prompt:string}
 
 async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
- const {index,access,options,out}=ctx,started=Date.now(),cli=cliFor(access);
- const attemptDir=join(out,`attempt-${index}`),logs=join(attemptDir,'logs');await mkdir(logs,{recursive:true,mode:0o700});
- const base:AttemptResult={index,cli,startedAt:new Date(started).toISOString(),wallMs:0,exitCode:null,signal:null,outcome:'failed',inputsModified:[],alternates:[],otherOutputs:[],seal:{},logs:{}};
+ const {access,options,out}=ctx,started=Date.now(),logs=join(out,'logs');await mkdir(logs,{recursive:true,mode:0o700});
+ const base:AttemptResult={startedAt:new Date(started).toISOString(),wallMs:0,exitCode:null,signal:null,outcome:'failed',seal:{},logs:{}};
  const finish=(patch:Partial<AttemptResult>)=>({...base,...patch,wallMs:Date.now()-started});
  // Sealed folder: a fresh temp directory whose only child is the workspace. Logs live elsewhere.
  const sealedParent=await mkdtemp(join(tmpdir(),'stm-ai-')),workspace=join(sealedParent,'scan');
@@ -554,14 +364,6 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
  let authCopy:{source:string;sourceSha:string;copySha:string}|undefined;
  try{
   await mkdir(workspace,{mode:0o700});await mkdir(binDir,{mode:0o700});await mkdir(tmp,{mode:0o700});await mkdir(privateHome,{mode:0o700});
-  for(const name of Object.keys(ctx.inputs)){
-   const target=join(workspace,name);await mkdir(dirname(target),{recursive:true,mode:0o700});
-   await copyFile(join(ctx.inputsDir,name),target);await chmod(target,0o444);
-  }
-  if(options.blender && access.kind!=='antigravity-cli'){
-   if(!isAbsolute(options.blender))throw Error('Blender must be absolute');
-   await writeFile(join(binDir,'blender'),`#!/bin/sh\nexec ${JSON.stringify(options.blender)} "$@"\n`,{mode:0o700});
-  }
   let p:Plan;
   try{p=plan(access,options,binDir,tmp,codexHome,privateHome);}catch(e){
    return finish({outcome:e instanceof AccessFailure?'auth-failed':'failed',reason:(e as Error).message});
@@ -579,7 +381,7 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
   }
   let failure:Partial<AttemptResult>|undefined;
   if(p.cli==='agy'){
-   const run=await scanWithAntigravity(p,workspace,options,ctx.prompt);
+   const run=await runAntigravity(p,workspace,options,ctx.prompt);
    if('outcome' in run)failure=run;
    else{
     base.cliVersion=run.version;base.seal={model:run.model,toolCalls:run.calls};
@@ -590,20 +392,12 @@ async function attempt(ctx:AttemptContext):Promise<AttemptResult>{
   }else{
    failure=await runNativeAttempt(p,workspace,options,ctx,base,lastMessage,logs,codexHome,authCopy);
   }
-  let collected:Awaited<ReturnType<typeof collect>>|undefined;
-  if(ctx.collectResult){
-   try{collected=await collect(workspace,ctx.inputs,ctx.inputObj,join(attemptDir,'result'),options.workspaceLimitFiles??20000);}
-   catch(e){return finish({outcome:'invalid-output',reason:(e as Error).message});}
-   Object.assign(base,{inputsModified:collected.inputsModified,alternates:collected.alternates,otherOutputs:collected.otherOutputs});
-   if(collected.result)base.result={dir:relative(out,join(attemptDir,'result')),...collected.result};
-  }
-  if(ctx.onFinished&&!failure)await ctx.onFinished(workspace);
   if(failure)return finish(failure);
-  return finish({outcome:collected?.outcome??'unchanged'});
+  return finish({outcome:'unchanged'});
  }finally{
   if(authCopy)await rm(join(codexHome,'auth.json'),{force:true});
   await rm(privateDir,{recursive:true,force:true});
-  if(!options.keepWorkspaces)await rm(sealedParent,{recursive:true,force:true});
+  await rm(sealedParent,{recursive:true,force:true});
  }
 }
 
@@ -636,7 +430,7 @@ async function runNativeAttempt(p:Exclude<Plan,{cli:'agy'}>,workspace:string,opt
 
 // ACP carries events in memory. Keep the same time, workspace and owner
 // limits as a CLI attempt, without writing private conversation traces.
-async function scanWithAntigravity(p:Extract<Plan,{cli:'agy'}>,workspace:string,options:AiTweakOptions,prompt:string){
+async function runAntigravity(p:Extract<Plan,{cli:'agy'}>,workspace:string,options:AiTweakOptions,prompt:string){
  const {antigravitySession}=await import('./antigravity.js');
  const deadline=AbortSignal.timeout(options.timeoutMs??DEFAULT_TIMEOUT);
  const limit=new AbortController();
@@ -652,7 +446,7 @@ async function scanWithAntigravity(p:Extract<Plan,{cli:'agy'}>,workspace:string,
   }finally{inspecting=false;}
  },5000);
  try{
-  return await antigravitySession({...p,cwd:workspace,prompt,signal,editWorkspace:prompt!==CHECK_PROMPT});
+  return await antigravitySession({...p,cwd:workspace,prompt,signal});
  }catch(error){
   const reason=error instanceof Error?error.message:'Antigravity failed';
   const outcome:AttemptOutcome=options.signal?.aborted?'cancelled':deadline.aborted?'timed-out':/sign in/i.test(reason)?'auth-failed':'failed';
@@ -721,74 +515,16 @@ async function supervise(p:Exclude<Plan,{cli:'agy'}>,workspace:string,lastMessag
 
 // ---- public entry points ---------------------------------------------------------------------
 
-/**
- * Run N sealed attempts of David's sentence on one scan. Each attempt gets a fresh folder holding only
- * the textured scan and the photos; pristine copies stay outside it. Never throws for an attempt's
- * failure: outcomes are recorded in `<out>/ai-tweak.json` for the visual pick (KAN-184).
- */
-export async function runAiTweak(input:AiTweakInput,out:string,options:AiTweakOptions):Promise<AiTweakManifest>{
- validateAccess(options.access);
- if(!isAbsolute(out))throw Error('Output directory must be absolute');
- const attempts=options.attempts??2,timeout=options.timeoutMs??DEFAULT_TIMEOUT;
- if(!Number.isSafeInteger(attempts)||attempts<1||attempts>4)throw Error('Attempts must be 1 to 4');
- if(!Number.isSafeInteger(timeout)||timeout<1000||timeout>DEFAULT_TIMEOUT)throw Error('Timeout must be at most 30 minutes');
- await mkdir(out,{mode:0o700});
- const manifest:AiTweakManifest={schema:AI_TWEAK_SCHEMA,prompt:AI_TWEAK_PROMPT,access:describeAccess(options.access),inputs:{},attempts:[]};
- const write=()=>writeFile(join(out,'ai-tweak.json'),JSON.stringify(manifest,null,1)+'\n',{mode:0o600});
- if(options.access.kind==='none'){manifest.skipped='access-none';await write();return manifest;}
- const access=options.access,inputsDir=join(out,'inputs');
- const prepared=await prepareInputs(input,inputsDir,options.python??'python3',(options.env??process.env).HOME||homedir(),options.signal);
- manifest.inputs=prepared.inputs;
- const concurrency=Math.min(attempts,Math.max(1,options.concurrency??attempts));
- if(access.kind==='codex-cli'&&concurrency>1){
-  // ChatGPT refresh tokens rotate: two attempts refreshing the same copied token leave only one valid
-  // lineage. A single tiny call first refreshes (and writes back) if needed; the attempts then start fresh.
-  const warm=await mkdtemp(join(tmpdir(),'stm-ai-warm-'));
-  try{
-   const result=await attempt({index:0,access,options:{...options,timeoutMs:Math.min(timeout,300000)},inputsDir:warm,inputs:{},inputObj:'',out:warm,prompt:CHECK_PROMPT,collectResult:false});
-   manifest.warmup={outcome:result.outcome,auth:result.auth};
-  }catch{manifest.warmup={outcome:'failed'};}
-  finally{await rm(warm,{recursive:true,force:true});}
- }
- const queue=Array.from({length:attempts},(_,i)=>i+1),results:AttemptResult[]=[];
- const workers=Array.from({length:concurrency},async()=>{
-  for(let next=queue.shift();next!==undefined;next=queue.shift()){
-   const index=next;
-   results.push(await attempt({index,access,options,inputsDir,inputs:prepared.inputs,inputObj:prepared.obj,out,prompt:AI_TWEAK_PROMPT,collectResult:true}).catch(e=>({
-    index,cli:cliFor(access),startedAt:new Date().toISOString(),wallMs:0,exitCode:null,signal:null,outcome:'failed' as const,
-    reason:`Attempt could not run: ${(e as Error).message}`.slice(0,500),inputsModified:[],alternates:[],otherOutputs:[],seal:{},logs:{}})));
-  }
- });
- await Promise.all(workers);
- manifest.attempts=results.sort((a,b)=>a.index-b.index);await write();return manifest;
-}
-
-/**
- * A sealed run with a caller-written prompt and files, for the visual pick's judge (KAN-184). It is a
- * separate entry point on purpose: runAiTweak can only ever send David's sentence.
- */
-export async function runSealedTask(task:{access:ModelAccess;prompt:string;inputsDir:string;out:string;
- onFinished:(workspace:string)=>Promise<void>},options:Omit<AiTweakOptions,'access'>):Promise<AttemptResult|undefined>{
- validateAccess(task.access);
- if(task.access.kind==='none')return undefined;
- if(!task.prompt.trim()||task.prompt===AI_TWEAK_PROMPT)throw Error('A sealed task needs its own prompt');
- const inputs:Record<string,FileRef>={};
- for(const name of await listFiles(task.inputsDir))inputs[name]=await fileRef(join(task.inputsDir,name));
- await mkdir(task.out,{recursive:true,mode:0o700});
- return attempt({index:1,access:task.access,options:{...options,access:task.access},inputsDir:task.inputsDir,inputs,inputObj:'',out:task.out,
-  prompt:task.prompt,collectResult:false,onFinished:task.onFinished});
-}
-
-/** The Mac app's "Connected" check: one tiny sealed call through the same route, no scan involved. */
+/** The app's "Connected" check: one tiny sealed call through the saved AI choice. */
 export async function checkModelAccess(options:AiTweakOptions):Promise<{ok:boolean;outcome:AttemptOutcome|'skipped';reason?:string;cliVersion?:string;seal?:Record<string,unknown>}>{
  validateAccess(options.access);
  if(options.access.kind==='none')return {ok:false,outcome:'skipped'};
  const out=await mkdtemp(join(tmpdir(),'stm-ai-check-'));
  try{
-  const result=await attempt({index:1,access:options.access,options:{...options,timeoutMs:Math.min(options.timeoutMs??120000,300000)},inputsDir:out,inputs:{},inputObj:'',out,prompt:CHECK_PROMPT,collectResult:false});
+  const result=await attempt({access:options.access,options:{...options,timeoutMs:Math.min(options.timeoutMs??120000,300000)},out,prompt:CHECK_PROMPT});
   const ok=result.exitCode===0&&/\bOK\b/i.test(result.finalMessage??'')&&!['auth-failed','needs-gui-session','timed-out','cancelled','failed'].includes(result.outcome);
   return {ok,outcome:result.outcome,reason:result.reason,cliVersion:result.cliVersion,seal:result.seal};
  }finally{await rm(out,{recursive:true,force:true});}
 }
 
-export const aiTweakInternals={objBundle,collect,plan,returnCodexAuth,sink};
+export const aiTweakInternals={attempt,plan,returnCodexAuth,sink};

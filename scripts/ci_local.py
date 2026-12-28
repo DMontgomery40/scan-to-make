@@ -401,7 +401,7 @@ def run_linux(spec, workspace, directory, host):
         subprocess.run(['scp', '-q', host+':'+remote+'/result/result.json', host+':'+remote+'/result/*.log', host+':'+remote+'/worker.log', str(evidence)+'/'],
             check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     finally:
-        # The job folder holds node_modules, venvs and Blender links; never leave it on the box.
+        # The job folder holds node_modules and venvs; never leave it on the box.
         subprocess.run(['ssh', host, 'rm -rf -- '+q(remote)], check=False)
     result_file = evidence / 'result.json'
     if not result_file.exists(): raise RuntimeError('Linux job on '+host+' returned no result (exit '+str(completed.returncode)+'); see '+str(evidence))
@@ -410,7 +410,7 @@ def run_linux(spec, workspace, directory, host):
 
 
 def collect_mac_evidence(host, remote, destination):
-    # RUNNER_TEMP contains Python environments, Blender and Xcode derived data.
+    # RUNNER_TEMP contains Python environments and Xcode derived data.
     # Keep those on the host; only transfer command logs and the atomic result.
     destination.mkdir(parents=True, exist_ok=True)
     subprocess.run(['scp', host+':'+remote+'/result/result.json',

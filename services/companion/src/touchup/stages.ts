@@ -1,7 +1,7 @@
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {dirname} from 'node:path';
-import type {DesignEngine} from './invocation.js';
+import type {DesignEngine, SavedEngine} from './invocation.js';
 
 export type StageId = 'building' | 'preparing' | 'working' | 'saving';
 export type PassKind = 'fit' | 'copy' | 'published';
@@ -18,7 +18,7 @@ const SAMPLES = 20;
 export function stageWords(id: StageId, engine: DesignEngine, kind: PassKind): string {
   switch (id) {
     case 'building': return 'Building the model from your photos';
-    case 'preparing': return kind === 'published' ? 'Reading the model page' : engine === 'fusion' ? 'Getting Fusion ready' : engine === 'code' ? 'Getting the design engine ready' : 'Getting Blender ready';
+    case 'preparing': return kind === 'published' ? 'Reading the model page' : engine === 'fusion' ? 'Getting Fusion ready' : 'Getting the design engine ready';
     case 'working': return kind === 'published' ? "Getting the designer's file" : kind === 'fit' ? 'Designing it' : 'Fixing the scan';
     case 'saving': return 'Saving the result';
   }
@@ -67,12 +67,12 @@ export class PassTimings {
     } catch { this.#state = {}; }
     return this.#state;
   }
-  async typical(kind: PassKind, engine: DesignEngine): Promise<Record<StageId, number>> {
+  async typical(kind: PassKind, engine: SavedEngine): Promise<Record<StageId, number>> {
     const samples = await this.samples(kind, engine), defaults = STAGE_DEFAULT_SEC[kind];
     return Object.fromEntries((Object.keys(defaults) as StageId[]).map(id => [id, samples[id].length ? Math.round(median(samples[id])) : defaults[id]])) as Record<StageId, number>;
   }
   /** The recorded durations behind `typical`, per stage, oldest first: what a stage past its typical time reads (#859). */
-  async samples(kind: PassKind, engine: DesignEngine): Promise<Record<StageId, number[]>> {
+  async samples(kind: PassKind, engine: SavedEngine): Promise<Record<StageId, number[]>> {
     const state = await this.#load();
     return Object.fromEntries((Object.keys(STAGE_DEFAULT_SEC[kind]) as StageId[]).map(id => [id, [...(state[`${kind}:${engine}:${id}`] ?? [])]])) as Record<StageId, number[]>;
   }

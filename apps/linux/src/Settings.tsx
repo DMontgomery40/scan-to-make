@@ -277,11 +277,6 @@ function Models() {
       <hr />
       <h3>Design engine</h3>
       <CodeEngine />
-      <p>
-        Without the code design engine, Blender is launched by your printer MCP
-        when a pass needs it. Autodesk Fusion is unavailable on Linux.
-      </p>
-      <Blender />
     </>
   );
 }
@@ -529,7 +524,7 @@ export function ModelAccess() {
     </>
   );
 }
-/** The printer MCP's code design engine: its cad_status, and Set Up (cad_setup), run by the companion. */
+/** The printer MCP's code design engine: its cad_status, and Set Up or Take Out (cad_setup), run by the companion. */
 function CodeEngine() {
   const [view, setView] = useState<CodeEngineView>();
   const [error, setError] = useState("");
@@ -561,6 +556,15 @@ function CodeEngine() {
           {row.action}
         </Action>
       )}
+      {row.takeOut && (
+        <Action
+          run={async () =>
+            setView((await call<{ cad: CodeEngineView }>("cad.setup", { remove: true })).cad)
+          }
+        >
+          Take Out
+        </Action>
+      )}
       {row.result && (
         <p className={row.result.ok ? undefined : "notice"}>
           {row.result.message}
@@ -568,68 +572,13 @@ function CodeEngine() {
       )}
       {row.result?.suggestion && <p>{row.result.suggestion}</p>}
       <p>
-        Designs new parts and cleans up scans as a script, without opening
-        Blender, and a later change starts from that script. It runs inside{" "}
-        {view?.server ?? "your printer MCP"} on this computer; Set Up downloads
-        it there. Printing an existing model never needs it.
+        Designs new parts and cleans up scans as a script, and a later change
+        starts from that script. It runs inside{" "}
+        {view?.server ?? "your printer MCP"} on this computer, and Counterpart
+        sets it up by itself. Take Out frees its space: your designs stay, and
+        it stays out until you press Set Up. Printing an existing model never
+        needs it.
       </p>
-      {error && <p className="notice">{error}</p>}
-    </>
-  );
-}
-function Blender() {
-  const [status, setStatus] = useState<{
-    state: string;
-    message: string;
-    canUpdate: boolean;
-  }>();
-  const [error, setError] = useState("");
-  const read = async () =>
-    setStatus(
-      (await call<{ blender: NonNullable<typeof status> }>("blender.status"))
-        .blender,
-    );
-  useEffect(() => {
-    void read().catch((e) => setError(String(e)));
-  }, []);
-  useEffect(() => {
-    if (!["checking", "updating"].includes(status?.state ?? "")) return;
-    const timer = setInterval(
-      () => void read().catch((e) => setError(String(e))),
-      1500,
-    );
-    return () => clearInterval(timer);
-  }, [status?.state]);
-  return (
-    <>
-      <Action
-        run={async () =>
-          setStatus(
-            (
-              await call<{ blender: NonNullable<typeof status> }>(
-                "blender.check",
-              )
-            ).blender,
-          )
-        }
-      >
-        Check Blender setup
-      </Action>
-      <Action
-        disabled={!status?.canUpdate}
-        run={async () =>
-          setStatus(
-            (
-              await call<{ blender: NonNullable<typeof status> }>(
-                "blender.update",
-              )
-            ).blender,
-          )
-        }
-      >
-        Repair Blender add-on
-      </Action>
-      {status && <p>{status.message}</p>}
       {error && <p className="notice">{error}</p>}
     </>
   );
