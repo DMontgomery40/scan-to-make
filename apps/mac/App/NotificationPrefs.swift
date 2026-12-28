@@ -137,6 +137,14 @@ enum LoginRegistrationAction: Equatable {
         default: return .unavailable
         }
     }
+
+    /// Whether `CompanionSettingsModel.apply` should query `SMAppService.mainApp.status`.
+    /// Steady-state 30 s settings polls with an unchanged value skip the synchronous
+    /// `backgroundtaskmanagementd` XPC; initial loads, changes, explicit saves, and active
+    /// retries still reconcile.
+    static func shouldReconcile(previous: Bool?, current: Bool, explicitWrite: Bool, needsRetry: Bool) -> Bool {
+        explicitWrite || needsRetry || previous != current
+    }
 }
 
 /// The first time the companion keeps settings, this Mac's own choices go up to it.

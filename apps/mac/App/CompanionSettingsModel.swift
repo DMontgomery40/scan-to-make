@@ -20,6 +20,7 @@ import ControlKit
     @Published var problem: String?
     private var readAt: Date?
     private var lastAIOutcome: String?
+    private var loginNeedsReconcile = false
     private lazy var phoneFusion = PhoneFusionSetup(
         report: { [weak self] in
             guard let self else { return }
@@ -97,7 +98,7 @@ import ControlKit
         defer { saving = false }
         problem = nil
         do {
-            apply(try await ControlClient(socketPath: socket).setSettings(patch))
+            apply(try await ControlClient(socketPath: socket).setSettings(patch), reconcileLogin: true)
             return true
         } catch let error as ControlRemoteError where !error.message.isEmpty {
             problem = error.message
@@ -119,21 +120,33 @@ import ControlKit
     }
 
     /// Makes this Mac match the settings.
-    func apply(_ new: CompanionSettings) {
-        settings = new
+    func apply(_ new: CompanionSettings, reconcileLogin: Bool = false) {
+        let previous = settings
+        if previous != new { settings = new }
         // Follow the companion's switches while it keeps them; an older companion's answer clears them, so the switches
         // Settings shows (this Mac's own) are the ones that count.
-        NotificationPrefs().types = new.notificationsMac
-        if let level = new.milestones.flatMap(ProgressNotifications.init(milestones:)), NotificationPrefs().progress != .off {
-            NotificationPrefs().progress = level
+        let prefs = NotificationPrefs()
+        if prefs.types != new.notificationsMac { prefs.types = new.notificationsMac }
+        if let level = new.milestones.flatMap(ProgressNotifications.init(milestones:)), prefs.progress != .off, prefs.progress != level {
+            prefs.progress = level
         }
         if let general = new.general {
             if let showInDock = general.showInDock, showInDock != DockIcon.shown {
                 UserDefaults.standard.set(showInDock, forKey: DockIcon.key)
                 DockIcon.apply()
             }
-            if let keepAwake = general.keepAwake { EventRelay.shared.awake.allowed = keepAwake }
-            if let openAtLogin = general.openAtLogin { applyLogin(openAtLogin) }
+            if let keepAwake = general.keepAwake, EventRelay.shared.awake.allowed != keepAwake {
+                EventRelay.shared.awake.allowed = keepAwake
+            }
+            if let openAtLogin = general.openAtLogin,
+               LoginRegistrationAction.shouldReconcile(
+                   previous: previous?.general?.openAtLogin,
+                   current: openAtLogin,
+                   explicitWrite: reconcileLogin,
+                   needsRetry: loginNeedsReconcile
+               ) {
+                applyLogin(openAtLogin)
+            }
         }
         // A Test from the phone that needs the sign-in to finish here: show it on this Mac, once.
         if new.aiCheckOutcome != lastAIOutcome {
@@ -144,18 +157,35 @@ import ControlKit
 
     /// Open at login, for the installed app only (a test or design variant never registers itself).
     private func applyLogin(_ on: Bool) {
-        UserDefaults.standard.set(!on, forKey: "openAtLoginOff")
-        guard Installation(bundle: .main).variant.isEmpty else { return }
+        let desiredOff = !on
+        if (UserDefaults.standard.object(forKey: "openAtLoginOff") as? Bool) != desiredOff {
+            UserDefaults.standard.set(desiredOff, forKey: "openAtLoginOff")
+        }
+        guard Installation(bundle: .main).variant.isEmpty else {
+            loginNeedsReconcile = false
+            return
+        }
         do {
             switch LoginRegistrationAction.resolve(on: on, status: SMAppService.mainApp.status) {
-            case .none: break
-            case .register: try SMAppService.mainApp.register()
-            case .unregister: try SMAppService.mainApp.unregister()
-            case .approvalRequired: problem = "Allow Counterpart in System Settings → General → Login Items."
-            case .unavailable: problem = "Counterpart couldn't check its login setting. Try again from Settings on this Mac."
+            case .none:
+                loginNeedsReconcile = false
+                if problem == LoginRegistrationAction.approvalLine { problem = nil }
+            case .register:
+                try SMAppService.mainApp.register()
+                loginNeedsReconcile = false
+            case .unregister:
+                try SMAppService.mainApp.unregister()
+                loginNeedsReconcile = false
+            case .approvalRequired:
+                loginNeedsReconcile = true
+                problem = LoginRegistrationAction.approvalLine
+            case .unavailable:
+                loginNeedsReconcile = true
+                problem = "Counterpart couldn't check its login setting. Try again from Settings on this Mac."
             }
         } catch {
-            problem = "Allow Counterpart in System Settings → General → Login Items."
+            loginNeedsReconcile = true
+            problem = LoginRegistrationAction.approvalLine
         }
     }
 
