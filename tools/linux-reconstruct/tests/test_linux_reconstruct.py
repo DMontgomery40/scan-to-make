@@ -1,7 +1,7 @@
 """Unit checks for linux-reconstruct: schemas, scale math, mesh handling,
 CLI exit paths that need no COLMAP/OpenMVS. Run: python3 -m unittest
 discover -s tests (from tools/linux-reconstruct). The USDZ check runs only
-when usd-core is importable.
+when lightusd is importable.
 """
 import hashlib
 import json
@@ -484,13 +484,13 @@ class CliPaths(unittest.TestCase):
 
 
 try:
-    import pxr  # noqa: F401
-    HAVE_PXR = True
+    import lightusd  # noqa: F401
+    HAVE_USD = True
 except ImportError:
-    HAVE_PXR = False
+    HAVE_USD = False
 
 
-@unittest.skipUnless(HAVE_PXR, "usd-core not installed")
+@unittest.skipUnless(HAVE_USD, "lightusd not installed")
 class UsdzExport(unittest.TestCase):
     def test_exported_usdz_is_metric_and_valid(self):
         import usd_export
@@ -507,6 +507,25 @@ class UsdzExport(unittest.TestCase):
             usd_export.export_usdz(box_mesh(size=(2.0, 1.0, 3.0)), usdc, usdz)
             vertices, faces = usd_export.read_usdz_mesh(usdz)
             self.assertEqual((len(vertices), len(faces)), (8, 12))
+
+    def test_read_usdz_mesh_applies_single_axis_ops(self):
+        # LightUSD's own world_transform() ignores these, which would measure the wrong shape.
+        import usd_export
+        with tempfile.TemporaryDirectory() as d:
+            source = Path(d) / "m.usda"
+            source.write_text("""#usda 1.0
+def Mesh "M"
+{
+    point3f[] points = [(1, 2, 3), (2, 2, 3), (1, 3, 3)]
+    int[] faceVertexCounts = [3]
+    int[] faceVertexIndices = [0, 1, 2]
+    double xformOp:translateX = 3
+    float xformOp:scaleZ = 2
+    uniform token[] xformOpOrder = ["xformOp:translateX", "xformOp:scaleZ"]
+}
+""")
+            vertices, _ = usd_export.read_usdz_mesh(source)
+            self.assertEqual(vertices, [(4.0, 2.0, 6.0), (5.0, 2.0, 6.0), (4.0, 3.0, 6.0)])
 
     def test_qualify_gates_then_scales_by_measurement(self):
         import usd_export

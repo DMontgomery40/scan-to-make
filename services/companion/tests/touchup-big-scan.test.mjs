@@ -10,11 +10,11 @@ import {DEFAULT_CAPTURE_LIMITS} from '../dist/capture-import.js';
 import {tempDir} from './support/temp.mjs';
 
 // #852: David's DAD scan, rebuilt on his Mac at full detail, was 200.9 MB; the capture converter reads 32 MiB, so every
-// big scan went to Fusion or Blender. These run the real converter (python with usd-core, as capture-converter-real
+// big scan went to Fusion or Blender. These run the real converter (python with lightusd, as capture-converter-real
 // does) on the same object packaged small and over the limit.
 const python = process.env.CAPTURE_TEST_PYTHON ?? 'python3';
-// The real converter needs usd-core (pxr); without it this is skipped, not failed (review of #853, P3-1).
-const hasPxr = spawnSync(python, ['-c', 'import pxr, PIL'], {stdio: 'ignore'}).status === 0;
+// The real converter needs lightusd + Pillow; without them this is skipped, not failed (review of #853, P3-1).
+const hasUsd = spawnSync(python, ['-c', 'import lightusd, PIL'], {stdio: 'ignore'}).status === 0;
 const makeRebuild = fileURLToPath(new URL('../../../tools/capture-mesh-convert/make_rebuild_fixture.py', import.meta.url));
 const handoff = {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}};
 const text = value => ({content: [{type: 'text', text: JSON.stringify(value)}]});
@@ -57,7 +57,7 @@ async function codePass(scan, root) {
   return {result, seen, activity};
 }
 
-test('a Mac rebuild over the converter\'s limit is designed on the code engine, at the same size as a small scan of the same object (#852)', {skip: hasPxr ? false : 'usd-core (pxr) is not installed for CAPTURE_TEST_PYTHON'}, async t => {
+test('a Mac rebuild over the converter\'s limit is designed on the code engine, at the same size as a small scan of the same object (#852)', {skip: hasUsd ? false : 'lightusd + Pillow not installed for CAPTURE_TEST_PYTHON'}, async t => {
   const root = await tempDir('touchup-big-scan-');
   const small = join(root, 'small', 'scan.usdz'), big = join(root, 'big', 'scan.usdz');
   await promisify(execFile)('mkdir', ['-p', join(root, 'small'), join(root, 'big')]);

@@ -139,7 +139,7 @@ the same command: its incomplete owned revision directory is removed on failure.
 The helper uses `git archive` of the resolved commit, so uncommitted files and
 credentials are not copied. It retains the source archive and original LICENSE
 files, creates a private venv, and installs the existing exact requirement pins
-(`usd-core`, Pillow, and `pillow-heif`) as wheels directly from PyPI, without a pip
+(`lightusd`, Pillow, and `pillow-heif`) as wheels directly from PyPI, without a pip
 cache or global package changes. `python-install.json` records downloaded wheel
 URLs/hashes; `installation.json` records the source archive hash, commit and runtime
 versions. No worker or wheel is copied into the signed app.

@@ -12,7 +12,7 @@ sys.path.insert(0,str(ROOT))
 from host import Worker
 
 
-@unittest.skipUnless(os.environ.get('BLENDER') and importlib.util.find_spec('pxr') and importlib.util.find_spec('PIL'),
+@unittest.skipUnless(os.environ.get('BLENDER') and importlib.util.find_spec('lightusd') and importlib.util.find_spec('PIL'),
                      'converter bridge needs BLENDER and existing converter requirements')
 class ConverterBridgeTests(unittest.TestCase):
     def test_merged_converter_assets_feed_texture_sampling(self):

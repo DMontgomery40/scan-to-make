@@ -14,7 +14,7 @@ from pipeline import check_input  # noqa: E402
 from convert import convert  # noqa: E402
 
 
-# Python with usd-core maps about 0.5 GB before reading anything; a 200 MB rebuild peaks well under 1 GB.
+# A 200 MB rebuild peaks well under 1 GB.
 MAX_ADDRESS_BYTES = 4 * 1024 * 1024 * 1024
 
 

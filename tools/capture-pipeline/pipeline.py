@@ -169,7 +169,7 @@ def main(argv=None):
     ap.add_argument("--held-out", type=_held, action="append", required=True, help="axis=mm, e.g. x=80")
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--report", help="write JSON report here (default: stdout)")
-    ap.add_argument("--python", default=sys.executable, help="interpreter with usd-core for the converter")
+    ap.add_argument("--python", default=sys.executable, help="interpreter with lightusd for the converter")
     ap.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES)
     ap.add_argument("--max-entries", type=int, default=DEFAULT_MAX_ENTRIES)
     ap.add_argument("--max-uncompressed-bytes", type=int, default=DEFAULT_MAX_UNCOMPRESSED)

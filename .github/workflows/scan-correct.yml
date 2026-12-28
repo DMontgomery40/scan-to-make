@@ -62,7 +62,7 @@ jobs:
         run: |
           "$BLENDER" --version
           test -x "$BLENDER"
-          python -c 'from pxr import Usd; from PIL import Image; import pillow_heif; print(Usd.GetVersion(), Image.__version__, pillow_heif.__version__)'
+          python -c 'import lightusd; from PIL import Image; import pillow_heif; print("lightusd-" + lightusd.__version__, Image.__version__, pillow_heif.__version__)'
           python -m py_compile tools/scan-correct/*.py tools/scan-correct/tests/*.py
       - name: Run all synthetic Blender and adapter tests (no skips)
         run: |
