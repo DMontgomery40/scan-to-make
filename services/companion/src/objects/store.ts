@@ -8,7 +8,7 @@ import {retainAttempts, migrateProjectVersions, migrationBytes, freeBytes} from 
 export interface VersionsMigrationReport {migrated: string[]; skipped: {id: string; reason: string}[]; failed: {id: string; reason: string}[]}
 import type {TouchupActivity, TouchupChange, WorkerLimit} from '../touchup/runner.js';
 import type {PassStage} from '../touchup/stages.js';
-import type {DesignEngine} from '../touchup/invocation.js';
+import type {SavedEngine} from '../touchup/invocation.js';
 import type {Ask} from '@scan-to-make/contracts/counterpart';
 import type {ReconstructionReview} from '@scan-to-make/contracts/reconstruction';
 import type {PrintLive, PrintMonitor, PrintSettings, ProjectPreferences} from '@scan-to-make/contracts/counterpart';
@@ -96,8 +96,8 @@ export interface ObjectPass {
   stages?: PassStage[];
   /** While it runs: time left from the stages' typical durations. */
   estimate?: {remainingSec: number; endsAtMs: number};
-  engine?: DesignEngine;
-  /** Why a design pass used Blender when Fusion or the code engine was wanted. */
+  engine?: SavedEngine;
+  /** Why a design pass used another engine than the one wanted. */
   engineNote?: string;
   /**
    * #788: this pass's result was a draft (the code engine's last valid run, no run made final), with the printer MCP's
@@ -267,7 +267,7 @@ export interface StmObject {
     seats?: import('./seats.js').Seat[];
     /** The designer's supports choice for this model, sent to the slicer as it is. */
     supports?: import('../touchup/runner.js').TouchupSupports;
-    engine?: DesignEngine;
+    engine?: SavedEngine;
     /**
      * The design source a pass keeps for the next "Ask for changes", relative paths: Fusion's `design.f3d` and
      * `parameters.json`, or a code design's script, parameters, input snapshots and STEP.
@@ -347,6 +347,8 @@ function immutable(value: unknown) {
 
 function parse(text: string): StmObject {
   const object = JSON.parse(text) as StmObject & {plate?: unknown};
+  // Blender was an engine choice once. Such a project goes on with the automatic one.
+  if ((object.preferences?.designEngine as string | undefined) === 'blender') object.preferences!.designEngine = 'auto';
   // Legacy plate observations are never shown again.
   if ('plate' in object) delete object.plate;
   return object;

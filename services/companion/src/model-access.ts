@@ -10,7 +10,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ControlFailure} from './local-control-protocol.js';
 import {ModelPreferenceSchema,ModelAccessRecordSchema,type ModelAccessCheck,type ModelAccessRecord} from './model-access-protocol.js';
-import {createModelWorker,type ModelWorker,type ModelWorkerOptions} from './model-access-worker.js';
+import {createModelWorker,type ModelWorker} from './model-access-worker.js';
 
 async function writeRecord(path:string,record:ModelAccessRecord,createOnly=false,signal?:AbortSignal) {
   const temporary = path+'.'+randomUUID();
@@ -147,18 +147,6 @@ export class ModelAccessService {
    */
   claudeWorker():ProjectWorker|undefined {
     return this.record.choice.kind === 'claude-code' ? this.projectWorker() : undefined;
-  }
-  cleanupSnapshot() {
-    const choice = structuredClone(this.record.choice);
-    const access:import('./ai-tweak.js').ModelAccess = choice.kind === 'api'
-      ? {kind:choice.kind,provider:choice.provider,model:choice.model,keyEnv:'SCAN_TO_MAKE_MODEL_KEY'}
-      : choice.kind === 'endpoint' ? {kind:choice.kind,url:choice.url,model:choice.model,...(choice.keychainRef?{keyEnv:'SCAN_TO_MAKE_MODEL_KEY'}:{})} : choice;
-    return {access,revision:this.record.revision,worker:(args:string[],options:ModelWorkerOptions = {})=>this.worker(choice,['run',...args],options)};
-  }
-  /** Cleanup job integration: one immutable selection per invocation. Secrets are
-   * resolved by the app at spawn, never copied into the companion environment. */
-  run(args:string[],options:ModelWorkerOptions = {}) {
-    return this.worker(structuredClone(this.record.choice),['run',...args],options);
   }
   async close() {
     this.#closing.abort();

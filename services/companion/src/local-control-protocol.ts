@@ -70,9 +70,6 @@ const printChoices = {
 const oneColour = (args: {filament?: unknown; colour?: unknown}) => !(args.filament && args.colour);
 
 export const parameters = {
-  'blender.status': empty,
-  'blender.check': empty,
-  'blender.update': empty,
   'printer.check': z.strictObject({start:z.boolean().default(false)}),
   'modelAccess.get': empty,
   'modelAccess.set': z.strictObject({expectedRevision:z.uuid(),choice:ModelPreferenceSchema}),
@@ -93,7 +90,7 @@ export const parameters = {
   'nearby.answer': z.strictObject({id: z.uuid(), allow: z.boolean()}),
   'confirmations.list': empty,
   'confirmations.answer': z.strictObject({id: z.uuid(), answer}),
-  'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'blender', 'bambu-studio', 'orca'])})
+  'doors.prepare': z.strictObject({projectId: projectId.optional(), handoffId: z.uuid().optional(), door: z.enum(['finder', 'bambu-studio', 'orca'])})
     .refine(p => (p.projectId === undefined) !== (p.handoffId === undefined)),
   'objects.list': z.strictObject({since: z.string().regex(/^[a-f0-9]{64}$/).optional()}),
   'objects.printers': empty,

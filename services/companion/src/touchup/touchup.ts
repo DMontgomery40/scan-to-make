@@ -4,12 +4,11 @@ import {randomUUID} from 'node:crypto';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {PrinterMcpClient, currentDesignFacts, readDesignInfo, readDesignFacts, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
-import {defaultBlenderLaunch, ensureBlenderMcp, resetBlenderScene, stopOwnedBlender} from './blender.js';
 import {prepareTouchupPass, type TouchupPass} from './inputs.js';
-import {buildTouchupInvocation, type DesignEngine, type DesignGuidance, type ScanFrame, type TouchupInvocation} from './invocation.js';
+import {buildTouchupInvocation, type DesignEngine, type SavedEngine, type DesignGuidance, type ScanFrame, type TouchupInvocation} from './invocation.js';
 import {codeEngineNotSetUp, codeEngineState, codeEngineUnreadableScan, copyDesign, FUSION_NOT_RESPONDING, isCodeDesign, passCadDir, passDesignDir, type DesignSource} from './code-engine.js';
 import {CaptureConversionError, convertScanMesh, createCaptureConverter, publicConversionReason} from '../capture-converter.js';
-import {toolErrorText} from './blender.js';
+import {toolErrorText} from './tool-error.js';
 import {runTouchupWorker, publicTouchupText, type TouchupProgress, type TouchupResult} from './runner.js';
 import {DESIGNER_FILE_REBUILT, designerEditProblem} from './designer-file.js';
 import {mcpPackageName} from '../printing/print-settings.js';
@@ -21,7 +20,7 @@ interface DesignSpare {
 }
 export interface TouchupInput {
   /** The previous attempt's session, with the engine it worked in: continued only by a pass on that engine. */
-  resume?: {sessionId: string; passDir: string; sessionCwd?: string; photos?: string[]; engine?: DesignEngine};
+  resume?: {sessionId: string; passDir: string; sessionCwd?: string; photos?: string[]; engine?: SavedEngine};
   worker?: import('./runner.js').ProjectWorker;
   root: string;
   objectId: string;
@@ -51,7 +50,7 @@ export interface TouchupInput {
    * code engine by default. A desktop app is never a recovery step for a failed code pass.
    */
   kind?: 'fit' | 'copy';
-  /** The project's own engine choice (Blender or Fusion), which wins over the automatic one. */
+  /** The project's own engine choice, which wins over the automatic one. */
   preferredEngine?: DesignEngine;
   /** The current design source, so a change starts from it: Fusion's archive and parameters, or a code design's script and parameters. */
   design?: DesignSource;
@@ -66,15 +65,11 @@ export interface TouchupInput {
 export interface EngineChoice {engine: DesignEngine; note?: string; documentId?: string}
 type PassClient = Pick<PrinterMcpClient, 'connect' | 'callTool' | 'close' | 'hasTool' | 'getTool'> & Partial<Pick<PrinterMcpClient, 'prompt'>>;
 export interface TouchupDeps {
-  ensureBlender?: () => Promise<unknown>;
-  resetScene?: (client: ReturnType<NonNullable<TouchupDeps['client']>>, signal?: AbortSignal) => Promise<void>;
-  stopBlender?: typeof stopOwnedBlender;
   client?: (handoff: PrinterHandoffConfig) => PassClient;
   prepare?: typeof prepareTouchupPass;
   /** The printer MCP's own design and slicing guidance for this pass, if it serves them. */
   guidance?: (handoff: PrinterHandoffConfig, signal?: AbortSignal) => Promise<DesignGuidance | undefined>;
   run?: (inv: TouchupInvocation, pass: TouchupPass, opts: Parameters<typeof runTouchupWorker>[2]) => Promise<TouchupResult>;
-  lockPath?: string;
   fusionLockPath?: string;
   /** Code passes take turns across companion processes: the printer MCP's engine runs one job at a time. */
   codeLockPath?: string;
@@ -82,11 +77,9 @@ export interface TouchupDeps {
   convertCapture?: (source: string, outDir: string, signal?: AbortSignal) => Promise<{files: string[]; frame: ScanFrame}>;
 }
 
-/** One Blender, one scene: touch-ups run strictly one at a time, within this process (queue) and across processes (lock file). */
+/** Passes run strictly one at a time, within this process (queue) and across processes (lock file). */
 let queue: Promise<unknown> = Promise.resolve();
 let queuedPasses = 0;
-let idleBlender: {input: TouchupInput; deps: TouchupDeps} | undefined;
-export const BLENDER_LOCK_PATH = join(homedir(), 'Library', 'Caches', 'scan-to-make', 'blender.lock');
 /** One open Fusion document: design passes take turns across companion processes too. */
 export const FUSION_LOCK_PATH = join(homedir(), 'Library', 'Caches', 'scan-to-make', 'fusion.lock');
 /** The printer MCP's code engine refuses a second job while one runs: code passes and its setup take turns. */
@@ -97,11 +90,11 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Holds the Mac's Blender for one touch-up. The lock file appears atomically with its owner's pid in it
+ * Holds a design engine for one pass. The lock file appears atomically with its owner's pid in it
  * (written aside, then hard-linked into place), so a contender never sees it half-written. A lock left by a
  * dead process is moved aside and checked before it's dropped, so a fresh lock is never taken over.
  */
-export async function acquireBlenderLock(lockPath = BLENDER_LOCK_PATH, opts: {pollMs?: number; signal?: AbortSignal} = {}): Promise<() => Promise<void>> {
+export async function acquireEngineLock(lockPath: string, opts: {pollMs?: number; signal?: AbortSignal} = {}): Promise<() => Promise<void>> {
   await mkdir(dirname(lockPath), {recursive: true});
   const mine = String(process.pid);
   for (;;) {
@@ -213,7 +206,6 @@ type ChoiceInput = Pick<TouchupInput, 'handoff' | 'kind' | 'signal' | 'preferred
 // A saved .f3d is project data, not a request to launch Fusion. Automatic revisions start from
 // the current mesh. A designer project uses its original archive as its working input.
 function requestedEngine(input: ChoiceInput): DesignEngine {
-  if (input.preferredEngine === 'blender') return 'blender';
   if (!input.designerCopy && input.kind === 'fit' && input.preferredEngine === 'fusion') return 'fusion';
   return 'code';
 }
@@ -227,7 +219,7 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
       throw new Error(slicingGuidanceUnreachable(input.handoff.backend));
     }
     if (input.designerCopy) {
-      // A mesh-only engine cannot preserve the designer's archive. Only an explicit choice opens Blender.
+      // A mesh-only engine cannot preserve the designer's archive.
       const output = client.hasTool('cad_run') ? client.getTool('cad_run').outputSchema?.properties : undefined;
       if (!output || !Object.hasOwn(output, 'three_mf') || !Object.hasOwn(output, 'three_mf_project')) {
         throw new Error(`Update ${mcpPackageName(input.handoff.backend)} in Settings → Printers to edit this 3MF with the code engine. Nothing was changed.`);
@@ -251,7 +243,6 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
 export async function chooseEngine(input: ChoiceInput, deps: Pick<TouchupDeps, 'client'> = {}): Promise<EngineChoice> {
   const engine = requestedEngine(input);
   if (engine === 'code') return prepareCode(input, deps, false);
-  if (engine !== 'fusion') return {engine};
   const client = (deps.client ?? (handoff => new PrinterMcpClient(handoff)))(input.handoff);
   try {
     await client.connect(input.signal);
@@ -354,7 +345,7 @@ async function touchUp(input: TouchupInput, deps: TouchupDeps): Promise<TouchupR
   const options = input.signal ? {signal: input.signal} : {};
   if (engine === 'fusion') {
     // Hold the document lock from launch and binding through archive verification.
-    const release = await acquireBlenderLock(deps.fusionLockPath ?? FUSION_LOCK_PATH, options);
+    const release = await acquireEngineLock(deps.fusionLockPath ?? FUSION_LOCK_PATH, options);
     try {
       const fusion = await chooseEngine(input, deps);
       const result = await touchUpLocked(input, deps, fusion);
@@ -368,11 +359,6 @@ async function touchUp(input: TouchupInput, deps: TouchupDeps): Promise<TouchupR
       }
       return {...result, ...fusion};
     } finally { await release(); }
-  }
-  if (engine === 'blender') {
-    const release = await acquireBlenderLock(deps.lockPath, options);
-    try { return {...await touchUpLocked(input, deps, {engine}), engine}; }
-    finally { await release(); }
   }
   let scan = input.scan, frame: ScanFrame | undefined, converted: string | undefined;
   // The engine reads meshes, not captures: a scan comes to it as the capture converter's mesh, unchanged.
@@ -397,7 +383,7 @@ async function touchUp(input: TouchupInput, deps: TouchupDeps): Promise<TouchupR
     }
   }
   try {
-    const release = await acquireBlenderLock(deps.codeLockPath ?? CODE_LOCK_PATH, options);
+    const release = await acquireEngineLock(deps.codeLockPath ?? CODE_LOCK_PATH, options);
     try { return {...await touchUpLocked({...input, scan}, deps, {engine}, frame, guidance), engine}; }
     finally { await release(); }
   } finally {
@@ -406,12 +392,6 @@ async function touchUp(input: TouchupInput, deps: TouchupDeps): Promise<TouchupR
 }
 
 async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: EngineChoice, frame?: ScanFrame, preparedGuidance?: DesignGuidance): Promise<TouchupResult & {passDir: string}> {
-  if (choice.engine === 'blender') {
-    idleBlender = {input, deps};
-    await (deps.ensureBlender ?? (() => ensureBlenderMcp({launch: defaultBlenderLaunch()})))();
-    const client = (deps.client ?? (handoff => new PrinterMcpClient(handoff)))(input.handoff);
-    await (deps.resetScene ?? resetBlenderScene)(client, input.signal);
-  }
   const pass = await (deps.prepare ?? prepareTouchupPass)({root: input.root, objectId: input.objectId, scan: input.scan, photos: input.photos,
     requirePhotos: !input.locate && !(input.instructions?.trim() || input.note?.trim())});
   // A designer copy whose last edit already lost the designer's settings (one made before they were checked,
@@ -445,8 +425,8 @@ async function touchUpLocked(input: TouchupInput, deps: TouchupDeps, choice: Eng
     await mkdir(passCadDir(pass), {recursive: true});
     design = isCodeDesign(input.design) ? await copyDesign(input.design, passDesignDir(pass)) : undefined;
   }
-  // A session continues only on the engine it worked in (#609): a Blender attempt's history and folders mean nothing to a
-  // code pass, so a project that moves engines starts that pass fresh. A pass saved before passes recorded their engine continues as before.
+  // A session continues only on the engine it worked in (#609): another engine's history and folders mean
+  // nothing to it, so a project that moves engines starts that pass fresh. A pass saved before passes recorded their engine continues as before.
   const resume = input.resume && (!input.resume.engine || input.resume.engine === choice.engine) ? input.resume : undefined;
   input.onStage?.('working', choice.engine);
   const inv = buildTouchupInvocation({...(resume ? {resumeSessionId: resume.sessionId} : {}), pass, printer: input.handoff.process, claudePath: input.claudePath, currentModel, engine: choice.engine, documentId: choice.documentId, handoff: input.handoff,
@@ -560,39 +540,15 @@ export function runTouchup(input: TouchupInput, deps: TouchupDeps = {}): Promise
   }
   const turn = prior.then(async () => {
     if (onAbort) input.signal?.removeEventListener('abort', onAbort);
-    if (cancelled) {
-      await closeIdleBlender();
-      return;
-    }
+    if (cancelled) return;
     started = true;
     let outcome: {ok: true; value: TouchupResult & {passDir: string} & Partial<EngineChoice>} | {ok: false; error: unknown};
     try { outcome = {ok: true, value: await touchUp(input, deps)}; }
     catch (error) { outcome = {ok: false, error}; }
-    finally {
-      queuedPasses--;
-      await closeIdleBlender();
-    }
+    finally { queuedPasses--; }
     if (outcome.ok) resolveCaller(outcome.value);
     else rejectCaller(outcome.error);
   });
   queue = turn.catch(() => undefined);
   return caller;
-}
-
-/** A batch may finish in Fusion after using Blender: retain the Blender route until the whole queue drains. */
-async function closeIdleBlender(): Promise<void> {
-  const idle = idleBlender;
-  if (queuedPasses || !idle) return;
-  let release: (() => Promise<void>) | undefined;
-  try {
-    release = await acquireBlenderLock(idle.deps.lockPath);
-    // Another caller may have joined the queue while we waited for another companion's pass.
-    if (queuedPasses) return;
-    idleBlender = undefined;
-    const client = (idle.deps.client ?? (handoff => new PrinterMcpClient(handoff)))(idle.input.handoff);
-    await (idle.deps.stopBlender ?? stopOwnedBlender)(client);
-  } catch {
-    // The generated part remains usable even if the bridge disappeared during cleanup.
-    console.error('Counterpart could not close its idle Blender. Check the Blender MCP connection.');
-  } finally { await release?.(); }
 }

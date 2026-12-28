@@ -13,7 +13,6 @@ import {reconstructionReadinessNow} from './objects/reconstruct.js';
 import {createCaptureRoutes,type CaptureServices} from './capture-http.js';
 import {createPrintHandoffRoutes,type PrintHandoffServices} from './print-handoff-http.js';
 import {handleRemoteMcp,isRemoteMcpPath,type RemoteMcpServices} from './remote-mcp-http.js';
-import {acquireInstanceLock} from './instance-lock.js';
 import { createServer, type IncomingMessage, type RequestListener } from 'node:http';
 import {createServer as createHttpsServer} from 'node:https';
 import {certificatePublicKeySha256, checkLanCertificate} from './lan-transport.js';
@@ -176,7 +175,6 @@ export async function startCompanionServer(
     /** Last seen and model per device. */
     presence?: DevicePresence;
     /** Update for the printer MCPs. */
-    blenderAddon?: import('./touchup/addon-repair.js').BlenderAddonRepair;
     mcpUpdates?: McpUpdater;
     /** Enrolment through the owner's iCloud (LAN mode only). */
     icloud?: IcloudEnrolment;
@@ -243,9 +241,6 @@ export async function startCompanionServer(
   if(options.capture&&!auth)throw new Error('Capture routes require explicit authentication');
   if(options.printHandoff&&!auth)throw new Error('Printer handoff routes require explicit authentication');
   if(options.remoteMcp&&!auth)throw new Error('Remote MCP requires explicit authentication');
-  // One companion process per capture directory: scan processing assumes its
-  // jobs, workers and cancellation all live in this process.
-  const instanceLock=options.capture?.scanProcessing?await acquireInstanceLock(options.capture.scanProcessing.directory):undefined;
   const captureRoutes=options.capture?createCaptureRoutes(options.capture):undefined;
   const printHandoffRoutes=options.printHandoff?createPrintHandoffRoutes(options.printHandoff):undefined;
   const objectRoutes=options.objects?createObjectRoutes(options.objects,options.printerSetup?{printerSetup:options.printerSetup}:{}):undefined;
@@ -328,25 +323,11 @@ export async function startCompanionServer(
         // Additive: older phones read only status and protocolVersion. Health never waits on a readiness probe
         // (#751): a capability still being checked is false and named in `checking`.
         const reconstruction = options.objects ? reconstructionReadinessNow() : { ok: false };
-        await sendJson(request, response, 200, { status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, makeFromScanPhotos: !!options.objects, makePlate: !!options.objects, filamentPhotoScan: !!options.objects, filamentLibrary: !!options.objects, filamentPresets: !!options.objects, filamentProfiles: !!options.objects, printerFilaments: !!options.objects, printerSlotDeclare: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, blenderAddon: !!options.blenderAddon, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, targetPrinterOnCreate: !!options.objects && !!options.printerSetup, defaultPrinter: !!options.objects?.defaultPrinterAvailable, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, allowIncompleteCapture: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) });
+        await sendJson(request, response, 200, { status: 'ok', protocolVersion: '0.1.0', ...(options.name ? { name: options.name } : {}), capabilities: { genericConfirmations: !!options.objects, materialChoice: !!options.objects, colourMapping: !!options.objects, projectSettings: !!options.objects, projectPreferences: !!options.objects, projectRename: !!options.objects, makeFromScan: !!options.objects, makeFromScanPhotos: !!options.objects, makePlate: !!options.objects, filamentPhotoScan: !!options.objects, filamentLibrary: !!options.objects, filamentPresets: !!options.objects, filamentProfiles: !!options.objects, printerFilaments: !!options.objects, printerSlotDeclare: !!options.objects, messagePhotos: !!options.objects, publishedModels: !!options.objects, fitFields: !!options.objects, mcpUpdates: !!options.mcpUpdates, mcpCopies: !!options.printerSetup, printCopies: !!options.objects?.printCopiesAvailable, printLayerPauses: !!options.objects, printerChoices: !!options.objects && !!options.printerSetup, targetPrinterOnCreate: !!options.objects && !!options.printerSetup, defaultPrinter: !!options.objects?.defaultPrinterAvailable, printerSettings: !!options.objects && !!options.printerSetup, printerAdd: !!options.printerSetup?.discover && !!options.printerSetup?.add, reconstructionReviewV1: reconstruction !== 'checking' && reconstruction.ok, objectCaptureImages: !!options.objects?.objectCaptureImages, allowIncompleteCapture: !!options.objects?.objectCaptureImages, captureForget: !!options.objects?.objectCaptureImages, captureOnAsk: !!options.objects?.objectCaptureImages }, ...(reconstruction === 'checking' ? { checking: ['reconstructionReviewV1'] } : {}) });
         return;
       }
       if(captureRoutes&&request.url?.startsWith('/v1/saved-projects/')){
         await captureRoutes.handle(request,response,authorize,name=>singleHeader(request,name));return;
-      }
-      if(options.blenderAddon && ['/v1/blender','/v1/blender/check','/v1/blender/update'].includes(request.url??'')) {
-        const action=request.url!.split('/').at(-1);
-        await authorize(action==='blender'?'projects:read':'projects:write');
-        if((action==='blender'&&request.method!=='GET')||(action!=='blender'&&request.method!=='POST')) {response.writeHead(405).end();return;}
-        if(action!=='blender') {
-          const controller=new AbortController();const abort=()=>controller.abort();response.once('close',abort);
-          let input:unknown={};
-          try {if(request.headers['content-length']!=='0'&&request.headers['content-type'])input=await readBody(request,controller.signal,1024);}
-          finally {response.off('close',abort);}
-          if(input!==null&&(typeof input!=='object'||Array.isArray(input)||Object.keys(input).length))throw new ServerFailure('invalid-request');
-        }
-        const blender=action==='update'?options.blenderAddon.update():action==='check'?options.blenderAddon.requestCheck():options.blenderAddon.current();
-        await sendJson(request,response,200,{blender});return;
       }
       if(objectRoutes&&(request.url==='/v1/objects'||request.url?.startsWith('/v1/objects/')||request.url?.startsWith('/v1/objects?')||request.url==='/v1/settings'||request.url?.startsWith('/v1/settings/')||request.url==='/v1/filaments'||request.url?.startsWith('/v1/filaments/'))){
         await objectRoutes.handle(request,response,authorize,name=>singleHeader(request,name));return;
@@ -562,7 +543,6 @@ export async function startCompanionServer(
   try {
     server = lan ? createHttpsServer(options.lanTls!, handler) : createServer(handler);
   } catch (error) {
-    await instanceLock?.release();
     throw error;
   }
   server.headersTimeout = 5000;
@@ -582,12 +562,10 @@ export async function startCompanionServer(
       });
     });
   } catch (error) {
-    await instanceLock?.release();
     throw error;
   }
   const address = server.address();
   if (!address || typeof address === 'string') {
-    await instanceLock?.release();
     throw new Error('Local listener has no address');
   }
   authority = `127.0.0.1:${address.port}`;
@@ -662,7 +640,6 @@ export async function startCompanionServer(
       drain(() => objectRoutes?.close()),
       drain(() => options.objects?.close()),
     ]);
-    await instanceLock?.release();
     for (const result of results) if (result.status === 'rejected') throw result.reason;
   }
   try {

@@ -7,7 +7,7 @@
 /** Printing (print, estimate, the printer check, the handoff route, `/v1/mcp`) needs a listed printer. */
 export const NO_PRINTER = 'Add a printer in Settings › Printers first.';
 /**
- * Design passes, scan touch-ups, STL sizes and the Blender, Fusion and code engine checks run through printer software
+ * Design passes, scan touch-ups, STL sizes and the Fusion and code engine checks run through printer software
  * (a printer MCP), not a printer: the listed printer's, else Counterpart's own copy. These say so only when no printer
  * software is installed at all. Add printer doesn't install it (setup.ts `#entry`: "Download … first, then add the
  * printer."), so they point at Download in Settings › Printers.

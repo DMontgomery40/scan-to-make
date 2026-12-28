@@ -6,7 +6,6 @@ import {readFile, writeFile, readdir, mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {tempDir} from './support/temp.mjs';
-import {createScanRunner} from '../dist/scan-processing-runner.js';
 import {macReconstructRunner, macScanToStl, macQualifiedReconstructRunner, linuxReconstructRunner, reconstructionReadiness, resetReconstructionReadiness, stopReadinessProbes} from '../dist/objects/reconstruct.js';
 import {macDrawPicture} from '../dist/objects/pictures.js';
 import {ObjectService} from '../dist/objects/service.js';
@@ -131,13 +130,6 @@ test('Mac launch probe reaps retained stdout before its deadline', {timeout:3000
     SCAN_TO_MAKE_MAC_RECONSTRUCT:helper, SCAN_TO_MAKE_LINUX_RECONSTRUCT:helper,
   });
   assert.equal(result.ok, false);
-  await check();
-});
-
-test('a finished scan tool cannot leave a retained pipe until the job deadline', async t => {
-  const {helper, root, check} = await fixture(t, 'done', true);
-  const runner = createScanRunner({python:helper, blender:helper, toolPath:helper, timeoutMs:2000});
-  await runner.run('measure', 'fixture', join(root,'out'), 'sidecar', new AbortController().signal);
   await check();
 });
 

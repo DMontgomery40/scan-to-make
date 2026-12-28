@@ -824,7 +824,10 @@ test("all three shared limit reasons survive project words with projects present
 test("the code design engine row is reachable in Settings and shows the companion's words and Set Up", () => {
   const settings = readFileSync(new URL("../src/Settings.tsx", import.meta.url), "utf8");
   const models = settings.slice(settings.indexOf("<h3>Design engine</h3>"));
-  assert.ok(models.indexOf("<CodeEngine />") > 0 && models.indexOf("<CodeEngine />") < models.indexOf("<Blender />"), "listed first under Design engine");
+  assert.ok(models.indexOf("<CodeEngine />") > 0, "listed under Design engine");
+  // Counterpart's own engine does the designing: no screen offers Blender, sets it up or opens it.
+  for (const file of ["../src/Settings.tsx", "../src/ProjectView.tsx", "../src/bridge.ts", "../src-tauri/src/main.rs", "../src-tauri/src/protocol.rs"])
+    assert.doesNotMatch(readFileSync(new URL(file, import.meta.url), "utf8"), /blender/i, file);
   assert.match(settings, /call<\{ cad: CodeEngineView \}>\("cad\.status"\)/);
   assert.match(settings, /call<\{ cad: CodeEngineView \}>\("cad\.setup"\)/);
   const tauri = readFileSync(new URL("../src-tauri/src/protocol.rs", import.meta.url), "utf8");

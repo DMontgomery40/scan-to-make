@@ -72,7 +72,7 @@ fn run(args: Vec<String>) -> i32 {
         ["setup"] => host::setup(&context).map(print).unwrap_or_else(fail),
         ["serve"] => host::serve(&context).unwrap_or_else(fail),
         ["service", action] => host::service(&context, action).map(print).unwrap_or_else(fail),
-        _ => fail("Usage: counterpart-host status | setup | serve | service start|stop | credentials store|remove | --model-worker check|run|project …"),
+        _ => fail("Usage: counterpart-host status | setup | serve | service start|stop | credentials store|remove | --model-worker check|project …"),
     }
 }
 

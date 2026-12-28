@@ -863,15 +863,20 @@ test('project preferences persist across both transports without starting work',
   const {call, service, store} = await fixture(t);
   const project = await service.create('A mount', 'fit');
   const defaults = {quality: 'fine', strength: 'strong', colour: {amsSlot: 1}, copies: 3};
-  const saved = await call('PATCH', `/v1/objects/${project.id}/settings`, {printDefaults: defaults, designEngine: 'blender', notifications: 'problems'});
+  const saved = await call('PATCH', `/v1/objects/${project.id}/settings`, {printDefaults: defaults, designEngine: 'fusion', notifications: 'problems'});
   assert.equal(saved.status, 200);
   assert.deepEqual(saved.json.settings.printDefaults, defaults);
   assert.equal(saved.json.object.state, 'new');
   assert.equal(saved.json.object.passes.length, 0);
   const dispatch = createControlDispatcher({objects: service});
-  assert.equal((await dispatch('objects.settings.get', {id: project.id})).settings.designEngine, 'blender');
+  assert.equal((await dispatch('objects.settings.get', {id: project.id})).settings.designEngine, 'fusion');
   await dispatch('objects.settings.set', {id: project.id, notifications: 'all'});
-  assert.deepEqual((await store.get(project.id)).preferences, {printDefaults: defaults, designEngine: 'blender', notifications: 'all'});
+  assert.deepEqual((await store.get(project.id)).preferences, {printDefaults: defaults, designEngine: 'fusion', notifications: 'all'});
+  // An older app can still send Blender, and an older project can still name it: both are the automatic engine now.
+  assert.equal((await call('PATCH', `/v1/objects/${project.id}/settings`, {designEngine: 'blender'})).json.settings.designEngine, 'auto');
+  const file = join(store.dir(project.id), 'object.json'), old = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({...old, preferences: {...old.preferences, designEngine: 'blender'}}));
+  assert.equal((await new ObjectStore(join(store.dir(project.id), '..')).get(project.id)).preferences.designEngine, 'auto');
   const before = await store.get(project.id);
   assert.equal((await call('PATCH', `/v1/objects/${project.id}/settings`, {title: 'Must not save', printerDestinationId: 'missing'})).status, 409);
   assert.deepEqual(await store.get(project.id), before, 'invalid printer does not partially rename or save defaults');
@@ -898,7 +903,7 @@ test('duplicate copies the current model and defaults, never the source outcome 
   await store.update(project.id, o => ({...o, scan: 'scan.usdz'}));
   await service.start(project.id); await service.settled(project.id);
   await service.setProjectSettings(project.id, {title: 'Original mount', status: 'works', archived: true,
-    printDefaults: {quality: 'fine', copies: 2}, notifications: 'problems', designEngine: 'blender'});
+    printDefaults: {quality: 'fine', copies: 2}, notifications: 'problems', designEngine: 'auto'});
   await writeFile(join(store.dir(project.id), 'current', 'design.f3d'), 'editable Fusion design');
   await writeFile(join(store.dir(project.id), 'current', 'parameters.json'), '{}');
   await store.update(project.id, o => ({...o, current: {...o.current, design: {f3d: 'current/design.f3d', parameters: 'current/parameters.json'}}}));
@@ -1033,9 +1038,9 @@ test('the project lists its scan files and their sizes, serves the phone\'s own 
 test('saved project engine reaches the next worker and copies reject Fusion', async t => {
   const {service, inputs, store} = await fixture(t);
   const fit = await service.create('A clip', 'fit');
-  await service.setProjectSettings(fit.id, {designEngine: 'blender'});
+  await service.setProjectSettings(fit.id, {designEngine: 'fusion'});
   await service.start(fit.id); await service.settled(fit.id);
-  assert.equal(inputs[0].preferredEngine, 'blender');
+  assert.equal(inputs[0].preferredEngine, 'fusion');
   const copy = await service.create('Copy the clip', 'copy');
   await store.update(copy.id, o => ({...o, scan: 'scan.usdz'}));
   await assert.rejects(service.setProjectSettings(copy.id, {designEngine: 'fusion'}), /cleaned up by the code design engine/);

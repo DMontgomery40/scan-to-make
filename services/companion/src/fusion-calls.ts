@@ -1,5 +1,5 @@
 import {PrinterMcpClient, PrinterMcpError, toolResultJson, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
-import {toolErrorText} from './touchup/blender.js';
+import {toolErrorText} from './touchup/tool-error.js';
 import {mcpPackageName} from './printing/print-settings.js';
 
 type Client = Pick<PrinterMcpClient, 'connect' | 'hasTool' | 'callTool' | 'close'>;

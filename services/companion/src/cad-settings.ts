@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {PrinterMcpClient, PrinterMcpError, toolResultJson, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
-import {toolErrorText} from './touchup/blender.js';
+import {toolErrorText} from './touchup/tool-error.js';
 import {mcpPackageName} from './printing/print-settings.js';
 import type {EventDraft} from './printing/monitor.js';
 import {CAD_STATUS_TIMEOUT_MS} from './touchup/code-engine.js';

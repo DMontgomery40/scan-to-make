@@ -465,36 +465,12 @@ pub fn objects_busy(result: &Value) -> Option<bool> {
     Some(busy)
 }
 
-/// A scan-cleanup job waiting or running. Print handoffs are not modeling.
-pub fn cleanup_jobs_busy(result: &Value) -> Option<bool> {
-    let items = result.get("items")?.as_array()?;
-    let mut busy = false;
-    for item in items {
-        if item.get("kind").and_then(Value::as_str) != Some("cleanup") { continue; }
-        let status = item.get("job")?.get("status")?.as_str()?;
-        busy |= status == "queued" || status == "running";
-    }
-    Some(busy)
-}
-
 /// Whether the running companion has active project work. Restarting aborts that work
 /// (the next start records the pass interrupted), so setup asks first and
 /// refuses to restart rather than silently discarding it.
 fn companion_busy(context: &Context) -> io::Result<bool> {
     let invalid = || io::Error::other("The companion returned an unexpected work list");
-    if objects_busy(&control_request(context, "objects.list", json!({}))?).ok_or_else(invalid)? { return Ok(true); }
-    let mut cursor: Option<String> = None;
-    for _ in 0..50 {
-        let mut params = json!({"limit": 100});
-        if let Some(cursor) = &cursor { params["cursor"] = json!(cursor); }
-        let page = control_request(context, "jobs.list", params)?;
-        if cleanup_jobs_busy(&page).ok_or_else(invalid)? { return Ok(true); }
-        match page.get("nextCursor").and_then(Value::as_str) {
-            Some(next) => cursor = Some(next.to_owned()),
-            None => return Ok(false),
-        }
-    }
-    Err(io::Error::other("The companion's work list is too long to check"))
+    objects_busy(&control_request(context, "objects.list", json!({}))?).ok_or_else(invalid)
 }
 
 pub fn setup(context: &Context) -> io::Result<Value> {

@@ -76,9 +76,6 @@ pub fn allowed(method: &str) -> bool {
             | "modelAccess.check"
             | "settings.get"
             | "settings.set"
-            | "blender.status"
-            | "blender.check"
-            | "blender.update"
             | "cad.status"
             | "cad.setup"
     )

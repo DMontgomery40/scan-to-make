@@ -98,14 +98,20 @@ test('refuses public/malformed/symlink preferences without replacing their bytes
  await assert.rejects(ModelAccessService.open(root));assert.equal(await readFile(outside,'utf8'),'keep');
 });
 
-test('cleanup invocation snapshots metadata and propagates cancellation signal',async t=>{
- let captured;const {service}=await fixture(t,async(choice,args,options)=>{captured={choice,args,options};return {exitCode:0,stdout:'{}'};});
+test('a design pass keeps the choice it started with, and stopping it stops its worker',async t=>{
+ let captured;const {root,service}=await fixture(t,async(choice,args,options)=>{captured={choice,args,options};return {exitCode:0,stdout:JSON.stringify({toolCalls:0,seconds:1,exitCode:0})};});
  const choice=api();await service.set(service.get().revision,choice);const controller=new AbortController();
- await service.run(['--mesh','/private/input.obj','--out','/private/output'],{signal:controller.signal});
- assert.deepEqual(captured.choice,choice);assert.equal(captured.args[0],'run');assert.equal(captured.options.signal.aborted, false);
- controller.abort();
- assert.equal(captured.options.signal.reason, controller.signal.reason);
- await service.set(service.get().revision,{kind:'none'});assert.deepEqual(captured.choice,choice);
+ const project=service.projectWorker();
+ await service.set(service.get().revision,{kind:'none'});
+ await project({args:[],cwd:root,mcpConfig:{mcpServers:{}}},{signal:controller.signal});
+ assert.deepEqual(captured.choice,choice);assert.equal(captured.args[0],'project');assert.equal(captured.options.signal.aborted,false);
+ controller.abort();assert.equal(captured.options.signal.reason,controller.signal.reason);
+ assert.throws(()=>service.projectWorker(),e=>e.code==='unavailable');
+});
+
+test('the worker program takes a sign-in check or a design pass, and nothing else',async t=>{
+ const {root}=await fixture(t),helper=join(root,'helper');await writeFile(helper,`#!${process.execPath}\n`,{mode:0o700});
+ for(const args of [['run'],['size'],[]])await assert.rejects(createModelWorker(helper)({kind:'claude-code'},args,{}),/unavailable/);
 });
 
 test('worker boundary sends only metadata on stdin and removes inherited provider/printer secrets',async t=>{

@@ -232,7 +232,7 @@ test('the worker can say it failed, and the last checkpoint is kept', async () =
   const {pass, inv} = await setup('selffailed');
   const result = await runTouchupWorker(inv, pass);
   assert.equal(result.status, 'failed');
-  assert.equal(result.reason, 'Blender crashed while merging the beads.');
+  assert.equal(result.reason, 'The engine stopped while merging the beads.');
   assert.equal(result.model, join(pass.checkpointsDir, '01.stl'));
 });
 

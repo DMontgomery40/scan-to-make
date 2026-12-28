@@ -35,7 +35,7 @@ import {
 import type {CompanionSettingsPatch} from '@scan-to-make/contracts/counterpart';
 import {PRINT_LOG, printEndFailure, printLogLine, printedOut, projectTitle, sizeText} from '../events/words.js';
 import {PassTimings, STAGE_DEFAULT_SEC, passEstimate, stageWords, type PassKind, type PassStage, type StageId} from '../touchup/stages.js';
-import type {DesignEngine} from '../touchup/invocation.js';
+import type {DesignEngine, SavedEngine} from '../touchup/invocation.js';
 import {readDesignChecks, verifyStoredDesignChecks} from './design-checks.js';
 import {codeStanding, copyDesign, declaredMaterial, isCodeDesign, redeclared, rejudged, type CodeDesign, type DesignSource} from '../touchup/code-engine.js';
 
@@ -49,7 +49,7 @@ const absoluteDesign = (dir: string, design: CodeDesign): CodeDesign => ({script
 const relativeDesign = (dir: string, design: CodeDesign): CodeDesign => ({script: relative(dir, design.script), parameters: relative(dir, design.parameters),
   ...(design.inputs ? {inputs: relative(dir, design.inputs)} : {}), ...(design.step ? {step: relative(dir, design.step)} : {}), ...(design.result ? {result: relative(dir, design.result)} : {})});
 /** The saved design a change starts from, as absolute paths: a Fusion design's archive, or a code design's script. */
-function designInput(dir: string, engine: DesignEngine | undefined, design: SavedDesign): {design?: DesignSource} {
+function designInput(dir: string, engine: SavedEngine | undefined, design: SavedDesign): {design?: DesignSource} {
   if (engine === 'fusion' && !isCodeDesign(design)) return {design: {f3d: join(dir, design.f3d), ...(design.parameters ? {parameters: join(dir, design.parameters)} : {})}};
   if (engine === 'code' && isCodeDesign(design)) return {design: absoluteDesign(dir, design)};
   return {};
@@ -490,7 +490,6 @@ const proposalFilament = (filament: ModelFilament) => ({index: filament.index, .
 
 function toolProgress(name: string): string {
   if (['Read', 'WebSearch', 'WebFetch'].includes(name)) return 'Checking the reference material.';
-  if (name.toLowerCase().includes('blender')) return 'Working on the model in Blender.';
   return 'Working on your project.';
 }
 
@@ -1100,7 +1099,7 @@ export class ObjectService {
       if (patch.printerDestinationId !== undefined && (object.state === 'touching-up' || object.state === 'printing'))
         throw new InvalidStateError('Wait until the current step finishes before changing printers.');
       if (patch.designEngine === 'fusion' && passKind(object) === 'copy')
-        throw new InvalidStateError('Scanned copies are cleaned up by the code design engine. You can also choose Blender.');
+        throw new InvalidStateError('Scanned copies are cleaned up by the code design engine.');
       const verifyTarget = (o: StmObject) => {
         const target = patch.printerDestinationId === undefined ? this.#destinationId(o) : destination ?? this.#deps.printerCatalog?.defaultDestinationId;
         const expected = patch.expectedDestinationId;
@@ -5403,8 +5402,8 @@ export class ObjectService {
     const pass = object.passes.at(-1);
     if (!pass?.stages?.length || pass.endedAtMs !== undefined) return object;
     const kind: PassKind = passKind(object);
-    const typical = {...await this.#typical(kind, pass.engine ?? 'blender')};
-    const history = await this.#deps.passTimings?.samples?.(kind, pass.engine ?? 'blender').catch(() => undefined);
+    const typical = {...await this.#typical(kind, pass.engine ?? 'code')};
+    const history = await this.#deps.passTimings?.samples?.(kind, pass.engine ?? 'code').catch(() => undefined);
     for (const stage of pass.stages) typical[stage.id] = stage.typicalSec;
     const plan = passPlan(pass.stages.some(stage => stage.id === 'building'),
       pass.stages.some(stage => stage.id === 'preparing' || stage.id === 'working') || this.#touchupAsked(object, pass.note, kind));
@@ -5412,7 +5411,7 @@ export class ObjectService {
     return {...object, passes: [...object.passes.slice(0, -1), {...pass, estimate}]};
   }
 
-  async #typical(kind: PassKind, engine: DesignEngine) {
+  async #typical(kind: PassKind, engine: SavedEngine) {
     return this.#deps.passTimings ? this.#deps.passTimings.typical(kind, engine).catch(() => STAGE_DEFAULTS(kind)) : STAGE_DEFAULTS(kind);
   }
 
@@ -5527,7 +5526,7 @@ export class ObjectService {
       pageSha256 = pageBytes && createHash('sha256').update(pageBytes).digest('hex');
       page = await this.#pageDesign(before);
       const currentDir = join(dir, 'current'), rendersDir = join(currentDir, 'renders'), threeMF = join(currentDir, 'model.3mf');
-      const engine = result.engine ?? 'blender';
+      const engine = result.engine ?? 'code';
       // What this pass is compared with: the design it started from, as it was kept, or as it is when it wasn't yet.
       const from = page?.version ?? (page && before.current && pageSha256 ? {result: before.current, modelSha256: pageSha256} : undefined);
       // The file this project already had, written again: what was known and declared of it still holds.
@@ -5742,7 +5741,7 @@ export class ObjectService {
     // A pass that left the mesh alone keeps the parts it had when the printer service can't make them again.
     if (result.model && updated.current) this.#queueParts(id, updated.current.model, result.parts ? updated.current.filaments : undefined, sameShape && !!updated.current.parts);
     const saving = updated.passes.find(p => p.startedAtMs === startedAtMs)?.stages?.find(item => item.id === 'saving');
-    if (saving?.endedAtMs !== undefined) void this.#deps.passTimings?.record(kind, result.engine ?? 'blender', 'saving', (saving.endedAtMs - saving.startedAtMs) / 1000).catch(() => undefined);
+    if (saving?.endedAtMs !== undefined) void this.#deps.passTimings?.record(kind, result.engine ?? 'code', 'saving', (saving.endedAtMs - saving.startedAtMs) / 1000).catch(() => undefined);
     const size = sizeText(updated.current?.sizeMm);
     const printedBefore = changed && (updated.versions ?? []).slice(0, -1).some(v => v.printedAtMs !== undefined || updated.prints?.some(p => p.versionId === v.id && printedOut(p)));
     const draft = !!updated.current?.draft;

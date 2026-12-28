@@ -10,7 +10,7 @@ import {DEFAULT_CAPTURE_LIMITS} from '../dist/capture-import.js';
 import {tempDir} from './support/temp.mjs';
 
 // #852: David's DAD scan, rebuilt on his Mac at full detail, was 200.9 MB; the capture converter reads 32 MiB, so every
-// big scan went to Fusion or Blender. These run the real converter (python with lightusd, as capture-converter-real
+// big scan went to another engine. These run the real converter (python with lightusd, as capture-converter-real
 // does) on the same object packaged small and over the limit.
 const python = process.env.CAPTURE_TEST_PYTHON ?? 'python3';
 // The real converter needs lightusd + Pillow; without them this is skipped, not failed (review of #853, P3-1).
@@ -49,8 +49,7 @@ async function codePass(scan, root) {
   const seen = {}, activity = [];
   const result = await runTouchup({root, objectId: 'dad', scan: [scan], photos: [], handoff, claudePath: '/c', instructions: 'A replica of this DAD desk thing', kind: 'copy',
     onProgress: progress => activity.push(...(progress.activity ?? []).map(entry => entry.text))}, {
-    lockPath: join(root, 'blender.lock'), fusionLockPath: join(root, 'fusion.lock'), codeLockPath: join(root, 'code.lock'), client: codeReady,
-    ensureBlender: async () => { throw new Error('Blender must not start'); },
+    codeLockPath: join(root, 'code.lock'), client: codeReady,
     guidance: async () => ({design: 'D', slicing: 'S', cad: 'MCP CAD PROMPT'}),
     run: async (inv, pass) => { Object.assign(seen, await meshFromPass(inv, pass), {engine: inv.engine}); return {status: 'done', model: join(pass.outDir, 'touched.stl'), renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; },
   });

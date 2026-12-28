@@ -24,10 +24,10 @@ async function setup(t, outcomes) {
   const runTouchup = async input => {
     inputs.push(input);
     const outcome = outcomes[inputs.length - 1];
-    input.onStage?.('preparing', outcome.engine ?? 'blender');
+    input.onStage?.('preparing', outcome.engine ?? 'code');
     if (outcome.liveSession) input.onProgress?.({seconds: 0, toolCalls: 0, sessionId: outcome.liveSession, passDir: join(root, `pass-${inputs.length}`), resumable: true});
     if (outcome.wait) await new Promise(resolve => { gate = resolve; });
-    input.onStage?.('working', outcome.engine ?? 'blender');
+    input.onStage?.('working', outcome.engine ?? 'code');
     const passDir = join(root, `pass-${inputs.length}`), out = join(passDir, 'out');
     await mkdir(join(passDir, 'photos'), {recursive: true}); await mkdir(out, {recursive: true});
     await writeFile(join(passDir, 'photos', 'photo-01.jpg'), JPEG);
@@ -90,7 +90,7 @@ test('a pass whose two-part 3MF unpacks past 8 MB keeps it as the model, with it
   t.after(() => rm(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 20}));
   const store = new ObjectStore(join(root, 'objects'));
   const runTouchup = async input => {
-    input.onStage?.('working', 'blender');
+    input.onStage?.('working', 'code');
     const pass = await prepareTouchupPass({root: join(root, 'passes'), objectId: 'obj', scan: [join(fixtures, 'scan.obj')], photos: [join(fixtures, 'photo.jpg')]});
     const inv = {command: process.execPath, args: [join(fixtures, 'fake-claude.mjs'), 'multicolourbig'], env: {PATH: process.env.PATH}, cwd: pass.dir, mcpConfigPath: join(pass.dir, 'mcp.json'), mcpConfig: {mcpServers: {}}};
     return {...await runTouchupWorker(inv, pass, {onProgress: input.onProgress}), passDir: pass.dir};
@@ -191,7 +191,7 @@ test('a copy started with nothing scanned designs its request, and stays a desig
 test('an unscanned copy that already made a model from its request is a new design (the Nov 2 guitar pick)', async t => {
   const f = await setup(t, [{}]);
   const object = await f.service.create('A guitar pick that says Vivi', 'copy');
-  // Made before the fix: Blender passes on the request alone left a model and the kind "copy".
+  // Made before the fix: passes on the request alone left a model and the kind "copy".
   await mkdir(join(f.store.dir(object.id), 'current'), {recursive: true});
   await writeFile(join(f.store.dir(object.id), 'current', 'model.stl'), 'solid pick');
   await f.store.update(object.id, o => ({...o, state: 'ready', current: {model: 'current/model.stl', renders: []}}));
@@ -205,19 +205,19 @@ test('a pass that ends in a question or a failure never teaches the estimate how
   const f = await setup(t, [{result: {summary: 'Made it.'}}, {status: 'needs_closeup', result: {closeup: 'the clip'}}, {status: 'failed', result: {reason: 'it broke'}}]);
   const timings = join(f.root, 'timings.json');
   const read = async () => JSON.parse(await readFile(timings, 'utf8').catch(() => '{}'));
-  const saved = count => until(async () => { const value = await read(); return value['fit:blender:saving']?.length === count ? value : undefined; });
+  const saved = count => until(async () => { const value = await read(); return value['fit:code:saving']?.length === count ? value : undefined; });
   const object = await f.service.create('A mic mount for the stand', 'fit');
   await f.service.start(object.id);
   await f.service.settled(object.id);
-  assert.equal((await saved(1))['fit:blender:working'].length, 1, 'a design that was made counts');
+  assert.equal((await saved(1))['fit:code:working'].length, 1, 'a design that was made counts');
   // A change that ends in a question, then one that fails: their preparing and saving times are real, their working
   // time is a question asked or a failure, not a design made.
   for (const [note, count] of [['Make it 1 mm wider', 2], ['Make it 2 mm wider', 3]]) {
     await f.service.correct(object.id, note);
     await f.service.settled(object.id);
     const value = await saved(count);
-    assert.equal(value['fit:blender:preparing'].length, count);
-    assert.equal(value['fit:blender:working'].length, 1);
+    assert.equal(value['fit:code:preparing'].length, count);
+    assert.equal(value['fit:code:working'].length, 1);
   }
 });
 
@@ -302,7 +302,7 @@ test('a structured Ask: one question, its picture with the region, and the answe
 });
 
 test('a failed pass says why as an event; correction photos make it a late-photos pass; the Mac creates a project of a kind', async t => {
-  const f = await setup(t, [{status: 'failed', result: {reason: 'Blender stopped responding.'}}, {result: {summary: 'ok'}}]);
+  const f = await setup(t, [{status: 'failed', result: {reason: 'The design engine stopped responding.'}}, {result: {summary: 'ok'}}]);
   const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects: f.service});
   const {object} = await dispatch('objects.create', {instructions: 'A hook', kind: 'fit'});
   assert.equal(object.kind, 'fit');
@@ -310,7 +310,7 @@ test('a failed pass says why as an event; correction photos make it a late-photo
   const failed = await f.service.settled(object.id);
   assert.equal(failed.state, 'failed');
   assert.equal(f.events.at(-1).type, 'pass.failed');
-  assert.equal(f.events.at(-1).detail.reason, 'Blender stopped responding.');
+  assert.equal(f.events.at(-1).detail.reason, 'The design engine stopped responding.');
   const folder = await tempDir('objects-passes-photo-');
   t.after(() => rm(folder, {recursive: true, force: true}));
   await writeFile(join(folder, 'side.jpg'), JPEG);
@@ -332,7 +332,7 @@ test('without a kind, a scan is a copy even with a request; a request with photo
   assert.equal(passKind({}), 'copy');
   assert.equal(passKind({kind: 'fit', scan: 'scan.usdz', instructions: 'A mount that fits this'}), 'fit', 'a kind chosen at creation wins');
   // A project started as a copy that never received a scan or capture has nothing to copy:
-  // its request is a new design (the Nov 2 guitar pick ran four Blender "scan fixes" on no scan).
+  // its request is a new design (the Nov 2 guitar pick ran four "scan fixes" on no scan).
   assert.equal(passKind({kind: 'copy', instructions: 'A guitar pick that says Vivi, black and yellow'}), 'fit');
   assert.equal(passKind({kind: 'copy', scan: 'scan.usdz', instructions: 'Close up the bottom.'}), 'copy');
   assert.equal(passKind({kind: 'copy', capture: ['0001.heic']}), 'copy');
@@ -626,7 +626,7 @@ for (const status of ['capped', 'failed']) test(`the next project request resume
   await f.service.settled(object.id);
   // The engine the stopped attempt ran on travels with it: only a pass on that engine continues the session (#609).
   assert.deepEqual(f.inputs[1].resume, {sessionId:'recover-me', passDir:pass.dir, engine: pass.engine});
-  assert.equal(pass.engine, 'blender');
+  assert.equal(pass.engine, 'code');
   const wire = publicObject(stopped).passes.at(-1);
   assert.equal(wire.sessionId, undefined);
   assert.equal(wire.checkpoints, undefined);
@@ -698,11 +698,11 @@ test('a file-copy throw after the worker answered becomes a non-resumable failed
  assert.equal(f.inputs[1].resume,undefined);
 });
 
-test('a code design is kept as the project\'s design source, a change starts from it, and a later Blender pass drops it', async t => {
+test('a code design is kept as the project\'s design source, a change starts from it, and a later Fusion pass drops it', async t => {
   const f = await setup(t, [
     {engine: 'code', result: {summary: 'A bottle holder.'}},
     {engine: 'code', result: {summary: 'Taller.'}},
-    {engine: 'blender', result: {summary: 'Smoothed.'}},
+    {engine: 'fusion', result: {summary: 'Smoothed.'}},
   ]);
   const object = await f.service.create('A holder for this bottle, 65 x 28 x 145 mm', 'fit');
   await f.service.start(object.id);
@@ -734,8 +734,8 @@ test('a code design is kept as the project\'s design source, a change starts fro
   // A pass on another engine replaces the model, so the old script no longer describes it.
   await f.service.correct(object.id, 'Smooth it');
   const later = await f.service.settled(object.id);
-  assert.equal(later.current.engine, 'blender');
-  assert.equal(later.current.design, undefined);
+  assert.equal(later.current.engine, 'fusion');
+  assert.deepEqual(later.current.design, {f3d: 'current/design.f3d', parameters: 'current/parameters.json'});
   await assert.rejects(readFile(join(dir, 'current', 'design', 'touched.py')), {code: 'ENOENT'});
 });
 
@@ -774,7 +774,7 @@ test('#788: a pass that changes nothing on a draft leaves it a draft', async t =
   const reasons = ['Model the desk as world:desk in use().'];
   const f = await setup(t, [
     {engine: 'code', result: {summary: 'A hook.', draft: {reasons}}},
-    {engine: 'blender', status: 'unchanged', result: {summary: 'Nothing needed changing.'}},
+    {engine: 'fusion', status: 'unchanged', result: {summary: 'Nothing needed changing.'}},
   ]);
   const object = await f.service.create('A hook for under the desk', 'fit');
   await f.service.start(object.id);

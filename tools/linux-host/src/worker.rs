@@ -1,4 +1,4 @@
-//! `--model-worker check|run|project …`: the Linux counterpart of the Mac app's
+//! `--model-worker check|project …`: the Linux counterpart of the Mac app's
 //! `launchModelWorker`. The companion starts it detached with stdin carrying the
 //! saved choice. A keyed choice must arrive with an empty environment; the key is
 //! read from Secret Service, checked against the exact saved binding, placed in a
@@ -10,7 +10,7 @@ use crate::paths::{self, Account, Installation};
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub const MAX_INPUT: usize = 65536;
@@ -27,7 +27,7 @@ pub enum WorkerError {
 pub fn valid_arguments(args: &[String]) -> bool {
     match args.first().map(String::as_str) {
         Some("check") => args.len() == 1,
-        Some("run") | Some("project") => true,
+        Some("project") => true,
         _ => false,
     }
 }
@@ -42,22 +42,7 @@ pub fn read_choice(input: &mut dyn Read) -> Result<Choice, WorkerError> {
     Choice::from_value(&value).map_err(|_| WorkerError::Input)
 }
 
-const UNKEYED: [&str; 9] = ["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"];
-
-/// Blender where a Linux package, snap, Flatpak export or manual install puts it.
-pub fn linux_blender(account: &Account) -> Option<PathBuf> {
-    let home = &account.home;
-    [
-        PathBuf::from("/usr/bin/blender"),
-        PathBuf::from("/usr/local/bin/blender"),
-        PathBuf::from("/snap/bin/blender"),
-        PathBuf::from("/opt/blender/blender"),
-        PathBuf::from("/var/lib/flatpak/exports/bin/org.blender.Blender"),
-        home.join(".local/share/flatpak/exports/bin/org.blender.Blender"),
-    ]
-    .into_iter()
-    .find(|path| paths::executable(path))
-}
+const UNKEYED: [&str; 8] = ["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_CAPTURE_PYTHON"];
 
 /// The worker environment (ModelWorkerEnvironment.make on the Mac).
 pub fn environment(
@@ -82,9 +67,6 @@ pub fn environment(
         if let Some(python) = installation.bundled_python() {
             env.insert("SCAN_TO_MAKE_CAPTURE_PYTHON".into(), python.display().to_string());
         }
-        if let Some(blender) = linux_blender(account) {
-            env.insert("SCAN_TO_MAKE_SCAN_BLENDER".into(), blender.display().to_string());
-        }
         (saved.choice, Some(saved.secret))
     } else {
         for key in UNKEYED {
@@ -102,9 +84,6 @@ pub fn environment(
         (choice.clone(), None)
     };
     env.extend(selected.access_environment(secret.as_deref()));
-    // Cleanup uses the independently installed workers recorded in our own state.
-    // The caller can never supply this path, including when a key was resolved.
-    env.insert("SCAN_TO_MAKE_MODEL_STATE".into(), paths::state_dir(account).display().to_string());
     Ok(env)
 }
 

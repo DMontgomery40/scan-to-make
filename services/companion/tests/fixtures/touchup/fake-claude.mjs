@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {crc32 as zlibCrc32, deflateRawSync} from 'node:zlib';
 const scenario = process.argv[2];
 const emit = event => process.stdout.write(JSON.stringify(event) + '\n');
-const toolUse = (name = 'mcp__printer__blender_mcp_call') => emit({type: 'assistant', message: {content: [{type: 'tool_use', name, input: {}}]}});
+const toolUse = (name = 'mcp__printer__cad_run') => emit({type: 'assistant', message: {content: [{type: 'tool_use', name, input: {}}]}});
 const say = text => emit({type: 'assistant', message: {content: [{type: 'text', text}]}});
 const result = (structured, extra = {}) => emit({type: 'result', subtype: 'success', is_error: false, num_turns: 4, total_cost_usd: 1.23, structured_output: structured, ...extra});
 const stl = 'solid touched\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid touched\n';
@@ -137,7 +137,7 @@ switch (scenario) {
   case 'selffailed':
     toolUse();
     writeFileSync('out/checkpoints/01.stl', stl);
-    result({status: 'failed', summary: 'Blender crashed while merging the beads.'});
+    result({status: 'failed', summary: 'The engine stopped while merging the beads.'});
     break;
   case 'truncatedstl':
     toolUse();

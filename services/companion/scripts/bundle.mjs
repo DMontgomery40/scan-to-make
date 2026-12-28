@@ -15,7 +15,7 @@ const PACKAGES = ['packages/contracts', 'services/project', 'services/printer-ha
 /** Files something outside the bundle runs or imports by path, besides each package's own exports. */
 export const ENTRIES = [
   // Started as their own process.
-  'server-cli', 'remote-auth-cli', 'ai-tweak-cli', 'project-mcp-cli', 'pairing-page-cli', 'scan-printable-cli',
+  'server-cli', 'remote-auth-cli', 'ai-tweak-cli', 'project-mcp-cli', 'pairing-page-cli',
   'touchup-cli', 'touchup/fusion-worker-cli', 'model-access-worker',
   // Imported by the Mac app's agent, the Linux host, and deploy/companion.
   'companion-runtime', 'lan-addresses', 'lan-transport',

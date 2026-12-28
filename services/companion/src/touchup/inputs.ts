@@ -60,7 +60,7 @@ async function writePhoto(source: string, targetBase: string, tool: PhotoTool): 
 
 /**
  * One folder per touch-up pass holding only that pass's scan and photos.
- * The model's Blender session can read any file on disk, so nothing else may
+ * A design pass can read any file on disk, so nothing else may
  * sit next to its inputs.
  */
 export async function prepareTouchupPass(input: {root: string; objectId: string; scan: string[]; photos: string[]; requirePhotos?: boolean; photoTool?: PhotoTool}): Promise<TouchupPass> {

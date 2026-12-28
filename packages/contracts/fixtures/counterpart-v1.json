@@ -12,7 +12,7 @@
    "body": "About 6 min. You can put your phone down.",
    "notify": "passive",
    "data": {
-    "stage": "Getting Blender ready",
+    "stage": "Getting the design engine ready",
     "estimateSec": 360
    }
   },
@@ -64,7 +64,7 @@
    "type": "pass.failed",
    "projectId": "3f1c2a9e-5b7d-4e21-9a6f-0c8d1e2f3a4b",
    "title": "Mic mount didn't finish",
-   "body": "Blender stopped responding. Open Blender on your Mac, then try again.",
+   "body": "The design engine stopped responding. Try again.",
    "notify": "active"
   },
   {
@@ -366,7 +366,7 @@
     "body": "About 6 min. You can put your phone down.",
     "notify": "passive",
     "data": {
-     "stage": "Getting Blender ready",
+     "stage": "Getting the design engine ready",
      "estimateSec": 360
     }
    },
@@ -661,7 +661,7 @@
  "stages": [
   {
    "id": "preparing",
-   "words": "Getting Blender ready",
+   "words": "Getting the design engine ready",
    "startedAtMs": 1730484000000,
    "endedAtMs": 1730484012000,
    "typicalSec": 15
