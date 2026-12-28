@@ -113,12 +113,15 @@ struct MacNotificationSettings: View {
     @Environment(\.openURL) private var openURL
     let model: MacSettingsModel
 
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+    private var osName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS" }
+
     var body: some View {
         List {
-            // Skipped or denied: Turn On, or the way to iOS Settings.
+            // Skipped or denied: Turn On, or the way to Settings.
             NotificationPermissionRow()
             Section {
-                Text("Counterpart sends every alert to this iPhone; turn them off in iOS Settings → Notifications.")
+                Text("Counterpart sends every alert to this \(deviceKind); turn them off in \(osName) Settings → Notifications.")
                 Button("Open Notification Settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                 }
@@ -158,7 +161,9 @@ struct MacNotificationSettings: View {
 /// The Settings sections that change the Mac: printers, AI, Fusion, phones and iPads, general.
 struct MacSettingsSections: View {
     let model: MacSettingsModel
+    var openProject: ((String) -> Void)? = nil
     @State private var confirmRemoveAll = false
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
 
     var body: some View {
         printers
@@ -210,7 +215,7 @@ struct MacSettingsSections: View {
             ForEach(model.store.catalog?.destinations ?? []) { printer in
                 VStack(alignment: .leading, spacing: 6) {
                     NavigationLink {
-                        PrinterDetailView(store: model.store, id: printer.id)
+                        PrinterDetailView(store: model.store, id: printer.id, openProject: openProject)
                     } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -336,7 +341,7 @@ struct MacSettingsSections: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(device.deviceName ?? device.model ?? "A phone").font(.body)
                         TimelineView(.periodic(from: .now, by: 15)) { context in
-                            Text(isCurrent(device) ? "This iPhone" : device.connectedNow(at: context.date) ? "Connected" : (device.lastSeenAt.flatMap(ISO.date).map { "Seen " + Format.whenInSentence($0, now: context.date) } ?? "Not seen yet"))
+                            Text(isCurrent(device) ? "This \(deviceKind)" : device.connectedNow(at: context.date) ? "Connected" : (device.lastSeenAt.flatMap(ISO.date).map { "Seen " + Format.whenInSentence($0, now: context.date) } ?? "Not seen yet"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }

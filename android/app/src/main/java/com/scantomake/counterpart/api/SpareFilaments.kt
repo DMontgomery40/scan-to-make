@@ -122,21 +122,23 @@ data class SpareFilament(
     fun matches(query: String) = listOfNotNull(material, colour, name, vendor, finish, basePreset, resolvedOpacity.title)
         .any { it.contains(query.trim(), ignoreCase = true) }
 
-    fun compatibleWith(loadedMaterial: String?) = loadedMaterial == null || family(material) == family(loadedMaterial)
+    fun compatibleWith(loadedMaterial: String?) = loadedMaterial == null || polymerFamily(material) == polymerFamily(loadedMaterial)
 
-    // Mirror the companion's polymerFamily for the picker. The companion rechecks the live spool.
-    private fun family(value: String): String {
-        val text = value.trim().uppercase().replace(Regex("""\s+"""), " ")
-        val reinforced = Regex("""^(PLA|PET[- ]?G|ABS|ASA|PA6|PA12|PAHT|PA)[- ]?(CF|GF)\b""").find(text)
-        val base = reinforced?.groupValues?.get(1)
-            ?: Regex("""^(PLA|PET[- ]?G|TPU|ABS|ASA|PA|PA6|PA12|PAHT|NYLON|PC|PVA|BVOH|HIPS|PP)\b""").find(text)?.value
-            ?: return text
-        val polymer = when {
-            base.startsWith("PA") || base == "NYLON" -> "PA"
-            base.startsWith("PET") -> "PETG"
-            else -> base
+    companion object {
+        // Mirror the companion's polymerFamily for the picker. The companion rechecks the live spool.
+        fun polymerFamily(value: String): String {
+            val text = value.trim().uppercase().replace(Regex("""\s+"""), " ")
+            val reinforced = Regex("""^(PLA|PET[- ]?G|ABS|ASA|PA6|PA12|PAHT|PA)[- ]?(CF|GF)\b""").find(text)
+            val base = reinforced?.groupValues?.get(1)
+                ?: Regex("""^(PLA|PET[- ]?G|TPU|ABS|ASA|PA|PA6|PA12|PAHT|NYLON|PC|PVA|BVOH|HIPS|PP)\b""").find(text)?.value
+                ?: return text
+            val polymer = when {
+                base.startsWith("PA") || base == "NYLON" -> "PA"
+                base.startsWith("PET") -> "PETG"
+                else -> base
+            }
+            return if (reinforced != null) if (polymer == "ABS") "ABS-GF" else "$polymer-CF" else polymer
         }
-        return if (reinforced != null) "$polymer-CF" else polymer
     }
 }
 

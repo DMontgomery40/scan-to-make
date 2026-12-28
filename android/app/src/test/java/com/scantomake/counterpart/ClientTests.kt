@@ -1609,4 +1609,39 @@ class H3cParityClientTests {
         assertTrue(unconfirmedOutcome.isError)
         assertEquals("Timed out waiting for printer slot confirmation.", unconfirmedOutcome.text)
     }
+
+    @Test fun polymerFamilyAlignsAbsGfAndAbsCfWithCompanion() {
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS-GF"))
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS-CF"))
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS GF"))
+        assertEquals("PLA-CF", SpareFilament.polymerFamily("PLA-GF"))
+        val absGf = SpareFilament("id1", "ABS-GF", "#222222", "Black ABS-GF")
+        assertTrue(absGf.compatibleWith("ABS-CF"))
+        assertTrue(absGf.compatibleWith("ABS-GF"))
+        assertFalse(absGf.compatibleWith("ABS"))
+    }
+
+    @Test fun projectPrintSheetStartReadsSavedDefaultsLastPrintSettingsAndOwnSettings() {
+        val fixtures = WireJson.parseToJsonElement(contractFixture("print-sheet-start.json").readText()).jsonObject
+        val withDefaults = requireNotNull(Project.decode(fixtures["withDefaults"]!!.jsonObject))
+        val start = withDefaults.printSheetStart()
+        assertEquals("fine", start.quality)
+        assertEquals("strong", start.strength)
+        assertEquals(3, start.copies)
+        assertEquals(listOf(20, 10, 20), withDefaults.print?.settings?.pauseBeforeLayers)
+
+        // Falls back to last print settings when printDefaults are absent.
+        val fromLastPrint = requireNotNull(Project.decode(fixtures["fromLastPrint"]!!.jsonObject))
+        val lastStart = fromLastPrint.printSheetStart()
+        assertEquals("draft", lastStart.quality)
+        assertEquals("max", lastStart.strength)
+        assertEquals(4, lastStart.copies)
+
+        // Designer 3MF with ownSettings resets quality & strength to standard while keeping copies.
+        val ownSettings = requireNotNull(Project.decode(fixtures["ownSettings"]!!.jsonObject))
+        val ownStart = ownSettings.printSheetStart()
+        assertNull(ownStart.quality)
+        assertNull(ownStart.strength)
+        assertEquals(2, ownStart.copies)
+    }
 }

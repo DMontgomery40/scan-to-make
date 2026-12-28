@@ -375,6 +375,8 @@ private struct ProjectPrintSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// What the printer has loaded: the choices, and the spools that can't be used now (#912).
     @State private var loaded = LoadedSpools()
+    /// Last reported spools per printer so unselected printer cards keep their spool dots.
+    @State private var spoolsByPrinter: [String: LoadedSpools] = [:]
     private var filaments: [PrinterFilament] { loaded.filaments }
     @State private var filamentState = Loading.loading
     @State private var inventoryRetry = 0
@@ -402,7 +404,8 @@ private struct ProjectPrintSheet: View {
     /// The design this sheet is on, also while the companion leaves its name out.
     @State private var sheetDesign: PrintSheetDesign
     /// "Pause before layer" rows (the slicer's Add pause), e.g. to drop in magnets. Empty: no pause.
-    @State private var pauses: [Int] = []
+    @State private var pauseItems: [PauseRow] = []
+    private var pauses: [Int] { pauseItems.map(\.layer) }
     @State private var estimate: PrintEstimate?
     @State private var estimateState = Loading.idle
     @State private var previewRetry = 0
@@ -433,7 +436,7 @@ private struct ProjectPrintSheet: View {
         _copies = State(initialValue: last.copies ?? 1)
         _copiesPicked = State(initialValue: last.copies != nil)
         // Print Another keeps the last print's pauses (the magnets go in at the same layers); saved defaults have none.
-        _pauses = State(initialValue: opened.print?.settings?.pauseBeforeLayers ?? [])
+        _pauseItems = State(initialValue: (opened.print?.settings?.pauseBeforeLayers ?? []).map { PauseRow(layer: $0) })
         lastColour = last.colour
     }
 
@@ -684,7 +687,7 @@ private struct ProjectPrintSheet: View {
                         Task { await model.selectPrinter(object.id, destinationId: destination.id) }
                     } label: {
                         PrinterCard(printer: destination, selected: destination.id == printer?.id,
-                                    loaded: destination.id == printer?.id && settled ? loaded : .init())
+                                    loaded: destination.id == printer?.id && settled ? loaded : (spoolsByPrinter[destination.id] ?? .init()))
                     }
                     .buttonStyle(.plain)
                     .disabled(model.working.contains(object.id) || !destination.canPreparePrint)
@@ -714,8 +717,7 @@ private struct ProjectPrintSheet: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1) }
+        .glassEffect(.regular.tint(.orange.opacity(0.16)), in: .rect(cornerRadius: 12))
         .accessibilityIdentifier("filament-material-notice")
     }
 
@@ -826,24 +828,39 @@ private struct ProjectPrintSheet: View {
 
     @ViewBuilder private var pauseRows: some View {
         Text("Pause").font(.headline)
-        ForEach(pauses.indices, id: \.self) { index in
-            HStack {
-                Stepper(value: Binding(get: { pauses[index] }, set: { pauses[index] = $0 }), in: 2...(layerCount ?? 100_000)) {
-                    Text(layerCount.map { "Before layer \(pauses[index]) of \($0)" } ?? "Before layer \(pauses[index])").monospacedDigit()
+        ForEach($pauseItems) { $row in
+            HStack(spacing: 6) {
+                Text("Before layer")
+                TextField("Layer", value: $row.layer, format: .number.grouping(.never))
+                    .textFieldStyle(.roundedBorder)
+                    .multilineTextAlignment(.trailing)
+                    .monospacedDigit()
+                    .frame(width: 64)
+                    .onChange(of: row.layer) { _, newValue in
+                        let clamped = min(max(2, newValue), layerCount ?? 100_000)
+                        if clamped != newValue { row.layer = clamped }
+                    }
+                    .accessibilityLabel("Pause before layer")
+                if let count = layerCount {
+                    Text("of \(count)").monospacedDigit().foregroundStyle(.secondary)
                 }
-                Button { pauses.remove(at: index) } label: { Image(systemName: "minus.circle.fill") }
+                Stepper("Before layer \(row.layer)", value: $row.layer, in: 2...(layerCount ?? 100_000))
+                    .labelsHidden()
+                Spacer(minLength: 4)
+                Button { pauseItems.removeAll { $0.id == row.id } } label: { Image(systemName: "minus.circle.fill") }
                     .buttonStyle(.borderless).foregroundStyle(.secondary).accessibilityLabel("Remove this pause")
             }
+            .foregroundStyle(layerCount.map { row.layer > $0 } == true ? .red : .primary)
         }
         // Print takes at most 16 pauses (PrintSettingsSchema.pauseBeforeLayers).
-        if pauses.count < Self.maxPauses {
-            Button(pauses.isEmpty ? "Add a Pause…" : "Add Another Pause") {
+        if pauseItems.count < Self.maxPauses {
+            Button(pauseItems.isEmpty ? "Add a Pause…" : "Add Another Pause") {
                 let next = (pauses.max() ?? 1) + 1
-                pauses.append(min(next, layerCount ?? next))
+                pauseItems.append(PauseRow(layer: min(next, layerCount ?? next)))
             }
             .accessibilityIdentifier("add-pause")
         }
-        if !pauses.isEmpty {
+        if !pauseItems.isEmpty {
             Text("The printer stops before each of these layers and waits, so you can drop in magnets or nuts. Press Resume on the printer when they’re in. Layers count as in Bambu Studio’s and OrcaSlicer’s preview.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -1046,7 +1063,9 @@ private struct ProjectPrintSheet: View {
         guard published else { return [] }
         var byIndex: [Int: (colour: String, opacity: FilamentOpacity)] = [:]
         for filament in mapping?.filaments ?? [] {
-            if let tray = chosenTray(filament) {
+            if let profile = chosenProfile(part: filament) {
+                byIndex[filament.index] = (profile.colour, profile.resolvedOpacity)
+            } else if let tray = chosenTray(filament) {
                 byIndex[filament.index] = (tray.colour, tray.resolvedOpacity)
             }
         }
@@ -1065,6 +1084,9 @@ private struct ProjectPrintSheet: View {
             let tokens = livePartTints.compactMap { $0?.token }
             if !tokens.isEmpty { return tokens.joined(separator: ",") }
             let mapped = (mapping?.filaments ?? []).compactMap { filament -> String? in
+                if let profile = chosenProfile(part: filament) {
+                    return PrintPreviewPresentation.stageTint(colour: profile.colour, opacity: profile.resolvedOpacity)?.token
+                }
                 guard let tray = chosenTray(filament) else { return nil }
                 return PrintPreviewPresentation.stageTint(colour: tray.colour, opacity: tray.resolvedOpacity)?.token
             }
@@ -1186,16 +1208,22 @@ private struct ProjectPrintSheet: View {
 
     @ViewBuilder private var liveColorOverlayBadge: some View {
         if published, let mapping, !mapping.filaments.isEmpty {
-            let trays = mapping.filaments.compactMap { chosenTray($0) }
-            if !trays.isEmpty {
+            let dots: [(hex: String, opacity: FilamentOpacity)] = mapping.filaments.compactMap { filament in
+                if let profile = chosenProfile(part: filament) {
+                    return (profile.colour, profile.resolvedOpacity)
+                }
+                guard let tray = chosenTray(filament) else { return nil }
+                return (tray.colour, tray.resolvedOpacity)
+            }
+            if !dots.isEmpty {
                 HStack(spacing: 5) {
-                    ForEach(Array(trays.prefix(4).enumerated()), id: \.offset) { _, tray in
-                        SpoolDot(tray, size: 14)
+                    ForEach(Array(dots.prefix(4).enumerated()), id: \.offset) { _, dot in
+                        SpoolDot(hex: dot.hex, opacity: dot.opacity, size: 14)
                     }
-                    if trays.count > 4 { Text("+\(trays.count - 4)").font(.caption2.weight(.semibold)) }
+                    if dots.count > 4 { Text("+\(dots.count - 4)").font(.caption2.weight(.semibold)) }
                 }
                 .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(.ultraThinMaterial, in: .capsule)
+                .glassEffect(.regular, in: .capsule)
             }
         } else if let chosen {
             HStack(spacing: 6) {
@@ -1203,14 +1231,14 @@ private struct ProjectPrintSheet: View {
                 Text("\(chosen.chipSlotMaterial) · \(chosen.chipColorName)").font(.caption.weight(.medium)).lineLimit(1)
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: .capsule)
+            .glassEffect(.regular, in: .capsule)
         } else if let chosenProfile {
             HStack(spacing: 6) {
                 SpoolDot(chosenProfile, size: 14)
                 Text(FilamentWords.title(chosenProfile)).font(.caption.weight(.medium)).lineLimit(1)
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(.ultraThinMaterial, in: .capsule)
+            .glassEffect(.regular, in: .capsule)
         }
     }
 
@@ -1365,6 +1393,7 @@ private struct ProjectPrintSheet: View {
                 }
                 loaded = latest
             }
+            spoolsByPrinter[destination] = loaded
             loadedInventory = request
             filamentState = .done
         } catch {
@@ -1419,6 +1448,7 @@ private struct ProjectPrintSheet: View {
             estimate = result
             presentedPreview = request
             estimateState = .done
+            if shownSlice != nil { previewMode = .sliced }
         } catch {
             guard !Task.isCancelled, request == previewRequest else { return }
             switch EstimateOutcome(error: error) {
@@ -1428,6 +1458,12 @@ private struct ProjectPrintSheet: View {
             }
         }
     }
+}
+
+/// One "Pause before layer" row, with an identity of its own so removing or editing never indexes out of bounds.
+struct PauseRow: Identifiable, Equatable {
+    var id = UUID()
+    var layer: Int
 }
 
 /// Content at its natural height, scrolling only past `max`: a short list never scrolls and a long one never pushes the

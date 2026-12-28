@@ -306,6 +306,7 @@ struct SpareFilamentLibrary: View {
     @State private var catalog: FilamentPresetsCatalog?
     @State private var catalogProblem: String?
     @State private var openGroups: Set<String> = ["temperatures"]
+    @State private var hoveredSpoolId: String?
 
     private enum Operation { case read, save(SpareFilamentForm), remove(String), bringIn }
 
@@ -362,7 +363,14 @@ struct SpareFilamentLibrary: View {
                     guard urls.count == 1, let url = urls.first, url.isFileURL else { return }
                     Task { await scanPhoto(url) }
                 }
-            } else if let spools { library(spools) }
+            } else if let spools {
+                library(spools)
+            } else if busy {
+                ProgressView("Reading filament library…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Spacer(minLength: 0)
+            }
             if let problem {
                 Label(problem, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -370,7 +378,7 @@ struct SpareFilamentLibrary: View {
                 Text(issue).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                if busy && !scanning { ProgressView().controlSize(.small) }
+                if busy && !scanning && (editing || spools != nil) { ProgressView().controlSize(.small) }
                 Spacer()
                 if editing {
                     Button("Cancel") {
@@ -441,12 +449,24 @@ struct SpareFilamentLibrary: View {
                     if filtered.isEmpty { Text("No matching filaments.").foregroundStyle(.secondary).padding() }
                     ForEach(filtered) { spool in
                         HStack(spacing: 12) {
-                            FilamentSummaryRow(spool: spool)
+                            Button { edit(spool) } label: {
+                                FilamentSummaryRow(spool: spool)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                             Button("Edit…") { edit(spool) }.accessibilityLabel("Edit \(FilamentWords.title(spool))")
                             Button("Remove", systemImage: "trash", role: .destructive) { removing = spool }
                                 .labelStyle(.iconOnly).accessibilityLabel("Remove \(FilamentWords.title(spool))").help("Remove filament")
                         }
-                        .padding(.vertical, 8).padding(.horizontal, 5)
+                        .padding(.vertical, 8).padding(.horizontal, 8)
+                        .background(
+                            hoveredSpoolId == spool.id ? Color.primary.opacity(0.06) : Color.clear,
+                            in: .rect(cornerRadius: 8)
+                        )
+                        .onHover { hovering in
+                            if hovering { hoveredSpoolId = spool.id }
+                            else if hoveredSpoolId == spool.id { hoveredSpoolId = nil }
+                        }
                         Divider()
                     }
                 }

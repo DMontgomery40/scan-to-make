@@ -1,10 +1,12 @@
 package com.scantomake.counterpart.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -50,6 +53,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.scantomake.counterpart.BuildConfig
+import com.scantomake.counterpart.api.CompanionException
 import com.scantomake.counterpart.api.ModelPreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -201,13 +209,42 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
     var name by remember { mutableStateOf(app.prefs.getString(Counterpart.DEVICE_NAME_KEY, null) ?: app.pairingStore.deviceName()) }
     var preference by remember { mutableStateOf<ModelPreference?>(null) }
     var milestones by remember { mutableStateOf<String?>(null) }
+    var savingMilestones by remember { mutableStateOf(false) }
+    var milestonesProblem by remember { mutableStateOf<String?>(null) }
     // The printer MCP's code design engine, as the companion reads its cad_status. Null on an older computer.
     var codeEngine by remember { mutableStateOf<JsonObject?>(null) }
     var codeEngineProblem by remember { mutableStateOf<String?>(null) }
+    var settingUpCodeEngine by remember { mutableStateOf(false) }
     var forget by remember { mutableStateOf(false) }
     var diagnosticsProblem by remember { mutableStateOf<String?>(null) }
     var notifications by remember { mutableStateOf(Notifications.allowed(context)) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifications = it }
+    var notificationPermissionDenied by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notifications = Notifications.allowed(context)
+                if (notifications) notificationPermissionDenied = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    fun openNotificationSettings() {
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notifications = granted || Notifications.allowed(context)
+        if (!granted) {
+            notificationPermissionDenied = true
+            val activity = context as? Activity
+            if (Build.VERSION.SDK_INT >= 33 && activity != null &&
+                !ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+            ) {
+                openNotificationSettings()
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         try {
             val settings = app.companion.settings()
@@ -257,10 +294,19 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                         result["suggestion"].str?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) }
                     }
                     codeEngineProblem?.let { Text(it, color = Palette.failed, fontSize = 13.sp) }
-                    if (cad["canSetUp"].bool == true) SecondaryButton(if (cad["state"].str == "ready") "Set Up Again" else "Set Up", Modifier.fillMaxWidth()) {
+                    if (cad["canSetUp"].bool == true) SecondaryButton(
+                        if (settingUpCodeEngine) "Starting…" else if (cad["state"].str == "ready") "Set Up Again" else "Set Up",
+                        Modifier.fillMaxWidth().testTag("code-engine-setup"),
+                        enabled = !settingUpCodeEngine,
+                    ) {
+                        if (settingUpCodeEngine) return@SecondaryButton
+                        settingUpCodeEngine = true
                         scope.launch {
                             codeEngineProblem = null
-                            try { codeEngine = app.companion.setUpCodeEngine()["cad"].obj } catch (e: Exception) { codeEngineProblem = e.message }
+                            try { codeEngine = app.companion.setUpCodeEngine()["cad"].obj }
+                            catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { codeEngineProblem = e.message ?: CompanionException.unreachable.message }
+                            finally { settingUpCodeEngine = false }
                         }
                     }
                     Text("Designs new parts and cleans up scans as a script, without opening Blender or Fusion, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer; Set Up downloads it there. Printing an existing model never needs it.",
@@ -291,18 +337,35 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                 color = Palette.secondary, fontSize = 12.sp)
 
             SectionTitle("Notifications")
-            if (!notifications) SecondaryButton("Turn On Notifications", Modifier.fillMaxWidth()) {
-                if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else SecondaryButton("Choose Which Ones", Modifier.fillMaxWidth()) {
-                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            if (!notifications) {
+                val canAsk = Build.VERSION.SDK_INT >= 33 && !notificationPermissionDenied
+                SecondaryButton(
+                    if (canAsk) "Turn On Notifications" else "Open Notification Settings",
+                    Modifier.fillMaxWidth().testTag("notifications-permission"),
+                ) {
+                    if (canAsk) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else openNotificationSettings()
+                }
+            } else SecondaryButton("Choose Which Ones", Modifier.fillMaxWidth().testTag("notifications-settings")) {
+                openNotificationSettings()
             }
             Text("Print milestones", fontWeight = FontWeight.Medium)
             val options = listOf("off" to "Off", "50" to "Halfway", "25-50-75" to "Every quarter", "every-10" to "Every 10%")
             options.forEach { (value, label) ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card).clickable {
-                    scope.launch { try { milestones = app.companion.changeSettings(jsonOf("milestones" to value))["milestones"].str } catch (_: Exception) {} }
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.card).clickable(enabled = !savingMilestones) {
+                    if (savingMilestones || milestones == value) return@clickable
+                    savingMilestones = true
+                    milestonesProblem = null
+                    scope.launch {
+                        try { milestones = app.companion.changeSettings(jsonOf("milestones" to value))["milestones"].str }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: CompanionException) { milestonesProblem = e.message }
+                        catch (_: Exception) { milestonesProblem = CompanionException.unreachable.message }
+                        finally { savingMilestones = false }
+                    }
                 }.padding(14.dp)) { Text(label, Modifier.weight(1f)); if (milestones == value) Icon(CIcons.Tick, null, tint = Palette.filament) }
             }
+            milestonesProblem?.let { Text(it, Modifier.testTag("milestones-problem"), color = Palette.failed, fontSize = 13.sp) }
             Text("Notifications come from your computer over your Wi-Fi (or Tailscale). Away from both, they arrive when the phone can reach your computer again.",
                 color = Palette.secondary, fontSize = 12.sp)
             // Help, as on iPhone, Mac and Linux: the guide and the scan rig.
@@ -321,7 +384,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                 color = Palette.secondary, fontSize = 12.sp)
             SectionTitle("About")
             SecondaryButton("What's New", Modifier.fillMaxWidth()) { news = true }
-            Text("Counterpart for Android 0.1.0 · open source · github.com/DMontgomery40/scan-to-make", color = Palette.secondary, fontSize = 13.sp)
+            Text("Counterpart for Android ${BuildConfig.VERSION_NAME} · open source · github.com/DMontgomery40/scan-to-make", color = Palette.secondary, fontSize = 13.sp)
         }
     }
     if (forget) AlertDialog(onDismissRequest = { forget = false }, title = { Text("Forget This Computer?") },

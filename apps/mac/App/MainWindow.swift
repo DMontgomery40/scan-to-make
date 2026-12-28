@@ -347,7 +347,12 @@ private struct Sidebar: View {
         .searchable(text: $query, placement: .sidebar, prompt: "Projects, printers, notes")
         .listStyle(.sidebar)
         .navigationSplitViewColumnWidth(min: 240, ideal: 260)
-        .onDeleteCommand { deleting = model.selected }
+        .onDeleteCommand {
+            guard let selected = model.selected,
+                  !model.working.contains(selected.id),
+                  selected.state != .printing else { return }
+            deleting = selected
+        }
         .safeAreaInset(edge: .bottom) { footer }
         .sheet(item: $openedStarter) { starter in StarterDetail(project: starter) { try await model.addStarter($0) } }
         .sheet(item: $shownPrinter) { printer in
@@ -614,28 +619,37 @@ private struct SidebarPrinter: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let printer {
-                HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
-                if let address = printer.address { LabeledContent("Address", value: address) }
-                MacPrinterSpoolsSection(printer: printer, socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
-                let projects = model.projects(forPrinter: printer.id)
-                if projects.isEmpty {
-                    Text("No projects have printed on this printer yet.").foregroundStyle(.secondary)
-                } else {
-                    Text("Projects").font(.headline)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(projects) { project in
-                                Button { openProject(project) } label: {
-                                    HStack {
-                                        Text(project.words.title)
-                                        Spacer()
-                                        Text(project.words.status).foregroundStyle(.secondary)
-                                        Image(systemName: "chevron.right")
-                                    }
-                                }.buttonStyle(.plain)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack { ReadyDot(state: printer.displayState); Text(PrinterReadiness.label(printer.displayState)) }
+                        if let address = printer.address { LabeledContent("Address", value: address) }
+                        MacPrinterSpoolsSection(
+                            printer: printer,
+                            socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)),
+                            inUse: model.activeFilamentSlot(forPrinter: printer.id),
+                            initiallyExpanded: true
+                        )
+                        let projects = model.projects(forPrinter: printer.id)
+                        if projects.isEmpty {
+                            Text("No projects have printed on this printer yet.").foregroundStyle(.secondary)
+                        } else {
+                            Text("Projects").font(.headline)
+                            VStack(alignment: .leading, spacing: 12) {
+                                ForEach(projects) { project in
+                                    Button { openProject(project) } label: {
+                                        HStack {
+                                            Text(project.words.title)
+                                            Spacer()
+                                            Text(project.words.status).foregroundStyle(.secondary)
+                                            Image(systemName: "chevron.right")
+                                        }
+                                        .contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else {
                 Text("This printer is no longer available.").foregroundStyle(.secondary)

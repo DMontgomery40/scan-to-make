@@ -95,6 +95,13 @@ fun FilamentLibraryScreen(back: () -> Unit) {
     val scope = rememberCoroutineScope()
     val changes by state.settingsChanges.collectAsState()
     val capabilities by state.capabilities.collectAsState()
+    val catalog by state.catalog.collectAsState()
+    val offersPresets = "filamentPresets" in capabilities
+    val presetPrinter = remember(catalog) {
+        val able = catalog?.destinations.orEmpty().filter { it.capabilities?.filamentPresets == true }
+        val defaultId = catalog?.resolved(null)?.id
+        (able.firstOrNull { it.id == defaultId } ?: able.firstOrNull())?.id
+    }
     var scan by remember { mutableStateOf<CompanionClient.PhotoScan?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var spools by remember { mutableStateOf<List<SpareFilament>?>(null) }
@@ -160,16 +167,16 @@ fun FilamentLibraryScreen(back: () -> Unit) {
             val editing = form
             val list = spools
             if ("filamentPhotoScan" in capabilities && list != null && editing?.id == null) {
-                SpoolPhotoPicker("Scan Spool Photo", null, !busy && list.size < SpareFilamentForm.LIBRARY_LIMIT,
+                SpoolPhotoPicker("Scan Spool Photo", presetPrinter, !busy && list.size < SpareFilamentForm.LIBRARY_LIMIT,
                     { scanning = it; busy = it }) {
                     scan = it; form = it.draft; invalidFields = emptySet(); problem = null
                 }
                 if (editing != null) scan?.warnings?.forEach { Text(it, color = Palette.secondary) }
             }
-            if (editing == null && list != null) {
-                SecondaryButton("Import from Slicer", Modifier.fillMaxWidth(), enabled = !busy) {
+            if (offersPresets && editing == null && list != null) {
+                SecondaryButton("Import from Slicer", Modifier.fillMaxWidth().testTag("import-slicer-filaments"), enabled = !busy) {
                     change({
-                        val result = client.importFilamentPresets()
+                        val result = client.importFilamentPresets(destinationId = presetPrinter)
                         imported = "Imported ${result.imported} user preset${if (result.imported == 1) "" else "s"}."
                         result.spools
                     }, saving = true)
@@ -178,7 +185,8 @@ fun FilamentLibraryScreen(back: () -> Unit) {
             }
             when {
                 editing != null -> androidx.compose.runtime.key(scan) {
-                    SpareEditor(editing, list?.size ?: 0, !busy, { form = it }, invalidFields) { invalidFields = it }
+                    SpareEditor(editing, list?.size ?: 0, !busy, { form = it }, invalidFields,
+                        offersPresets = offersPresets, destinationId = presetPrinter) { invalidFields = it }
                 }
                 list == null -> if (!reading && !busy) SecondaryButton("Reload Library", Modifier.fillMaxWidth().testTag("reload-filament-library"), icon = CIcons.Refresh) { problem = null; reload++ }
                     else Text("Reading your filament library…", color = Palette.secondary)
@@ -229,7 +237,11 @@ private fun SpareRow(spool: SpareFilament, enabled: Boolean, edit: () -> Unit, r
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilamentSwatch(spool.colour, 32, spool.resolvedOpacity)
             Column(Modifier.weight(1f)) {
-                Text(listOfNotNull(spool.vendor, spool.resolvedOpacity.title).joinToString(" · "), color = Palette.filament, fontSize = 12.sp)
+                val badge = listOfNotNull(
+                    spool.vendor?.takeIf { it.isNotBlank() },
+                    spool.resolvedOpacity.title.takeIf { spool.resolvedOpacity != FilamentOpacity.OPAQUE },
+                ).joinToString(" · ")
+                if (badge.isNotEmpty()) Text(badge, color = Palette.filament, fontSize = 12.sp)
                 Text(spool.title, fontWeight = FontWeight.SemiBold, maxLines = 2)
                 Text(if (spool.name == null) spool.colour else "${spool.material} · ${spool.colour}", color = Palette.secondary, fontSize = 12.sp)
                 spool.settings?.summary?.takeIf { it.isNotEmpty() }?.let { Text(it, fontSize = 12.sp) }
@@ -309,34 +321,45 @@ private fun PresetPicker(close: () -> Unit, choose: (FilamentPreset) -> Unit, de
 
 @Composable
 private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Boolean, change: (SpareFilamentForm) -> Unit,
-                        invalid: Set<String>, destinationId: String? = null, validate: (Set<String>) -> Unit) {
+                        invalid: Set<String>, offersPresets: Boolean = true, destinationId: String? = null, validate: (Set<String>) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var revision by remember { mutableStateOf(0) }
+    var solidColour by remember(form.id) { mutableStateOf(if (form.opacity == FilamentOpacity.CLEAR) "#808080" else form.colour) }
     fun apply(next: SpareFilamentForm) {
+        if (next.opacity != FilamentOpacity.CLEAR && next.hex != null) solidColour = next.colour
         change(next)
         validate(emptySet())
         revision++
         picking = false
     }
-    if (picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }, destinationId = destinationId) { material, settings ->
+    if (offersPresets && picking) PresetPicker({ picking = false }, { apply(form.applyPreset(it)) }, destinationId = destinationId) { material, settings ->
+        val inferred = FilamentOpacity.infer(null, material)
+        val nextColour = if (inferred == FilamentOpacity.CLEAR) "#00000000" else solidColour
         apply(form.copy(material = material, settings = settings, basePreset = null, filamentId = null,
-            opacity = FilamentOpacity.infer(null, material), vendor = "", source = "manual"))
+            opacity = inferred, colour = nextColour, vendor = "", source = "manual"))
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SecondaryButton("Start from Slicer Preset", Modifier.fillMaxWidth(), enabled = enabled) { picking = true }
+        if (offersPresets) SecondaryButton("Start from Slicer Preset", Modifier.fillMaxWidth().testTag("spare-start-preset"), enabled = enabled) { picking = true }
         form.basePreset?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
         OutlinedTextField(form.material, { change(form.copy(material = it.take(120))) }, Modifier.fillMaxWidth().testTag("spare-material"),
             label = { Text("Material") }, placeholder = { Text("PLA Wood") }, singleLine = true, enabled = enabled)
         Text("Opacity")
-        Segmented(FilamentOpacity.entries.map { it.title }, form.opacity.ordinal, enabled) {
-            change(form.copy(opacity = FilamentOpacity.entries[it]))
+        Segmented(FilamentOpacity.entries.map { it.title }, form.opacity.ordinal, enabled,
+            tags = FilamentOpacity.entries.map { "spare-opacity-${it.wire}" }) {
+            val next = FilamentOpacity.entries[it]
+            if (next != form.opacity) {
+                if (form.opacity != FilamentOpacity.CLEAR && form.hex != null) solidColour = form.colour
+                val nextColour = if (next == FilamentOpacity.CLEAR) "#00000000" else solidColour
+                change(form.copy(opacity = next, colour = nextColour))
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilamentSwatch(form.hex, 36, form.opacity)
             OutlinedTextField(if (form.opacity == FilamentOpacity.CLEAR) "#00000000" else form.colour, {
                 val value = it.take(9)
-                change(form.copy(colour = value, opacity = if (value.removePrefix("#").length == 8)
-                    FilamentOpacity.infer(value) else form.opacity))
+                val nextOpacity = if (value.removePrefix("#").length == 8) FilamentOpacity.infer(value) else form.opacity
+                if (nextOpacity != FilamentOpacity.CLEAR) solidColour = value
+                change(form.copy(colour = value, opacity = nextOpacity))
             }, Modifier.weight(1f).testTag("spare-colour"),
                 label = { Text("Hex Color") }, placeholder = { Text("#RRGGBB") }, singleLine = true, enabled = enabled && form.opacity != FilamentOpacity.CLEAR,
                 textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace))
@@ -346,7 +369,7 @@ private fun SpareEditor(form: SpareFilamentForm, librarySize: Int, enabled: Bool
                 val chosen = form.hex?.take(7) == hex
                 Box(Modifier.size(32.dp).clip(CircleShape).background(hexColor(hex))
                     .border(if (chosen) 3.dp else 1.dp, if (chosen) Palette.filament else Color.White.copy(alpha = 0.35f), CircleShape)
-                    .clickable(enabled = enabled, role = Role.Button) { change(form.copy(colour = hex)) }
+                    .clickable(enabled = enabled, role = Role.Button) { solidColour = hex; change(form.copy(colour = hex)) }
                     .semantics { contentDescription = "Color $hex" })
             }
         }
@@ -450,7 +473,6 @@ internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Bool
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
-    var pending by rememberSaveable { mutableStateOf<File?>(null) }
     var reading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -484,19 +506,10 @@ internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Bool
         }
     }
     val choose = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> uri?.let { read(it) } }
-    val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val file = pending
-        pending = null
-        if (ok && file != null) read(android.net.Uri.fromFile(file), file) else file?.delete()
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) error = "Allow camera access or choose a photo."
-        else try {
-            val (file, uri) = Media.newPhotoTarget(context)
-            pending = file
-            take.launch(uri)
-        } catch (_: Exception) { pending?.delete(); pending = null; error = "Camera unavailable. Choose a photo." }
-    }
+    val capturePhoto = rememberCameraCapture(
+        onError = { error = it },
+        onCaptured = { file -> read(android.net.Uri.fromFile(file), file) },
+    )
     SecondaryButton(if (reading) "Reading spool label…" else title, Modifier.fillMaxWidth(),
         enabled = enabled && !reading, icon = CIcons.Camera) { menu = true }
     error?.let { Text(it, color = Palette.needsYou) }
@@ -504,7 +517,7 @@ internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Bool
         text = {
             Column {
                 Text("Your computer’s AI provider will read the label. Review the details before saving.")
-                TextButton({ menu = false; permission.launch(android.Manifest.permission.CAMERA) }) { Text("Take Photo") }
+                TextButton({ menu = false; capturePhoto() }) { Text("Take Photo") }
                 TextButton({ menu = false; choose.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Choose Photo") }
             }
         }, confirmButton = { TextButton({ menu = false }) { Text("Cancel") } })
@@ -512,7 +525,7 @@ internal fun SpoolPhotoPicker(title: String, destination: String?, enabled: Bool
 
 @Composable
 internal fun ScannedSlotEditor(scan: CompanionClient.PhotoScan, count: Int, cancel: () -> Unit,
-                               destinationId: String? = null, saved: (List<SpareFilament>) -> Unit) {
+                               offersPresets: Boolean = true, destinationId: String? = null, saved: (List<SpareFilament>) -> Unit) {
     var form by remember { mutableStateOf(scan.draft) }
     var invalid by remember { mutableStateOf(emptySet<String>()) }
     var saving by remember { mutableStateOf(false) }
@@ -524,7 +537,7 @@ internal fun ScannedSlotEditor(scan: CompanionClient.PhotoScan, count: Int, canc
             error?.let { Text(it, color = Palette.needsYou) }
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 scan.warnings.forEach { Text(it, color = Palette.secondary) }
-                SpareEditor(form, count, !saving, { form = it }, invalid, destinationId = destinationId) { invalid = it }
+                SpareEditor(form, count, !saving, { form = it }, invalid, offersPresets = offersPresets, destinationId = destinationId) { invalid = it }
             }
         }
     }, dismissButton = { TextButton(cancel, enabled = !saving) { Text("Cancel") } }, confirmButton = {

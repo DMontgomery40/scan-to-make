@@ -130,8 +130,10 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) =
 
 /** A rounded glass card. */
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, padding: Dp = 14.dp, content: @Composable () -> Unit) {
-    Box(modifier.clip(RoundedCornerShape(24.dp)).background(Palette.glass).border(1.dp, Color.White.copy(alpha = 0.06f), RoundedCornerShape(24.dp)).padding(padding)) { content() }
+fun GlassCard(modifier: Modifier = Modifier, padding: Dp = 14.dp, tint: Color? = null, content: @Composable () -> Unit) {
+    val bg = tint?.copy(alpha = 0.14f) ?: Palette.glass
+    val stroke = tint?.copy(alpha = 0.30f) ?: Color.White.copy(alpha = 0.06f)
+    Box(modifier.clip(RoundedCornerShape(24.dp)).background(bg).border(1.dp, stroke, RoundedCornerShape(24.dp)).padding(padding)) { content() }
 }
 
 @Composable

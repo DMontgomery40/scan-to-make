@@ -801,12 +801,14 @@ private struct ProjectPrintSheet: View {
         )
     }
 
-    /// Live per-part tints for a multi-part 3MF model, updated synchronously when changing any part's spool.
+    /// Live per-part tints for a multi-part 3MF model, updated synchronously when changing any part's spool or library profile.
     private var livePartTints: [PrintPreviewPresentation.StageTint?] {
         guard published else { return [] }
         var byIndex: [Int: (colour: String, opacity: FilamentOpacity)] = [:]
         for filament in mapping?.filaments ?? [] {
-            if let tray = chosenTray(filament) {
+            if let profile = chosenProfile(part: filament) {
+                byIndex[filament.index] = (profile.colour, profile.resolvedOpacity)
+            } else if let tray = chosenTray(filament) {
                 byIndex[filament.index] = (tray.colour, tray.resolvedOpacity)
             }
         }
@@ -823,6 +825,9 @@ private struct ProjectPrintSheet: View {
             let tokens = livePartTints.compactMap { $0?.token }
             if !tokens.isEmpty { return tokens.joined(separator: ",") }
             let mappedTokens = (mapping?.filaments ?? []).compactMap { filament -> String? in
+                if let profile = chosenProfile(part: filament) {
+                    return PrintPreviewPresentation.stageTint(colour: profile.colour, opacity: profile.resolvedOpacity)?.token
+                }
                 guard let tray = chosenTray(filament) else { return nil }
                 return PrintPreviewPresentation.stageTint(colour: tray.colour, opacity: tray.resolvedOpacity)?.token
             }
@@ -925,7 +930,7 @@ private struct ProjectPrintSheet: View {
             }
         }
         .padding(12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 24))
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
     }
 
     @ViewBuilder private var liveColorPreview: some View {
@@ -967,18 +972,25 @@ private struct ProjectPrintSheet: View {
 
     @ViewBuilder private var liveColorOverlayBadge: some View {
         if published, let mapping, !mapping.filaments.isEmpty {
-            let trays = mapping.filaments.compactMap { chosenTray($0) }
-            if !trays.isEmpty {
+            let dots: [(color: Color, opacity: FilamentOpacity)] = mapping.filaments.compactMap { filament in
+                if let profile = chosenProfile(part: filament) {
+                    let rgb = profile.rgb
+                    return (Color(red: rgb.red, green: rgb.green, blue: rgb.blue), profile.resolvedOpacity)
+                }
+                guard let tray = chosenTray(filament) else { return nil }
+                return (tray.color, tray.resolvedOpacity)
+            }
+            if !dots.isEmpty {
                 HStack(spacing: 6) {
-                    ForEach(Array(trays.prefix(4).enumerated()), id: \.offset) { _, tray in
-                        SpoolDot(tray, size: 16)
+                    ForEach(Array(dots.prefix(4).enumerated()), id: \.offset) { _, dot in
+                        SpoolDot(color: dot.color, opacity: dot.opacity, size: 16)
                     }
-                    if trays.count > 4 {
-                        Text("+\(trays.count - 4)").font(.caption2.weight(.semibold))
+                    if dots.count > 4 {
+                        Text("+\(dots.count - 4)").font(.caption2.weight(.semibold))
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(.ultraThinMaterial, in: .capsule)
+                .glassEffect(.regular, in: .capsule)
             }
         } else if let chosen {
             HStack(spacing: 6) {
@@ -988,14 +1000,14 @@ private struct ProjectPrintSheet: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: .capsule)
+            .glassEffect(.regular, in: .capsule)
         } else if let chosenProfile {
             HStack(spacing: 6) {
                 SpoolDot(chosenProfile, size: 16)
                 Text(FilamentWords.title(chosenProfile)).font(.caption.weight(.medium)).lineLimit(1)
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(.ultraThinMaterial, in: .capsule)
+            .glassEffect(.regular, in: .capsule)
         }
     }
 
@@ -1047,8 +1059,7 @@ private struct ProjectPrintSheet: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.14), in: .rect(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1) }
+        .glassEffect(.regular.tint(.orange.opacity(0.16)), in: .rect(cornerRadius: 16))
         .accessibilityIdentifier("filament-material-notice")
     }
 
@@ -1768,6 +1779,7 @@ private struct ProjectPrintSheet: View {
                 return
             }
             slice.finish(key, next)
+            if shownSlice != nil { previewMode = .sliced }
         } catch let failure as CompanionError {
             guard !Task.isCancelled, request == estimateLoadKey, failure.code != "cancelled" else { return }
             if failure.isUnsupported { slice.unsupported(key) } else { slice.fail(key, failure.message) }

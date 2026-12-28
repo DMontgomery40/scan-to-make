@@ -17,6 +17,7 @@ struct HomeView: View {
     /// Nil where there is nothing to combine, or no printer that can.
     var printTogether: (() -> Void)?
     @Environment(\.projectBarEdge) private var barEdge
+    @State private var confirmingDelete: Project?
 
     /// Why a search found this project, when its title doesn't say (U10).
     private func reason(_ project: Project) -> SearchSnippet? {
@@ -118,6 +119,7 @@ struct HomeView: View {
             }
         }
         .background(Color.black)
+        .deleteProjectConfirmation(store: store, project: $confirmingDelete)
         .refreshable { await store.load(); await store.loadPrinters() }
         .navigationTitle("Projects")
         .navigationSubtitle(store.homeSubtitle)
@@ -155,7 +157,7 @@ struct HomeView: View {
             ForEach(projects) { project in
                 Button { openProject(project.id) } label: { ProjectCard(store: store, project: project) }
                     .buttonStyle(.plain)
-                    .contextMenu { DeleteProjectButton(store: store, project: project) }
+                    .contextMenu { DeleteProjectButton(store: store, project: project, confirming: $confirmingDelete) }
                     .searchReason(reason(project))
             }
         }
@@ -558,14 +560,40 @@ struct ArchivedRow: View {
 struct DeleteProjectButton: View {
     let store: ProjectsStore
     let project: Project
+    @Binding var confirming: Project?
     var body: some View {
         Button("Delete Project", systemImage: "trash", role: .destructive) {
-            Task {
-                do { try await store.mac.delete(project.id); store.remove(project.id) }
-                // A refused delete says nothing about the connection and must not clear a banner that is showing.
-                catch let failure as CompanionError { store.requestFailed(failure) }
-                catch { store.requestFailed(.unreachable) }
+            confirming = project
+        }
+        .disabled(project.state == .printing || store.away)
+    }
+}
+
+extension View {
+    func deleteProjectConfirmation(store: ProjectsStore, project: Binding<Project?>, onDeleted: ((String) -> Void)? = nil) -> some View {
+        confirmationDialog(
+            "Delete this project from your Mac?",
+            isPresented: Binding(get: { project.wrappedValue != nil }, set: { if !$0 { project.wrappedValue = nil } }),
+            titleVisibility: .visible,
+            presenting: project.wrappedValue
+        ) { target in
+            Button("Delete Project", role: .destructive) {
+                Task {
+                    do {
+                        try await store.mac.delete(target.id)
+                        store.remove(target.id)
+                        onDeleted?(target.id)
+                    }
+                    // A refused delete says nothing about the connection and must not clear a banner that is showing.
+                    catch let failure as CompanionError { store.requestFailed(failure) }
+                    catch { store.requestFailed(.unreachable) }
+                }
             }
+            Button("Cancel", role: .cancel) {}
+        } message: { target in
+            Text(target.state == .touchingUp
+                 ? "Its active pass will be stopped, and its model, photos and activity are removed from your Mac."
+                 : "Its model, photos and activity are removed from your Mac.")
         }
     }
 }

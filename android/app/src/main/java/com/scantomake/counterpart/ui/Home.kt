@@ -150,13 +150,13 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
                 }
             }
         PullToRefreshBox(refreshing, onRefresh = { scope.launch { refreshing = true; state.load(); state.loadPrinters(); refreshing = false } }, Modifier.weight(1f)) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            LazyColumn(Modifier.fillMaxSize().testTag("home-list"), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 error?.let { e -> item { ConnectionBanner(e.message, e.needsPairing,
                     retry = { scope.launch { state.load(); state.loadPrinters() } }, connectDifferent = pairAgain) } }
                 if (plan != null) item {
                     SecondaryButton("Print Together", Modifier.fillMaxWidth().testTag("home-print-together")) { together = plan }
                 }
-                if (query.isBlank()) item { StarterProjects { open(it, false) } }
+                if (query.isBlank() && projects.isEmpty()) item { StarterProjects { open(it, false) } }
                 if (loaded && projects.isEmpty() && error == null) {
                     item { EmptyHome(newProject) }
                 }
@@ -169,7 +169,11 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
                 }
                 if (needsYou.isNotEmpty()) {
                     item { SectionTitle("Needs you") }
-                    items(needsYou, key = { "needs-" + it.id }) { p -> Column { NowCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } }
+                    items(needsYou, key = { "needs-" + it.id }) { p ->
+                        val w = wordsOf(p)
+                        val tint = if (w.phase == ProjectPhase.Failed) Palette.failed else Palette.needsYou
+                        Column { NowCard(p, w, tint = tint) { open(p.id, false) }; SearchReason(reason(p)) }
+                    }
                 }
                 if (grid.isNotEmpty()) { item { SectionTitle("All projects") }; gridItems(grid, "all") { p -> Column { ProjectCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
                 if (done.isNotEmpty()) { item { SectionTitle("Done") }; gridItems(done, "done") { p -> Column { ProjectCard(p, wordsOf(p)) { open(p.id, false) }; SearchReason(reason(p)) } } }
@@ -186,6 +190,7 @@ fun HomeScreen(open: (String, Boolean) -> Unit, newProject: (String?) -> Unit, p
                         }
                     }
                 }
+                if (query.isBlank() && projects.isNotEmpty()) item { StarterProjects { open(it, false) } }
                 if (!loaded && error == null) item { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Palette.filament) } }
             }
         }
@@ -236,9 +241,9 @@ private fun EmptyHome(start: (String?) -> Unit) {
 }
 
 @Composable
-private fun NowCard(p: Project, w: ProjectWords, onClick: () -> Unit) {
+private fun NowCard(p: Project, w: ProjectWords, tint: Color? = null, onClick: () -> Unit) {
     val progress = p.print?.live?.job?.progress
-    GlassCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick), padding = 10.dp) {
+    GlassCard(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClick = onClick), padding = 10.dp, tint = tint) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             ProjectImage(p, p.posterName(), Modifier.size(76.dp).clip(RoundedCornerShape(16.dp)), maxSide = 256)
             Spacer(Modifier.width(12.dp))

@@ -71,7 +71,7 @@ struct SettingsView: View {
                     }
                 }
 
-                MacSettingsSections(model: macSettings)
+                MacSettingsSections(model: macSettings, openProject: { project in dismiss(); app.route = .project(project) })
 
                 LibrarySettingsSection()
 
@@ -323,13 +323,16 @@ struct NotificationSettingsView: View {
     /// Set once you change it here: the first read then never replaces your choice.
     @State private var editedMilestones = false
 
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
+    private var osName: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS" }
+
     var body: some View {
         List {
             NotificationPermissionRow()
             // Per-event switches aren't ready yet: no disabled list (F9), one sentence and the way
-            // to the app's iOS notification settings. The saved choices stay saved.
+            // to the app's system notification settings. The saved choices stay saved.
             Section {
-                Text("Counterpart sends every alert to this iPhone; turn them off in iOS Settings → Notifications.")
+                Text("Counterpart sends every alert to this \(deviceKind); turn them off in \(osName) Settings → Notifications.")
                 Button("Open Notification Settings") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
                 }
@@ -408,7 +411,7 @@ struct AboutView: View {
                         .padding(.top, 8)
                     Text("Counterpart").font(.title.bold())
                     Text("Version \(Self.version)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    Text("Makes physical things that fit your life, with your iPhone, your Mac and your 3D printer.")
+                    Text("Makes physical things that fit your life, with your \(UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"), your Mac and your 3D printer.")
                         .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 12)
                 }
                 .frame(maxWidth: .infinity)

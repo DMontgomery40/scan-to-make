@@ -90,11 +90,14 @@ struct PrintingView: View {
         return VStack(spacing: 14) {
             if words.phase == .printed && words.actions.contains(.itWorks) && store.projectSettings {
                 DidItFitCard(project: project, macName: store.macName, working: answering,
-                             itWorks: { answer(.works) },
+                             itWorks: { Task { await answer(.works) } },
                              needsChanges: {
-                                 answer(.needsChanges)
-                                 store.askAfterPrinting = id
-                                 openProject(id)
+                                 Task {
+                                     if await answer(.needsChanges) {
+                                         store.askAfterPrinting = id
+                                         openProject(id)
+                                     }
+                                 }
                              })
             }
             Button { openProject(id) } label: {
@@ -105,56 +108,68 @@ struct PrintingView: View {
         }
     }
 
-    private func answer(_ status: ProjectStatus) {
-        guard !answering else { return }
+    @discardableResult
+    private func answer(_ status: ProjectStatus) async -> Bool {
+        guard !answering else { return false }
         answering = true; problem = nil
-        Task {
-            defer { answering = false }
-            do {
-                let ticket = store.startRequest()
-                if let next = try await store.mac.client.setStatus(id, status) { store.replace(next, ticket: ticket) }
-            } catch let failure as CompanionError {
-                if failure.needsPairing { store.onPair(); return }
-                problem = failure.message
-            } catch { problem = CompanionError.unreachable.message }
+        defer { answering = false }
+        do {
+            let ticket = store.startRequest()
+            if let next = try await store.mac.client.setStatus(id, status) { store.replace(next, ticket: ticket) }
+            return true
+        } catch let failure as CompanionError {
+            if failure.needsPairing { store.onPair(); return false }
+            problem = failure.message
+            return false
+        } catch {
+            problem = CompanionError.unreachable.message
+            return false
         }
     }
 
     // MARK: Camera
 
     private var camera: some View {
-        Group {
-            if let image = feed.image {
-                FillImage(image: image, height: 380)
-            } else {
-                StageBackground().frame(height: 380)
-                    .overlay {
-                        VStack(spacing: 10) {
-                            Image(systemName: feed.unsupported ? "video.slash.fill" : "camera").font(.system(size: 34)).foregroundStyle(.secondary)
-                            Text(printEnded ? "No camera photo saved for this print" : feed.unsupported ? (feed.problem ?? "No camera Counterpart can use") : feed.problem ?? "Getting a photo from \(printerName)…")
-                                .font(.headline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                        }
-                        .padding(.top, 60).padding(.horizontal, 30)
+        Color.clear
+            .frame(height: 280)
+            .background {
+                Group {
+                    if let image = feed.image {
+                        Color.well
+                            .overlay { Image(uiImage: image).resizable().scaledToFill() }
+                            .clipped()
+                    } else {
+                        StageBackground()
                     }
-            }
-        }
-        .overlay(alignment: .topLeading) {
-            if let captured = feed.capturedAt {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    HStack(spacing: 6) { Image(systemName: "camera.fill"); Text("\(printEnded ? "Last camera photo" : printerName) · \(Format.ago(captured, now: context.date))").font(.caption.weight(.bold)) }
-                        .padding(.horizontal, 10).padding(.vertical, 6).glassEffect(.regular, in: .capsule)
-                        .accessibilityLabel("Camera photo from \(printerName), \(Format.ago(captured, now: context.date))")
                 }
-                .padding(.top, 110).padding(.leading, 16)
+                .ignoresSafeArea(edges: .top)
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if feed.image != nil {
-                Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                    .buttonStyle(.glass).padding(14).accessibilityLabel("Show the camera full screen")
+            .overlay {
+                if feed.image == nil {
+                    VStack(spacing: 10) {
+                        Image(systemName: feed.unsupported ? "video.slash.fill" : "camera").font(.system(size: 34)).foregroundStyle(.secondary)
+                        Text(printEnded ? "No camera photo saved for this print" : feed.unsupported ? (feed.problem ?? "No camera Counterpart can use") : feed.problem ?? "Getting a photo from \(printerName)…")
+                            .font(.headline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 30)
+                }
             }
-        }
-        .ignoresSafeArea(edges: .top)
+            .overlay(alignment: .topLeading) {
+                if let captured = feed.capturedAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(spacing: 6) { Image(systemName: "camera.fill"); Text("\(printEnded ? "Last camera photo" : printerName) · \(Format.ago(captured, now: context.date))").font(.caption.weight(.bold)) }
+                            .padding(.horizontal, 10).padding(.vertical, 6).glassEffect(.regular, in: .capsule)
+                            .accessibilityLabel("Camera photo from \(printerName), \(Format.ago(captured, now: context.date))")
+                    }
+                    .padding(.top, 12).padding(.leading, 16)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if feed.image != nil {
+                    Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .buttonStyle(.glass).padding(14).accessibilityLabel("Show the camera full screen")
+                }
+            }
     }
 
     // MARK: Progress

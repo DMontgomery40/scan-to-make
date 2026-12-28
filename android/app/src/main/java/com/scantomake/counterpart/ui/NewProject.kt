@@ -106,7 +106,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
     var selectedPrinterId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var explicitPrinterPicked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val sizes = remember { FitSizes("lookup") }
-    var pendingCamera by remember { mutableStateOf<File?>(null) }
+    var pickingPhotos by remember { mutableStateOf(false) }
     // The draft is kept while New holds a kept scan instead: everything it remembers sits above this, so choosing a
     // scan and then Remove brings back its words and photos as they were.
     known.firstOrNull { it.id == picked }?.let { source ->
@@ -152,12 +152,23 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
         return "targetPrinterOnCreate" in state.capabilities.value
     }
 
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = pendingCamera; pendingCamera = null
-        if (ok && f != null && f.length() > 0) photos.add(f) else f?.delete()
-    }
+    val capturePhoto = rememberCameraCapture(
+        onError = { problem = it },
+        onCaptured = { if (photos.size < 24) photos.add(it) else it.delete() },
+    )
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris: List<Uri> ->
-        uris.take(24 - photos.size).forEach { uri -> Media.keep(context, uri)?.let(photos::add) }
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val remaining = (24 - photos.size).coerceAtLeast(0)
+        if (remaining == 0) return@rememberLauncherForActivityResult
+        pickingPhotos = true
+        scope.launch {
+            try {
+                val kept = withContext(Dispatchers.IO) { uris.take(remaining).mapNotNull { Media.keep(context, it) } }
+                photos.addAll(kept.take((24 - photos.size).coerceAtLeast(0)))
+            } finally {
+                pickingPhotos = false
+            }
+        }
     }
 
     fun chosenKind(): String? = com.scantomake.counterpart.api.chosenNewKind(scanUse, job)
@@ -260,8 +271,8 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
                 ScanUseChoice("Just save this scan", "Keep its shape with this project and decide later.", scanUse == "later", "scan-use-later") { scanUse = "later" }
                 if (scanUse == "fit") GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FitSizeChoice(sizes, measureAsked, measureFocus, enabled = working == null)
-                    SecondaryButton("Add a caliper photo", Modifier.fillMaxWidth().testTag("fit-caliper-photo"), enabled = working == null && photos.size < 24, icon = CIcons.Camera) {
-                        val (file, uri) = Media.newPhotoTarget(context); pendingCamera = file; takePhoto.launch(uri)
+                    SecondaryButton("Add a caliper photo", Modifier.fillMaxWidth().testTag("fit-caliper-photo"), enabled = working == null && !pickingPhotos && photos.size < 24, icon = CIcons.Camera) {
+                        capturePhoto()
                     }
                 } }
                 if (scanUse == "later") Text("Nothing is sent or printed yet. This screen keeps the scan, so you can choose here later.", color = Palette.secondary, fontSize = 13.sp)
@@ -292,12 +303,12 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
                     run("scan") { val d = draft(); scan(d.id) }
                 }
                 SourceTile(CIcons.Camera, "Take photos", if (photos.size < 24) "A few angles is plenty." else "24 photos is the most.", Color(0xFFBF5AF2), Modifier.weight(1f),
-                    enabled = working == null && photos.size < 24) {
-                    val (file, uri) = Media.newPhotoTarget(context); pendingCamera = file; takePhoto.launch(uri)
+                    enabled = working == null && !pickingPhotos && photos.size < 24) {
+                    capturePhoto()
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SourceTile(CIcons.Photo, "From Photos", "Pick what you have.", Palette.okGreen, Modifier.weight(1f), enabled = working == null && photos.size < 24) {
+                SourceTile(CIcons.Photo, "From Photos", "Pick what you have.", Palette.okGreen, Modifier.weight(1f), enabled = working == null && !pickingPhotos && photos.size < 24) {
                     pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
                 Spacer(Modifier.weight(1f))
@@ -341,7 +352,7 @@ fun NewProjectScreen(job: String?, close: () -> Unit, started: (String) -> Unit,
         // Upload only when it sends: not while it asks for a choice or words, and not for saving.
         val sendIcon = if (scanned && (scanUse == null || scanUse == "later" || describeFirst)) null else CIcons.Upload
         PrimaryButton(sendLabel, Modifier.fillMaxWidth().padding(20.dp, 8.dp).testTag("send"),
-            enabled = working == null && !(scanned && scanUse == null), icon = sendIcon) {
+            enabled = working == null && !pickingPhotos && !(scanned && scanUse == null), icon = sendIcon) {
             if (describeFirst) { describeFocus.requestFocus(); return@PrimaryButton }
             if (scanned && scanUse == "fit" && sizes.missing) {
                 measureAsked = true; measureFocus.requestFocus(); return@PrimaryButton
@@ -387,11 +398,13 @@ class FitSizes(initial: String) {
 @Composable
 fun FitSizeChoice(sizes: FitSizes, asked: Boolean, focus: FocusRequester, enabled: Boolean) {
     Text("Exact size", fontWeight = FontWeight.SemiBold)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SecondaryButton("Look up", Modifier.weight(1f).testTag("fit-size-lookup"), enabled = enabled) { sizes.source = "lookup" }
-        SecondaryButton("I measured", Modifier.weight(1f).testTag("fit-size-measured"), enabled = enabled) { sizes.source = "measured" }
-        SecondaryButton("Use scan", Modifier.weight(1f).testTag("fit-size-scan"), enabled = enabled) { sizes.source = "scan" }
-    }
+    val options = listOf("lookup" to "Look up", "measured" to "I measured", "scan" to "Use scan")
+    Segmented(
+        options = options.map { it.second },
+        selected = options.indexOfFirst { it.first == sizes.source }.coerceAtLeast(0),
+        enabled = enabled,
+        tags = options.map { "fit-size-${it.first}" },
+    ) { sizes.source = options[it].first }
     when (sizes.source) {
         "measured" -> {
             // What's missing sits above the fields (X86, as on iOS): focusing Longest brings only the field
@@ -424,7 +437,6 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
     var selectedPrinterId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var explicitPrinterPicked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var extraPhotos by remember { mutableStateOf(listOf<File>()) }
-    var pendingCamera by remember { mutableStateOf<File?>(null) }
     var pickingPhotos by remember { mutableStateOf(false) }
     var createdSeed by remember(source.id) { mutableStateOf<Project?>(null) }
     var working by remember { mutableStateOf(false) }
@@ -442,10 +454,10 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
             }
         }
     }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = pendingCamera; pendingCamera = null
-        if (ok && f != null && f.length() > 0) extraPhotos = (extraPhotos + f).take(24) else f?.delete()
-    }
+    val capturePhoto = rememberCameraCapture(
+        onError = { problem = it },
+        onCaptured = { extraPhotos = (extraPhotos + it).take(24) },
+    )
     LaunchedEffect(Unit) { if (catalog == null) state.loadPrinters() }
     val defaultDestinationId = remember(catalog) {
         catalog?.let { c -> c.resolved(null)?.id ?: c.destinations.firstOrNull()?.id }
@@ -494,7 +506,7 @@ private fun SeededNewProject(source: Project, close: () -> Unit, removable: Bool
                     pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }
                 SecondaryButton("Take Photo", Modifier.weight(1f).testTag("seed-take-photo"), enabled = !working && !pickingPhotos && !locked && extraPhotos.size < 24, icon = CIcons.Camera) {
-                    val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
+                    capturePhoto()
                 }
             }
             if (extraPhotos.isNotEmpty()) {

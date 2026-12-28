@@ -371,6 +371,7 @@ struct SidebarList: View {
     var printTogether: (() -> Void)?
     @Environment(\.projectReference) private var reference
     @State private var openedStarter: StarterProject?
+    @State private var confirmingDelete: Project?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Why a search found this project, when its title doesn't say (U10): under the row, lined up with its title.
@@ -442,7 +443,7 @@ struct SidebarList: View {
                                 Button("Unarchive", systemImage: "tray.and.arrow.up") {
                                     Task { let ticket = store.startRequest(); if let next = try? await store.archive(project, false) { store.replace(next, ticket: ticket) } else { await store.reload(project.id) } }
                                 }
-                                DeleteProjectButton(store: store, project: project)
+                                DeleteProjectButton(store: store, project: project, confirming: $confirmingDelete)
                             }
                     }
                 } header: { Text("Archived · \(archived.count)") }
@@ -485,6 +486,9 @@ struct SidebarList: View {
         }
         .background { Button("New Project", action: newProject).keyboardShortcut("n", modifiers: .command).hidden() }
         .sheet(item: $openedStarter) { starter in StarterDetail(project: starter, unavailableMessage: store.starterUnavailableMessage, start: addStarter) }
+        .deleteProjectConfirmation(store: store, project: $confirmingDelete) { id in
+            if selection == id { selection = nil }
+        }
         .navigationTitle("Projects")
         .refreshable { await store.load() }
         .toolbar {
@@ -512,7 +516,7 @@ struct SidebarList: View {
                         .searchReason(reason(project), indent: 56)
                         .tag(project.id)
                         .listRowBackground(selection == project.id ? Color.filament.opacity(0.32) : nil)
-                        .contextMenu { DeleteProjectButton(store: store, project: project) }
+                        .contextMenu { DeleteProjectButton(store: store, project: project, confirming: $confirmingDelete) }
                 }
             }
         }

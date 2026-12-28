@@ -142,8 +142,15 @@ data class Project(
     }
 
     @Serializable data class Message(val id: String, val text: String, val atMs: Double, val photos: List<String> = emptyList())
+    @Serializable data class SavedPrintSettings(
+        val quality: String? = null,
+        val strength: String? = null,
+        val copies: Int? = null,
+        val pauseBeforeLayers: List<Int>? = null,
+    )
     @Serializable data class Settings(val status: String? = null, val archived: Boolean? = null, val printerDestinationId: String? = null,
-                                      val designEngine: String? = null, val notifications: String? = null)
+                                      val designEngine: String? = null, val notifications: String? = null,
+                                      val printDefaults: SavedPrintSettings? = null)
     /** The companion's state line (`ObjectStatus`). Show `text` as is. */
     /** `detail`: what a list row shows under its phase's heading or capsule, never the heading again. */
     @Serializable data class Status(val phase: String, val text: String, val symbol: String = "", val tint: String = "secondary", val detail: String? = null)
@@ -274,9 +281,16 @@ data class Project(
         val estimate: PrintEstimate? = null, val printId: String? = null, val destinationId: String? = null,
         val dispatchedAt: String? = null, val jobName: String? = null, val live: PrintLive? = null, val monitor: PrintMonitor? = null,
         val sentVia: String? = null,
+        val settings: SavedPrintSettings? = null,
         /** The spools this print uses: the result is drawn in them. */
         val spools: List<Spool>? = null,
     )
+
+    /** Where the Print Sheet starts: saved print defaults (else last print settings), resetting quality/strength when ownSettings == true. */
+    fun printSheetStart(): SavedPrintSettings {
+        val base = settings?.printDefaults ?: print?.settings ?: SavedPrintSettings()
+        return if (current?.ownSettings == true) base.copy(quality = null, strength = null) else base
+    }
 
     /** Sealed designs of this project, oldest first (#616); `prints`, every print attempt, each naming its design;
      *  `historyRestored`, the plain line the computer wrote when it rebuilt them from its records. Older computers send none. */

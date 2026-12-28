@@ -85,6 +85,7 @@ fun AddPrinterScreen(back: () -> Unit, added: () -> Unit) {
     val scope = rememberCoroutineScope()
     var discovery by remember { mutableStateOf<PrinterDiscovery?>(null) }
     var looking by remember { mutableStateOf(true) }
+    var lookupAttempt by remember { mutableStateOf(0) }
     var problem by remember { mutableStateOf<String?>(null) }
     var form by remember { mutableStateOf<PrinterForm?>(null) }
     var prefilled by remember { mutableStateOf(false) }
@@ -97,7 +98,9 @@ fun AddPrinterScreen(back: () -> Unit, added: () -> Unit) {
     val folderModels = remember { mutableStateMapOf<String, String>() }
     val options = discovery?.options
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(lookupAttempt) {
+        looking = true
+        problem = null
         try { discovery = client.discoverPrinters(); problem = null }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { problem = e.message ?: "Counterpart couldn't look for printers. You can still enter the details." }
@@ -202,6 +205,12 @@ fun AddPrinterScreen(back: () -> Unit, added: () -> Unit) {
                     else if (discovery?.network == "unavailable") Text("Your computer couldn't listen for printers on this network (another app may be using it). Enter the address instead.", color = Palette.secondary, fontSize = 12.sp)
                     problem?.let { Text(it, color = Palette.needsYou, fontSize = 13.sp) }
                     options?.updates?.forEach { Text(it.message, color = Palette.filament, fontSize = 13.sp) }
+                    SecondaryButton(
+                        if (looking) "Looking…" else "Look Again",
+                        Modifier.fillMaxWidth().testTag("add-printer-look-again"),
+                        enabled = !looking && saving == null,
+                        icon = CIcons.Refresh,
+                    ) { lookupAttempt += 1 }
                     SecondaryButton("Enter Details", Modifier.fillMaxWidth().testTag("add-printer-manual"), enabled = !options?.types.isNullOrEmpty()) { start(PrinterForm()) }
                     Text("Each printer MCP lists the printers it can drive and the settings it needs. Your computer keeps them in that MCP's settings; nothing stays on this phone.",
                         color = Palette.secondary, fontSize = 12.sp)

@@ -1409,3 +1409,89 @@ test("partial capture needs capability, 20 photos, and a fresh confirmation", as
     expect(page.textContent).not.toContain("Start with 20 photos");
   });
 });
+
+test("PrintSheet locks settings on sliced plates and Copies handles empty input without snapping to 0", async () => {
+  const fullPrinter = {
+    ...printer,
+    capabilities: { ...printer.capabilities, quality: true, strength: true, copies: true },
+  };
+  const slicedPlateProject = {
+    ...stl,
+    current: {
+      model: "plate-1.3mf",
+      renders: [],
+    },
+    plates: [{ id: "p1", name: "Plate 1", fileIndex: 0, plateIndex: 0, selected: true, sliced: true }],
+  } as unknown as Project;
+  await withDesktop(
+    (method) => {
+      if (method === "filaments.list") return { spools: [] };
+      if (method === "objects.filaments") return loaded;
+      if (method === "objects.colourMapping") return { trays: [], filaments: [] };
+      return {};
+    },
+    async (page, show) => {
+      await show(
+        <PrintSheet project={slicedPlateProject} printers={[fullPrinter]} apply={() => {}} onClose={() => {}} />,
+      );
+      expect(page.querySelector('[data-testid="sliced-file-settings-note"]')?.textContent).toContain(
+        "Uses the settings saved in this sliced file.",
+      );
+      const selects = [...page.querySelectorAll("dialog select")].filter((s) =>
+        ["Quality", "Strength"].some((label) => s.closest("label")?.textContent?.includes(label)),
+      ) as HTMLSelectElement[];
+      expect(selects).toHaveLength(2);
+      for (const s of selects) expect(s.disabled).toBe(true);
+      const copies = [...page.querySelectorAll<HTMLInputElement>("dialog input[type='number']")].find((i) =>
+        i.closest("label")?.textContent?.includes("Copies"),
+      )!;
+      expect(copies.disabled).toBe(true);
+
+      // Now test unsliced project Copies input backspace & blur recovery.
+      await show(
+        <PrintSheet project={stl} printers={[fullPrinter]} apply={() => {}} onClose={() => {}} />,
+      );
+      const editableCopies = [...page.querySelectorAll<HTMLInputElement>("dialog input[type='number']")].find((i) =>
+        i.closest("label")?.textContent?.includes("Copies"),
+      )!;
+      expect(editableCopies.disabled).toBe(false);
+      expect(editableCopies.value).toBe("1");
+      await fillInput(page, 'dialog input[type="number"]', "");
+      expect(editableCopies.value).toBe("");
+      await act(async () => {
+        editableCopies.dispatchEvent(new window.Event("focusout", { bubbles: true }));
+      });
+      expect(editableCopies.value).toBe("1");
+    },
+  );
+});
+
+test("FilamentLibrary keeps basePreset and filamentId read-only and hides opacity pill on opaque spools", async () => {
+  const opaqueSpool = {
+    ...profile,
+    id: "opaque-1",
+    name: "Matte Black",
+    colour: "#222222",
+    opacity: "opaque" as const,
+  };
+  await withDesktop(
+    (method) => {
+      if (method === "filaments.list") return { spools: [opaqueSpool, profile] };
+      if (method === "filaments.presets") return { presets: [preset], fallbackDefaults: {} };
+      return {};
+    },
+    async (page, show) => {
+      await show(<Library settingsVersion={0} onClose={() => {}} />);
+      const badges = [...page.querySelectorAll(".opacity-badge")].map((el) => el.textContent);
+      expect(badges).toEqual(["translucent"]);
+      await act(async () => {
+        page.querySelector<HTMLButtonElement>('[aria-label="Edit Sea glass"]')!.click();
+      });
+      const meta = page.querySelector('[data-testid="preset-metadata"]');
+      expect(meta?.textContent).toContain("Base preset:");
+      expect(meta?.textContent).toContain("Filament ID: PETG_1");
+      expect(page.querySelector('[aria-label="Base preset"]')).toBeNull();
+      expect(page.querySelector('[aria-label="Filament ID"]')).toBeNull();
+    },
+  );
+});
