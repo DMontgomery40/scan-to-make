@@ -74,8 +74,8 @@ import ControlKit
                 guard await refreshProjects(client, force: true) else { return 5 }
             }
             if resync { await cloud.mirror(Array(projects.values)) }
-            await handle(page.events, client: client)
-            cursor.value = next
+            if !page.events.isEmpty { await handle(page.events, client: client) }
+            if next != current { cursor.value = next }
             return 0
         } catch {
             return 5

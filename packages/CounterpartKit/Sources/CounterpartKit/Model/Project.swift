@@ -1220,7 +1220,11 @@ public enum ISO {
     }
 
     public static func date(_ text: String) -> Date? {
-        formats.withLock { $0.plain.date(from: text) ?? $0.fractional.date(from: text) }
+        let hasFraction = text.contains(".")
+        return formats.withLock {
+            hasFraction ? ($0.fractional.date(from: text) ?? $0.plain.date(from: text))
+                        : ($0.plain.date(from: text) ?? $0.fractional.date(from: text))
+        }
     }
 }
 
