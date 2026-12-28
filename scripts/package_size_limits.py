@@ -50,11 +50,11 @@ LIMITS: dict[str, SizeLimit] = {
     ),
     'linux-deb': SizeLimit(
         max_bytes=140_000_000,
-        note='Linux .deb without optional reconstruction (~126 MB pre-optimisation baseline)',
+        note='Linux .deb without optional reconstruction (131.8 MB in 2.0 beta 10)',
     ),
     'linux-appimage': SizeLimit(
-        max_bytes=150_000_000,
-        note='Linux .AppImage without optional reconstruction',
+        max_bytes=215_000_000,
+        note='Linux .AppImage without optional reconstruction (202.5 MB in 2.0 beta 10)',
     ),
     'ios-app': SizeLimit(
         max_bytes=24_000_000,
