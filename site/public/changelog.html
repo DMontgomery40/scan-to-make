@@ -43,6 +43,20 @@
 <h1>Changelog</h1>
 <p class="lede">What changed in each Counterpart beta across Mac, Linux, iPhone, iPad and Android. Printer protocol, slicing and code-CAD changes ship alongside in <a href="https://dmontgomery40.github.io/bambu-printer-mcp/project/changelog">bambu-printer-mcp</a> and <a href="https://dmontgomery40.github.io/mcp-3D-printer-server/project/changelog">mcp-3D-printer-server</a>.</p>
 
+<section id="v2-0-beta-12" aria-labelledby="v2-0-beta-12-title">
+<h2 id="v2-0-beta-12-title">2.0 Beta 12 · December 28, 2026</h2>
+<p>Matches <strong>bambu-printer-mcp 1.1.143</strong> and <strong>mcp-3d-printer-server 1.2.114</strong>. Ships on Mac (build MACBUILD12), TestFlight 2.0 (12) for iPhone and iPad, Android (version code 8) and Linux (.deb and AppImage).</p>
+<ul>
+<li><strong>Start with your design.</strong> Counterpart sets up its own design and physics engine automatically. If you ask for a part before the engine is ready, Counterpart finishes setup and carries on with your design.</li>
+<li><strong>Scan cleanup uses the same engine.</strong> It handles touch-ups, repairs and Make Printable. Counterpart no longer uses Blender. Projects you made with Blender still open with their history. Autodesk Fusion is optional.</li>
+<li><strong>Free up space without losing your designs.</strong> The engine takes about 500 MB on a Mac or 850 MB on Linux, down from as much as 1.5 GB. Choose <strong>Take Out</strong> in Settings on Mac, iPhone, iPad, Android or Linux. The engine stays out until you choose <strong>Set Up</strong>.</li>
+<li><strong>Agents can inspect a model.</strong> The new <code>cad_view</code> tool shows a picture and measurements for STL, OBJ, PLY, GLB, 3MF and STEP files. An agent can zoom in, look at a cutaway or compare two models.</li>
+<li><strong>Bambu Lab H3C</strong> owners can now slice and print plates that mix materials such as PETG and TPU. Cancelling a print no longer blocks the next one. Both fixes arrived in <code>bambu-printer-mcp</code> 1.1.142.</li>
+<li>On Linux, the engine still needs <code>bubblewrap</code>. The Docker companion only receives and converts captures.</li>
+</ul>
+<p><em>Verification note:</em> An H3C finished a 262-layer PETG and TPU print with Beta 11 and the printer software fix. We haven’t made a physical print with Beta 12. VERIFY12</p>
+</section>
+
 <section id="v2-0-beta-11" aria-labelledby="v2-0-beta-11-title">
 <h2 id="v2-0-beta-11-title">2.0 Beta 11 · December 28, 2026</h2>
 <p>Matches <strong>bambu-printer-mcp 1.1.141</strong> and <strong>mcp-3d-printer-server 1.2.113</strong>. Ships on Mac (build 202612280553), TestFlight 2.0 (11) for iPhone and iPad, Android (version code 7) and Linux (.deb and AppImage).</p>

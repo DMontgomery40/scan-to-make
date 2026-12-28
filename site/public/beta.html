@@ -98,8 +98,10 @@
 </section>
 
 <section id="cleanup" aria-labelledby="cleanup-title">
-<h2 id="cleanup-title">Code design engine and scan cleanup</h2>
-<p>Counterpart designs parts and cleans up scans using its built-in headless <strong>build123d</strong> code design engine — no Blender or Autodesk Fusion installation is required. Choose <strong>Set Up</strong> under <strong>Code design engine</strong> in Settings once. Optional Blender and Autodesk Fusion bridges remain available when you want them; Counterpart never launches them automatically during ordinary design work. Printing published models needs none of this.</p>
+<h2 id="cleanup-title">Design and scan cleanup</h2>
+<p>Counterpart sets up its own engine for design and scan cleanup. If you ask for a part before the engine is ready, Counterpart finishes setup and carries on with your design. Autodesk Fusion is optional.</p>
+<p>The engine takes about 500 MB on a Mac or 850 MB on Linux. On Linux, you’ll need <code>bubblewrap</code>.</p>
+<p>If you only print published models, you can free that space. Choose <strong>Take Out</strong> in Settings. Your designs stay put. Choose <strong>Set Up</strong> when you want the engine back.</p>
 </section>
 
 <section id="starters" aria-labelledby="starters-title">
