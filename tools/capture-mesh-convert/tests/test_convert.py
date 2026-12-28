@@ -152,6 +152,83 @@ class ConvertTests(unittest.TestCase):
                                    "/P_render": "purpose=render", "/Inactive": "inactive"})
         self.assertTrue(r["metricQualified"])
 
+    def _convert_children(self, root, child_type, child, mesh=""):
+        """Convert Root (an Xform) > Child > a triangle M, each with these properties; return the report and the OBJ's UVs."""
+        src = self.dir / "nested.usda"
+        src.write_text(f"""#usda 1.0
+(
+    metersPerUnit = 1
+)
+def Mesh "Always"
+{{
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}}
+def Xform "Root"
+{{
+{root}
+def {child_type} "Child"
+{{
+{child}
+def Mesh "M"
+{{
+{mesh}
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}}
+}}
+}}
+""")
+        out = self.dir / "nested.obj"
+        report = convert(src, out)
+        return report, [tuple(map(float, line.split()[1:])) for line in out.read_text().splitlines() if line.startswith("vt ")]
+
+    def test_purpose_and_visibility_inherit_as_in_openusd(self):
+        purpose = 'uniform token purpose = "{}"'.format
+        invisible = 'token visibility = "invisible"'
+        cases = [  # root, child type, child, mesh, why the mesh is skipped (None: exported)
+            (purpose("guide"), "Xform", "", "", "purpose=guide"),
+            (purpose("guide"), "Xform", "", purpose("default"), None),
+            (purpose("guide"), "Xform", purpose("default"), "", None),
+            (purpose("guide"), "Xform", purpose("proxy"), "", "purpose=proxy"),
+            (purpose("guide"), "", purpose("default"), "", "purpose=guide"),
+            ("", "", purpose("proxy"), "", None),
+            ("", "Scope", purpose("proxy"), "", "purpose=proxy"),
+            ("", "Xform", invisible, 'token visibility = "inherited"', "invisible"),
+            ("", "", invisible, "", None),
+        ]
+        for root, child_type, child, mesh, reason in cases:
+            with self.subTest(root=root, child_type=child_type, child=child, mesh=mesh):
+                report, _ = self._convert_children(root, child_type, child, mesh)
+                self.assertEqual(report["skippedPrims"], [{"prim": "/Root/Child/M", "reason": reason}] if reason else [])
+                self.assertEqual(len(report["meshes"]), 1 if reason else 2)
+
+    def test_only_constant_uvs_inherit(self):
+        def uv(values, interpolation):
+            return f'texCoord2f[] primvars:st = {values} (interpolation = "{interpolation}")'
+        constant, vertex = uv([(.5, .25)], "constant"), uv([(0, 0), (1, 0), (0, 1)], "vertex")
+        cases = [  # root, child, mesh, the mesh's UVs
+            (constant, "", "", [(.5, .25)] * 3),
+            (vertex, "", "", []),
+            (constant, vertex, "", []),
+            (constant, "texCoord2f[] primvars:st = None", "texCoord2f[] primvars:st", [(.5, .25)] * 3),
+            (constant, "", vertex, [(0, 0), (1, 0), (0, 1)]),
+        ]
+        for root, child, mesh, expected in cases:
+            with self.subTest(root=root, child=child, mesh=mesh):
+                self.assertEqual(self._convert_children(root, "Xform", child, mesh)[1], expected)
+
+    def test_every_shape_that_is_not_a_mesh_is_reported(self):
+        for kind in ("Cube", "Volume", "HermiteCurves", "ParticleField3DGaussianSplat"):
+            with self.subTest(kind=kind):
+                report, _ = self._convert_children("", kind, "")
+                self.assertEqual([u["feature"] for u in report["unsupportedFeatures"]], ["nonMeshGprim:" + kind])
+                self.assertFalse(report["metricQualified"])
+
     def test_time_sampled_topology_flagged(self):
         r, _ = self.run_fx("animated_topology")
         self.assertFalse(r["metricQualified"])

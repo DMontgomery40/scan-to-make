@@ -9,7 +9,7 @@ import zipfile
 from pathlib import Path
 
 from textures import SURFACE_MAPS, UnsupportedTexture, safe_stem
-from usd_xform import GPRIM_TYPES, authored_default, has_time_varying_xform, world_transform
+from usd_xform import GPRIM_TYPES, IMAGEABLE_TYPES, authored_default, has_time_varying_xform, world_transform
 
 
 def _split_package_path(src, ident):
@@ -572,21 +572,16 @@ def uv_coordinates_lightusd(prim, name, counts, indices, point_count):
     """Expand indexed/inherited UVs with LightUSD, preserving authored face-corner order."""
     pv_name = "primvars:" + name
     idx_name = pv_name + ":indices"
-    cur = prim
-    owner = None
-    while cur is not None:
-        if pv_name in cur.attributes:
-            owner = cur
+    # The nearest prim with UV values has them; a descendant inherits only constant ones.
+    owner = prim
+    while owner is not None:
+        attr = owner.attribute(pv_name) if pv_name in owner.attributes else None
+        if attr is not None and (attr.has_timesamples or (attr.has_authored_default and not attr.is_default_blocked)):
             break
-        cur = cur.parent
-    if owner is None:
+        owner = owner.parent
+    if owner is None or (owner.path != prim.path and (attr.interpolation or "constant") != "constant"):
         return None
-    attr = owner.attribute(pv_name)
     idx_attr = owner.attribute(idx_name) if idx_name in owner.attributes else None
-    if attr.is_default_blocked and not attr.has_timesamples:
-        return None
-    if not attr.has_authored_default and not attr.has_timesamples:
-        return None
     elem_size = attr.metadata("elementSize")
     if elem_size is not None and int(elem_size) != 1:
         raise RuntimeError("UV elementSize must be 1")
@@ -720,12 +715,12 @@ def convert_lightusd(lightusd, src, out_obj, *, geometry_only, helpers):
             })
             return
 
-        own_purpose = authored_default(prim, "purpose") or "default"
-        purpose = parent_purpose if parent_purpose != "default" else str(own_purpose)
-        own_vis = authored_default(prim, "visibility") or "inherited"
-        invisible = parent_invisible or (str(own_vis) == "invisible")
-
         ptype = prim.type_name
+        purpose, invisible = parent_purpose, parent_invisible
+        if ptype in IMAGEABLE_TYPES:
+            purpose = str(authored_default(prim, "purpose") or purpose)
+            invisible = invisible or str(authored_default(prim, "visibility")) == "invisible"
+
         if ptype == "PointInstancer":
             unsupported.append({"feature": "pointInstancer", "prim": path, "detail": "not exported"})
         elif ptype in GPRIM_TYPES and ptype != "Mesh":

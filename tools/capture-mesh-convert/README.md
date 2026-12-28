@@ -50,7 +50,7 @@ python3 tools/capture-fit-eval/evaluate.py evaluate capture.obj --units cm --hel
 - `holeIndices`: hole faces are omitted from the OBJ (never emitted as merged n-gons) and flagged unsupported.
 - Time-sampled `points`, `faceVertexCounts`, `faceVertexIndices`, `holeIndices`, `orientation`, or `subdivisionScheme`: default time used, flagged unsupported.
 - Skipped and listed in `skippedPrims` (not unsupported, not exported): inactive prims (and their subtree), meshes whose computed purpose is `guide`, `proxy`, or `render` (only `default` purpose is exported), and invisible meshes.
-- Native instancing, PointInstancers, and non-Mesh gprims: not exported, flagged unsupported.
+- Native instancing, PointInstancers, and non-Mesh gprims: not exported, flagged unsupported. Any prim marked `instanceable` counts as an instance, even one that references nothing.
 - Animated transforms: default time used, flagged unsupported.
 - Faces with <3 vertices are skipped with a warning; `meshes[].faces` counts only faces written (`authoredFaces` is the source count).
 - A missing `lightusd` exits `2` with `error: USD runtime unavailable ...`.

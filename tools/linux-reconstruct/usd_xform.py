@@ -11,15 +11,21 @@ GPRIM_TYPES = frozenset((
     "Mesh", "Cube", "Sphere", "Cone", "Cylinder", "Cylinder_1",
     "Capsule", "Capsule_1", "Plane", "BasisCurves", "NurbsCurves",
     "NurbsPatch", "Points", "TetMesh",
+    "HermiteCurves", "ParticleField", "ParticleField3DGaussianSplat", "Volume",
 ))
 
 # Prims OpenUSD gives a transform; xformOps written on any other type (Scope, Material, untyped) have no effect.
 XFORMABLE_TYPES = GPRIM_TYPES | frozenset((
     "Xform", "PointInstancer", "Camera", "SkelRoot", "Skeleton", "SpatialAudio",
-    "HermiteCurves", "ParticleField", "ParticleField3DGaussianSplat",
-    "Volume", "OpenVDBAsset", "Field3DAsset", "GenerativeProcedural",
+    "OpenVDBAsset", "Field3DAsset", "GenerativeProcedural",
     "CylinderLight", "DiskLight", "DistantLight", "DomeLight", "DomeLight_1", "GeometryLight",
     "PluginLight", "PortalLight", "RectLight", "SphereLight", "LightFilter", "PluginLightFilter",
+))
+
+# Prims with a purpose and a visibility; either one written on any other type has no effect, even on its children.
+IMAGEABLE_TYPES = XFORMABLE_TYPES | frozenset((
+    "Scope", "PhysicsJoint", "PhysicsDistanceJoint", "PhysicsFixedJoint", "PhysicsPrismaticJoint",
+    "PhysicsRevoluteJoint", "PhysicsSphericalJoint",
 ))
 
 _IDENTITY4 = (
