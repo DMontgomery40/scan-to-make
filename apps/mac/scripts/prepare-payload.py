@@ -6,11 +6,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlparse, unquote
 
 MAC = Path(__file__).resolve().parents[1]
 REPO = MAC.parents[1]
+sys.path.insert(0, str(REPO / 'tools/licence-audit'))
+from mac_distribution import is_mach_o  # noqa: E402
+
 MANIFEST = json.loads((MAC / 'distribution.json').read_text())
 # #826: the app's own npm, from the same Node.js release as its node, so Settings → Printers can install printer
 # software on a Mac without Node.js. Run by the node beside it: no PATH, shebang or Node.js install needed.
@@ -37,6 +41,29 @@ def download(component, directory):
     if hashlib.sha256(target.read_bytes()).hexdigest() != component['sha256']:
         raise ValueError('Downloaded artifact checksum mismatch: ' + component['name'])
     return target
+
+
+def slim_binaries(payload):
+    """Drop what no Mac that runs the app can use: Intel code (macOS 27 needs Apple silicon) and local symbols, which
+    only a debugger reads. Exported symbols stay, so libraries still link. Each file is signed again, because Apple
+    silicon runs no binary whose signature doesn't match; sign-runtime.py puts the app's own signature on it later."""
+    before = after = 0
+    for path in sorted(payload.rglob('*')):
+        if path.is_symlink() or not path.is_file() or not is_mach_o(path):
+            continue
+        before += path.stat().st_size
+        architectures = subprocess.run(['lipo', '-archs', path], check=True, capture_output=True, text=True).stdout.split()
+        if 'arm64' not in architectures:
+            raise ValueError(f'{path.relative_to(payload)} has no Apple silicon code: {architectures}')
+        if len(architectures) > 1:
+            thin = path.with_name(path.name + '.arm64')
+            run('lipo', '-thin', 'arm64', path, '-output', thin)
+            shutil.copymode(path, thin)
+            thin.replace(path)
+        run('strip', '-x', path, stderr=subprocess.DEVNULL)  # it warns that the signature is replaced: the next line does
+        run('codesign', '--force', '--sign', '-', path, stderr=subprocess.DEVNULL)
+        after += path.stat().st_size
+    print(f'Runtime binaries: {before / 1e6:.0f} MB to {after / 1e6:.0f} MB')
 
 
 with tempfile.TemporaryDirectory() as temporary:
@@ -68,8 +95,12 @@ with tempfile.TemporaryDirectory() as temporary:
     for package in MANIFEST['npmPackages']:
         run('npm', 'ci', '--ignore-scripts', '--prefix', source / package, env=env)
     run('npm', 'run', 'build', '--prefix', source / 'services/companion', env=env)
+    # One set of shared files instead of about 600, then without the code it replaces (services/companion/scripts).
+    bundler = [payload / 'node/bin/node', source / 'services/companion/scripts/bundle.mjs']
+    run(*bundler)
     for package in MANIFEST['npmPackages']:
         run('npm', 'prune', '--omit=dev', '--ignore-scripts', '--prefix', source / package, env=env)
+    run(*bundler, '--slim')
     python = payload / 'python/bin/python3'
     for component in MANIFEST['components']:
         if 'pythonPackage' in component:
@@ -125,6 +156,7 @@ with tempfile.TemporaryDirectory() as temporary:
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)
+    slim_binaries(payload)
     # Plain bytecode level only (-o 0): the companion never runs Python with -O or -OO.
     run(python, '-m', 'compileall', '-q', '--invalidation-mode', 'unchecked-hash',
         '-o', '0', '-s', payload, payload / 'python/lib', source / 'tools')

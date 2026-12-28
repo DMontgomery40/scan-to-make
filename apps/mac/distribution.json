@@ -17,7 +17,7 @@
       ],
       "npmVersion": "11.19.1",
       "npmTreeSha256": "1565a022ea1d9724e7985cdb64da154e8b7410a32482b9e23be233341cfa84ab",
-      "role": "Unmodified standalone companion runtime. Its npm (the same release's lib/node_modules/npm, unmodified, behind a small launcher in bin/npm) installs and updates printer software; npx and corepack are removed before packaging.",
+      "role": "Standalone companion runtime: the official build without its local symbols, signed again. Its npm (the same release's lib/node_modules/npm, unmodified, behind a small launcher in bin/npm) installs and updates printer software; npx and corepack are removed before packaging.",
       "licenceDetails": "Composite licence for the runtime and embedded libraries: Node/Acorn/amaro/merve/c-ares/libuv/llhttp/undici/nghttp2/ngtcp2/nghttp3/brotli (MIT); swc/LIEF/OpenSSL/simdjson (Apache-2.0); V8/ittapi/ICU dictionaries/zstd (BSD-3-Clause); HdrHistogram selects BSD-2-Clause; internal rimraf/minimatch (ISC); zlib (Zlib); ICU (Unicode-3.0 and retained ICU/third-party data terms). npm 11.19.1 (Artistic-2.0, its notice in the upstream licence) and its bundled dependencies, each with its own licence file in place: ISC, MIT, BlueOak-1.0.0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0 (spdx-license-ids data) and CC-BY-3.0 (spdx-exceptions data). simdutf and ada select MIT. ICU Autoconf scripts referenced by the full upstream notice are build inputs, not present in the runtime archive; no GPL exception is requested.",
       "runtimeNotice": "Licenses/Node.txt",
       "runtimeNoticePath": "node/LICENSE"
@@ -106,7 +106,7 @@
           "sourceUrl": "https://github.com/python/cpython/blob/v3.12.16/LICENSE"
         }
       ],
-      "role": "Unmodified interpreter and standard libraries, run as a separate process. pip and ensurepip are removed after the two approved wheels are installed. Bundled library notices are from the matching full archive.",
+      "role": "Interpreter and standard libraries, run as a separate process: the official build without parts the companion never uses, or its local symbols, signed again. pip and ensurepip are removed after the two approved wheels are installed. Bundled library notices are from the matching full archive.",
       "noticeArchiveUrl": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.12.16%2B20261026-aarch64-apple-darwin-pgo%2Blto-full.tar.zst",
       "noticeArchiveSha256": "016758f4881e5f71d63eddfbcdd53f25c5a9152435a863e4dc0770758eae32c3",
       "runtimeNotice": "Licenses/python/LICENSE.runtime.txt",
@@ -142,7 +142,7 @@
           "sourceUrl": "https://github.com/python-pillow/Pillow/tree/13.0.0"
         }
       ],
-      "role": "Unmodified wheel used only by the companion Python process. Full wheel notice includes its bundled native libraries.",
+      "role": "Wheel used only by the companion Python process. Its native libraries ship without their local symbols, signed again. Full wheel notice includes its bundled native libraries.",
       "licenceDetails": "Composite licence for the wheel: Pillow (MIT-CMU); AOM/libavif (BSD-2-Clause); dav1d/libwebp/libyuv/openjpeg/zstd (BSD-3-Clause); brotli/harfbuzz/lcms2/raqm/XCB (MIT); bzip2 (bzip2-1.0.6); FreeType selects FTL, with MIT/X11 source subnotices; libjpeg (IJG plus BSD-3-Clause/Zlib turbo subnotices); liblzma (0BSD); libpng (Libpng and libpng-2.0); libtiff (libtiff); Tcl/Tk (TCL); Xau/Xdmcp (X11); zlib (Zlib). Full wheel notice is retained, including alternative licences not selected.",
       "pythonPaths": [
         "PIL",
@@ -164,7 +164,7 @@
           "sourceUrl": "https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08"
         }
       ],
-      "role": "Unmodified wheel used only by the companion Python process. Full wheel notice includes its bundled native libraries.",
+      "role": "Wheel used only by the companion Python process. Its native libraries ship for Apple silicon only, without their local symbols, signed again. Full wheel notice includes its bundled native libraries.",
       "licenceDetails": "Composite licence for the wheel: OpenUSD (TOST-1.0); RapidJSON binary, libdeflate, stb, pugixml, robin-map, PEGTL and other MIT components (MIT); double-conversion/OpenEXR/libyuv (BSD-3-Clause); LZ4/libavif/libaom/pbrt (BSD-2-Clause); Draco/Roboto/Spirv Reflect/Cycles IES and other Apache components (Apache-2.0); Boost (BSL-1.0); retained Apple sample code terms (LicenseRef-Apple-Sample-Code). RapidJSON bin/jsonchecker is source-test-only and is not in the wheel; the JSON licence is not allowlisted.",
       "pythonPaths": [
         "pxr",

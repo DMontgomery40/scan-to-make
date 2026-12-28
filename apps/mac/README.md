@@ -107,7 +107,11 @@ xcodebuild -project apps/mac/ScanToMake.xcodeproj -scheme ScanToMake \
 
 Payload preparation reads `distribution.json`, verifies pinned Node 24,
 python-build-standalone and the two approved Python wheels with SHA-256, and builds
-committed companion sources using npm lockfiles. It precompiles bytecode before signing, including
+committed companion sources using npm lockfiles. `services/companion/scripts/bundle.mjs` then turns the
+companion and its npm packages into one set of shared files, and removes the code they replace; every path the app
+starts or imports stays where it was (its `ENTRIES`), and each package keeps its `package.json` and licence. Runtime
+binaries keep only Apple silicon code and lose their local symbols (`slim_binaries`), and the audit rejects a payload
+with any other processor's code. It precompiles bytecode before signing, including
 all optimization levels used by isolated Python workers. Node receives the
 Hardened Runtime `allow-jit` entitlement; native Python libraries are signed too.
 This shell does not install printer tools or reimplement cleanup/slicing/printing.

@@ -8,7 +8,7 @@ This directory is **MIT** licensed; see [LICENSE](LICENSE). Implementation uses 
 
 0. **`apps/mac` (`mac` distribution scope)**
    - Exact runtime downloads, source URLs, retained licence checksums, pinned Sparkle revision and production npm closure from `apps/mac/distribution.json`.
-   - Generated Mac notices freshness. The payload build additionally checks actual packaged tool folders, Python distributions and npm packages, and rejects stale/extra runtimes.
+   - Generated Mac notices freshness. The payload build additionally checks actual packaged tool folders, Python distributions and npm packages, and rejects stale/extra runtimes and binaries that carry code for another processor.
    - GPL worker references remain prohibited by the existing app boundary check. The Mac bundle excludes the GPL cleanup workers, pillow-heif and Blender; external workers retain separate-process execution.
 
 1. **`apps/mobile` (`app` scope)**

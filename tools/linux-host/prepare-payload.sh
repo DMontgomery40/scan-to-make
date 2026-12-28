@@ -67,7 +67,12 @@ install -m 0755 "$work/cargo-target/release/counterpart-host" "$stage/host/count
 export PATH="$payload/node/bin:$PATH" npm_config_cache="$work/npm-cache" npm_config_update_notifier=false npm_config_fund=false npm_config_audit=false
 for package in "${npm_packages[@]}"; do npm ci --ignore-scripts --prefix "$payload/source/$package"; done
 npm run build --prefix "$payload/source/services/companion"
+# One set of shared files instead of about 600, then without the code it replaces.
+"$node" "$payload/source/services/companion/scripts/bundle.mjs"
 for package in "${npm_packages[@]}"; do npm prune --omit=dev --ignore-scripts --prefix "$payload/source/$package"; done
+"$node" "$payload/source/services/companion/scripts/bundle.mjs" --slim
+# Local symbols, which only a debugger reads. Exported ones stay.
+strip --strip-unneeded "$node"
 find "$payload/source" -name '*.tsbuildinfo' -delete
 
 # Never bundled: either printer MCP, or the independently distributed GPL cleanup workers.

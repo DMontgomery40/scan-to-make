@@ -24,7 +24,7 @@ and its bundled third-party notices. Node's complete upstream licence includes i
 
 ## Node.js
 
-Unmodified standalone companion runtime. Its npm (the same release's lib/node_modules/npm, unmodified, behind a small launcher in bin/npm) installs and updates printer software; npx and corepack are removed before packaging.
+Standalone companion runtime: the official build without its local symbols, signed again. Its npm (the same release's lib/node_modules/npm, unmodified, behind a small launcher in bin/npm) installs and updates printer software; npx and corepack are removed before packaging.
 
 Composite licence for the runtime and embedded libraries: Node/Acorn/amaro/merve/c-ares/libuv/llhttp/undici/nghttp2/ngtcp2/nghttp3/brotli (MIT); swc/LIEF/OpenSSL/simdjson (Apache-2.0); V8/ittapi/ICU dictionaries/zstd (BSD-3-Clause); HdrHistogram selects BSD-2-Clause; internal rimraf/minimatch (ISC); zlib (Zlib); ICU (Unicode-3.0 and retained ICU/third-party data terms). npm 11.19.1 (Artistic-2.0, its notice in the upstream licence) and its bundled dependencies, each with its own licence file in place: ISC, MIT, BlueOak-1.0.0, Apache-2.0, BSD-2-Clause, BSD-3-Clause, CC0-1.0 (spdx-license-ids data) and CC-BY-3.0 (spdx-exceptions data). simdutf and ada select MIT. ICU Autoconf scripts referenced by the full upstream notice are build inputs, not present in the runtime archive; no GPL exception is requested.
 
@@ -32,7 +32,7 @@ Composite licence for the runtime and embedded libraries: Node/Acorn/amaro/merve
 
 ## CPython standalone
 
-Unmodified interpreter and standard libraries, run as a separate process. pip and ensurepip are removed after the two approved wheels are installed. Bundled library notices are from the matching full archive.
+Interpreter and standard libraries, run as a separate process: the official build without parts the companion never uses, or its local symbols, signed again. pip and ensurepip are removed after the two approved wheels are installed. Bundled library notices are from the matching full archive.
 
 - [Licenses/python/LICENSE.bzip2.txt](Licenses/python/LICENSE.bzip2.txt) — [upstream](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026), SHA-256 `1f38bbc7caacafd65169276d759c0d88c991b753b643ce35d0e45ea1971dd441`.
 - [Licenses/python/LICENSE.cpython.txt](Licenses/python/LICENSE.cpython.txt) — [upstream](https://github.com/astral-sh/python-build-standalone/releases/tag/20261026), SHA-256 `86e61415828a8b5b06ec8d024e6f086ce155a8b85fd0c419c0ba4dc004e74fdd`.
@@ -61,7 +61,7 @@ Linked update framework; its bundled bsdiff, sais-lite and Ed25519 notices are r
 
 ## Pillow
 
-Unmodified wheel used only by the companion Python process. Full wheel notice includes its bundled native libraries.
+Wheel used only by the companion Python process. Its native libraries ship without their local symbols, signed again. Full wheel notice includes its bundled native libraries.
 
 Composite licence for the wheel: Pillow (MIT-CMU); AOM/libavif (BSD-2-Clause); dav1d/libwebp/libyuv/openjpeg/zstd (BSD-3-Clause); brotli/harfbuzz/lcms2/raqm/XCB (MIT); bzip2 (bzip2-1.0.6); FreeType selects FTL, with MIT/X11 source subnotices; libjpeg (IJG plus BSD-3-Clause/Zlib turbo subnotices); liblzma (0BSD); libpng (Libpng and libpng-2.0); libtiff (libtiff); Tcl/Tk (TCL); Xau/Xdmcp (X11); zlib (Zlib). Full wheel notice is retained, including alternative licences not selected.
 
@@ -69,7 +69,7 @@ Composite licence for the wheel: Pillow (MIT-CMU); AOM/libavif (BSD-2-Clause); d
 
 ## OpenUSD
 
-Unmodified wheel used only by the companion Python process. Full wheel notice includes its bundled native libraries.
+Wheel used only by the companion Python process. Its native libraries ship for Apple silicon only, without their local symbols, signed again. Full wheel notice includes its bundled native libraries.
 
 Composite licence for the wheel: OpenUSD (TOST-1.0); RapidJSON binary, libdeflate, stb, pugixml, robin-map, PEGTL and other MIT components (MIT); double-conversion/OpenEXR/libyuv (BSD-3-Clause); LZ4/libavif/libaom/pbrt (BSD-2-Clause); Draco/Roboto/Spirv Reflect/Cycles IES and other Apache components (Apache-2.0); Boost (BSL-1.0); retained Apple sample code terms (LicenseRef-Apple-Sample-Code). RapidJSON bin/jsonchecker is source-test-only and is not in the wheel; the JSON licence is not allowlisted.
 
