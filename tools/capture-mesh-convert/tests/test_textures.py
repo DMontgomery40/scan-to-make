@@ -349,6 +349,64 @@ class TextureTests(unittest.TestCase):
         self.assertEqual(uvs[24:],[(.25,.75)]*24)
         self.assertEqual(materials[12:],['material_1']*12)
 
+    def test_a_stronger_ancestor_binding_wins_over_a_descendants_own(self):
+        # Expected materials are OpenUSD's ComputeBoundMaterial() answers. (root, group, mesh) bindings; * is stronger.
+        cases = {('Red', None, 'Blue'): 'Blue', ('Red*', None, 'Blue'): 'Red', ('Red', 'Green*', 'Blue'): 'Green',
+                 ('Red*', 'Green*', 'Blue'): 'Red', ('Red*', None, None): 'Red', ('Red', None, 'Blue*'): 'Blue',
+                 # A binding to a prim that doesn't exist still counts, so nothing is bound when it wins.
+                 ('Red', None, 'Gone'): None, ('Gone*', None, 'Blue'): None, ('Gone', None, 'Blue'): 'Blue'}
+        colours = {'Red': (1.0, 0.0, 0.0), 'Green': (0.0, 1.0, 0.0), 'Blue': (0.0, 0.0, 1.0)}
+
+        def binding(name):
+            if name is None:
+                return ''
+            strength = '(bindMaterialAs = "strongerThanDescendants")' if name.endswith('*') else ''
+            return f'rel material:binding = </Looks/{name.rstrip("*")}> {strength}\n'
+
+        materials = ''.join(f'''
+    def Material "{name}"
+    {{
+        token outputs:surface.connect = </Looks/{name}/S.outputs:surface>
+        def Shader "S"
+        {{
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor = {colour}
+            token outputs:surface
+        }}
+    }}''' for name, colour in colours.items())
+        for (root, group, mesh), expected in cases.items():
+            with self.subTest(root=root, group=group, mesh=mesh):
+                source = self.base/'strength.usda'
+                source.write_text(f'''#usda 1.0
+(
+    metersPerUnit = 0.01
+    upAxis = "Z"
+)
+def Scope "Looks"
+{{{materials}
+}}
+def Xform "Root"
+{{
+    {binding(root)}
+    def Xform "Group"
+    {{
+        {binding(group)}
+        def Mesh "Triangle"
+        {{
+            {binding(mesh)}
+            uniform token subdivisionScheme = "none"
+            point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+            int[] faceVertexCounts = [3]
+            int[] faceVertexIndices = [0, 1, 2]
+        }}
+    }}
+}}
+''')
+                report = convert(source, self.output/'strength.obj')
+                self.assertTrue(report['metricQualified'])
+                self.assertEqual([(m['materialPrim'], tuple(m['colour'])) for m in report['materials']],
+                                 [(f'/Looks/{expected}', colours[expected])] if expected else [])
+
     def test_corrupt_texture_fails_before_writing(self):
         package,_,_ = self.fixture()
         # Repackage synthetic layer and invalid image as an aligned USDZ.

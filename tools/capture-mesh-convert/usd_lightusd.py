@@ -1,4 +1,5 @@
 """LightUSD backend for capture-mesh-convert: stage reading, asset boundary, transforms, UVs, materials."""
+import functools
 import hashlib
 import io
 import json
@@ -279,27 +280,70 @@ def _has_material_bind_subsets(prim):
     return False
 
 
-def _bound_material(stage, prim):
+def _strong_bindings(src):
+    """Paths whose material:binding overrides their descendants' own (bindMaterialAs = strongerThanDescendants)."""
+    status = Path(src).stat()
+    return _read_strong_bindings(str(src), status.st_mtime_ns, status.st_size)
+
+
+@functools.lru_cache(maxsize=1)
+def _read_strong_bindings(src, _modified, size):
+    # LightUSD 1.0.0 keeps a relationship's metadata but has no call to read it. In a copy without attribute data, a
+    # binding is strong when removing it also removes the setting from the written stage.
+    import lightusd
+    stage = lightusd.load(src, composed=True, preserve_native_instances=True, max_memory=max(512 * 1024 * 1024, size * 4))
+    bound, pending = [], list(stage.root_prims)
+    while pending:
+        prim = pending.pop()
+        pending.extend(prim.children)
+        for name in list(prim.attributes):
+            prim.remove_property(name)
+        if "material:binding" in prim.relationships:
+            bound.append(prim)
+
+    def count():
+        return stage.export_usda().count('bindMaterialAs = "strongerThanDescendants"')
+
+    strong, left = set(), count()
+    for prim in bound:
+        if not left:
+            break
+        path = prim.path
+        prim.relationship("material:binding").remove()
+        remaining = count()
+        if remaining < left:
+            strong.add(path)
+        left = remaining
+    stage.close()
+    return frozenset(strong)
+
+
+def _bound_material(stage, prim, src):
+    """The nearest binding's material, unless an ancestor's binding is stronger than its descendants' (the highest wins).
+
+    As in OpenUSD, a binding to something that isn't a material still counts: when it wins, nothing is bound."""
     chain = []
     cur = prim
     while cur is not None:
         chain.append(cur)
         cur = cur.parent
-    chosen = None
+    bound = []
     for node in reversed(chain):
         if any(r.startswith("material:binding:collection") for r in node.relationships):
             raise UnsupportedTexture("collection material bindings are not exported")
         if "material:binding" not in node.relationships:
             continue
-        rel = node.relationship("material:binding")
-        targets = rel.targets
-        if not targets:
-            continue
-        target = stage.get_prim_at(targets[0])
-        if target is None or target.type_name != "Material" or not target.active:
-            continue
-        chosen = target
-    return chosen
+        targets = node.relationship("material:binding").targets
+        if targets:
+            bound.append((node.path, targets[0]))
+    if not bound:
+        return None
+    chosen = bound[-1][1]
+    if len({target for _, target in bound}) > 1:
+        strong = _strong_bindings(src)
+        chosen = next((target for path, target in bound if path in strong), chosen)
+    material = stage.get_prim_at(chosen)
+    return material if material is not None and material.type_name == "Material" else None
 
 
 def _shader_source(stage, attr, shader_id, output=None):
@@ -374,7 +418,7 @@ def _shader_has_time_samples(shader):
 def base_colour_lightusd(stage, prim, src, resolved_maps):
     if _has_material_bind_subsets(prim):
         raise UnsupportedTexture("per-face material subsets are not exported")
-    material = _bound_material(stage, prim)
+    material = _bound_material(stage, prim, src)
     if material is None:
         return None
     surf_out = material.attribute("outputs:surface") if "outputs:surface" in material.attributes else None
@@ -463,7 +507,7 @@ def base_colour_lightusd(stage, prim, src, resolved_maps):
 
 
 def surface_maps_lightusd(stage, prim, src, resolved_maps, uv_name):
-    material = _bound_material(stage, prim)
+    material = _bound_material(stage, prim, src)
     if material is None:
         return [], []
     surf_out = material.attribute("outputs:surface") if "outputs:surface" in material.attributes else None
