@@ -15,9 +15,9 @@ The build id for siblings to pin is the payload's `BUILD-ID` file
 - The `7104ae…` hash is the official OpenMVS **Ubuntu binary zip**, not a
   source archive. The corresponding v2.4.0 source tarball (separate hash)
   ships in `licenses/` to satisfy AGPL source duties for those binaries.
-- usd-core is **not** "Apache-2.0": the exact shipped wheel declares
-  `LicenseRef-TOST-1.0` with its full `LICENSE.txt`; notices are extracted
-  from the shipped wheels at build time, never retyped.
+- lightusd 1.0.0 declares `Apache-2.0` (`LICENSE`) with bundled third-party
+  attributions (`LICENSE.3rdparty`); notices are extracted from the shipped
+  wheels at build time, never retyped.
 - Pillow's shipped wheel declares `MIT-CMU`, not a generic HPND.
 
 ## Closure choices
@@ -38,11 +38,11 @@ The build id for siblings to pin is the payload's `BUILD-ID` file
   libgcc_s + glibc); the GCC runtimes ship in `lib/` from the same .deb
   closure.
 - **Python** is the pinned astral standalone CPython (hash matches the
-  GitHub release digest) with usd-core 26.8 + Pillow 13.0.0 from
+  GitHub release digest) with lightusd 1.0.0 + Pillow 13.0.0 from
   hash-pinned wheels. No system Python, no `pip install` at runtime: a
   shipped install needs no terminal.
 - **Mac** needs no second closure: `qualify` runs under the already-audited
-  Mac payload Python (standalone CPython 3.12 + Pillow 13 + usd-core 26.8
+  Mac payload Python (standalone CPython 3.12 + Pillow 13 + lightusd 1.0.0
   from `apps/mac/distribution.json`). The tool source joined the payload
   via `sourcePaths`, and its committed launcher resolves
   `Payload/python/bin/python3` relative to itself. COLMAP/OpenMVS are
@@ -51,8 +51,7 @@ The build id for siblings to pin is the payload's `BUILD-ID` file
 ## Readiness, not presence
 
 `linux-reconstruct check --mode samples|qualify` is the bounded evidence
-probe (imports the exact USD modules qualification loads — Gf, Usd,
-UsdGeom, UsdUtils, Vt; samples also launches COLMAP/OpenMVS `--help`).
+probe (imports `lightusd` and checks `Stage`/`AssetResolver`; samples also launches COLMAP/OpenMVS `--help`).
 The companion's `reconstructionReviewV1` capability is its cached
 result — per packaged BUILD-ID (mtime fallback for unpackaged
 checkouts), failures re-probed after 30 s and never cached as success,

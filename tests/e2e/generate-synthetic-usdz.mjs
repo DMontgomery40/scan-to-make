@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Generate a small metric-qualified USDZ in a temp or target directory (pxr). */
+/** Generate a small metric-qualified USDZ in a temp or target directory (lightusd). */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';

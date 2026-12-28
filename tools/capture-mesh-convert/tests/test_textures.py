@@ -11,12 +11,12 @@ import zipfile
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 from convert import convert
-from make_fixtures import add_box, BOX_FACES
+from make_fixtures import add_box, BOX_FACES, write_usdz
 try:
     from PIL import Image
 except ImportError:
     Image = None
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdUtils
+import lightusd
 
 
 @unittest.skipUnless(Image is not None, "Pillow absent; install converter requirements for texture tests")
@@ -44,107 +44,128 @@ class TextureTests(unittest.TestCase):
             image.save(texture,format=kind,pnginfo=info)
         else:
             image.save(texture,format=kind)
-        stage = Usd.Stage.CreateNew(str(self.source/'root.usdc'))
-        UsdGeom.SetStageMetersPerUnit(stage,.01)
-        UsdGeom.SetStageUpAxis(stage,UsdGeom.Tokens.z)
-        mesh = add_box(stage,'/Box')
-        if concave:
-            mesh.GetPointsAttr().Set([Gf.Vec3f(x,y,0) for x,y in [(0,0),(2,0),(2,1),(1,1),(1,2),(0,2)]])
-            mesh.GetFaceVertexCountsAttr().Set([6])
-            mesh.GetFaceVertexIndicesAttr().Set(list(range(6)))
-        if reflected:
-            UsdGeom.Xformable(mesh).AddScaleOp().Set(Gf.Vec3f(-1,1,1))
         count = {'faceVarying':24,'vertex':8,'varying':8,'uniform':6,'constant':1}[mode]
         if concave:
             count = 6
         values = [(i/(count+1),1-i/(count+1)) for i in range(count)]
         if outside:
             values[0] = (-.25,1.25)
-        pv = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar('uvCapture',Sdf.ValueTypeNames.TexCoord2fArray,mode)
-        pv.Set([Gf.Vec2f(*v) for v in (values[::-1] if indexed else values)])
+
+        stage = lightusd.Stage.create()
+        stage.meters_per_unit = 0.01
+        stage.up_axis = 'Z'
+        mesh = add_box(stage, '/Box')
+        if concave:
+            mesh.set('points', [(float(x), float(y), 0.0) for x, y in [(0,0),(2,0),(2,1),(1,1),(1,2),(0,2)]], type='point3f[]')
+            mesh.set('faceVertexCounts', [6], type='int[]')
+            mesh.set('faceVertexIndices', list(range(6)), type='int[]')
+        if reflected:
+            mesh.set('xformOp:scale', (-1.0, 1.0, 1.0), type='float3')
+            mesh.set('xformOpOrder', ['xformOp:scale'], type='token[]', uniform=True)
+        uv_vals = [(float(u), float(v)) for u, v in (values[::-1] if indexed else values)]
+        mesh.set('primvars:uvCapture', uv_vals, type='texCoord2f[]')
+        stage.prim_at('/Box').attribute('primvars:uvCapture').set_metadata('interpolation', mode)
         if indexed:
-            pv.SetIndices(list(range(count-1,-1,-1)))
+            stage.prim_at('/Box').set('primvars:uvCapture:indices', list(range(count-1, -1, -1)), type='int[]')
         if bad == 'indices':
-            pv.SetIndices([99]*count)
+            stage.prim_at('/Box').set('primvars:uvCapture:indices', [99]*count, type='int[]')
         if bad == 'cardinality':
-            pv.Set([Gf.Vec2f(0,0)])
-            pv.BlockIndices()
+            stage.prim_at('/Box').set('primvars:uvCapture', [(0.0, 0.0)], type='texCoord2f[]')
+            if 'primvars:uvCapture:indices' in stage.prim_at('/Box').attributes:
+                stage.prim_at('/Box').attribute('primvars:uvCapture:indices').block()
         if bad == 'nan':
-            pv.Set([Gf.Vec2f(float('nan'),0)]*count)
-            pv.BlockIndices()
+            stage.prim_at('/Box').set('primvars:uvCapture', [(float('nan'), 0.0)]*count, type='texCoord2f[]')
+            if 'primvars:uvCapture:indices' in stage.prim_at('/Box').attributes:
+                stage.prim_at('/Box').attribute('primvars:uvCapture:indices').block()
         if bad == 'animated':
-            pv.GetAttr().Set([Gf.Vec2f(0,0)]*count,Usd.TimeCode(1))
-        mat = UsdShade.Material.Define(stage,'/Material')
-        surface = UsdShade.Shader.Define(stage,'/Material/Surface')
-        surface.CreateIdAttr('UsdPreviewSurface')
-        tex = UsdShade.Shader.Define(stage,'/Material/Texture')
-        tex.CreateIdAttr('UsdUVTexture')
-        for name,value in (wraps or {}).items():
-            tex.CreateInput(name,Sdf.ValueTypeNames.Token).Set(value)
-        tex.CreateInput('file',Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath('./'+texture.name))
-        reader = UsdShade.Shader.Define(stage,'/Material/UV')
-        reader.CreateIdAttr('UsdPrimvarReader_float2')
-        reader.CreateInput('varname',Sdf.ValueTypeNames.String).Set('uvCapture')
-        tex.CreateInput('st',Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(),'result')
-        surface.CreateInput('diffuseColor',Sdf.ValueTypeNames.Color3f).ConnectToSource(tex.ConnectableAPI(),'rgb')
-        mat.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(),'surface')
-        # Object Capture's graph: normal (scale 2, bias -1, raw) and occlusion (raw) maps on the same UVs.
-        for role,output,varname in (surface_maps or []):
-            image = Image.new('RGB' if output == 'rgb' else 'L',(4,4),(128,128,255) if output == 'rgb' else 200)
-            image.save(self.source/f'{role}.png')
-            shader = UsdShade.Shader.Define(stage,f'/Material/{role}_texture')
-            shader.CreateIdAttr('UsdUVTexture')
-            shader.CreateInput('file',Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath(f'./{role}.png'))
-            shader.CreateInput('sourceColorSpace',Sdf.ValueTypeNames.Token).Set('raw')
+            stage.prim_at('/Box').set('primvars:uvCapture', [(0.0, 0.0)]*count, type='texCoord2f[]', time=1.0)
+        mat = stage.define_prim('/Material', 'Material')
+        mat.declare('outputs:surface', 'token')
+        surface = stage.define_prim('/Material/Surface', 'Shader')
+        surface.set('info:id', 'UsdPreviewSurface', type='token', uniform=True)
+        surface.declare('outputs:surface', 'token')
+        surface.declare('inputs:diffuseColor', 'color3f')
+        tex = stage.define_prim('/Material/Texture', 'Shader')
+        tex.set('info:id', 'UsdUVTexture', type='token', uniform=True)
+        for name, value in (wraps or {}).items():
+            tex.set('inputs:' + name, value, type='token')
+        tex.set('inputs:file', './' + texture.name, type='asset')
+        tex.declare('inputs:st', 'float2')
+        tex.declare('outputs:rgb', 'float3')
+        reader = stage.define_prim('/Material/UV', 'Shader')
+        reader.set('info:id', 'UsdPrimvarReader_float2', type='token', uniform=True)
+        reader.set('inputs:varname', 'uvCapture', type='string')
+        reader.declare('outputs:result', 'float2')
+        stage.prim_at('/Material/Texture').attribute('inputs:st').connect('/Material/UV.outputs:result')
+        stage.prim_at('/Material/Surface').attribute('inputs:diffuseColor').connect('/Material/Texture.outputs:rgb')
+        stage.prim_at('/Material').attribute('outputs:surface').connect('/Material/Surface.outputs:surface')
+        extra_assets = {}
+        for role, output, varname in (surface_maps or []):
+            simg = Image.new('RGB' if output == 'rgb' else 'L', (4,4), (128,128,255) if output == 'rgb' else 200)
+            spath = self.source / f'{role}.png'
+            simg.save(spath)
+            extra_assets[f'{role}.png'] = spath.read_bytes()
+            shader = stage.define_prim(f'/Material/{role}_texture', 'Shader')
+            shader.set('info:id', 'UsdUVTexture', type='token', uniform=True)
+            shader.set('inputs:file', f'./{role}.png', type='asset')
+            shader.set('inputs:sourceColorSpace', 'raw', type='token')
             if role == 'normal':
-                shader.CreateInput('scale',Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(2,2,2,2))
-                shader.CreateInput('bias',Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(-1,-1,-1,-1))
-            uv = reader
+                shader.set('inputs:scale', (2.0, 2.0, 2.0, 2.0), type='float4')
+                shader.set('inputs:bias', (-1.0, -1.0, -1.0, -1.0), type='float4')
+            shader.declare('inputs:st', 'float2')
+            shader.declare('outputs:' + output, 'float3' if output == 'rgb' else 'float')
+            uv_path = '/Material/UV'
             if varname != 'uvCapture':
-                uv = UsdShade.Shader.Define(stage,f'/Material/{role}_uv')
-                uv.CreateIdAttr('UsdPrimvarReader_float2')
-                uv.CreateInput('varname',Sdf.ValueTypeNames.String).Set(varname)
-            shader.CreateInput('st',Sdf.ValueTypeNames.Float2).ConnectToSource(uv.ConnectableAPI(),'result')
-            kind_ = Sdf.ValueTypeNames.Normal3f if role == 'normal' else Sdf.ValueTypeNames.Float
-            surface.CreateInput(role,kind_).ConnectToSource(shader.ConnectableAPI(),output)
-        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(mat)
+                uv_path = f'/Material/{role}_uv'
+                uv_sh = stage.define_prim(uv_path, 'Shader')
+                uv_sh.set('info:id', 'UsdPrimvarReader_float2', type='token', uniform=True)
+                uv_sh.set('inputs:varname', varname, type='string')
+                uv_sh.declare('outputs:result', 'float2')
+            stage.prim_at(f'/Material/{role}_texture').attribute('inputs:st').connect(f'{uv_path}.outputs:result')
+            kind_ = 'normal3f' if role == 'normal' else 'float'
+            stage.prim_at('/Material/Surface').declare('inputs:' + role, kind_)
+            stage.prim_at('/Material/Surface').attribute('inputs:' + role).connect(f'/Material/{role}_texture.outputs:{output}')
+        stage.prim_at('/Box').add_relationship('material:binding', ['/Material'])
         if bad == 'graph':
-            tex.CreateInput('scale',Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(2,1,1,1))
+            stage.prim_at('/Material/Texture').set('inputs:scale', (2.0, 1.0, 1.0, 1.0), type='float4')
         if bad == 'hole':
-            mesh.CreateHoleIndicesAttr([0])
+            stage.prim_at('/Box').set('holeIndices', [0], type='int[]')
         if bad == 'late_geometry':
-            broken = add_box(stage,'/Broken')
-            broken.GetFaceVertexIndicesAttr().Set([99]*24)
+            broken = add_box(stage, '/Broken')
+            broken.set('faceVertexIndices', [99]*24, type='int[]')
         if bad == 'missing_uv':
-            mesh.GetPrim().RemoveProperty('primvars:uvCapture')
+            stage.prim_at('/Box').remove_property('primvars:uvCapture')
         if multiple:
-            second = add_box(stage,'/Second')
-            UsdGeom.Xformable(second).AddTranslateOp().Set(Gf.Vec3d(5,0,0))
-            uv = UsdGeom.PrimvarsAPI(second).CreatePrimvar('uvCapture',Sdf.ValueTypeNames.TexCoord2fArray,'vertex')
-            uv.Set([Gf.Vec2f(0,0)]*8)
-            UsdShade.MaterialBindingAPI.Apply(second.GetPrim()).Bind(mat)
-            add_box(stage,'/Unbound')
+            second = add_box(stage, '/Second')
+            second.set('xformOp:translate', (5.0, 0.0, 0.0), type='double3')
+            second.set('xformOpOrder', ['xformOp:translate'], type='token[]', uniform=True)
+            second.set('primvars:uvCapture', [(0.0, 0.0)]*8, type='texCoord2f[]')
+            stage.prim_at('/Second').attribute('primvars:uvCapture').set_metadata('interpolation', 'vertex')
+            stage.prim_at('/Second').add_relationship('material:binding', ['/Material'])
+            add_box(stage, '/Unbound')
         if inherited:
-            parent = UsdGeom.Xform.Define(stage,'/Parent')
-            parent_uv = UsdGeom.PrimvarsAPI(parent).CreatePrimvar('uvCapture',Sdf.ValueTypeNames.TexCoord2fArray,'constant')
-            parent_uv.Set([Gf.Vec2f(.25,.75)])
-            child = add_box(stage,'/Parent/Child')
-            UsdShade.MaterialBindingAPI.Apply(parent.GetPrim()).Bind(mat)
-            interface = mat.CreateInput('frame:stPrimvarName',Sdf.ValueTypeNames.String)
-            interface.Set('uvCapture')
-            reader.GetInput('varname').ConnectToSource(interface)
-        stage.SetDefaultPrim(mesh.GetPrim())
-        stage.GetRootLayer().Save()
+            parent = stage.define_prim('/Parent', 'Xform')
+            parent.set('primvars:uvCapture', [(0.25, 0.75)], type='texCoord2f[]')
+            stage.prim_at('/Parent').attribute('primvars:uvCapture').set_metadata('interpolation', 'constant')
+            add_box(stage, '/Parent/Child')
+            stage.prim_at('/Parent').add_relationship('material:binding', ['/Material'])
+            stage.prim_at('/Material').set('inputs:frame:stPrimvarName', 'uvCapture', type='string')
+            stage.prim_at('/Material/UV').attribute('inputs:varname').connect('/Material.inputs:frame:stPrimvarName')
+        stage.set_default_prim('Box')
         package = self.base/'capture.usdz'
-        if bad in ('external','missing'):
-            tex.GetInput('file').Set(Sdf.AssetPath(str(texture if bad=='external' else self.source/'absent.png')))
-            stage.GetRootLayer().Save()
-            writer = Sdf.ZipFileWriter.CreateNew(str(package))
-            writer.AddFile(str(self.source/'root.usdc'),'root.usdc')
-            writer.Save()
+        if bad in ('external', 'missing'):
+            stage.prim_at('/Material/Texture').set('inputs:file', str(texture if bad == 'external' else self.source/'absent.png'), type='asset')
+            usdc_bytes = stage.export_usdc()
+            stage.close()
+            write_usdz(package, [('root.usdc', usdc_bytes)])
         else:
-            self.assertTrue(UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(str(self.source/'root.usdc')),str(package)))
-        return package,texture,values
+            usdc_bytes = stage.export_usdc()
+            stage.close()
+            entries = [('root.usdc', usdc_bytes), (texture.name, texture.read_bytes())]
+            for ename, ebytes in sorted(extra_assets.items()):
+                entries.append((ename, ebytes))
+            write_usdz(package, entries)
+        return package, texture, values
 
     def decode(self,path):
         vertices,uvs,faces,assignments = [],[],[],[]
@@ -334,12 +355,8 @@ class TextureTests(unittest.TestCase):
         with zipfile.ZipFile(package) as z:
             blobs = {n:z.read(n) for n in z.namelist()}
         corrupt = self.base/'corrupt.usdz'
-        writer = Sdf.ZipFileWriter.CreateNew(str(corrupt))
-        for name,data in blobs.items():
-            path = self.base/('bad_'+Path(name).name)
-            path.write_bytes(b'not an image' if name.endswith('.png') else data)
-            writer.AddFile(str(path),name)
-        writer.Save()
+        write_usdz(corrupt, [(name, b'not an image' if name.endswith('.png') else data)
+                             for name, data in blobs.items()])
         with self.assertRaises(Exception):
             convert(corrupt,self.output/'capture.obj')
         self.assertEqual(list(self.output.iterdir()),[])

@@ -26,7 +26,7 @@ This directory is **MIT** licensed; see [LICENSE](LICENSE). Implementation uses 
 
 - **`allowlists.app`**: `0BSD`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `BSL-1.0`, `ISC`, `MIT`, `MPL-2.0`, `Unlicense`, `Zlib`.
 - **`allowlists.server`**: Same permissive set plus `PSF-2.0` / `Python-2.0`.
-- **`allowlists.mac`**: Explicit desktop distribution inventory; also includes the upstream CPython library licences, SQLite's public-domain dedication and OpenUSD's actual TOST-1.0 licence. Its denied set matches `app`; no copyleft exception is added.
+- **`allowlists.mac`**: Explicit desktop distribution inventory; also includes the upstream CPython library licences, SQLite's public-domain dedication. Its denied set matches `app`; no copyleft exception is added.
 - **`isolatedGplTools`**: Permits `GPL-3.0-only` / `GPL-3.0-or-later` **only** for explicitly listed isolated server process folders (`tools/scan-correct`, `tools/scan-repair`), and never if imported from `apps/`.
 - **`denied`**: Blocks `GPL`/`LGPL` in `app`, `AGPL` everywhere, `NON-COMMERCIAL` everywhere, and `UNKNOWN` everywhere unless explicitly listed in `exemptions` with a non-empty `reason`.
 

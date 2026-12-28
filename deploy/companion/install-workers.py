@@ -91,8 +91,9 @@ def qualify(destination, python, blender):
     """Use existing synthetic qualification; no provider, printer or user project is contacted."""
     env = {**os.environ, 'BLENDER': str(blender), 'PYTHONDONTWRITEBYTECODE': '1'}
     probe = run(python, '-c',
-        'import json; from pxr import Usd; from PIL import Image; import pillow_heif; '
-        'print(json.dumps({"usd":Usd.GetVersion(),"pillow":Image.__version__,"pillowHeif":pillow_heif.__version__}))',
+        'import json; from PIL import Image; import pillow_heif; '
+        'import lightusd; '
+        'print(json.dumps({"usd":"lightusd-" + lightusd.__version__,"pillow":Image.__version__,"pillowHeif":pillow_heif.__version__}))',
         capture_output=True, text=True, env=env)
     versions = json.loads(probe.stdout)
     tests = destination / 'tools/scan-correct/tests'

@@ -4,7 +4,7 @@
 #   OUT_DIR/BUILD-ID                 commit and runtime identity (setup installs one copy per id)
 #   OUT_DIR/host/counterpart-host    setup, user service and credential-resolving model worker
 #   OUT_DIR/Payload/node/            official Node 24 (npm kept: Download/Update installs printer MCPs)
-#   OUT_DIR/Payload/python/          pinned CPython 3.12 with Pillow and usd-core (#856): the scan converter's Python
+#   OUT_DIR/Payload/python/          pinned CPython 3.12 with Pillow and lightusd (#856): the scan converter's Python
 #   OUT_DIR/Payload/source/          compiled companion, shared contracts and starters
 #   OUT_DIR/SYMLINKS                 relative links a package must preserve (checked by the helper)
 #

@@ -5,7 +5,7 @@
 
 MANIFEST and LICENSES are distribution.json and apps/mac/Licenses from the committed snapshot being packaged.
 OUT_PYTHON (absent or empty) becomes Payload/python: the pinned CPython standalone, checked against its SHA-256,
-with the pinned Pillow and OpenUSD wheels installed from their checked files only (no index, no dependencies), then
+with the pinned Pillow and LightUSD wheels installed from their checked files only (no index, no dependencies), then
 pip, Tcl/Tk, Berkeley DB and tests removed, the notices copied into python/licenses, and bytecode compiled. The host
 points SCAN_TO_MAKE_CAPTURE_PYTHON at its bin/python3 (tools/linux-host/src/paths.rs, bundled_python), so a scan
 reaches the code engine with no `pip install`. check-python.py audits the result. Runs with the build machine's python3.

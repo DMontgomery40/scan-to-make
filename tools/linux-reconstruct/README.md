@@ -266,7 +266,7 @@ probe behind the companion's `reconstructionReviewV1` capability.
   separate processes, not linked; distribution of the binaries themselves
   carries AGPL obligations — the app installer must ship their licence and
   source offer (tracked by the linux-host packaging task).
-- Python ≥3.11 stdlib plus `usd-core` (Apache-2.0) from `requirements.txt`:
+- Python ≥3.11 stdlib plus `lightusd` (Apache-2.0) from `requirements.txt`:
 
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -284,5 +284,5 @@ Covers scale recovery against a known similarity, outlier/shuffle/line
 rejection, strict schema accept/reject (camera, measurement, object
 region), suggestion vs confirmed selection, crop/component application,
 PLY round-trip, components, COLMAP centre parsing, CLI exit paths
-including work-dir capture binding, and (when usd-core is present) USDZ
+including work-dir capture binding, and (when lightusd is present) USDZ
 validity. These are engineering checks only, never app acceptance.

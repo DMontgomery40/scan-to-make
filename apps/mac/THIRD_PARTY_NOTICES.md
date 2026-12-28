@@ -11,8 +11,8 @@ separate CLI process (PRD L06). No GPL worker is imported into the Swift applica
 Pillow's complete wheel notice includes its native dependencies. The FreeType License
 option is selected. This software is based in part on the work of the FreeType Team.
 This software is based in part on the work of the Independent JPEG Group.
-OpenUSD's complete wheel notice includes the Tomorrow Open Source Technology License 1.0
-and its bundled third-party notices. Node's complete upstream licence includes its dependencies.
+LightUSD's complete wheel notices include its Apache-2.0 licence and bundled third-party notices.
+Node's complete upstream licence includes its dependencies.
 
 | Component | Version | Licence | Source |
 |---|---|---|---|
@@ -20,7 +20,7 @@ and its bundled third-party notices. Node's complete upstream licence includes i
 | CPython standalone | 3.12.16+20261026 | Python-2.0 AND CNRI-Python AND bzip2-1.0.6 AND MIT AND X11 AND BSD-2-Clause AND Apache-2.0 AND 0BSD AND Zlib AND TCL AND BSD-3-Clause AND LicenseRef-SQLite-Public-Domain | https://github.com/astral-sh/python-build-standalone/tree/20261026 |
 | Sparkle | 2.9.3 | MIT AND BSD-2-Clause AND Zlib | https://github.com/sparkle-project/Sparkle/tree/2.9.3 |
 | Pillow | 13.0.0 | MIT-CMU AND MIT AND BSD-2-Clause AND BSD-3-Clause AND bzip2-1.0.6 AND FTL AND IJG AND Libpng AND libpng-2.0 AND libtiff AND 0BSD AND Zlib AND TCL AND X11 | https://github.com/python-pillow/Pillow/tree/13.0.0 |
-| OpenUSD | 26.8 | LicenseRef-TOST-1.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Apache-2.0 AND BSL-1.0 AND LicenseRef-Apple-Sample-Code | https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08 |
+| LightUSD | 1.0.0 | Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND Zlib AND Unlicense | https://github.com/lighttransport/LightUSD |
 
 ## Node.js
 
@@ -67,13 +67,14 @@ Composite licence for the wheel: Pillow (MIT-CMU); AOM/libavif (BSD-2-Clause); d
 
 - [Licenses/Pillow.txt](Licenses/Pillow.txt) — [upstream](https://github.com/python-pillow/Pillow/tree/13.0.0), SHA-256 `dda12a98c1979cf3d94df1cff45d27a4cb3f04a60c76f76902ac54cac03ec0ce`.
 
-## OpenUSD
+## LightUSD
 
-Wheel used only by the companion Python process. Its native libraries ship for Apple silicon only, without their local symbols, signed again. Full wheel notice includes its bundled native libraries.
+Wheel used only by the companion Python process. Its native arm64 library ships without local symbols, signed again. Full wheel notices include its bundled third-party components.
 
-Composite licence for the wheel: OpenUSD (TOST-1.0); RapidJSON binary, libdeflate, stb, pugixml, robin-map, PEGTL and other MIT components (MIT); double-conversion/OpenEXR/libyuv (BSD-3-Clause); LZ4/libavif/libaom/pbrt (BSD-2-Clause); Draco/Roboto/Spirv Reflect/Cycles IES and other Apache components (Apache-2.0); Boost (BSL-1.0); retained Apple sample code terms (LicenseRef-Apple-Sample-Code). RapidJSON bin/jsonchecker is source-test-only and is not in the wheel; the JSON licence is not allowlisted.
+Composite licence for the wheel: LightUSD, Wuffs, MaterialX data, fast_float and OpenSubdiv (Apache-2.0; OpenSubdiv uses Modified Apache 2.0); nonstd and Dragonbox (BSL-1.0); LZ4 and xxHash (BSD-2-Clause); Zstandard (selects BSD-3-Clause), TinyEXR/OpenEXR and pystring (BSD-3-Clause); miniz, yyjson, pugixml, nlohmann/json, ghc/filesystem, jeaiii_to_text, tinycolorio, stb, TinyDNG, tinyobjloader, tinygltf and sRGB transform (MIT); Mapbox earcut and eternal (ISC); string_id and MikkTSpace (Zlib); linalg.h and fpng (Unlicense). Full wheel LICENSE and LICENSE.3rdparty notices are retained.
 
-- [Licenses/OpenUSD.txt](Licenses/OpenUSD.txt) — [upstream](https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08), SHA-256 `4d6e8e3a9bd0104e10c48e3bc6af2f0976448a70a377d20cef674740f96f4452`.
+- [Licenses/LightUSD.txt](Licenses/LightUSD.txt) — [upstream](https://github.com/lighttransport/LightUSD), SHA-256 `956559a8307fa5d9393752f8684f41345231046481b4a2155fa7503e4fe9c113`.
+- [Licenses/LightUSD-3rdparty.txt](Licenses/LightUSD-3rdparty.txt) — [upstream](https://github.com/lighttransport/LightUSD), SHA-256 `4e075f50ce145da2b1fbf01fa332f52737803da85e794ebe0b1d261bb6e896e1`.
 
 ## Bundled first-party executable: mac-reconstruct
 

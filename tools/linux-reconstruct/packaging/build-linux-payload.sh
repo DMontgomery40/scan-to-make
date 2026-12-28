@@ -5,7 +5,7 @@
 #   OUT_DIR/bin/linux-reconstruct   relocatable launcher (bundled Python, never PATH python3)
 #   OUT_DIR/bin/colmap              wrapper over the extracted distro COLMAP closure
 #   OUT_DIR/tool/                   tools/linux-reconstruct source at git HEAD
-#   OUT_DIR/python/                 standalone CPython + usd-core + Pillow (pinned wheels)
+#   OUT_DIR/python/                 standalone CPython + lightusd + Pillow (pinned wheels)
 #   OUT_DIR/colmap-root/            Ubuntu .deb closure for the COLMAP binary (dpkg -x, not installed)
 #   OUT_DIR/openmvs/                the three OpenMVS binaries the tool invokes
 #   OUT_DIR/lib/                    GCC runtime libraries, via wrappers' LD_LIBRARY_PATH
@@ -33,9 +33,9 @@ OPENMVS_ZIP_URL=https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/O
 OPENMVS_ZIP_SHA=7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00
 OPENMVS_SRC_URL=https://github.com/cdcseacave/openMVS/archive/refs/tags/v2.4.0.tar.gz
 OPENMVS_SRC_SHA=1668a991fa1fdd3540ee47fdba282a7579ed876af713e8fa907625be1cf8dfc8
-USD_WHEEL=usd_core-26.8-cp312-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
-USD_WHEEL_URL=https://files.pythonhosted.org/packages/19/0b/efe5c0d7c273149ac94083831e5b36649925a621a73cd2ddf9616e160c8c/$USD_WHEEL
-USD_WHEEL_SHA=204fb1ef1fc977b827c491f4e9fa39b57518504ed0cacfe12e026e95123cacf1
+USD_WHEEL=lightusd-1.0.0-cp311-abi3-manylinux_2_28_x86_64.whl
+USD_WHEEL_URL=https://files.pythonhosted.org/packages/05/5c/77e7aa26be3a233204ce592988616c739af1f161b00343b5d7239006e542/$USD_WHEEL
+USD_WHEEL_SHA=43074c6466ff64fe82afbb41a1eeab7a899e24f448b8a4ae7307fb4373cc6006
 PIL_WHEEL=pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
 PIL_WHEEL_URL=https://files.pythonhosted.org/packages/e6/99/fdf65cc539e266ab93546c261bdf98411fe165c6e4e13f9dbf597097192b/$PIL_WHEEL
 PIL_WHEEL_SHA=42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca
@@ -68,10 +68,10 @@ mkdir -p "$stage/python"
 tar -xzf "$dl/python.tar.gz" --strip-components=1 -C "$stage/python"
 python="$stage/python/bin/python3"
 "$python" -m pip install --no-deps --no-index --quiet "$dl/$USD_WHEEL" "$dl/$PIL_WHEEL"
-"$python" -c 'import pxr, PIL; print("python closure ok")'
+"$python" -c 'import lightusd, PIL; print("python closure ok")'
 # Wheel notices from the exact shipped distributions.
 site=$("$python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')
-for dist in usd_core pillow; do
+for dist in lightusd pillow; do
   mkdir -p "$stage/licenses/$dist"
   find "$site" -maxdepth 2 -path "*$dist-*.dist-info/*" \( -iname 'LICENSE*' -o -iname 'NOTICE*' -o -iname 'METADATA' -o -type d -iname 'licenses' \) \
     -exec cp -r {} "$stage/licenses/$dist/" \;
@@ -242,7 +242,7 @@ manifest = {
     "python": {"url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.12.16+20261026-x86_64-unknown-linux-gnu-install_only.tar.gz", "sha256": "6a79e922e50006b601f29e688407659da1c2b86ebcd4e9c7254cf234be8b89de"},
     "openmvsBinaries": {"url": "https://github.com/cdcseacave/openMVS/releases/download/v2.4.0/OpenMVS_Ubuntu_x64.zip", "sha256": "7104ae1ddd6ca38fbca9e0e4a70b20af59e21e0b497eb7181c864fbf38ca8d00"},
     "openmvsSource": {"url": "https://github.com/cdcseacave/openMVS/archive/refs/tags/v2.4.0.tar.gz", "sha256": "1668a991fa1fdd3540ee47fdba282a7579ed876af713e8fa907625be1cf8dfc8"},
-    "usdCoreWheel": {"file": "usd_core-26.8-cp312-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", "sha256": "204fb1ef1fc977b827c491f4e9fa39b57518504ed0cacfe12e026e95123cacf1"},
+    "lightusdWheel": {"file": "lightusd-1.0.0-cp311-abi3-manylinux_2_28_x86_64.whl", "sha256": "43074c6466ff64fe82afbb41a1eeab7a899e24f448b8a4ae7307fb4373cc6006"},
     "pillowWheel": {"file": "pillow-13.0.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", "sha256": "42d63be3af4f9b951b199b0a9d23365d37ab14687e6d77b74940432c8515c4ca"},
   },
   "files": files,

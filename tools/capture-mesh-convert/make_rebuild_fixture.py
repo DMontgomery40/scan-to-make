@@ -8,58 +8,68 @@ base colour an incompressible PNG of about that many bytes, so the same object c
 converter's 32 MiB limit, as a full-detail rebuild is (its size is textures; the mesh is a few MB).
 """
 import argparse
+import io
 import math
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 from PIL import Image
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdUtils
+import lightusd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from make_fixtures import write_usdz
 
 SIZE_M = (0.1957, 0.107, 0.0227)  # x, y (up), z
 
 
 def build(out, texture_bytes):
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        side = max(2, math.ceil(math.sqrt(max(12, texture_bytes) / 3)))
-        Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(tmp / "tex0.png", compress_level=0)
-        stage = Usd.Stage.CreateNew(str(tmp / "baked_mesh.usdc"))
-        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-        UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.y)
-        root = UsdGeom.Xform.Define(stage, "/Root")
-        stage.SetDefaultPrim(root.GetPrim())
-        mesh = UsdGeom.Mesh.Define(stage, "/Root/Mesh")
-        x, y, z = SIZE_M
-        # Placed off the origin, as a rebuild is: the converter keeps world coordinates unrescaled.
-        ox, oy, oz = 0.031, 0.012, -0.044
-        corners = [(ox + a * x, oy + b * y, oz + c * z) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
-        mesh.CreatePointsAttr([Gf.Vec3f(*p) for p in corners])
-        faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
-        mesh.CreateFaceVertexCountsAttr([4] * len(faces))
-        mesh.CreateFaceVertexIndicesAttr([i for face in faces for i in face])
-        mesh.CreateSubdivisionSchemeAttr(UsdGeom.Tokens.none)
-        uv = UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray, UsdGeom.Tokens.faceVarying)
-        uv.Set([Gf.Vec2f(u, v) for _ in faces for u, v in ((0, 0), (1, 0), (1, 1), (0, 1))])
-        material = UsdShade.Material.Define(stage, "/Root/Material")
-        surface = UsdShade.Shader.Define(stage, "/Root/Material/Surface")
-        surface.CreateIdAttr("UsdPreviewSurface")
-        texture = UsdShade.Shader.Define(stage, "/Root/Material/Texture")
-        texture.CreateIdAttr("UsdUVTexture")
-        texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(Sdf.AssetPath("./tex0.png"))
-        texture.CreateInput("wrapS", Sdf.ValueTypeNames.Token).Set("repeat")
-        texture.CreateInput("wrapT", Sdf.ValueTypeNames.Token).Set("repeat")
-        reader = UsdShade.Shader.Define(stage, "/Root/Material/UV")
-        reader.CreateIdAttr("UsdPrimvarReader_float2")
-        reader.CreateInput("varname", Sdf.ValueTypeNames.String).Set("st")
-        texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
-        surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(texture.ConnectableAPI(), "rgb")
-        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
-        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
-        stage.GetRootLayer().Save()
-        if not UsdUtils.CreateNewUsdzPackage(Sdf.AssetPath(str(tmp / "baked_mesh.usdc")), str(out)):
-            raise RuntimeError(f"usdz packaging failed: {out}")
+    out = Path(out)
+    side = max(2, math.ceil(math.sqrt(max(12, texture_bytes) / 3)))
+    x, y, z = SIZE_M
+    # Placed off the origin, as a rebuild is: the converter keeps world coordinates unrescaled.
+    ox, oy, oz = 0.031, 0.012, -0.044
+    corners = [(ox + a * x, oy + b * y, oz + c * z) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+    faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(buf, format="PNG", compress_level=0)
+    stage = lightusd.Stage.create()
+    stage.meters_per_unit = 1.0
+    stage.up_axis = "Y"
+    stage.define_prim("/Root", "Xform")
+    stage.set_default_prim("Root")
+    mesh = stage.define_prim("/Root/Mesh", "Mesh")
+    mesh.set("points", corners, type="point3f[]")
+    mesh.set("faceVertexCounts", [4] * len(faces), type="int[]")
+    mesh.set("faceVertexIndices", [i for face in faces for i in face], type="int[]")
+    mesh.set("subdivisionScheme", "none", type="token")
+    mesh.set("primvars:st", [(u, v) for _ in faces for u, v in ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))], type="texCoord2f[]")
+    stage.prim_at("/Root/Mesh").attribute("primvars:st").set_metadata("interpolation", "faceVarying")
+    mat = stage.define_prim("/Root/Material", "Material")
+    mat.declare("outputs:surface", "token")
+    surface = stage.define_prim("/Root/Material/Surface", "Shader")
+    surface.set("info:id", "UsdPreviewSurface", type="token", uniform=True)
+    surface.declare("outputs:surface", "token")
+    surface.declare("inputs:diffuseColor", "color3f")
+    tex = stage.define_prim("/Root/Material/Texture", "Shader")
+    tex.set("info:id", "UsdUVTexture", type="token", uniform=True)
+    tex.set("inputs:file", "./tex0.png", type="asset")
+    tex.set("inputs:wrapS", "repeat", type="token")
+    tex.set("inputs:wrapT", "repeat", type="token")
+    tex.declare("inputs:st", "float2")
+    tex.declare("outputs:rgb", "float3")
+    reader = stage.define_prim("/Root/Material/UV", "Shader")
+    reader.set("info:id", "UsdPrimvarReader_float2", type="token", uniform=True)
+    reader.set("inputs:varname", "st", type="string")
+    reader.declare("outputs:result", "float2")
+    stage.prim_at("/Root/Material/Texture").attribute("inputs:st").connect("/Root/Material/UV.outputs:result")
+    stage.prim_at("/Root/Material/Surface").attribute("inputs:diffuseColor").connect("/Root/Material/Texture.outputs:rgb")
+    stage.prim_at("/Root/Material").attribute("outputs:surface").connect("/Root/Material/Surface.outputs:surface")
+    stage.prim_at("/Root/Mesh").add_relationship("material:binding", ["/Root/Material"])
+    usdc_bytes = stage.export_usdc()
+    stage.close()
+    write_usdz(out, [("baked_mesh.usdc", usdc_bytes), ("tex0.png", buf.getvalue())])
 
 
 def main():

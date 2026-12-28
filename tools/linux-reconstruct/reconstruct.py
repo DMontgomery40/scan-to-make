@@ -718,12 +718,12 @@ def check_main(args):
     report = {"ok": False, "tool": "linux-reconstruct", "toolVersion": TOOL_VERSION,
               "mode": args.mode, "versions": {}}
     try:
-        # The exact USD modules qualification/export load (usd_export._load_pxr),
-        # not merely the pxr package shell.
-        from pxr import Gf, Usd, UsdGeom, UsdUtils, Vt  # noqa: F401
+        # The exact USD modules qualification/export load (usd_export.check_runtime),
+        # not merely a top-level package shell.
+        import usd_export
         report["versions"]["python"] = ".".join(str(v) for v in sys.version_info[:3])
-        report["versions"]["usd"] = "Gf,Usd,UsdGeom,UsdUtils,Vt importable"
-    except ImportError as e:
+        report["versions"]["usd"] = usd_export.check_runtime()
+    except (ImportError, RuntimeError) as e:
         report["error"] = f"USD runtime unavailable: {e}"
         emit(report)
         return 2
