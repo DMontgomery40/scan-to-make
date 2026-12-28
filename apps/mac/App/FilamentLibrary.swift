@@ -13,10 +13,11 @@ enum FilamentWords {
     static func family(_ material: String) -> String {
         let name = material.uppercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
         func starts(_ pattern: String) -> Bool { name.range(of: "^" + pattern + "\\b", options: .regularExpression) != nil }
-        let blends = [("PLA[- ]?(CF|GF)", "PLA-CF"), ("PETG[- ]?(CF|GF)", "PETG-CF"), ("ABS[- ]?(CF|GF)", "ABS-GF"), ("ASA[- ]?(CF|GF)", "ASA-CF"),
+        let blends = [("PLA[- ]?(CF|GF)", "PLA-CF"), ("PET[- ]?G[- ]?(CF|GF)", "PETG-CF"), ("ABS[- ]?(CF|GF)", "ABS-GF"), ("ASA[- ]?(CF|GF)", "ASA-CF"),
                       ("(PA|PA6|PA12|PAHT)[- ]?(CF|GF)", "PA-CF")]
         if let blend = blends.first(where: { starts($0.0) }) { return blend.1 }
-        for plain in ["PLA", "PETG", "TPU", "ABS", "ASA"] where starts(plain) { return plain }
+        if starts("PET[- ]?G") { return "PETG" }
+        for plain in ["PLA", "TPU", "ABS", "ASA"] where starts(plain) { return plain }
         if starts("(PA|PA6|PA12|PAHT|NYLON)") { return "PA" }
         return ["PC", "PVA", "BVOH", "HIPS", "PP"].first { starts($0) } ?? name
     }

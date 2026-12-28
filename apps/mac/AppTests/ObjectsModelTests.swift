@@ -435,6 +435,9 @@ private func project(_ item: [String: Any]) throws -> Project {
     func testMacFilamentWordsDraftAndSlotAddress() throws {
         XCTAssertEqual(FilamentWords.family("PLA Wood"), "PLA")
         XCTAssertEqual(FilamentWords.family("PLA-CF"), "PLA-CF")
+        XCTAssertEqual(FilamentWords.family("PET-G Translucent"), "PETG")
+        XCTAssertEqual(FilamentWords.family("PET-G CF"), "PETG-CF")
+        XCTAssertEqual(FilamentWords.family("PET-GF"), "PET-GF")
         var draft = FilamentDraft(.init())
         draft.form.material = "PETG"
         draft.form.colour = "#F48FB1"

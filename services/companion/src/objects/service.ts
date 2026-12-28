@@ -1005,8 +1005,15 @@ export class ObjectService {
     }
     let matchedPreset: FilamentPreset | undefined;
     if (!input.clear && spoolEntry && !spoolEntry.basePreset && !spoolEntry.filamentId) {
-      const catalogPresets = await this.filamentPresets({destinationId: canonical, material: spoolEntry.material}).catch(() => ({presets: []}));
-      matchedPreset = matchPresetForMaterial(catalogPresets.presets, spoolEntry.material);
+      const match = {
+        material: spoolEntry.material,
+        ...(spoolEntry.finish ? {finish: spoolEntry.finish} : {}),
+        ...(spoolEntry.vendor ? {vendor: spoolEntry.vendor} : {}),
+        ...(spoolEntry.opacity ? {opacity: spoolEntry.opacity} : {}),
+      };
+      const catalogPresets = await this.filamentPresets({destinationId: canonical, match})
+        .catch(() => ({presets: [] as FilamentPreset[], matchedPreset: undefined as FilamentPreset | undefined}));
+      matchedPreset = catalogPresets.matchedPreset ?? matchPresetForMaterial(catalogPresets.presets, spoolEntry.material);
     }
     const args = buildSetAmsSlotArgs(input, spoolEntry, input.clear === true, matchedPreset);
     let result: unknown;
