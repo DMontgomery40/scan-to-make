@@ -40,6 +40,26 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+MACH_O_THIN = {b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe"}
+MACH_O_UNIVERSAL = {b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
+
+
+def is_mach_o(path: Path) -> bool:
+    with path.open("rb") as stream:
+        return stream.read(4) in MACH_O_THIN | MACH_O_UNIVERSAL
+
+
+def universal_binaries(payload: Path) -> list[str]:
+    """Binaries that also carry code for another processor: over 120 MB of the app before prepare-payload.py removed it."""
+    found = []
+    for path in payload.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            with path.open("rb") as stream:
+                if stream.read(4) in MACH_O_UNIVERSAL:
+                    found.append(path.relative_to(payload).as_posix())
+    return sorted(found)
+
+
 def npm_tree_sha256(npm: Path) -> str:
     """Review F7: npm's whole tree, pinned: every file's path, executable bit and SHA-256, in order. A symlink or anything
     but a file or folder makes it unpinnable (the shipped tree has none)."""
@@ -233,14 +253,15 @@ def verify_payload(root: Path, payload: Path) -> None:
         binary = payload / helper["path"]
         if binary.is_symlink() or not binary.is_file() or not binary.stat().st_mode & 0o111:
             raise ValueError("Missing or invalid first-party executable: " + helper["name"])
-        with binary.open("rb") as stream:
-            magic = stream.read(4)
-        if magic not in [b'\xfe\xed\xfa\xce', b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca']:
+        if not is_mach_o(binary):
             raise ValueError("First-party executable is not a Mach-O binary: " + helper["name"])
         if sha256(payload / "source" / helper["licencePath"]) != sha256(root / helper["licencePath"]):
             raise ValueError("First-party executable source licence differs from retained licence")
         for code in helper.get("adaptedCode", []):
             adapted_code_notice(payload / "source", code)
+    universal = universal_binaries(payload)
+    if universal:
+        raise ValueError("Runtime binaries carry code for Macs that can't run the app: " + ", ".join(universal))
     # Superset upstream notices mention these source/build-only licences; their
     # code is not in the approved binary distributions and is never allowlisted.
     if any(p.name in {"jsonchecker", "aclocal.m4", "config.guess"} for p in payload.rglob("*")):

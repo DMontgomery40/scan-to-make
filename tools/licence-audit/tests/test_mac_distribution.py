@@ -235,6 +235,18 @@ class MacDistributionTests(unittest.TestCase):
             self.assertEqual(Path(answer.split('|')[0]).resolve(), (node / 'bin/node').resolve(), call)
             self.assertEqual(Path(answer.split('|')[1]).resolve(strict=False), Path(cli).resolve(strict=False), call)
 
+    def test_binaries_with_code_for_another_processor_are_rejected(self):
+        # The OpenUSD wheel is universal: its Intel half alone added over 120 MB to an app that needs Apple silicon.
+        payload = self.complete_payload()
+        verify_payload(self.root, payload)
+        library = payload / 'python/lib/python3.12/site-packages/pxr/libusd_ms.dylib'
+        for magic in [b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf']:
+            library.write_bytes(magic + bytes(64))
+            with self.assertRaisesRegex(ValueError, "can't run the app: python/lib/python3.12/site-packages/pxr/libusd_ms.dylib"):
+                verify_payload(self.root, payload)
+        library.write_bytes(b'\xcf\xfa\xed\xfe' + bytes(64))
+        verify_payload(self.root, payload)
+
     def test_unlisted_python_wheel_is_rejected(self):
         payload = self.root / 'Payload'
         for name in [Path(p).name for p in self.manifest['sourcePaths'] if p.startswith('tools/')]:
