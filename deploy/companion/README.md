@@ -1,14 +1,18 @@
 # Install the companion
 
-Run the companion on your own computer. It receives iPhone LiDAR captures,
-converts USDZ, and designs parts with the printer MCP's own engine. Printer credentials stay here, in the
-companion's private env file; the phone receives only its pairing credential.
+Run the companion on your own computer. It receives iPhone LiDAR captures and
+converts USDZ. Cleaning up scans and designing parts need the Counterpart app
+for Mac or Linux: the design engine comes with newer printer servers than the
+ones this package pins. Printer credentials stay here, in the companion's
+private env file; the phone receives only its pairing credential.
 
 This package installs the companion and its Python tools,
 Node 24, `bambu-printer-mcp` **1.1.42**, and
 `mcp-3d-printer-server` **1.2.20** (the lowercase npm name of
 [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server)).
-Both printer servers are separate stdio MCP processes on `PATH`.
+Both printer servers are separate stdio MCP processes on `PATH`. The current
+capture server does not yet wire the printer handoff into its HTTP routes.
+Installing the printer servers does not add those routes.
 
 ## Linux / NAS
 

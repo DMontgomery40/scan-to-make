@@ -146,7 +146,8 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   // One long-lived MCP session per printer destination, shared by every call to it.
   own(() => printerCheck?.close());
   let printerDirectory:PrinterDirectory|undefined;
-  const onConnect=(destinationId:string)=>(catalog:import('@scan-to-make/printer-handoff').PrinterToolCatalog)=>printerDirectory?.connected(destinationId,catalog);
+  let engineRow:CadSettings|undefined;
+  const onConnect=(destinationId:string)=>(catalog:import('@scan-to-make/printer-handoff').PrinterToolCatalog)=>{engineRow?.connected();return printerDirectory?.connected(destinationId,catalog);};
   const printHandoff=handoffConfig===undefined?undefined:createPrintHandoffServices(handoffConfig,handoffDirectory!,{pool:printerPool,destinationId:'current',onConnect:onConnect('current')});
   // A print and an update of its printer's MCP never overlap (the phone's handoff route prints on `current`).
   const printGate=new PrintGate();
@@ -192,7 +193,8 @@ async function start(signal: AbortSignal, printerPool: PrinterSessionPool, own: 
   // add one (it comes with the printer MCP); nothing is started.
   const cadSettings=eventLog?new CadSettings({calls:cadCalls(()=>runningHandoff()!),emit:async draft=>{await eventLog.append(draft);},
     lock:waitMs=>acquireEngineLock(CODE_LOCK_PATH,{signal:AbortSignal.timeout(waitMs)}),
-    unavailable:()=>runningHandoff()===undefined?NO_SOFTWARE_FOR_CODE_ENGINE:undefined}):undefined;
+    unavailable:()=>runningHandoff()===undefined?NO_SOFTWARE_FOR_CODE_ENGINE:undefined,automatic:true}):undefined;
+  engineRow=cadSettings;
   own(() => cadSettings?.close());
   const liveActivityTokens=remoteAuth?new LiveActivityTokenStore(join(dataRoot,'live-activity-tokens.json')):undefined;
   const presence=remoteAuth?new DevicePresence(join(remoteAuth.directory,'device-presence.json')):undefined;

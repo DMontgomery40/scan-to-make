@@ -311,10 +311,11 @@ final class ObjectsClientTests: XCTestCase {
     }
 
     func testTheCodeDesignEngineRowReadsAndSetsUpThroughTheCompanion() async throws {
-        for (action, expected) in [(CodeEngineStatus.Action.status, "not-set-up"), (.setup, "setting-up")] {
+        for (action, expected) in [(CodeEngineStatus.Action.status, "not-set-up"), (.setup, "setting-up"), (.remove, "setting-up")] {
             let server = try UnixFixture { request in
-                XCTAssertEqual(request["method"] as? String, "cad." + action.rawValue)
-                return [try reply(request, result: ["cad": action == .setup
+                XCTAssertEqual(request["method"] as? String, action == .status ? "cad.status" : "cad.setup")
+                XCTAssertEqual((request["params"] as? [String: Any])?["remove"] as? Bool, action == .remove ? true : nil)
+                return [try reply(request, result: ["cad": action != .status
                     ? ["state": "setting-up", "message": "Setting up… 0 s so far.", "seconds": 0, "canSetUp": false]
                     : ["state": "not-set-up", "message": "Not set up yet.", "server": "bambu-printer-mcp", "canSetUp": true]])]
             }

@@ -162,9 +162,9 @@ export const parameters = {
   'fusion.setupDone': z.strictObject({requestId:z.uuid(), ok:z.boolean(), message:z.string().max(500).optional()}),
   'fusion.setup': z.strictObject({install:z.boolean()}),
   'fusion.status': empty,
-  // The printer MCP's code design engine: its cad_status, and Set Up (cad_setup), on every layout.
+  // The printer MCP's code design engine: its cad_status, and Set Up or Take Out (cad_setup), on every layout.
   'cad.status': empty,
-  'cad.setup': empty,
+  'cad.setup': z.strictObject({remove: z.literal(true).optional()}),
   'settings.get': empty,
   'filaments.list': empty,
   'filaments.identify': z.strictObject({

@@ -6,7 +6,7 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {PrinterMcpClient, currentDesignFacts, readDesignInfo, readDesignFacts, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
 import {prepareTouchupPass, type TouchupPass} from './inputs.js';
 import {buildTouchupInvocation, type DesignEngine, type SavedEngine, type DesignGuidance, type ScanFrame, type TouchupInvocation} from './invocation.js';
-import {codeEngineNotSetUp, codeEngineState, codeEngineUnreadableScan, copyDesign, FUSION_NOT_RESPONDING, isCodeDesign, passCadDir, passDesignDir, type DesignSource} from './code-engine.js';
+import {codeEngineState, codeEngineTakenOut, codeEngineUnreadableScan, setUpCodeEngine, copyDesign, FUSION_NOT_RESPONDING, isCodeDesign, passCadDir, passDesignDir, type DesignSource} from './code-engine.js';
 import {CaptureConversionError, convertScanMesh, createCaptureConverter, publicConversionReason} from '../capture-converter.js';
 import {toolErrorText} from './tool-error.js';
 import {runTouchupWorker, publicTouchupText, type TouchupProgress, type TouchupResult} from './runner.js';
@@ -210,7 +210,7 @@ function requestedEngine(input: ChoiceInput): DesignEngine {
   return 'code';
 }
 
-async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' | 'guidance'>, readGuidance: boolean): Promise<{engine: 'code'; guidance?: DesignGuidance}> {
+async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' | 'guidance' | 'codeLockPath'>, readGuidance: boolean): Promise<{engine: 'code'; guidance?: DesignGuidance}> {
   const client = (deps.client ?? (handoff => new PrinterMcpClient(handoff)))(input.handoff);
   try {
     try { await client.connect(input.signal); }
@@ -225,9 +225,17 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
         throw new Error(`Update ${mcpPackageName(input.handoff.backend)} in Settings → Printers to edit this 3MF with the code engine. Nothing was changed.`);
       }
     }
-    const state = await codeEngineState(client, input.signal);
+    let state = await codeEngineState(client, input.signal);
     if (state === 'absent') throw new Error(codeGuidanceUnavailable(input.handoff.backend));
-    if (state !== 'ready') throw new Error(codeEngineNotSetUp());
+    if (state === 'not-set-up') {
+      // Settings' Set Up and other passes take the same turn; one of them may have set it up meanwhile.
+      const release = await acquireEngineLock(deps.codeLockPath ?? CODE_LOCK_PATH, input.signal ? {signal: input.signal} : {});
+      try {
+        state = await codeEngineState(client, input.signal);
+        if (state === 'not-set-up') await setUpCodeEngine(client, input.signal);
+      } finally { await release(); }
+    }
+    if (state === 'taken-out') throw new Error(codeEngineTakenOut());
     // Reuse the connected MCP process for the pass's own prompts. A connection blip can still retry.
     if (!readGuidance || deps.guidance || !client.prompt) return {engine: 'code'};
     try { return {engine: 'code', guidance: await connectedDesignGuidance(client, input.handoff, input.signal)}; }
@@ -240,7 +248,7 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
   }
 }
 
-export async function chooseEngine(input: ChoiceInput, deps: Pick<TouchupDeps, 'client'> = {}): Promise<EngineChoice> {
+export async function chooseEngine(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' | 'codeLockPath'> = {}): Promise<EngineChoice> {
   const engine = requestedEngine(input);
   if (engine === 'code') return prepareCode(input, deps, false);
   const client = (deps.client ?? (handoff => new PrinterMcpClient(handoff)))(input.handoff);

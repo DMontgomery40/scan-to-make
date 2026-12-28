@@ -1032,12 +1032,15 @@ export interface CodeEngineView {
   /** A refusal's sentence and suggestion are the MCP's; its structured result (with its code) is never read here. */
   result?: { ok: boolean; message: string; suggestion?: string };
   canSetUp: boolean;
+  /** The engine is on this computer and its printer MCP can take it out. */
+  canTakeOut?: boolean;
 }
 /** What the row shows: the companion's words, Set Up when offered, and whether to keep reading while it works. */
 export function codeEngineRow(view: CodeEngineView | undefined): {
   message: string;
   size?: string;
   action?: "Set Up" | "Set Up Again";
+  takeOut?: true;
   working: boolean;
   result?: { ok: boolean; message: string; suggestion?: string };
 } {
@@ -1046,6 +1049,7 @@ export function codeEngineRow(view: CodeEngineView | undefined): {
     message: view.message,
     ...(view.size ? { size: view.size } : {}),
     ...(view.canSetUp ? { action: view.state === "ready" ? "Set Up Again" as const : "Set Up" as const } : {}),
+    ...(view.canTakeOut === true ? { takeOut: true as const } : {}),
     working: view.state === "checking" || view.state === "setting-up",
     ...(view.result ? { result: { ok: view.result.ok, message: view.result.message, ...(view.result.suggestion ? { suggestion: view.result.suggestion } : {}) } } : {}),
   };

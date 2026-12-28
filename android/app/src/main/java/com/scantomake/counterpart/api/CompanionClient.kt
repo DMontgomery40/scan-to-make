@@ -520,8 +520,8 @@ class CompanionClient(
     suspend fun changeSettings(patch: JsonObject): JsonObject = request("PATCH", "/v1/settings", patch)["settings"].obj ?: throw invalid()
     /** Settings → the code design engine's row, read fresh (the plain settings read never starts the printer MCP). */
     suspend fun codeEngine(): JsonObject? = request("GET", "/v1/settings/cad")["cad"].obj
-    /** Settings → the code design engine's Set Up: the computer starts the printer MCP's cad_setup and returns at once. */
-    suspend fun setUpCodeEngine(): JsonObject = request("POST", "/v1/settings/cad/setup", jsonOf())["settings"].obj ?: throw invalid()
+    /** Settings → the code design engine's Set Up, or Take Out ([remove]): the computer starts the printer MCP's cad_setup and returns at once. */
+    suspend fun setUpCodeEngine(remove: Boolean = false): JsonObject = request("POST", "/v1/settings/cad/setup", if (remove) jsonOf("remove" to true) else jsonOf())["settings"].obj ?: throw invalid()
     suspend fun devices(): List<JsonObject> = request("GET", "/v1/devices")["devices"].arr?.mapNotNull { it.obj } ?: emptyList()
 
     suspend fun events(after: Int, wait: Int, limit: Int): EventsPage {

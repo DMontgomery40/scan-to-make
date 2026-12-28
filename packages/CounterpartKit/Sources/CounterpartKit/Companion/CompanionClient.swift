@@ -775,7 +775,7 @@ public final class CompanionClient: @unchecked Sendable {
             if response.status == 404 { return nil }
             return try JSONDecoder().decode(Reply.self, from: response.checked(path: "/v1/settings/cad").body).cad
         }
-        return try await request("POST", "/v1/settings/cad/setup", json: [:], as: SettingsReply.self).settings.cad
+        return try await request("POST", "/v1/settings/cad/setup", json: action == .remove ? ["remove": true] : [:], as: SettingsReply.self).settings.cad
     }
 
     private struct DevicesReply: Decodable { var devices: [CompanionDevice] }

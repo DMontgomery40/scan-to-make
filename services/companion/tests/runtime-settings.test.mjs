@@ -279,6 +279,58 @@ test('the code design engine row: from cad_status, Set Up runs cad_setup in the 
   await assert.rejects(busy.setUp(), {name: 'CadSetupRefused', message: 'Wait until the design that is running finishes, then set it up.'});
 });
 
+test('the code design engine is in by default: it is set up once by itself, and one that was taken out stays out', async () => {
+  const {CadSettings, CadSetupRefused} = await import('../dist/cad-settings.js');
+  const until = async done => { for (let i = 0; i < 200 && !done(); i++) await new Promise(resolve => setTimeout(resolve, 2)); assert.ok(done()); };
+  const make = (engine, extra = {}) => {
+    const seen = [];
+    const calls = {
+      status: async () => { seen.push('status'); return {status: {...engine}, server: 'bambu-printer-mcp', removable: true, ...extra.answer}; },
+      setup: async (_progress, _signal, change) => {
+        seen.push(change);
+        if (engine.fails) return {setup: null, server: 'bambu-printer-mcp', error: engine.fails};
+        const removing = change === 'remove';
+        Object.assign(engine, {configured: !removing, ready: !removing, removed: removing});
+        return {setup: {...engine, message: removing ? 'Taken out.' : 'In.'}, server: 'bambu-printer-mcp'};
+      },
+    };
+    const row = new CadSettings({calls, emit: async () => {}, automatic: true, firstLookMs: 1, ...extra.deps});
+    return {row, seen, engine, installs: () => seen.filter(call => call === 'install').length};
+  };
+  // The printer MCP connects for any reason; a little later its engine is looked at and set up, without a press.
+  const first = make({configured: false, ready: false});
+  first.row.connected(); first.row.connected();
+  await until(() => first.row.current().state === 'ready');
+  assert.equal(first.installs(), 1);
+  assert.deepEqual(first.row.current(), {state: 'ready', message: 'Ready. New designs and scan cleanups use it.', canSetUp: true, canTakeOut: true, server: 'bambu-printer-mcp', result: {ok: true, message: 'In.'}});
+  // Take Out: gone, said plainly, and never put back by itself, now or after a restart.
+  assert.equal((await first.row.takeOut()).message, 'Taking it out…');
+  await until(() => first.row.current().state === 'not-set-up');
+  assert.deepEqual(first.row.current(), {state: 'not-set-up', message: 'Taken out. Set it up to design parts and clean up scans again.', canSetUp: true, server: 'bambu-printer-mcp', result: {ok: true, message: 'Taken out.'}});
+  await first.row.refresh();
+  const restarted = make(first.engine);
+  await restarted.row.view(); await restarted.row.refresh();
+  assert.deepEqual([first.installs(), restarted.installs()], [1, 0]);
+  await assert.rejects(restarted.row.takeOut(), CadSetupRefused);
+  await restarted.row.setUp();
+  await until(() => restarted.row.current().state === 'ready');
+  // A failure is tried once per start and stays on the row, with Set Up.
+  const failing = make({configured: false, ready: false, fails: 'No room left.'});
+  await failing.row.view();
+  await until(() => failing.row.current().result);
+  await failing.row.refresh(); await failing.row.refresh();
+  assert.equal(failing.installs(), 1);
+  assert.deepEqual([failing.row.current().state, failing.row.current().canSetUp, failing.row.current().result.message], ['not-set-up', true, 'No room left.']);
+  // While a design runs nothing starts; an MCP that can't take the engine out again is left to the person, as before.
+  const busy = make({configured: false, ready: false}, {deps: {lock: async () => { throw new Error('timed out'); }}});
+  await busy.row.view(); assert.equal(busy.installs(), 0);
+  const older = make({configured: true, ready: true}, {answer: {removable: false}});
+  assert.equal((await older.row.view()).canTakeOut, undefined);
+  await assert.rejects(older.row.takeOut(), /Update bambu-printer-mcp/);
+  const olderEmpty = make({configured: false, ready: false}, {answer: {removable: false}});
+  await olderEmpty.row.view(); assert.equal(olderEmpty.installs(), 0);
+});
+
 test('cad.status and cad.setup reach the code design engine row over the control socket; a phone reads it in settings and sets it up over HTTP', async t => {
   const {createControlDispatcher} = await import('../dist/local-control-services.js');
   const {CadSettings} = await import('../dist/cad-settings.js');
@@ -294,6 +346,9 @@ test('cad.status and cad.setup reach the code design engine row over the control
   assert.equal((await dispatch('cad.setup', {})).cad.state, 'setting-up');
   assert.deepEqual(setups, ['setup']);
   await assert.rejects(dispatch('cad.setup', {extra: true}), {code: 'invalid-request'});
+  await assert.rejects(dispatch('cad.setup', {remove: false}), {code: 'invalid-request'});
+  // Take Out travels the same way, and is refused in words where there is nothing to take out.
+  await assert.rejects(createControlDispatcher({cadSettings: make()})('cad.setup', {remove: true}), {code: 'conflict'});
   // A phone (or Android) reads the row in GET /v1/settings and presses Set Up with POST /v1/settings/cad/setup.
   const root = await tempDir('stm-cad-http-');
   t.after(() => rm(root, {recursive: true, force: true}));
@@ -324,6 +379,7 @@ test('cad.status and cad.setup reach the code design engine row over the control
   }
   assert.deepEqual(setups, ['setup'], 'no extra setup started during relaunch');
   now = 20_001;
+  assert.equal((await fetch(`${base}/cad/setup`, {method: 'POST', headers: {'content-type': 'application/json'}, body: '{"remove":true}'})).status, 409, 'nothing to take out');
   const pressed = await fetch(`${base}/cad/setup`, {method: 'POST', headers: {'content-type': 'application/json'}, body: '{}'});
   assert.equal(pressed.status, 200);
   assert.equal((await pressed.json()).settings.cad.state, 'setting-up');

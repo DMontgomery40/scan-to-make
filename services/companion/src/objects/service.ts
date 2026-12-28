@@ -878,11 +878,11 @@ export class ObjectService {
   private admitSetup() {
     if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Try again in a moment.');
   }
-  /** Settings → Set Up for the code design engine: starts the printer MCP's cad_setup and returns at once. */
-  setupCad() {
+  /** Settings → Set Up (or Take Out) for the code design engine: starts the printer MCP's cad_setup and returns at once. */
+  setupCad(remove = false) {
     this.admitSetup();
     if (!this.#deps.cadSettings) throw new InvalidStateError('Open an updated Counterpart on your Mac.');
-    return this.#deps.cadSettings.setUp();
+    return remove ? this.#deps.cadSettings.takeOut() : this.#deps.cadSettings.setUp();
   }
   testAI(revision: string) { return this.runtimeSettings().testAI(revision); }
   setupFusion() { this.admitSetup(); return this.runtimeSettings().requestFusion(); }

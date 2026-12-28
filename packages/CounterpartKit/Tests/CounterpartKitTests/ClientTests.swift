@@ -257,6 +257,13 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(setUp?.isWorking, true)
         XCTAssertEqual(fake.calls.map { $0.request.httpMethod }, ["GET", "POST"])
         XCTAssertEqual(fake.calls.map { $0.request.url?.path }, ["/v1/settings/cad", "/v1/settings/cad/setup"])
+        // Take Out is the same request, saying so; Set Up sends nothing to remove.
+        _ = try await mac.codeEngine(.remove)
+        let bodies = try fake.calls.dropFirst().map { try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap($0.request.httpBody)) as? [String: Bool]) }
+        XCTAssertEqual(bodies, [[:], ["remove": true]])
+        XCTAssertNil(status?.canTakeOut, "an older companion offers no Take Out")
+        let removable = try JSONDecoder().decode(CodeEngineStatus.self, from: Data(#"{"state":"ready","message":"Ready.","canSetUp":true,"canTakeOut":true}"#.utf8))
+        XCTAssertEqual(removable.canTakeOut, true)
         // A computer whose companion predates the engine: no row.
         let older = FakeTransport { _, _ in json(404, ["error": ["code": "not-found", "message": "Not found"]]) }
         let none = try await client(older).codeEngine()

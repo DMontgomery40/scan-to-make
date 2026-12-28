@@ -927,10 +927,14 @@ public extension PrintSettings {
 
 public extension ControlClient {
     /// The code design engine's row: `cad.status` reads the printer MCP's cad_status; `cad.setup` starts its
-    /// cad_setup and returns at once, and the row follows its progress with `cad.status`.
+    /// cad_setup (Take Out with `remove`) and returns at once, and the row follows its progress with `cad.status`.
     func codeEngine(_ action: CodeEngineStatus.Action = .status) async throws -> CodeEngineStatus? {
         struct Reply: Decodable { let cad: CodeEngineStatus }
-        let reply: Reply = try await call("cad." + action.rawValue)
+        let reply: Reply = switch action {
+        case .status: try await call("cad.status")
+        case .setup: try await call("cad.setup")
+        case .remove: try await call("cad.setup", ["remove": .bool(true)])
+        }
         return reply.cad
     }
 }

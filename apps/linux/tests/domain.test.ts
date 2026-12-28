@@ -843,6 +843,8 @@ test("the code design engine row is reachable in Settings and shows the companio
   assert.match(settings, /\{row\.size && <p>\{row\.size\}<\/p>\}/, "the size line is shown");
   assert.deepEqual(codeEngineRow({ state: "ready", message: "Ready. New designs and scan cleanups use it.", canSetUp: true, result: { ok: true, message: "CAD is ready." } }),
     { message: "Ready. New designs and scan cleanups use it.", action: "Set Up Again", working: false, result: { ok: true, message: "CAD is ready." } });
+  assert.deepEqual(codeEngineRow({ state: "ready", message: "Ready.", canSetUp: true, canTakeOut: true }), { message: "Ready.", action: "Set Up Again", takeOut: true, working: false });
+  assert.match(settings, /\("cad\.setup", \{ remove: true \}\)/, "Take Out asks for the removal");
   assert.deepEqual(codeEngineRow({ state: "setting-up", message: "Setting up… 12 s so far.", seconds: 12, canSetUp: false }), { message: "Setting up… 12 s so far.", working: true });
   assert.deepEqual(codeEngineRow({ state: "unavailable", message: "Update mcp-3D-printer-server in Settings → Printers to use its code design engine.", canSetUp: false }),
     { message: "Update mcp-3D-printer-server in Settings → Printers to use its code design engine.", working: false });

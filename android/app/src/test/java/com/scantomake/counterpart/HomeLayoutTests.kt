@@ -1605,6 +1605,32 @@ class HomeLayoutTests {
         compose.onNodeWithText("Set Up").performScrollTo().performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("Setting up… 0 s so far.")).fetchSemanticsNodes().isNotEmpty() }
         org.junit.Assert.assertTrue(paths.contains("POST settings/cad/setup"))
+        compose.onAllNodes(hasText("Take Out")).assertCountEquals(0)
+    }
+
+    /** Take Out is offered only when the computer says so, and asks it to remove the engine. */
+    @Test fun settingsTakesTheCodeDesignEngineOutOfTheComputer() {
+        app.pairingStore.save(v2Record(), false)
+        val bodies = mutableListOf<String>()
+        val ready = mapOf("state" to "ready", "message" to "Ready. New designs and scan cleanups use it.", "server" to "bambu-printer-mcp", "canSetUp" to true, "canTakeOut" to true)
+        val out = mapOf("state" to "not-set-up", "message" to "Taken out. Set it up to design parts and clean up scans again.", "server" to "bambu-printer-mcp", "canSetUp" to true)
+        val transport = FakeTransport { request, _ ->
+            when {
+                request.url.endsWith("/v1/settings/cad/setup") -> { bodies += request.body?.decodeToString().orEmpty(); json(200, mapOf("settings" to mapOf("milestones" to "50", "cad" to out))) }
+                request.url.endsWith("/v1/settings/cad") -> json(200, mapOf("cad" to if (bodies.isEmpty()) ready else out))
+                request.url.endsWith("/v1/settings") -> json(200, mapOf("settings" to mapOf("milestones" to "50")))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        }
+        app.pairing = PairingClient(app.pairingStore, transport)
+        app.companion = CompanionClient(app.pairing, transport, null, null, app.cacheDir)
+        state.loaded.value = true
+        compose.setContent { WithApp { SettingsScreen(back = {}, pairAgain = {}, openPrinters = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Take Out")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Take Out").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Taken out. Set it up to design parts and clean up scans again.")).fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(listOf("{\"remove\":true}"), bodies)
+        compose.onAllNodes(hasText("Take Out")).assertCountEquals(0)
     }
 
     /** Nov 5, caliper card 1f1c5515: the print sheet says a designer's file prints with its own settings. */

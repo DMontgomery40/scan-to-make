@@ -459,12 +459,12 @@ export function createObjectRoutes(service: ObjectService, options: {printerSetu
           return send(response, 200, {cad: await service.codeEngine()});
         }
         if (url.pathname === '/v1/settings/cad/setup') {
-          // Settings → the code design engine's Set Up: the companion runs the printer MCP's cad_setup.
+          // Settings → the code design engine's Set Up, or Take Out ({remove: true}): the printer MCP's cad_setup.
           if (request.method !== 'POST') throw new HttpFailure(405, 'method-not-allowed');
           await authorize(SETTINGS);
           const parsed = parameters['cad.setup'].safeParse(await json<unknown>(request));
           if (!parsed.success) throw new HttpFailure(400, 'invalid-request');
-          try { await service.setupCad(); }
+          try { await service.setupCad(parsed.data.remove === true); }
           catch (error) { if (error instanceof CadSetupRefused) throw new HttpFailure(409, 'conflict', error.message); throw error; }
           return send(response, 200, {settings: await service.settings()});
         }

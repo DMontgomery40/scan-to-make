@@ -23,7 +23,7 @@ export const passCadDir = (pass: Pick<TouchupPass, 'dir'>) => join(pass.dir, 'ca
 /** Where a change to a code design gets its copy of the saved design. */
 export const passDesignDir = (pass: Pick<TouchupPass, 'dir'>) => join(pass.dir, 'design');
 
-export type CodeEngineState = 'ready' | 'not-set-up' | 'absent';
+export type CodeEngineState = 'ready' | 'not-set-up' | 'taken-out' | 'absent';
 
 /**
  * How long Counterpart waits for `cad_status`, wherever it reads it: a pass choosing its engine and the Settings row.
@@ -44,15 +44,43 @@ export async function codeEngineState(client: Client, signal?: AbortSignal): Pro
   try {
     const reply = await client.callTool('cad_status', {}, {...(signal ? {signal} : {}), timeoutMs: CAD_STATUS_TIMEOUT_MS});
     if (reply.isError) return 'not-set-up';
-    return toolResultJson<{ready?: unknown}>(reply).ready === true ? 'ready' : 'not-set-up';
+    const engine = toolResultJson<{ready?: unknown; removed?: unknown}>(reply);
+    return engine.ready === true ? 'ready' : engine.removed === true ? 'taken-out' : 'not-set-up';
   } catch (error) {
     if (signal?.aborted) throw error;
     return 'not-set-up';
   }
 }
 
-export function codeEngineNotSetUp(): string {
-  return "The code design engine isn't ready. Check its setup in Settings, then try again. Nothing was changed.";
+export function codeEngineNotSetUp(reason?: string): string {
+  const why = reason?.trim() ? `: ${reason.trim().replace(/[.\s]+$/, '')}` : '';
+  return `The code design engine isn't ready${why}. Check it in Settings, then try again. Nothing was changed.`;
+}
+/** The person took the engine out: it is theirs to put back, never a pass's. */
+export function codeEngineTakenOut(): string {
+  return 'You took the code design engine out of this computer. Set it up again in Settings to design parts and clean up scans. Nothing was changed.';
+}
+
+/**
+ * The engine is in by default, so the first pass on a computer without it installs it (`cad_setup {install: true}`) and
+ * goes on. The caller holds the engine's turn. Throws in the MCP's own words when it can't.
+ */
+export async function setUpCodeEngine(client: Client, signal?: AbortSignal): Promise<void> {
+  if (!client.hasTool('cad_setup')) throw new Error(codeEngineNotSetUp());
+  let reply;
+  // The MCP reports progress every few seconds while it installs; each one restarts the wait, up to 20 minutes.
+  const limit = AbortSignal.timeout(20 * 60_000);
+  try { reply = await client.callTool('cad_setup', {install: true}, {signal: signal ? AbortSignal.any([signal, limit]) : limit, timeoutMs: 120_000, onProgress: () => undefined}); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    const {detail, structured} = error as {detail?: unknown; structured?: {message?: unknown}};
+    throw new Error(codeEngineNotSetUp(typeof structured?.message === 'string' ? structured.message : typeof detail === 'string' ? detail : undefined));
+  }
+  if (reply.isError) {
+    const message = (reply.structuredContent as {message?: unknown} | undefined)?.message;
+    throw new Error(codeEngineNotSetUp(typeof message === 'string' ? message : undefined));
+  }
+  if (toolResultJson<{ready?: unknown}>(reply).ready !== true) throw new Error(codeEngineNotSetUp());
 }
 
 /** Keep the converter's own reason without exposing paths from this computer. */

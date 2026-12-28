@@ -337,6 +337,7 @@ test('a native 3MF edit keeps the working archive, checks the original settings 
     callTool: async (name, args) => {
       calls.push(name);
       if (name === 'cad_status') return cadStatus(ready);
+      if (name === 'cad_setup') { assert.deepEqual(args, {install: true}); return {isError: true, structuredContent: {status: 'error', code: 'cad-failed', message: 'No room left.'}, content: []}; }
       assert.equal(name, 'get_slice_settings');
       const bad = changedSettings && args.source_path.endsWith('touched.3mf');
       return text({summary: {layer_height: bad ? 0.2 : 0.12}, raw_key_count: 420});
@@ -368,8 +369,9 @@ test('a native 3MF edit keeps the working archive, checks the original settings 
   assert.equal(rebuilt.model, undefined);
   assert.equal(rebuilt.parts, undefined);
   assert.equal(rebuilt.design, undefined);
-  ready = false;
-  await assert.rejects(runTouchup(request, deps), /engine isn't ready/);
+  ready = false; calls.length = 0;
+  await assert.rejects(runTouchup(request, deps), /engine isn't ready: No room left. Check it in Settings/);
+  assert.deepEqual(calls, ['cad_status', 'cad_status', 'cad_setup'], 'it tried to set the engine up, and no pass ran');
   assert.equal(await readFile(working, 'utf8'), 'existing edits');
   assert.equal(await readFile(original, 'utf8'), 'original project');
 });
@@ -386,9 +388,38 @@ test('an unavailable, unverified or slow code engine never opens Fusion, even fo
         run: async () => assert.fail('worker started')}),
         answer ? /engine isn't ready.*Settings/ : /Update .* in Settings/);
       assert.deepEqual(stages, [['preparing', 'code']]);
-      assert.deepEqual(check.calls.map(call => call.name), answer ? ['cad_status'] : []);
+      // It sets the engine up first; only when that fails too does the pass stop.
+      assert.deepEqual(check.calls.map(call => call.name), answer ? ['cad_status', 'cad_status', 'cad_setup'] : []);
     }
   }
+});
+
+test('the first design on a computer without the engine sets it up and goes on; an engine the person took out stays out', async () => {
+  const root = await tempDir('touchup-first-design-');
+  const pass = {root, objectId: 'o', handoff, kind: 'copy', photos: [], scan: [], claudePath: '/c', instructions: 'A hook'};
+  const start = (status, setup) => {
+    const calls = [];
+    const client = () => ({connect: async () => {}, close: async () => {}, hasTool: name => CAD_TOOLS.includes(name),
+      callTool: async (name, args, options) => {
+        calls.push([name, args]);
+        if (name === 'cad_status') return status();
+        assert.ok(options.onProgress && options.signal, 'an install can take minutes');
+        return setup();
+      }});
+    const run = async () => { calls.push(['design']); return {status: 'done', model: '/m.stl', design: {script: '/s.py', parameters: '/p.json'}, renders: [], checkpoints: [], stats: {seconds: 1, toolCalls: 1}}; };
+    return {calls, deps: {client, run, codeLockPath: join(root, 'code.lock'), guidance: async () => ({design: 'D', slicing: 'S', cad: 'C'})}};
+  };
+  let ready = false;
+  const fresh = start(() => cadStatus(ready), () => { ready = true; return cadStatus(true); });
+  assert.equal((await runTouchup(pass, fresh.deps)).status, 'done');
+  assert.deepEqual(fresh.calls, [['cad_status', {}], ['cad_status', {}], ['cad_setup', {install: true}], ['design']]);
+  // Settings, or another pass, set it up while this one waited for its turn: it isn't set up twice.
+  let reads = 0;
+  const waited = start(() => cadStatus(++reads > 1), () => assert.fail('set up twice'));
+  assert.equal((await runTouchup(pass, waited.deps)).status, 'done');
+  const out = start(() => ({structuredContent: {configured: false, ready: false, removed: true}, content: []}), () => assert.fail('put back without being asked'));
+  await assert.rejects(runTouchup(pass, out.deps), /You took the code design engine out.*Set it up again in Settings/);
+  assert.deepEqual(out.calls, [['cad_status', {}]]);
 });
 
 test('a code pass reads readiness and all design prompts on the same connection', async () => {

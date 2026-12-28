@@ -139,7 +139,7 @@ Design passes receive the latest spare colours grouped by material and product n
 ## The code design engine (`cad`)
 
 `cad` is the printer MCP's code design engine, as the companion reads it from the MCP's own `cad_status`
-on the printer MCP it runs (after any Update or Move override): `{state, message, server?, seconds?, result?, canSetUp}`.
+on the printer MCP it runs (after any Update or Move override): `{state, message, server?, seconds?, result?, canSetUp, canTakeOut?}`.
 The words are the companion's, from `cad_status`'s `ready` and `configured`, plus a `size` line from its `storage`
 (expected download and installed size before Set Up, the measured size after). A finished Set Up shows the MCP's own
 `message`; a refused one its `message` and `suggestion`, with the structured refusal passed through as `result.refusal`
@@ -151,6 +151,12 @@ background and returns at once: an install can take minutes. It shows `setting-u
 from the MCP's progress notifications, and is refused while a code pass runs (passes and Set Up take the same turn,
 because the MCP runs one engine job at a time). It runs on the computer, so the phone needs no Mac GUI for it, unlike
 Fusion. An MCP without `cad_status` reads `unavailable` ("Update *MCP* in Settings → Printers…").
+
+The engine is in by default. A little after a printer MCP first connects, and whenever the row is read, the companion
+sets an engine that isn't there up by itself: once per start, only with an MCP that can also take it out
+(`cad_setup` takes `remove`), and never while a design runs. A design that finds no engine sets it up first and goes on.
+Take Out (`canTakeOut`; `cad.setup {remove: true}`, or the same body on `POST /v1/settings/cad/setup`) frees its space and
+keeps saved designs. The row then says so, designs are refused with the way back, and only Set Up puts it back.
 
 ### Model execution boundary
 

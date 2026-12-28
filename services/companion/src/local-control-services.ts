@@ -295,9 +295,9 @@ export function createControlDispatcher(services: ControlServices) {
         case 'cad.status': case 'cad.setup': {
           if (method === 'cad.setup') admitSetup();
           if (!services.cadSettings) throw new ControlFailure('unavailable');
-          parameters[method].parse(raw);
+          const chosen = parameters[method].parse(raw);
           if (method === 'cad.status') return {cad: await services.cadSettings.view()};
-          try { return {cad: await services.cadSettings.setUp()}; }
+          try { return {cad: 'remove' in chosen && chosen.remove ? await services.cadSettings.takeOut() : await services.cadSettings.setUp()}; }
           catch (error) {
             if (error instanceof CadSetupRefused) throw new ControlFailure('conflict', error.message);
             throw error;
