@@ -28,8 +28,15 @@ export interface LocalScanConverter extends CaptureConverter {
  convertLocalScan(path:string,signal?:AbortSignal):Promise<{derived:Buffer;report:Buffer;assets:Record<string,Buffer>}>;
 }
 
+/**
+ * The Python for this companion's own capture_convert.py. The apps set SCAN_TO_MAKE_CONVERT_PYTHON to the runtime they
+ * ship, which always has the USD reader this version needs. SCAN_TO_MAKE_CAPTURE_PYTHON may be an environment made for
+ * an older release's repair tools; those keep it.
+ */
+export const converterPython=(env:NodeJS.ProcessEnv=process.env):string=>env.SCAN_TO_MAKE_CONVERT_PYTHON||env.SCAN_TO_MAKE_CAPTURE_PYTHON||'python3';
+
 export function createCaptureConverter(options:CaptureConverterOptions={}):LocalScanConverter {
- const executable=options.executable??'python3';
+ const executable=options.executable??converterPython();
  const adapter=options.adapterPath??fileURLToPath(new URL('../python/capture_convert.py',import.meta.url));
  const root=options.temporaryRoot??tmpdir();
  const timeout=options.timeoutMs??60000;

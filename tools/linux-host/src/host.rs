@@ -621,6 +621,10 @@ pub fn serve_environment(context: &Context, inherited: BTreeMap<String, String>,
         ("SCAN_TO_MAKE_CONTROL_SOCKET", context.socket().display().to_string()),
     ];
     for (key, value) in fixed { env.insert(key.into(), value); }
+    // Scans always convert in the bundled runtime: a saved environment has only what its release needed.
+    if let Some(python) = installation.bundled_python() {
+        env.insert("SCAN_TO_MAKE_CONVERT_PYTHON".into(), python.display().to_string());
+    }
     // The packaged reconstruction closure, when this payload carries one:
     // its relocatable launcher pins the bundled Python/COLMAP/OpenMVS.
     if let Some(reconstruction) = installation.reconstruction() {

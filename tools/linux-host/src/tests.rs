@@ -117,6 +117,32 @@ fn keyed_requests_refuse_caller_environment_and_report_keyring_state() {
     assert_eq!(check_outcome(&none), "failed");
 }
 
+/// A saved Python made for an older release has only what that release's converter needed.
+#[test]
+fn scans_convert_in_the_bundled_python_whatever_python_was_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("counterpart-host-test-{}", uuid::Uuid::new_v4()));
+    let bundled = root.join("Payload/python/bin/python3");
+    let context = |root: &PathBuf| crate::host::Context {
+        account: account(), installation: Installation { exe: root.join("counterpart-host"), root: root.clone() }, state: root.join("state"),
+    };
+    let saved = || BTreeMap::from([
+        ("SCAN_TO_MAKE_CAPTURE_PYTHON".to_owned(), "/old/python3".to_owned()),
+        ("SCAN_TO_MAKE_CONVERT_PYTHON".to_owned(), "/older/python3".to_owned()),
+    ]);
+    std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+    std::fs::write(&bundled, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = crate::host::serve_environment(&context(&root), BTreeMap::new(), saved());
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(env["SCAN_TO_MAKE_CONVERT_PYTHON"], bundled.display().to_string());
+    assert_eq!(env["SCAN_TO_MAKE_CAPTURE_PYTHON"], "/old/python3");
+    // Without a bundled Python the converter falls back to the capture Python.
+    let env = crate::host::serve_environment(&context(&root), BTreeMap::new(), BTreeMap::new());
+    assert_eq!(env.get("SCAN_TO_MAKE_CONVERT_PYTHON"), None);
+    assert_eq!(env["SCAN_TO_MAKE_CAPTURE_PYTHON"], "/usr/bin/python3");
+}
+
 #[test]
 fn unkeyed_requests_keep_only_the_allowlisted_environment() {
     let base: BTreeMap<String, String> = [("HOME", "/h"), ("PATH", "/p"), ("ANTHROPIC_API_KEY", "x"), ("CODEX_HOME", "/c"), ("SCAN_TO_MAKE_MODEL_STATE", "/evil")]

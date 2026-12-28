@@ -333,7 +333,7 @@ function conversionReason(error: unknown): string {
 
 /** The capture converter the companion already uses for imports, writing the mesh and its material files to `outDir`. */
 async function defaultConvertCapture(source: string, outDir: string, signal?: AbortSignal): Promise<{files: string[]; frame: ScanFrame}> {
-  const converter = createCaptureConverter({executable: process.env.SCAN_TO_MAKE_CAPTURE_PYTHON ?? 'python3', temporaryRoot: outDir, timeoutMs: 120_000});
+  const converter = createCaptureConverter({temporaryRoot: outDir, timeoutMs: 120_000});
   // A rebuild over the converter's usual limit (a Mac's or Linux's at full detail, about 200 MB, nearly all textures)
   // gives its mesh alone: the same triangles in the same frame (#852).
   const converted = await convertScanMesh(converter, source, signal);

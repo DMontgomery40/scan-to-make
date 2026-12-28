@@ -43,7 +43,7 @@ export interface AiCleanupOptions {
 }
 export interface CleanupOptions {
  blender:string; toolPath:string; correctTool:string; python?:string; timeoutMs?:number;
- converterAdapter?:string; adapter?:Exclude<CleanupRunner['adapter'],'ai-tweak'>; model?:string; baseUrl?:string; keyEnv?:string;
+ converterAdapter?:string; /** Runs the converter; `python` runs the external repair and correct tools. */ converterPython?:string; adapter?:Exclude<CleanupRunner['adapter'],'ai-tweak'>; model?:string; baseUrl?:string; keyEnv?:string;
  ai?:AiCleanupOptions;
  selectAI?:()=>Pick<AiCleanupOptions,'access'|'worker'|'revision'>;
  /** Host bootstrap enables post-correction printability. No printer credentials needed. */
@@ -193,7 +193,8 @@ export function createScanCleanupRunner(options:CleanupOptions):ScanRunner{
    }
   }
   // Every stage lives under the job directory; include source/still bytes in its budget.
-  const result=await command(options.python??'python3',args,join(ctx.imported,'..'),options.blender,stageBudget+30000,ctx);
+  const python=(stage==='import'?options.converterPython:undefined)??options.python??'python3';
+  const result=await command(python,args,join(ctx.imported,'..'),options.blender,stageBudget+30000,ctx);
   if(stage==='correct'&&options.printable)await makePrintable(options,ctx);
   return result;
  }}};

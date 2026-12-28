@@ -25,6 +25,7 @@ npm run serve --prefix services/companion
 | `SCAN_TO_MAKE_REMOTE_AUTH_DIR` | Paired LAN TLS or private Serve authentication (below) |
 | `SCAN_TO_MAKE_CAPTURE_DIR` | Saved-project sync, capture import and detail stills; requires authentication |
 | `SCAN_TO_MAKE_CAPTURE_PYTHON` | The Python 3.12 environment with `lightusd==1.0.0` used for conversion and cleanup |
+| `SCAN_TO_MAKE_CONVERT_PYTHON` | Overrides it for conversion alone. The Mac and Linux apps set it to the Python they ship, so an environment kept from an older release still runs that release's repair tools without having to read scans |
 | `SCAN_TO_MAKE_SCAN_REPAIR_TOOL`, `SCAN_TO_MAKE_SCAN_BLENDER` | Scan processing (see [SCAN-PROCESSING.md](SCAN-PROCESSING.md)) |
 | `SCAN_TO_MAKE_PRINTER_HANDOFF_CONFIG`, `SCAN_TO_MAKE_PRINTER_HANDOFF_DIR` | Printer handoff bundles and elicitation relay (below); both required together, and authentication |
 

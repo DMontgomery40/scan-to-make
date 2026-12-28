@@ -470,7 +470,7 @@ export const canLocate = (object: StmObject): boolean => passKind(object) === 'f
 async function defaultScanBounds(path: string): Promise<Bounds | undefined> {
   if (/\.stl$/i.test(path)) return stlBounds(await readFile(path));
   if (!/\.(usdz|usdc|usda)$/i.test(path)) return undefined;
-  const converter = createCaptureConverter({executable: process.env.SCAN_TO_MAKE_CAPTURE_PYTHON ?? 'python3', temporaryRoot: tmpdir(), timeoutMs: 120_000});
+  const converter = createCaptureConverter({temporaryRoot: tmpdir(), timeoutMs: 120_000});
   // A rebuild over the converter's usual limit is read for its mesh alone, in the same frame (#852).
   const converted = await convertScanMesh(converter, path);
   const report = JSON.parse(converted.report.toString('utf8')) as {metersPerUnit?: unknown; upAxis?: unknown};

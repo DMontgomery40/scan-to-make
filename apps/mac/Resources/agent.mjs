@@ -24,6 +24,8 @@ Object.assign(env, {
   // pin overrides retained operator env; changing PATH alone misses absolute
   // Homebrew Node commands in existing printer-handoff.json files.
   SCAN_TO_MAKE_PRINTER_NODE: process.execPath,
+  // Scans always convert in the app's own runtime: a retained environment has only what its release needed.
+  SCAN_TO_MAKE_CONVERT_PYTHON: python,
   SCAN_TO_MAKE_CAPTURE_PYTHON: env.SCAN_TO_MAKE_CAPTURE_PYTHON || legacy.workerEnvironment?.SCAN_TO_MAKE_CAPTURE_PYTHON || python,
 });
 if (existsSync(join(state, 'tls/cert.pem'))) {
