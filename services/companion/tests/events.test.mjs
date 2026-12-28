@@ -500,11 +500,14 @@ test('EventLog.append skips per-event events.meta.json writes, recovers seq on r
   const now = Date.now();
   const oldTime = new Date(now - 10 * 24 * 60 * 60 * 1000);
   const freshTime = new Date(now - 60_000);
-  for (const name of ['open-old-1', 'open-old-2', 'open-new-1', 'keep-other']) {
+  for (const name of ['open-old-1', 'open-old-2', 'open-old-edited', 'open-new-1', 'keep-other']) {
     await mkdir(join(copies, name), {mode: 0o700});
-    await writeFile(join(copies, name, 'file.3mf'), 'x');
-    const when = name.includes('old') ? oldTime : freshTime;
-    await utimes(join(copies, name), when, when);
+    const filePath = join(copies, name, 'file.3mf');
+    await writeFile(filePath, 'x');
+    const dirWhen = name.includes('old') ? oldTime : freshTime;
+    const fileWhen = name === 'open-old-edited' || !name.includes('old') ? freshTime : oldTime;
+    await utimes(filePath, fileWhen, fileWhen);
+    await utimes(join(copies, name), dirWhen, dirWhen);
   }
   const external = join(root, 'external-dir');
   await mkdir(external, {mode: 0o700});
@@ -512,6 +515,6 @@ test('EventLog.append skips per-event events.meta.json writes, recovers seq on r
   const result = await pruneDoorCopies(copies, {keepCount: 1, maxAgeMs: 7 * 24 * 60 * 60 * 1000, now: () => now});
   assert.deepEqual(result.removed.sort(), ['open-old-1', 'open-old-2']);
   const remaining = (await readdir(copies)).sort();
-  assert.deepEqual(remaining, ['keep-other', 'open-new-1', 'open-symlink']);
+  assert.deepEqual(remaining, ['keep-other', 'open-new-1', 'open-old-edited', 'open-symlink']);
   assert.ok((await stat(external)).isDirectory(), 'symlink target is untouched');
 });
