@@ -22,18 +22,6 @@
 		64A07E172BFE9E0F00FDE113 /* ModelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64A07E052BFE9C7700FDE113 /* ModelView.swift */; };
 		64A07E1A2BFE9E0F00FDE113 /* PrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64A07E0A2BFE9C7700FDE113 /* PrimaryView.swift */; };
 		64A07E1B2BFE9E0F00FDE113 /* ReconstructionPrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64A07E0C2BFE9C7700FDE113 /* ReconstructionPrimaryView.swift */; };
-		64C12FB52BFEB1EB002D3E7E /* ScanTutorial-iPad-Area.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FB12BFEB1EB002D3E7E /* ScanTutorial-iPad-Area.mp4 */; };
-		64C12FBD2BFEB1EB002D3E7E /* ScanTutorial-iPhone-Area.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FB22BFEB1EB002D3E7E /* ScanTutorial-iPhone-Area.mp4 */; };
-		64C12FCA2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-3.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC72BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-3.mp4 */; };
-		64C12FCB2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC82BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */; };
-		64C12FCC2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-3.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC22BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-3.mp4 */; };
-		64C12FCD2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-2.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC12BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-2.mp4 */; };
-		64C12FCE2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC32BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */; };
-		64C12FCF2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-1.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC52BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-1.mp4 */; };
-		64C12FD02BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC92BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */; };
-		64C12FD12BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-2.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC62BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-2.mp4 */; };
-		64C12FD22BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-1.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC02BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-1.mp4 */; };
-		64C12FD32BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 64C12FC42BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */; };
 		64F43E522BFEB06E0069D4F3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 64F43E512BFEB06E0069D4F3 /* Assets.xcassets */; };
 		8DB8EB4A2C095965004F3E19 /* AppDataModel+Orbit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DB8EB492C09595F004F3E19 /* AppDataModel+Orbit.swift */; };
 		5CA7D0620A1B2C3D4E5F6071 /* CaptureWatchdog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CA7D0610A1B2C3D4E5F6071 /* CaptureWatchdog.swift */; };
@@ -62,18 +50,6 @@
 		64A07E0B2BFE9C7700FDE113 /* ProgressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressBarView.swift; sourceTree = "<group>"; };
 		64A07E0C2BFE9C7700FDE113 /* ReconstructionPrimaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconstructionPrimaryView.swift; sourceTree = "<group>"; };
 		64A07E202BFEA1F100FDE113 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		64C12FB12BFEB1EB002D3E7E /* ScanTutorial-iPad-Area.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanTutorial-iPad-Area.mp4"; sourceTree = "<group>"; };
-		64C12FB22BFEB1EB002D3E7E /* ScanTutorial-iPhone-Area.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanTutorial-iPhone-Area.mp4"; sourceTree = "<group>"; };
-		64C12FC02BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-1.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPad-FixedHeight-1.mp4"; sourceTree = "<group>"; };
-		64C12FC12BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-2.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPad-FixedHeight-2.mp4"; sourceTree = "<group>"; };
-		64C12FC22BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-3.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPad-FixedHeight-3.mp4"; sourceTree = "<group>"; };
-		64C12FC32BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPad-FixedHeight-unflippable-high.mp4"; sourceTree = "<group>"; };
-		64C12FC42BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPad-FixedHeight-unflippable-low.mp4"; sourceTree = "<group>"; };
-		64C12FC52BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-1.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPhone-FixedHeight-1.mp4"; sourceTree = "<group>"; };
-		64C12FC62BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-2.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPhone-FixedHeight-2.mp4"; sourceTree = "<group>"; };
-		64C12FC72BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-3.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPhone-FixedHeight-3.mp4"; sourceTree = "<group>"; };
-		64C12FC82BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPhone-FixedHeight-unflippable-high.mp4"; sourceTree = "<group>"; };
-		64C12FC92BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */ = {isa = PBXFileReference; lastKnownFileType = file; path = "ScanPasses-iPhone-FixedHeight-unflippable-low.mp4"; sourceTree = "<group>"; };
 		64F43E512BFEB06E0069D4F3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		8DB8EB492C09595F004F3E19 /* AppDataModel+Orbit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppDataModel+Orbit.swift"; sourceTree = "<group>"; };
 		5CA7D0610A1B2C3D4E5F6071 /* CaptureWatchdog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureWatchdog.swift; sourceTree = "<group>"; };
@@ -130,7 +106,6 @@
 				64A07DE12BFE7CDA00FDE113 /* TimedMessageList.swift */,
 				64A07DE32BFE7CDA00FDE113 /* UntilProcessingCompleteFilter.swift */,
 				64F43E512BFEB06E0069D4F3 /* Assets.xcassets */,
-				64C12FBF2BFEB1F2002D3E7E /* Resources */,
 				64A07DC42BFE7CCB00FDE113 /* Preview Content */,
 				F9432A632C17AC0500D540FD /* PrivacyInfo.xcprivacy */,
 			);
@@ -158,25 +133,6 @@
 				64A07E0C2BFE9C7700FDE113 /* ReconstructionPrimaryView.swift */,
 			);
 			path = Views;
-			sourceTree = "<group>";
-		};
-		64C12FBF2BFEB1F2002D3E7E /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				64C12FB12BFEB1EB002D3E7E /* ScanTutorial-iPad-Area.mp4 */,
-				64C12FB22BFEB1EB002D3E7E /* ScanTutorial-iPhone-Area.mp4 */,
-				64C12FC02BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-1.mp4 */,
-				64C12FC12BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-2.mp4 */,
-				64C12FC22BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-3.mp4 */,
-				64C12FC32BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */,
-				64C12FC42BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */,
-				64C12FC52BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-1.mp4 */,
-				64C12FC62BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-2.mp4 */,
-				64C12FC72BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-3.mp4 */,
-				64C12FC82BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */,
-				64C12FC92BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */,
-			);
-			path = Resources;
 			sourceTree = "<group>";
 		};
 		BE1581CA0394362733D93FF3 /* LICENSE */ = {
@@ -257,21 +213,9 @@
 			files = (
 				648C27652BFEA9EE002DBFF1 /* README.md in Resources */,
 				64A07DC62BFE7CCB00FDE113 /* Preview Assets.xcassets in Resources */,
-				64C12FB52BFEB1EB002D3E7E /* ScanTutorial-iPad-Area.mp4 in Resources */,
-				64C12FBD2BFEB1EB002D3E7E /* ScanTutorial-iPhone-Area.mp4 in Resources */,
 				64F43E522BFEB06E0069D4F3 /* Assets.xcassets in Resources */,
-				64C12FCA2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-3.mp4 in Resources */,
-				64C12FCB2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 in Resources */,
-				64C12FCC2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-3.mp4 in Resources */,
 				F9432A642C17AC0500D540FD /* PrivacyInfo.xcprivacy in Resources */,
 				F9432A622C17AB7000D540FD /* Settings.bundle in Resources */,
-				64C12FCD2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-2.mp4 in Resources */,
-				64C12FCE2BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 in Resources */,
-				64C12FCF2BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-1.mp4 in Resources */,
-				64C12FD02BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 in Resources */,
-				64C12FD12BFEB4A4002D3E7E /* ScanPasses-iPhone-FixedHeight-2.mp4 in Resources */,
-				64C12FD22BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-1.mp4 in Resources */,
-				64C12FD32BFEB4A4002D3E7E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

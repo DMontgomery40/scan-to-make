@@ -180,9 +180,6 @@ class AppDataModel: Identifiable {
     // properly because you don't hide the ObjectCaptureView. If you hide the ObjectCaptureView it pauses automatically.
     private(set) var showOverlaySheets = false
 
-    // Shows whether the tutorial has played once during a session.
-    var tutorialPlayedOnce = false
-
     // Postpone creating ObjectCaptureSession and PhotogrammetrySession until necessary.
     init(captureDirectory: URL? = nil) {
         self.captureDirectory = captureDirectory
@@ -612,7 +609,6 @@ extension AppDataModel {
         messageList.removeAll()
         state = .ready
         isSaveDraftEnabled = false
-        tutorialPlayedOnce = false
     }
 
     private func onStateChanged(newState: ObjectCaptureSession.CaptureState) {
