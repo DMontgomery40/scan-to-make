@@ -23,7 +23,8 @@ export const passCadDir = (pass: Pick<TouchupPass, 'dir'>) => join(pass.dir, 'ca
 /** Where a change to a code design gets its copy of the saved design. */
 export const passDesignDir = (pass: Pick<TouchupPass, 'dir'>) => join(pass.dir, 'design');
 
-export type CodeEngineState = 'ready' | 'not-set-up' | 'taken-out' | 'absent';
+/** `unknown`: it has the tools but its state couldn't be read, so nothing may be installed over what the person chose. */
+export type CodeEngineState = 'ready' | 'not-set-up' | 'taken-out' | 'absent' | 'unknown';
 
 /**
  * How long Counterpart waits for `cad_status`, wherever it reads it: a pass choosing its engine and the Settings row.
@@ -43,12 +44,12 @@ export async function codeEngineState(client: Client, signal?: AbortSignal): Pro
   if (!client.hasTool('cad_status') || !client.hasTool('cad_run')) return 'absent';
   try {
     const reply = await client.callTool('cad_status', {}, {...(signal ? {signal} : {}), timeoutMs: CAD_STATUS_TIMEOUT_MS});
-    if (reply.isError) return 'not-set-up';
+    if (reply.isError) return 'unknown';
     const engine = toolResultJson<{ready?: unknown; removed?: unknown}>(reply);
     return engine.ready === true ? 'ready' : engine.removed === true ? 'taken-out' : 'not-set-up';
   } catch (error) {
     if (signal?.aborted) throw error;
-    return 'not-set-up';
+    return 'unknown';
   }
 }
 

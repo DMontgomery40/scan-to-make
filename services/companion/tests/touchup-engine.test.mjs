@@ -388,8 +388,10 @@ test('an unavailable, unverified or slow code engine never opens Fusion, even fo
         run: async () => assert.fail('worker started')}),
         answer ? /engine isn't ready.*Settings/ : /Update .* in Settings/);
       assert.deepEqual(stages, [['preparing', 'code']]);
-      // It sets the engine up first; only when that fails too does the pass stop.
-      assert.deepEqual(check.calls.map(call => call.name), answer ? ['cad_status', 'cad_status', 'cad_setup'] : []);
+      // Told that it isn't there, it sets the engine up first, and stops only when that fails too. When its state
+      // can't be read it installs nothing: the person may have taken it out.
+      const told = answer?.structuredContent?.ready === false;
+      assert.deepEqual(check.calls.map(call => call.name), !answer ? [] : ['cad_status', 'cad_status', ...(told ? ['cad_setup'] : [])]);
     }
   }
 });

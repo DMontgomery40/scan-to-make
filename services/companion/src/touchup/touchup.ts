@@ -6,7 +6,7 @@ import {basename, dirname, join, resolve} from 'node:path';
 import {PrinterMcpClient, currentDesignFacts, readDesignInfo, readDesignFacts, type PrinterHandoffConfig} from '@scan-to-make/printer-handoff';
 import {prepareTouchupPass, type TouchupPass} from './inputs.js';
 import {buildTouchupInvocation, type DesignEngine, type SavedEngine, type DesignGuidance, type ScanFrame, type TouchupInvocation} from './invocation.js';
-import {codeEngineState, codeEngineTakenOut, codeEngineUnreadableScan, setUpCodeEngine, copyDesign, FUSION_NOT_RESPONDING, isCodeDesign, passCadDir, passDesignDir, type DesignSource} from './code-engine.js';
+import {codeEngineNotSetUp, codeEngineState, codeEngineTakenOut, codeEngineUnreadableScan, setUpCodeEngine, copyDesign, FUSION_NOT_RESPONDING, isCodeDesign, passCadDir, passDesignDir, type DesignSource} from './code-engine.js';
 import {CaptureConversionError, convertScanMesh, createCaptureConverter, publicConversionReason} from '../capture-converter.js';
 import {toolErrorText} from './tool-error.js';
 import {runTouchupWorker, publicTouchupText, type TouchupProgress, type TouchupResult} from './runner.js';
@@ -227,7 +227,7 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
     }
     let state = await codeEngineState(client, input.signal);
     if (state === 'absent') throw new Error(codeGuidanceUnavailable(input.handoff.backend));
-    if (state === 'not-set-up') {
+    if (state === 'not-set-up' || state === 'unknown') {
       // Settings' Set Up and other passes take the same turn; one of them may have set it up meanwhile.
       const release = await acquireEngineLock(deps.codeLockPath ?? CODE_LOCK_PATH, input.signal ? {signal: input.signal} : {});
       try {
@@ -236,6 +236,7 @@ async function prepareCode(input: ChoiceInput, deps: Pick<TouchupDeps, 'client' 
       } finally { await release(); }
     }
     if (state === 'taken-out') throw new Error(codeEngineTakenOut());
+    if (state === 'unknown') throw new Error(codeEngineNotSetUp('it didn\'t answer'));
     // Reuse the connected MCP process for the pass's own prompts. A connection blip can still retry.
     if (!readGuidance || deps.guidance || !client.prompt) return {engine: 'code'};
     try { return {engine: 'code', guidance: await connectedDesignGuidance(client, input.handoff, input.signal)}; }
