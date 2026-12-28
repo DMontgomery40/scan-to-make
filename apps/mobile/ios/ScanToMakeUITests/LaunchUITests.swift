@@ -565,8 +565,9 @@ final class LayoutParityUITests: XCTestCase {
 
     private var regular: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
-    private func launch(set: String = "all", largeText: Bool = false, screen: String? = nil) -> XCUIApplication {
+    private func launch(set: String = "all", largeText: Bool = false, screen: String? = nil, environment: [String: String] = [:]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchEnvironment.merge(environment) { $1 }
         app.launchArguments = ["-CounterpartFixtures", NSTemporaryDirectory() + "no-assets", "-CounterpartFixtureSet", set]
         // Larger text makes any list longer than the screen, as David's ten projects are.
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
@@ -3274,6 +3275,23 @@ final class LayoutParityUITests: XCTestCase {
         XCTAssertTrue(setUp.exists)
         setUp.tap()
         XCTAssertTrue(app.staticTexts["Setting up… 0 s so far."].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["codeEngine.takeOut"].exists, "Take Out is offered only once the engine is in")
+    }
+
+    /// The computer sets the engine up by itself; Take Out is there for people who don't want it, and says it is gone.
+    func testTheCodeDesignEngineCanBeTakenOutInSettings() throws {
+        let app = launch(screen: "settings", environment: ["COUNTERPART_CODE_ENGINE": "ready"])
+        XCTAssertTrue(app.descendants(matching: .any)["mac-status"].waitForExistence(timeout: 20))
+        let takeOut = app.buttons["codeEngine.takeOut"]
+        for _ in 0..<12 where !(takeOut.exists && takeOut.isHittable) { app.swipeUp() }
+        XCTAssertTrue(takeOut.isHittable, "Take Out is reachable")
+        XCTAssertEqual(app.staticTexts["codeEngine.message"].label, "Ready. New designs and scan cleanups use it.")
+        try shoot(app, "code-engine-ready")
+        takeOut.tap()
+        XCTAssertTrue(app.staticTexts["Taken out. Set it up to design parts and clean up scans again."].waitForExistence(timeout: 10))
+        XCTAssertFalse(takeOut.exists)
+        XCTAssertEqual(app.buttons["codeEngine.setUp"].label, "Set Up")
+        try shoot(app, "code-engine-taken-out")
     }
 
     /// #799, Settings → Share Diagnostics… is reachable with projects present, on the iPhone and the iPad, and opens

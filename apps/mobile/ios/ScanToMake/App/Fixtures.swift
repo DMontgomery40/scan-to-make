@@ -1433,10 +1433,23 @@ struct FixtureTransport: HTTPTransport {
         }
         if path == "/v1/devices" && method == "GET" { return json(["devices": Fixtures.devices]) }
         if path.hasPrefix("/v1/devices/") && method == "DELETE" { return json(["removed": true]) }
-        if path == "/v1/settings/cad" { return json(["cad": Fixtures.settings["cad"]!]) }
+        if path == "/v1/settings/cad" {
+            // As it is once the computer has set the engine up by itself: ready, with Take Out.
+            if ProcessInfo.processInfo.environment["COUNTERPART_CODE_ENGINE"] == "ready" {
+                return json(["cad": ["state": "ready", "message": "Ready. New designs and scan cleanups use it.", "server": "bambu-printer-mcp",
+                                     "canSetUp": true, "canTakeOut": true, "size": "Uses 518 MB on this computer."] as [String: Any]])
+            }
+            return json(["cad": Fixtures.settings["cad"]!])
+        }
         // The code design engine's Set Up: the computer starts it and the row follows its progress.
         if path == "/v1/settings/cad/setup" && method == "POST" {
             var settings = Fixtures.settings
+            let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+            if body["remove"] as? Bool == true {
+                settings["cad"] = ["state": "not-set-up", "message": "Taken out. Set it up to design parts and clean up scans again.", "server": "bambu-printer-mcp",
+                                   "canSetUp": true, "size": "Set Up downloads about 280 MB and uses about 550 MB on this computer."] as [String: Any]
+                return json(["settings": settings])
+            }
             settings["cad"] = ["state": "setting-up", "message": "Setting up… 0 s so far.", "seconds": 0, "server": "bambu-printer-mcp", "canSetUp": false]
             return json(["settings": settings])
         }
