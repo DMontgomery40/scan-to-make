@@ -1622,11 +1622,8 @@ class H3cParityClientTests {
     }
 
     @Test fun projectPrintSheetStartReadsSavedDefaultsLastPrintSettingsAndOwnSettings() {
-        val withDefaults = requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            """{"id":"11111111-1111-4111-8111-111111111121","title":"Clip","state":"ready","createdAtMs":1,"updatedAtMs":2,
-                "settings":{"printDefaults":{"quality":"fine","strength":"strong","copies":3}},
-                "print":{"settings":{"quality":"draft","strength":"max","copies":2,"pauseBeforeLayers":[20,10,20]}}}"""
-        ).jsonObject))
+        val fixtures = WireJson.parseToJsonElement(contractFixture("print-sheet-start.json").readText()).jsonObject
+        val withDefaults = requireNotNull(Project.decode(fixtures["withDefaults"]!!.jsonObject))
         val start = withDefaults.printSheetStart()
         assertEquals("fine", start.quality)
         assertEquals("strong", start.strength)
@@ -1634,21 +1631,14 @@ class H3cParityClientTests {
         assertEquals(listOf(20, 10, 20), withDefaults.print?.settings?.pauseBeforeLayers)
 
         // Falls back to last print settings when printDefaults are absent.
-        val fromLastPrint = requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            """{"id":"11111111-1111-4111-8111-111111111122","title":"Clip","state":"printed","createdAtMs":1,"updatedAtMs":2,
-                "print":{"settings":{"quality":"draft","strength":"max","copies":4,"pauseBeforeLayers":[12]}}}"""
-        ).jsonObject))
+        val fromLastPrint = requireNotNull(Project.decode(fixtures["fromLastPrint"]!!.jsonObject))
         val lastStart = fromLastPrint.printSheetStart()
         assertEquals("draft", lastStart.quality)
         assertEquals("max", lastStart.strength)
         assertEquals(4, lastStart.copies)
 
         // Designer 3MF with ownSettings resets quality & strength to standard while keeping copies.
-        val ownSettings = requireNotNull(Project.decode(WireJson.parseToJsonElement(
-            """{"id":"11111111-1111-4111-8111-111111111123","title":"Rig","state":"ready","createdAtMs":1,"updatedAtMs":2,
-                "current":{"model":"current/rig.3mf","renders":[],"ownSettings":true},
-                "settings":{"printDefaults":{"quality":"fine","strength":"strong","copies":2}}}"""
-        ).jsonObject))
+        val ownSettings = requireNotNull(Project.decode(fixtures["ownSettings"]!!.jsonObject))
         val ownStart = ownSettings.printSheetStart()
         assertNull(ownStart.quality)
         assertNull(ownStart.strength)

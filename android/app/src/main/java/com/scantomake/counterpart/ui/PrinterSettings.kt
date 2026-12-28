@@ -288,6 +288,7 @@ fun McpCopiesPanel(printerId: String, state: AppState) {
 
 @Composable
 private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean, canScan: Boolean) {
+    val capabilities by Counterpart.instance.state.capabilities.collectAsState()
     var scan by remember(printer.id) { mutableStateOf<com.scantomake.counterpart.api.CompanionClient.PhotoScan?>(null) }
     val client = Counterpart.instance.companion
     val scope = rememberCoroutineScope()
@@ -375,7 +376,7 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean, canSc
                 SpoolPhotoPicker("Scan New Spool Photo…", printer.id, library.size < 256 && !busy && valid && printer.state == "ready",
                     { busy = it }) { scan = it }
                 scan?.let { result ->
-                    val offersPresets = "filamentPresets" in Counterpart.instance.state.capabilities.collectAsState().value
+                    val offersPresets = "filamentPresets" in capabilities
                     ScannedSlotEditor(result, library.size, { scan = null }, offersPresets = offersPresets, destinationId = printer.id) { saved ->
                         scan = null
                         library = saved

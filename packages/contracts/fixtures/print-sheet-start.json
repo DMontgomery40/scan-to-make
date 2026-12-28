@@ -1,0 +1,65 @@
+{
+  "_about": "Shared wire fixtures for PrintSheet initial settings: saved project printDefaults win over last print settings; absent printDefaults falls back to last print settings; ownSettings resets quality and strength while preserving copies.",
+  "withDefaults": {
+    "id": "11111111-1111-4111-8111-111111111121",
+    "title": "Clip",
+    "state": "ready",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "photos": [],
+    "passes": [],
+    "settings": {
+      "printDefaults": {
+        "quality": "fine",
+        "strength": "strong",
+        "copies": 3
+      }
+    },
+    "print": {
+      "settings": {
+        "quality": "draft",
+        "strength": "max",
+        "copies": 2,
+        "pauseBeforeLayers": [20, 10, 20]
+      }
+    }
+  },
+  "fromLastPrint": {
+    "id": "11111111-1111-4111-8111-111111111122",
+    "title": "Clip",
+    "state": "printed",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "photos": [],
+    "passes": [],
+    "print": {
+      "settings": {
+        "quality": "draft",
+        "strength": "max",
+        "copies": 4,
+        "pauseBeforeLayers": [12]
+      }
+    }
+  },
+  "ownSettings": {
+    "id": "11111111-1111-4111-8111-111111111123",
+    "title": "Rig",
+    "state": "ready",
+    "createdAtMs": 1,
+    "updatedAtMs": 2,
+    "photos": [],
+    "passes": [],
+    "current": {
+      "model": "current/rig.3mf",
+      "renders": [],
+      "ownSettings": true
+    },
+    "settings": {
+      "printDefaults": {
+        "quality": "fine",
+        "strength": "strong",
+        "copies": 2
+      }
+    }
+  }
+}

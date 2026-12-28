@@ -66,13 +66,11 @@ export function useWorkspace(enabled: boolean) {
     if (prior?.snapshot) {
       try {
         reply = await call<ObjectListReply>("objects.list", { since: prior.snapshot });
-      } catch (e) {
-        if (String(e).includes("invalid-request")) {
-          listSnapshot.current = undefined;
-          reply = await call<ObjectListReply>("objects.list");
-        } else {
-          throw e;
-        }
+      } catch {
+        // Older companions reject `since` with a plain message (Tauri drops the wire error code).
+        // Clear the cached cursor and retry a full list once; real connection errors still throw below.
+        listSnapshot.current = undefined;
+        reply = await call<ObjectListReply>("objects.list");
       }
     } else {
       reply = await call<ObjectListReply>("objects.list");
