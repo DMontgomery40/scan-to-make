@@ -58,7 +58,7 @@ async function pythonReady() {
   try {
     await execFileAsync(python, [
       '-c',
-      'from pxr import Usd; import PIL; import pillow_heif',
+      'import lightusd; import PIL; import pillow_heif',
     ]);
     return true;
   } catch {
@@ -117,7 +117,7 @@ test(
     skip:
       (await blenderReady()) && (await pythonReady())
         ? false
-        : 'Requires Blender 5.0.1 (BLENDER), pxr/Pillow/pillow-heif (python3 on PATH or CAPTURE_TEST_PYTHON)',
+        : 'Requires Blender 5.0.1 (BLENDER), lightusd/Pillow/pillow-heif (python3 on PATH or CAPTURE_TEST_PYTHON)',
     timeout: 900_000,
   },
   async (t) => {

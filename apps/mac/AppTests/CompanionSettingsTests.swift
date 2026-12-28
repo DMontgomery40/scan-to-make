@@ -71,6 +71,15 @@ final class CompanionSettingsTests: XCTestCase {
         XCTAssertEqual(LoginRegistrationAction.resolve(on: true, status: .notFound), .unavailable)
     }
 
+    func testLoginReconcileSkipsSteadyStatePolls() {
+        XCTAssertTrue(LoginRegistrationAction.shouldReconcile(previous: nil, current: true, explicitWrite: false, needsRetry: false))
+        XCTAssertFalse(LoginRegistrationAction.shouldReconcile(previous: true, current: true, explicitWrite: false, needsRetry: false))
+        XCTAssertFalse(LoginRegistrationAction.shouldReconcile(previous: false, current: false, explicitWrite: false, needsRetry: false))
+        XCTAssertTrue(LoginRegistrationAction.shouldReconcile(previous: true, current: false, explicitWrite: false, needsRetry: false))
+        XCTAssertTrue(LoginRegistrationAction.shouldReconcile(previous: true, current: true, explicitWrite: true, needsRetry: false))
+        XCTAssertTrue(LoginRegistrationAction.shouldReconcile(previous: true, current: true, explicitWrite: false, needsRetry: true))
+    }
+
     func testGeneralSnapshotKeepsPendingRegistrationAndLeavesUnknownStatusUnowned() {
         XCTAssertEqual(SettingsMigration.currentGeneral(loginStatus: .requiresApproval, showInDock: false, keepAwake: true)["openAtLogin"], true)
         XCTAssertEqual(SettingsMigration.currentGeneral(loginStatus: .enabled, showInDock: false, keepAwake: true)["openAtLogin"], true)

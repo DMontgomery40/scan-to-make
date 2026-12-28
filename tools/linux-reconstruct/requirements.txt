@@ -1,1 +1,1 @@
-usd-core==26.8
+lightusd==1.0.0

@@ -324,8 +324,12 @@ struct LiveActivityRecovery {
         // A late status must not turn a terminal print back into an active surface.
         if let previous = entries[id], LiveActivityPush.make(for: previous.event, token: "aa", title: previous.title, now: now)?.kind == .end { return }
         entries[id] = Entry(event: event, title: title)
-        entries = entries.filter { now.timeIntervalSince($0.value.event.date ?? .distantPast) < 24 * 60 * 60 }
-        entries = Dictionary(uniqueKeysWithValues: entries.sorted { ($0.value.event.date ?? .distantPast) > ($1.value.event.date ?? .distantPast) }.prefix(256).map { ($0.key, $0.value) })
+        let dated = entries.compactMap { (key, entry) -> (String, Entry, Date)? in
+            let parsed = entry.event.date ?? .distantPast
+            guard now.timeIntervalSince(parsed) < 24 * 60 * 60 else { return nil }
+            return (key, entry, parsed)
+        }
+        entries = Dictionary(uniqueKeysWithValues: dated.sorted { $0.2 > $1.2 }.prefix(256).map { ($0.0, $0.1) })
         defaults.set(try? JSONEncoder().encode(entries), forKey: Self.key)
         // One event/token pair is queued once per process. LiveActivityRelay owns network retries.
         queued = queued.filter { key in entries.values.contains { key.hasSuffix("|" + $0.event.id) } }
@@ -334,9 +338,10 @@ struct LiveActivityRecovery {
     mutating func pushes(tokens: [LiveActivityTokens.Activity], now: Date) -> [LiveActivityPush] {
         var pushes: [LiveActivityPush] = []
         for token in tokens {
-            guard let entry = entries[token.printId], now.timeIntervalSince(entry.event.date ?? .distantPast) < 24 * 60 * 60 else { continue }
+            guard let entry = entries[token.printId] else { continue }
             let key = token.token.lowercased() + "|" + entry.event.id
             guard !queued.contains(key) else { continue }
+            guard now.timeIntervalSince(entry.event.date ?? .distantPast) < 24 * 60 * 60 else { continue }
             guard var push = LiveActivityPush.make(for: entry.event, token: token.token, title: entry.title, now: now) else { continue }
             if push.kind == .start {
                 // This is an existing activity's update token, never the push-to-start token.

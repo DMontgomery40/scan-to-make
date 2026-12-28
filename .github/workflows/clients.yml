@@ -2,10 +2,10 @@ name: Android and Linux client checks
 on:
   pull_request:
     branches: [main]
-    paths: ['android/**', 'apps/linux/**', 'tools/linux-host/**', 'packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/**', 'packages/contracts/fixtures/**', '.github/workflows/clients.yml']
+    paths: ['android/**', 'apps/linux/**', 'tools/linux-host/**', 'packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/**', 'packages/contracts/fixtures/**', 'scripts/package_size_limits.py', '.github/workflows/clients.yml']
   push:
     branches: [main]
-    paths: ['android/**', 'apps/linux/**', 'tools/linux-host/**', 'packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/**', 'packages/contracts/fixtures/**', '.github/workflows/clients.yml']
+    paths: ['android/**', 'apps/linux/**', 'tools/linux-host/**', 'packages/CounterpartKit/Tests/CounterpartKitTests/Fixtures/**', 'packages/contracts/fixtures/**', 'scripts/package_size_limits.py', '.github/workflows/clients.yml']
 permissions:
   contents: read
 jobs:
@@ -80,6 +80,7 @@ jobs:
       # Packaging and bundled-Python checks (#856); bundle.sh runs them too.
       - run: python3 -m unittest discover -s apps/linux/tests -p 'test_*.py'
       - run: npm run build --prefix apps/linux
+      - run: python3 scripts/package_size_limits.py linux-frontend apps/linux/dist
   # #818: the Tauri shell's Rust tests (diagnostics, scoped file reads). They build against WebKitGTK, whose headers
   # only agents-136 has, so ci_local runs this job there (CI_LOCAL_LINUX_HOST), from the Mac or any Linux box.
   # The Linux helper's own tests (tools/linux-host) run here too: the packages ship it beside the shell.

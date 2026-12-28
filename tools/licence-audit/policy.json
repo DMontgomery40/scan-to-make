@@ -121,14 +121,6 @@
       "version": "*"
     },
     {
-      "ecosystem": "python",
-      "licence": "LicenseRef-TOST-1.0",
-      "name": "usd-core",
-      "reason": "Pixar OpenUSD runtime (Tomorrow Open Source Technology License 1.0, a modified Apache-2.0). Used only by server-side capture conversion tools, never shipped in the app.",
-      "scope": "server",
-      "version": "26.8"
-    },
-    {
       "ecosystem": "tool",
       "licence": "UNKNOWN",
       "name": "tools/capture-fit-eval",

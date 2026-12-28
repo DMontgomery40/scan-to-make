@@ -236,7 +236,7 @@ BLENDER=$HOME/opt/blender-5.0.1/blender LIBGL_ALWAYS_SOFTWARE=1 \
 ```
 
 The converter bridge test additionally needs the existing capture converter's
-requirements (usd-core/Pillow). Still tests also need this tool's requirements. Without the optional HEIC
+requirements (lightusd/Pillow). Still tests also need this tool's requirements. Without the optional HEIC
 decoder, the HEIC test verifies the explicit install error; with it, a synthetic
 HEIC is actually encoded and decoded. Full local qualification installs both
 requirement files. Tests skip

@@ -32,7 +32,7 @@ No geometry is rescaled, fitted or hole-filled. A pass is a bounds-only result, 
   --work-dir /tmp/capture-work --report capture-pipeline.json
 ```
 
-- `--python` sets the interpreter used for the converter. It needs `usd-core` and defaults to the current interpreter.
+- `--python` sets the interpreter used for the converter. It needs `lightusd` and defaults to the current interpreter.
 - Limits: `--max-bytes` (default 256 MiB), `--max-entries` (256), `--max-uncompressed-bytes` (1 GiB).
 - Exit codes: 0 pass-bounds-only, 2 evaluation-failed, 3 rejected-input, 4 rejected-conversion, 5 rejected-units.
 

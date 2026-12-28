@@ -24,7 +24,8 @@ npm run serve --prefix services/companion
 | --- | --- |
 | `SCAN_TO_MAKE_REMOTE_AUTH_DIR` | Paired LAN TLS or private Serve authentication (below) |
 | `SCAN_TO_MAKE_CAPTURE_DIR` | Saved-project sync, capture import and detail stills; requires authentication |
-| `SCAN_TO_MAKE_CAPTURE_PYTHON` | The Python 3.12 environment with `usd-core==26.8` used for conversion and cleanup |
+| `SCAN_TO_MAKE_CAPTURE_PYTHON` | The Python 3.12 environment with `lightusd==1.0.0` used for conversion and cleanup |
+| `SCAN_TO_MAKE_CONVERT_PYTHON` | Overrides it for conversion alone. The Mac and Linux apps set it to the Python they ship, so an environment kept from an older release still runs that release's repair tools without having to read scans |
 | `SCAN_TO_MAKE_SCAN_REPAIR_TOOL`, `SCAN_TO_MAKE_SCAN_BLENDER` | Scan processing (see [SCAN-PROCESSING.md](SCAN-PROCESSING.md)) |
 | `SCAN_TO_MAKE_PRINTER_HANDOFF_CONFIG`, `SCAN_TO_MAKE_PRINTER_HANDOFF_DIR` | Printer handoff bundles and elicitation relay (below); both required together, and authentication |
 
@@ -190,7 +191,7 @@ Tests use isolated temporary registries and actual loopback HTTP. They prove tra
 
 `@scan-to-make/companion/capture-import` exports `CaptureStore`; `capture-converter` exports `createCaptureConverter`. These are host-local library APIs; the listener exposes them only through the authenticated routes below.
 
-Use a trusted private parent on a local POSIX filesystem for project storage, retained captures and temporary worker files. Configure a Python 3.12 environment with `usd-core==26.8`; pass its executable to `createCaptureConverter`. The adapter uses this checkout's capture-pipeline input validation and capture-mesh-convert implementation. Executable, adapter and storage paths are operator configuration, never request parameters. Windows, network filesystems and hostile local writers are unsupported.
+Use a trusted private parent on a local POSIX filesystem for project storage, retained captures and temporary worker files. Configure a Python 3.12 environment with `lightusd==1.0.0`; pass its executable to `createCaptureConverter`. The adapter uses this checkout's capture-pipeline input validation and capture-mesh-convert implementation. Executable, adapter and storage paths are operator configuration, never request parameters. Windows, network filesystems and hostile local writers are unsupported.
 
 Import takes `{projectId, projectRevision, source: Uint8Array}` and an optional abort signal. It snapshots the original bytes, converts in a separate bounded worker, verifies the source/output/report identities and authored coordinate basis, then publishes one immutable bundle by atomic rename under the same project lock used by edits. The default limits are 32 MiB source, 64 MiB derived output, 1 MiB report, 64 KiB combined diagnostics and a 60-second worker deadline. Python also enforces CPU/file-size limits and archive expansion bounds. The host must budget aggregate concurrency and memory when exposing this library to clients. `convertLocalScan(path)` reads this computer's own rebuild in place for its mesh alone (`--geometry-only`), up to 1 GiB, for the design engine (#852); it never takes an upload.
 

@@ -26,7 +26,7 @@ if [ "$ready" != 1 ]; then docker logs "$name"; exit 1; fi
 docker exec "$name" node /app/deploy/companion/auth-smoke.mjs
 docker exec "$name" node /app/deploy/companion/mcp-smoke.mjs
 docker exec "$name" sh -c 'blender --version | head -1 | grep -Fx "Blender 5.0.1"'
-docker exec "$name" python3 -c 'from pxr import Usd; from PIL import Image; import pillow_heif; print("Python codecs:", Usd.GetVersion(), Image.__version__, pillow_heif.__version__)'
+docker exec "$name" python3 -c 'import lightusd; from PIL import Image; import pillow_heif; print("Python codecs:", "lightusd-" + lightusd.__version__, Image.__version__, pillow_heif.__version__)'
 # Exercise the real correction sandbox as the image's non-root user.
 docker exec "$name" python3 -m unittest discover -s tools/scan-correct/tests -p test_service.py -k network_sandbox -v
 docker exec "$name" xvfb-run -a python3 -m unittest discover -s tools/scan-repair/tests -p test_repair.py -k test_render_and_decimate -v

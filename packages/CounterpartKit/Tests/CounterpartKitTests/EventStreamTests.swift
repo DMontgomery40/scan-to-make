@@ -166,4 +166,17 @@ extension EventStreamTests {
         let ordered = try await collect(all, count: batch.count)
         XCTAssertEqual(ordered, batch.map(EventUpdate.event))
     }
+
+    func testISODateParsesFractionalWholeAndInvalidTimestamps() {
+        let fractional = ISO.date("2026-12-28T03:15:42.250Z")
+        let whole = ISO.date("2026-12-28T03:15:42Z")
+        let offset = ISO.date("2026-12-28T05:15:42+02:00")
+        XCTAssertNotNil(fractional)
+        XCTAssertNotNil(whole)
+        XCTAssertEqual(whole, offset)
+        if let fractional, let whole {
+            XCTAssertEqual(fractional.timeIntervalSince(whole), 0.25, accuracy: 0.001)
+        }
+        XCTAssertNil(ISO.date("not-a-date"))
+    }
 }

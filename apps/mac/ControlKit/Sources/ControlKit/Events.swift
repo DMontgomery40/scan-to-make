@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One user-visible change on the Mac (docs/protocols/events.md). `title` and `body` are written once by the
 /// companion for every surface. Unknown keys are ignored and an unknown `type` still decodes.
@@ -66,9 +67,26 @@ public struct CounterpartEvent: Codable, Sendable, Equatable, Identifiable {
     /// When it happened; nil if the companion's time can't be read.
     public var date: Date? { Self.parse(at) }
 
-    static let fractional: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
-    static let whole: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
-    public static func parse(_ text: String) -> Date? { fractional.date(from: text) ?? whole.date(from: text) }
+    private struct DateFormats: @unchecked Sendable {
+        let fractional: ISO8601DateFormatter
+        let whole: ISO8601DateFormatter
+        init() {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            fractional = f
+            let w = ISO8601DateFormatter()
+            w.formatOptions = [.withInternetDateTime]
+            whole = w
+        }
+    }
+    private static let dateFormats = OSAllocatedUnfairLock(initialState: DateFormats())
+    public static func parse(_ text: String) -> Date? {
+        let hasFraction = text.contains(".")
+        return dateFormats.withLock {
+            hasFraction ? ($0.fractional.date(from: text) ?? $0.whole.date(from: text))
+                        : ($0.whole.date(from: text) ?? $0.fractional.date(from: text))
+        }
+    }
 }
 
 /// `events.wait`: the events after a cursor, the next cursor, and whether the log was pruned or recreated.

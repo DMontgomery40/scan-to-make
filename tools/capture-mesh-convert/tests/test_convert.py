@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -151,16 +152,218 @@ class ConvertTests(unittest.TestCase):
                                    "/P_render": "purpose=render", "/Inactive": "inactive"})
         self.assertTrue(r["metricQualified"])
 
+    def _convert_children(self, root, child_type, child, mesh=""):
+        """Convert Root (an Xform) > Child > a triangle M, each with these properties; return the report and the OBJ's UVs."""
+        src = self.dir / "nested.usda"
+        src.write_text(f"""#usda 1.0
+(
+    metersPerUnit = 1
+)
+def Mesh "Always"
+{{
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}}
+def Xform "Root"
+{{
+{root}
+def {child_type} "Child"
+{{
+{child}
+def Mesh "M"
+{{
+{mesh}
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}}
+}}
+}}
+""")
+        out = self.dir / "nested.obj"
+        report = convert(src, out)
+        return report, [tuple(map(float, line.split()[1:])) for line in out.read_text().splitlines() if line.startswith("vt ")]
+
+    def test_purpose_and_visibility_inherit_as_in_openusd(self):
+        purpose = 'uniform token purpose = "{}"'.format
+        invisible = 'token visibility = "invisible"'
+        cases = [  # root, child type, child, mesh, why the mesh is skipped (None: exported)
+            (purpose("guide"), "Xform", "", "", "purpose=guide"),
+            (purpose("guide"), "Xform", "", purpose("default"), None),
+            (purpose("guide"), "Xform", purpose("default"), "", None),
+            (purpose("guide"), "Xform", purpose("proxy"), "", "purpose=proxy"),
+            (purpose("guide"), "", purpose("default"), "", "purpose=guide"),
+            ("", "", purpose("proxy"), "", None),
+            ("", "Scope", purpose("proxy"), "", "purpose=proxy"),
+            ("", "Xform", invisible, 'token visibility = "inherited"', "invisible"),
+            ("", "", invisible, "", None),
+        ]
+        for root, child_type, child, mesh, reason in cases:
+            with self.subTest(root=root, child_type=child_type, child=child, mesh=mesh):
+                report, _ = self._convert_children(root, child_type, child, mesh)
+                self.assertEqual(report["skippedPrims"], [{"prim": "/Root/Child/M", "reason": reason}] if reason else [])
+                self.assertEqual(len(report["meshes"]), 1 if reason else 2)
+
+    def test_only_constant_uvs_inherit(self):
+        def uv(values, interpolation):
+            return f'texCoord2f[] primvars:st = {values} (interpolation = "{interpolation}")'
+        constant, vertex = uv([(.5, .25)], "constant"), uv([(0, 0), (1, 0), (0, 1)], "vertex")
+        cases = [  # root, child, mesh, the mesh's UVs
+            (constant, "", "", [(.5, .25)] * 3),
+            (vertex, "", "", []),
+            (constant, vertex, "", []),
+            (constant, "texCoord2f[] primvars:st = None", "texCoord2f[] primvars:st", [(.5, .25)] * 3),
+            (constant, "", vertex, [(0, 0), (1, 0), (0, 1)]),
+        ]
+        for root, child, mesh, expected in cases:
+            with self.subTest(root=root, child=child, mesh=mesh):
+                self.assertEqual(self._convert_children(root, "Xform", child, mesh)[1], expected)
+
+    def test_instanceable_means_nothing_in_a_file_that_composes_nothing(self):
+        mesh = """def Mesh "M"
+{
+point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}"""
+        for arc, instance in (("", False), ("prepend references = </Source>", True), ("prepend inherits = </Source>", True)):
+            with self.subTest(arc=arc):
+                src = self.dir / "instanceable.usda"
+                src.write_text(f"""#usda 1.0
+(
+    metersPerUnit = 1
+)
+def Xform "Source"
+{{
+{mesh}
+}}
+def Xform "I" (
+    instanceable = true
+    {arc}
+)
+{{
+{mesh}
+}}
+""")
+                report = convert(src, self.dir / "instanceable.obj")
+                self.assertEqual([m["prim"] for m in report["meshes"]], ["/Source/M"] + ([] if instance else ["/I/M"]))
+                self.assertEqual([u["feature"] for u in report["unsupportedFeatures"]], ["nativeInstancing"] if instance else [])
+
+    def test_every_shape_that_is_not_a_mesh_is_reported(self):
+        for kind in ("Cube", "Volume", "HermiteCurves", "ParticleField3DGaussianSplat"):
+            with self.subTest(kind=kind):
+                report, _ = self._convert_children("", kind, "")
+                self.assertEqual([u["feature"] for u in report["unsupportedFeatures"]], ["nonMeshGprim:" + kind])
+                self.assertFalse(report["metricQualified"])
+
     def test_time_sampled_topology_flagged(self):
         r, _ = self.run_fx("animated_topology")
         self.assertFalse(r["metricQualified"])
         self.assertIn("timeSampledTopology", [u["feature"] for u in r["unsupportedFeatures"]])
 
+    def test_transform_ops_match_openusd(self):
+        # Expected positions of the point (1, 2, 3), taken from OpenUSD 26.8's ComputeLocalToWorldTransform.
+        sampled = "%s.timeSamples = { 0: %s, 10: %s }"
+        cases = {
+            "single-axis": ([("double", "translateX", "3"), ("float", "scaleZ", "2")], (4.0, 2.0, 6.0)),
+            "rotate-order": ([("float3", "rotateZYX", "(90, 0, 90)")], (-2.0, -3.0, 1.0)),
+            "non-unit-orient": ([("quatf", "orient", "(0, 0, 0, 5)")], (-1.0, -2.0, 3.0)),
+        }
+        for name, (ops, expected) in cases.items():
+            for animated in (False, True):
+                with self.subTest(name, animated=animated):
+                    lines = []
+                    for kind, op, value in ops:
+                        lines.append(f"{kind} xformOp:{op} = {value}")
+                        if animated:
+                            lines.append(sampled % (f"{kind} xformOp:{op}", value, value))
+                    order = ", ".join(f'"xformOp:{op}"' for _, op, _ in ops)
+                    result, points = self._convert_ops("\n".join(lines), order)
+                    self.assertEqual(result["metricQualified"], not animated)
+                    for got, want in zip(points[0], expected):
+                        self.assertAlmostEqual(got, want, places=6)
+
+    def test_transform_edge_rules(self):
+        move = "double3 xformOp:translate = (5, 0, 0)\nfloat3 xformOp:scale = (2, 2, 2)"
+        _, points = self._convert_ops(move, '"xformOp:scale", "!resetXformStack!", "xformOp:translate"')
+        self.assertEqual(points[0], (6.0, 2.0, 3.0))
+        # An op next to its own inverse cancels, even when it could not be inverted alone.
+        flat = "float3 xformOp:scale = (1, 0, 1)"
+        _, points = self._convert_ops(flat, '"xformOp:scale", "!invert!xformOp:scale"')
+        self.assertEqual(points[0], (1.0, 2.0, 3.0))
+        # One time sample cannot vary, so the scan keeps its metric qualification.
+        still = "double3 xformOp:translate = (5, 0, 0)\ndouble3 xformOp:translate.timeSamples = { 0: (9, 9, 9) }"
+        result, points = self._convert_ops(still, '"xformOp:translate"')
+        self.assertTrue(result["metricQualified"])
+        self.assertEqual(points[0], (6.0, 2.0, 3.0))
+        # A Scope has no transform.
+        _, points = self._convert_ops("double3 xformOp:translate = (5, 0, 0)", '"xformOp:translate"', parent="Scope")
+        self.assertEqual(points[0], (1.0, 2.0, 3.0))
+
+    def test_transforms_it_cannot_evaluate_are_refused(self):
+        for ops, order in (("float3 xformOp:shear = (1, 2, 3)", '"xformOp:shear"'),
+                           ("", '"xformOp:translate"'),
+                           ("float3 xformOp:scale = (1, 0, 1)", '"!invert!xformOp:scale"')):
+            with self.subTest(order), self.assertRaises(RuntimeError):
+                self._convert_ops(ops, order)
+
+    def test_a_package_too_big_for_lightusds_report_is_checked_from_its_outline(self):
+        # The real threshold is 512 MB; lowering it sends the ordinary fixtures the same way.
+        import lightusd
+        import usd_lightusd
+        for name in ("two_layer", "nested_multi", "external_ref", "missing_ref"):
+            with self.subTest(name):
+                results = []
+                for limit in (usd_lightusd.REPORT_MAX_BYTES, 0):
+                    with mock.patch.object(usd_lightusd, "REPORT_MAX_BYTES", limit), \
+                         mock.patch.object(usd_lightusd, "_package_outline", wraps=usd_lightusd._package_outline) as outline:
+                        try:
+                            results.append(usd_lightusd.check_asset_boundary(lightusd, self.fx[name]))
+                        except RuntimeError as refusal:
+                            results.append(str(refusal))
+                        self.assertEqual(outline.called, limit == 0)
+                self.assertEqual(results[0], results[1])
+
+    def test_both_tools_ship_the_same_transform_code(self):
+        other = HERE.parent / "linux-reconstruct" / "usd_xform.py"
+        self.assertEqual((HERE / "usd_xform.py").read_bytes(), other.read_bytes())
+
+    def _convert_ops(self, ops, order, parent="Xform"):
+        """Convert one triangle whose parent has these xformOps; return the report and the OBJ's points."""
+        src = self.dir / "ops.usda"
+        src.write_text(f"""#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+def {parent} "Root"
+{{
+{ops}
+uniform token[] xformOpOrder = [{order}]
+def Mesh "M"
+{{
+point3f[] points = [(1, 2, 3), (2, 2, 3), (1, 3, 3)]
+int[] faceVertexCounts = [3]
+int[] faceVertexIndices = [0, 1, 2]
+uniform token subdivisionScheme = "none"
+}}
+}}
+""")
+        out = self.dir / "ops.obj"
+        result = convert(src, out)
+        return result, [tuple(map(float, line.split()[1:])) for line in out.read_text().splitlines() if line.startswith("v ")]
+
     def test_exit_2_missing_pxr_and_missing_input(self):
-        fake = self.dir / "nopxr" / "pxr"
-        fake.mkdir(parents=True, exist_ok=True)
-        (fake / "__init__.py").write_text("raise ImportError('simulated missing usd-core')\n")
-        env = dict(os.environ, PYTHONPATH=str(fake.parent))
+        fake = self.dir / "nousd"
+        for pkg in ("pxr", "lightusd"):
+            (fake / pkg).mkdir(parents=True, exist_ok=True)
+            (fake / pkg / "__init__.py").write_text(f"raise ImportError('simulated missing {pkg}')\n")
+        env = dict(os.environ, PYTHONPATH=str(fake))
         res = subprocess.run([sys.executable, str(HERE / "convert.py"), str(self.fx["reflected"]),
                               "--out", str(self.dir / "x.obj")], capture_output=True, text=True, env=env)
         self.assertEqual(res.returncode, 2)

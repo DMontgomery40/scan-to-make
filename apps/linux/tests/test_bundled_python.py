@@ -24,17 +24,17 @@ class BundledPythonTests(unittest.TestCase):
         _, python, packages = prepare.linux_side(self.manifest, 'x86_64')
         self.assertEqual(python['version'], '3.12.16+20261026')
         self.assertIn('x86_64-unknown-linux-gnu-install_only', python['downloadUrl'])
-        self.assertEqual({p['pythonPackage']: p['version'] for p in packages}, {'pillow': '13.0.0', 'usd-core': '26.8'})
+        self.assertEqual({p['pythonPackage']: p['version'] for p in packages}, {'pillow': '13.0.0', 'lightusd': '1.0.0'})
         for component in [python, *packages]:
             self.assertRegex(component['sha256'], r'^[0-9a-f]{64}$')
             self.assertTrue(component['downloadUrl'].startswith('https://'))
             self.assertNotIn('macos', component['downloadUrl'])
             self.assertNotIn('apple-darwin', component['downloadUrl'])
 
-    def test_an_architecture_without_a_usd_core_wheel_stops_with_the_reason(self):
+    def test_an_architecture_without_configured_pins_stops_with_the_reason(self):
         with self.assertRaises(SystemExit) as stopped:
             prepare.linux_side(self.manifest, 'aarch64')
-        self.assertIn('usd-core', str(stopped.exception))
+        self.assertIn('aarch64', str(stopped.exception))
 
     def test_every_shipped_notice_is_retained_with_its_pinned_hash(self):
         linux = self.manifest['linux']

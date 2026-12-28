@@ -53,6 +53,7 @@ async function runAgent(t, workerEnvironment = {}, configuration = '', prepare =
 test('fresh agent uses bundled Python without inventing optional worker paths', async t => {
   const {env, resources, state} = await runAgent(t);
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, join(resources, 'Payload/python/bin/python3'));
+  assert.equal(env.SCAN_TO_MAKE_CONVERT_PYTHON, join(resources, 'Payload/python/bin/python3'));
   assert.equal(env.SCAN_TO_MAKE_CAPTURE_DIR, join(state, 'capture'));
   assert.equal(env.SCAN_TO_MAKE_SCAN_REPAIR_TOOL, undefined);
   assert.equal(env.SCAN_TO_MAKE_SCAN_BLENDER, undefined);
@@ -71,8 +72,16 @@ test('migrated agent preserves external worker executables and Python', async t 
     SCAN_TO_MAKE_SCAN_BLENDER:'/Applications/Blender.app/Contents/MacOS/Blender',
     BLENDER:'/Applications/Blender.app/Contents/MacOS/Blender',
   };
-  const {env} = await runAgent(t, paths);
+  const {env, resources} = await runAgent(t, paths);
   for (const [key, value] of Object.entries(paths)) assert.equal(env[key], value);
+  // Made for an older release, that Python lacks what this one's converter reads scans with.
+  assert.equal(env.SCAN_TO_MAKE_CONVERT_PYTHON, join(resources, 'Payload/python/bin/python3'));
+});
+
+test('retained companion.env cannot redirect the scan converter from the app\'s own Python', async t => {
+  const {env, resources} = await runAgent(t, {}, 'SCAN_TO_MAKE_CONVERT_PYTHON=/old/python3\nSCAN_TO_MAKE_CAPTURE_PYTHON=/chosen/python3\n');
+  assert.equal(env.SCAN_TO_MAKE_CONVERT_PYTHON, join(resources, 'Payload/python/bin/python3'));
+  assert.equal(env.SCAN_TO_MAKE_CAPTURE_PYTHON, '/chosen/python3');
 });
 
 test('explicit companion configuration overrides migrated worker paths', async t => {

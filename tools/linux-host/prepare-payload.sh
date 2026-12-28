@@ -4,7 +4,7 @@
 #   OUT_DIR/BUILD-ID                 commit and runtime identity (setup installs one copy per id)
 #   OUT_DIR/host/counterpart-host    setup, user service and credential-resolving model worker
 #   OUT_DIR/Payload/node/            official Node 24 (npm kept: Download/Update installs printer MCPs)
-#   OUT_DIR/Payload/python/          pinned CPython 3.12 with Pillow and usd-core (#856): the scan converter's Python
+#   OUT_DIR/Payload/python/          pinned CPython 3.12 with Pillow and lightusd (#856): the scan converter's Python
 #   OUT_DIR/Payload/source/          compiled companion, shared contracts and starters
 #   OUT_DIR/SYMLINKS                 relative links a package must preserve (checked by the helper)
 #
@@ -104,6 +104,9 @@ printf 'g%s-node%s-py%s-%s-r%s\n' "${commit:0:12}" "$node_version" "$python_vers
 chmod -R go-w "$stage"
 # These links must survive packaging: the workspace packages and npm (Settings → Printers → Download/Update).
 find "$stage" -type l -not -path '*/node_modules/.bin/*' -printf '%P -> %l\n' | sort > "$stage/SYMLINKS"
+if [ -z "${RECONSTRUCTION_PAYLOAD:-}" ]; then
+  python3 "$repo/scripts/package_size_limits.py" linux-payload "$stage"
+fi
 rmdir "$out" 2>/dev/null || true
 mv "$stage" "$out"
 echo "Prepared $(cat "$out/BUILD-ID") in $out ($(du -sh "$out" | cut -f1))"

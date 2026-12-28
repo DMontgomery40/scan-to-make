@@ -32,4 +32,8 @@ PY
     env -i HOME="$work" "$reconstruction/bin/linux-reconstruct" check --mode samples
   fi
 done
+if [[ ! -d "$work/deb/usr/lib/Counterpart/Payload/reconstruction" ]]; then
+  python3 "$app/../../scripts/package_size_limits.py" linux-deb "$deb"
+  python3 "$app/../../scripts/package_size_limits.py" linux-appimage "$appimage"
+fi
 sha256sum "$deb" "$appimage"

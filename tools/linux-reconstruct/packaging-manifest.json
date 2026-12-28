@@ -10,7 +10,7 @@
     "bin/linux-reconstruct": "relocatable launcher: bundled python/bin/python3 + tool/reconstruct.py, defaults SCAN_TO_MAKE_OPENMVS_DIR and SCAN_TO_MAKE_COLMAP to the payload",
     "bin/colmap": "wrapper: LD_LIBRARY_PATH over colmap-root, QT_QPA_PLATFORM=offscreen",
     "tool/": "tools/linux-reconstruct source at the build commit (git archive)",
-    "python/": "standalone CPython with usd-core + Pillow installed from pinned wheels",
+    "python/": "standalone CPython with lightusd + Pillow installed from pinned wheels",
     "colmap-root/": "Ubuntu .deb closure extracted with dpkg -x (downloaded, never installed)",
     "openmvs/": "InterfaceCOLMAP, DensifyPointCloud, ReconstructMesh from the official binary zip",
     "lib/": "GCC runtime libraries (libgomp, libstdc++, libgcc_s) from the same .deb closure",
@@ -53,11 +53,11 @@
       "verify": "python/bin/python3 --version -> 3.12.16"
     },
     {
-      "name": "usd-core wheel",
-      "version": "26.8 cp312 manylinux_2_27/2_28 x86_64",
-      "sha256": "204fb1ef1fc977b827c491f4e9fa39b57518504ed0cacfe12e026e95123cacf1",
-      "licence": "As shipped in the exact wheel: METADATA LicenseRef-TOST-1.0 with LICENSE.txt (OpenUSD's TOST terms cover Apache-2.0-based terms plus third-party notices; the composite expression in the Mac audit - TOST/MIT/BSD/Apache/BSL/Apple sample code - describes the same wheel family). Full texts in licenses/usd_core/.",
-      "verify": "python/bin/python3 -c 'import pxr'"
+      "name": "lightusd wheel",
+      "version": "1.0.0 cp311-abi3 manylinux_2_28 x86_64",
+      "sha256": "43074c6466ff64fe82afbb41a1eeab7a899e24f448b8a4ae7307fb4373cc6006",
+      "licence": "As shipped in the exact wheel: Apache-2.0 with LICENSE and LICENSE.3rdparty in licenses/lightusd/ (Zstandard selects BSD-3-Clause; composite expression matches apps/mac/distribution.json).",
+      "verify": "python/bin/python3 -c 'import lightusd'"
     },
     {
       "name": "Pillow wheel",
@@ -70,8 +70,8 @@
   ],
   "readiness": {
     "check": "bin/linux-reconstruct check --mode samples|qualify prints one JSON line {ok, toolVersion, versions} and exits 0 only when the closure runs (30s bound in the companion)",
-    "capability": "companion capabilities.reconstructionReviewV1 requires this check to pass; results are cached per packaged BUILD-ID (mtime fallback for unpackaged checkouts), failures re-probed after 30s and never cached as success; the probe runs with the companion-supplied environment and drains stderr; check imports the exact USD modules qualification loads (Gf, Usd, UsdGeom, UsdUtils, Vt)",
-    "mac": "No separate Mac closure: qualify reuses the audited Mac payload Python (CPython 3.12 + usd-core 26.8 + Pillow 13 in apps/mac/distribution.json) via the relocatable in-repo launcher; check --mode qualify is the Mac readiness probe"
+    "capability": "companion capabilities.reconstructionReviewV1 requires this check to pass; results are cached per packaged BUILD-ID (mtime fallback for unpackaged checkouts), failures re-probed after 30s and never cached as success; the probe runs with the companion-supplied environment and drains stderr; check imports the exact USD modules qualification loads (usd_export.check_runtime)",
+    "mac": "No separate Mac closure: qualify reuses the audited Mac payload Python (CPython 3.12 + LightUSD 1.0.0 + Pillow 13 in apps/mac/distribution.json) via the relocatable in-repo launcher; check --mode qualify is the Mac readiness probe"
   },
   "verification": [
     "packaging/build-linux-payload.sh OUT (ends with env -i relocated check)",

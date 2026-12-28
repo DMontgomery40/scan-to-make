@@ -238,4 +238,17 @@ final class ControlClientTests: XCTestCase {
             XCTAssertFalse(text.contains("ControlClientError") || text.contains("couldn’t be completed"), "\(failure): \(text)")
         }
     }
+
+    func testEventDateParsesFractionalWholeAndOffsetTimestamps() {
+        let fractional = CounterpartEvent.parse("2026-12-28T03:15:42.500Z")
+        let whole = CounterpartEvent.parse("2026-12-28T03:15:42Z")
+        let offset = CounterpartEvent.parse("2026-12-28T05:15:42+02:00")
+        XCTAssertNotNil(fractional)
+        XCTAssertNotNil(whole)
+        XCTAssertEqual(whole, offset)
+        if let fractional, let whole {
+            XCTAssertEqual(fractional.timeIntervalSince(whole), 0.5, accuracy: 0.001)
+        }
+        XCTAssertNil(CounterpartEvent.parse("not-a-date"))
+    }
 }

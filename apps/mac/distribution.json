@@ -150,25 +150,30 @@
       ]
     },
     {
-      "name": "OpenUSD",
-      "pythonPackage": "usd-core",
-      "version": "26.8",
-      "licence": "LicenseRef-TOST-1.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND Apache-2.0 AND BSL-1.0 AND LicenseRef-Apple-Sample-Code",
-      "sourceUrl": "https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08",
-      "downloadUrl": "https://files.pythonhosted.org/packages/97/44/fb780d02b04bbebc410bfb6decccc66aec07fb0322172ad019c4579ad80a/usd_core-26.8-cp312-none-macosx_10_15_universal2.whl",
-      "sha256": "aaf1a68bf4c7ab959b9f4d3a6e0ef9347ff6135a1452676bb40916060146c53e",
+      "name": "LightUSD",
+      "pythonPackage": "lightusd",
+      "version": "1.0.0",
+      "licence": "Apache-2.0 AND MIT AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND Zlib AND Unlicense",
+      "sourceUrl": "https://github.com/lighttransport/LightUSD",
+      "downloadUrl": "https://files.pythonhosted.org/packages/44/d9/1784fe30424d6698962aa817ab1825b7adeceae50887613c2550f37ff87b/lightusd-1.0.0-cp311-abi3-macosx_11_0_arm64.whl",
+      "sha256": "9587912fead21c31d7b47125f691acf138da855e0d301fd0d25556fd08dfeb8c",
       "notices": [
         {
-          "path": "Licenses/OpenUSD.txt",
-          "sha256": "4d6e8e3a9bd0104e10c48e3bc6af2f0976448a70a377d20cef674740f96f4452",
-          "sourceUrl": "https://github.com/PixarAnimationStudios/OpenUSD/tree/v26.08"
+          "path": "Licenses/LightUSD.txt",
+          "sha256": "956559a8307fa5d9393752f8684f41345231046481b4a2155fa7503e4fe9c113",
+          "sourceUrl": "https://github.com/lighttransport/LightUSD"
+        },
+        {
+          "path": "Licenses/LightUSD-3rdparty.txt",
+          "sha256": "4e075f50ce145da2b1fbf01fa332f52737803da85e794ebe0b1d261bb6e896e1",
+          "sourceUrl": "https://github.com/lighttransport/LightUSD"
         }
       ],
-      "role": "Wheel used only by the companion Python process. Its native libraries ship for Apple silicon only, without their local symbols, signed again. Full wheel notice includes its bundled native libraries.",
-      "licenceDetails": "Composite licence for the wheel: OpenUSD (TOST-1.0); RapidJSON binary, libdeflate, stb, pugixml, robin-map, PEGTL and other MIT components (MIT); double-conversion/OpenEXR/libyuv (BSD-3-Clause); LZ4/libavif/libaom/pbrt (BSD-2-Clause); Draco/Roboto/Spirv Reflect/Cycles IES and other Apache components (Apache-2.0); Boost (BSL-1.0); retained Apple sample code terms (LicenseRef-Apple-Sample-Code). RapidJSON bin/jsonchecker is source-test-only and is not in the wheel; the JSON licence is not allowlisted.",
+      "role": "Wheel used only by the companion Python process. Its native arm64 library ships without local symbols, signed again. Full wheel notices include its bundled third-party components.",
+      "licenceDetails": "Composite licence for the wheel: LightUSD, Wuffs, MaterialX data, fast_float and OpenSubdiv (Apache-2.0; OpenSubdiv uses Modified Apache 2.0); nonstd and Dragonbox (BSL-1.0); LZ4 and xxHash (BSD-2-Clause); Zstandard (selects BSD-3-Clause), TinyEXR/OpenEXR and pystring (BSD-3-Clause); miniz, yyjson, pugixml, nlohmann/json, ghc/filesystem, jeaiii_to_text, tinycolorio, stb, TinyDNG, tinyobjloader, tinygltf and sRGB transform (MIT); Mapbox earcut and eternal (ISC); string_id and MikkTSpace (Zlib); linalg.h and fpng (Unlicense). Full wheel LICENSE and LICENSE.3rdparty notices are retained.",
       "pythonPaths": [
-        "pxr",
-        "usd_core-26.8.dist-info"
+        "lightusd",
+        "lightusd-1.0.0.dist-info"
       ]
     }
   ],
@@ -218,7 +223,7 @@
     "services/companion"
   ],
   "linux": {
-    "about": "The Linux packages' Python (#856): the same pinned CPython, Pillow and OpenUSD releases as the Mac's, as Linux builds. Version, licence and notices are the named component's; each notice is byte-identical in these Linux artifacts. tools/linux-host/prepare-python.py builds it and tools/linux-host/check-python.py audits it.",
+    "about": "The Linux packages' Python (#856): the same pinned CPython, Pillow and LightUSD releases as the Mac's, as Linux builds. Version, licence and notices are the named component's; each notice is byte-identical in these Linux artifacts. tools/linux-host/prepare-python.py builds it and tools/linux-host/check-python.py audits it.",
     "python": {
       "component": "CPython standalone",
       "architectures": {
@@ -282,20 +287,18 @@
         }
       },
       {
-        "component": "OpenUSD",
-        "pythonPaths": [
-          "usd_core.libs"
-        ],
+        "component": "LightUSD",
+        "pythonPaths": [],
         "architectures": {
           "x86_64": {
-            "downloadUrl": "https://files.pythonhosted.org/packages/19/0b/efe5c0d7c273149ac94083831e5b36649925a621a73cd2ddf9616e160c8c/usd_core-26.8-cp312-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
-            "sha256": "204fb1ef1fc977b827c491f4e9fa39b57518504ed0cacfe12e026e95123cacf1"
+            "downloadUrl": "https://files.pythonhosted.org/packages/05/5c/77e7aa26be3a233204ce592988616c739af1f161b00343b5d7239006e542/lightusd-1.0.0-cp311-abi3-manylinux_2_28_x86_64.whl",
+            "sha256": "43074c6466ff64fe82afbb41a1eeab7a899e24f448b8a4ae7307fb4373cc6006"
           }
         }
       }
     ],
     "unsupportedArchitectures": {
-      "aarch64": "usd-core 26.8 publishes no aarch64 Linux wheel, so an aarch64 package could not convert a scan."
+      "aarch64": "CPython and Pillow aarch64 Linux pins are not configured yet (LightUSD 1.0.0 publishes an aarch64 wheel)."
     }
   }
 }

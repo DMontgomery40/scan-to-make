@@ -1,2 +1,2 @@
-usd-core==26.8
+lightusd==1.0.0
 Pillow==13.0.0

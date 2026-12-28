@@ -8,7 +8,7 @@ PYTHON_DIR is Payload/python, in a prepared payload or an unpacked .deb or AppIm
 - the interpreter's own licence and every notice in python/licenses match the pinned hashes;
 - nothing the `removed` list names (pip, Tcl/Tk, Berkeley DB, tests) is present;
 - the interpreter, run with an empty environment and isolated from user site-packages, imports what the companion's
-  converter imports (pxr, PIL) and the standard modules it relies on.
+  converter imports (lightusd, PIL) and the standard modules it relies on.
 """
 import hashlib
 import json
@@ -61,10 +61,10 @@ def main():
     present = sorted(str(p.relative_to(root)) for pattern in linux['python']['removed']['paths'] for p in root.glob(pattern))
     if present:
         raise SystemExit('Removed Python parts are present: ' + ', '.join(present))
-    probe = ('import json, sys, ssl, sqlite3, lzma, bz2, zlib, ctypes, PIL, PIL.Image\n'
-             'from pxr import Usd, UsdGeom, UsdShade, UsdUtils\n'
+    probe = ('import json, sys, ssl, sqlite3, lzma, bz2, zlib, ctypes, PIL, PIL.Image, lightusd\n'
+             '_ = (lightusd.Stage, lightusd.AssetResolver, lightusd.load)\n'
              'assert all(not p.startswith(sys.argv[1]) for p in sys.path), sys.path\n'
-             'print(json.dumps({"python": sys.version.split()[0], "pillow": PIL.__version__, "usd": Usd.GetVersion()}))')
+             'print(json.dumps({"python": sys.version.split()[0], "pillow": PIL.__version__, "usd": "lightusd-" + lightusd.__version__}))')
     with tempfile.TemporaryDirectory() as home:
         answered = subprocess.run([root / 'bin/python3', '-I', '-c', probe, home], env={'HOME': home, 'PATH': '/usr/bin:/bin'},
                                   check=True, capture_output=True, text=True).stdout.strip()

@@ -231,7 +231,7 @@ def main(argv=None):
     ap.add_argument("--work-dir", required=True)
     ap.add_argument("--out-dir", required=True, help="duplicate.obj is written here only when ready")
     ap.add_argument("--report", help="write JSON manifest here (default: stdout)")
-    ap.add_argument("--python", default=sys.executable, help="interpreter with usd-core for the converter")
+    ap.add_argument("--python", default=sys.executable, help="interpreter with lightusd for the converter")
     ap.add_argument("--build-volume", type=_volume, default=None, help="XxYxZ mm (default 256x256x256)")
     ap.add_argument("--max-vertices", type=int, default=DEFAULT_MAX_VERTICES)
     ap.add_argument("--max-triangles", type=int, default=DEFAULT_MAX_TRIANGLES)

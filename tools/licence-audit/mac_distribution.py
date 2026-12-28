@@ -128,7 +128,7 @@ def inventory_mac(root: Path, workspace: list[dict]) -> tuple[list[dict], list[d
             raise ValueError("Unsupported Mac distribution schema")
         components = manifest["components"]
         names = [c["name"] for c in components]
-        if sorted(names) != ["CPython standalone", "Node.js", "OpenUSD", "Pillow", "Sparkle"]:
+        if sorted(names) != ["CPython standalone", "LightUSD", "Node.js", "Pillow", "Sparkle"]:
             raise ValueError("Mac distribution must declare each runtime and framework exactly once")
         for component in components:
             name = component["name"]
@@ -190,8 +190,8 @@ def render_notices(root: Path, manifest: dict, records: list[dict]) -> str:
              "Pillow's complete wheel notice includes its native dependencies. The FreeType License",
              "option is selected. This software is based in part on the work of the FreeType Team.",
              "This software is based in part on the work of the Independent JPEG Group.",
-             "OpenUSD's complete wheel notice includes the Tomorrow Open Source Technology License 1.0",
-             "and its bundled third-party notices. Node's complete upstream licence includes its dependencies.", "",
+             "LightUSD's complete wheel notices include its Apache-2.0 licence and bundled third-party notices.",
+             "Node's complete upstream licence includes its dependencies.", "",
              "| Component | Version | Licence | Source |", "|---|---|---|---|"]
     for c in manifest["components"]:
         lines.append(f"| {c['name']} | {c['version']} | {c['licence']} | {c['sourceUrl']} |")
