@@ -14,8 +14,7 @@ import {acceptsGzip, addVaryAcceptEncoding, GZIP_MIN_BYTES, gzipStream, sendJson
 import type {RemoteScope} from '../remote-auth.js';
 import {InvalidAnswerError, InvalidCaptureCameraError, InvalidCaptureManifestError, InvalidStateError, passKind, projectStatus, type ObjectService} from './service.js';
 import {CameraUnavailableError, type CameraFrame} from '../printing/camera.js';
-import {CompanionSettingsPatchSchema, FitSchema, SizesAnswerSchema, type CaptureDeclaration, type ObjectStatus, type ProjectStatus} from '@scan-to-make/contracts/counterpart';
-import {z} from 'zod';
+import {CompanionSettingsPatchSchema, FitSchema, SizesAnswerSchema, type CaptureDeclaration, type ObjectStatus} from '@scan-to-make/contracts/counterpart';
 import {fitRequest} from './fit.js';
 import {askKind, closedByPrint} from './asks.js';
 import {withNotesOnce} from './notes.js';

@@ -542,7 +542,7 @@ export function ReconstructionReviewCard({
               })}
               <p>
                 Kept box:{" "}
-                {AXES.map((a, i) =>
+                {AXES.map((_a, i) =>
                   formatPreviewExtent(review, cropMax[i]! - cropMin[i]!),
                 ).join(" × ")}
               </p>

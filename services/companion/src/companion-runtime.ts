@@ -16,7 +16,7 @@ import { startCompanionServer } from './server.js';
 import { instanceName } from './bonjour.js';
 import { computerName, discoverAddresses, localHostName, macDisplayName } from './lan-addresses.js';
 import { RemoteAuthStore } from './remote-auth.js';
-import { createPrintHandoffServices, type PrintHandoffServices } from './print-handoff-http.js';
+import { createPrintHandoffServices } from './print-handoff-http.js';
 import { remoteDestinationsFor } from './remote-mcp-http.js';
 import { PrinterHandoffRunner, PrinterMcpClient, PrinterClientScope, PrinterSessionPool, printerHandoffConfigSchema, readPrinterHandoffConfig, toolResultJson } from '@scan-to-make/printer-handoff';
 import { PrinterDirectory } from './printing/directory.js';
