@@ -70,6 +70,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
+        // CI keeps only the console, so a failure has to say why there.
+        unitTests.all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
     }
     lint {
         // The shared test fixtures live outside this folder (packages/contracts/fixtures).
