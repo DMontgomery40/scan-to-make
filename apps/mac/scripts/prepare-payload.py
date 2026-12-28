@@ -168,5 +168,6 @@ with tempfile.TemporaryDirectory() as temporary:
     run(source / 'tools/linux-reconstruct/linux-reconstruct', 'check', '--mode', 'qualify',
         env={'HOME': str(work), 'PATH': '/usr/bin:/bin'})
     run(python, REPO / 'tools/licence-audit/mac_distribution.py', '--repo-root', REPO, '--payload', payload)
+    run(python, REPO / 'scripts/package_size_limits.py', 'mac-payload', payload)
     if (MAC / 'Payload').exists(): shutil.rmtree(MAC / 'Payload')
     shutil.move(str(payload), MAC / 'Payload')

@@ -13,6 +13,7 @@ on:
       - 'services/printer-handoff/**'
       - 'packages/contracts/**'
       - 'packages/CounterpartKit/Sources/CounterpartKit/Resources/Starters/**'
+      - 'scripts/package_size_limits.py'
       - '.github/workflows/companion.yml'
   push:
     branches: [main]
@@ -27,6 +28,7 @@ on:
       - 'services/printer-handoff/**'
       - 'packages/contracts/**'
       - 'packages/CounterpartKit/Sources/CounterpartKit/Resources/Starters/**'
+      - 'scripts/package_size_limits.py'
       - '.github/workflows/companion.yml'
 permissions:
   contents: read
