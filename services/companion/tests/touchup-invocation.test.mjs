@@ -352,7 +352,10 @@ test('a copy is made in the colours its photos show, and the code engine makes t
     const colours = rules.slice(rules.indexOf(`\n\n${S.colours}\n`)).split(/\n\n(?=\S)/)[1];
     assert.match(colours, /When the person leaves the colours up to you, match a copy to its original\. When its photos plainly show it made of more than one material or colour/, engine);
     assert.match(colours, /latest colour request takes priority over the photos and earlier passes/, engine);
-    assert.match(colours, /For one colour, keep the whole shape in one STL and omit the 3MF and the parts list/, engine);
+    assert.match(colours, /For one colour, keep a single-piece shape in one STL and omit the 3MF and the parts list/, engine);
+    if (engine === 'code') {
+      assert.match(colours, /multiple independent physical parts on one plate in one colour, return project_3mf\(materials=\["<MATERIAL>"\]\) when a material is declared \(or project_3mf\(\) otherwise\) with one add_part\(\.\.\., object="<unique part name>", filament=1\)/);
+    }
     assert.match(colours, /one part per colour/, engine);
     assert.match(colours, /distinct materials as separate colours.*identical RGB/, engine);
     assert.match(colours, /material family when requested or needed/, engine);

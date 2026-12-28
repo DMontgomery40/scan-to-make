@@ -718,9 +718,28 @@ export class PrinterHandoffRunner {
       throw new PrinterMcpError('slicer-report-unavailable', undefined, `Update ${packageLabel(this.#config.backend)} in Settings → Printers to print from Counterpart.`);
     const report = reused ? undefined : slicerReport(sliced?.structuredContent);
     if (report?.failed) { logSlicerRefusal(report); throw new PrinterMcpError('slicer-error', undefined, report.message); }
-    const slicerWarning = reused ? reused.slicerWarning : report?.message;
+    let slicerWarning = reused ? reused.slicerWarning : report?.message;
     await progress('inspecting');
     const inspection = await this.inspect(session, slicedPath, selection, local, input.preview === true, info?.capabilities.print3mf);
+    // Exact-artifact manufacturing report from inspect_print_file or confirm_temperatures covers reused/pre-sliced & G-code-only files too.
+    type MfgReportShape = {verdict?: string; summary?: string; findings?: {severity?: string; detail?: string; action?: string}[]};
+    const inspectedMfg =
+      (inspection?.result as {inspection?: {manufacturing_report?: MfgReportShape}} | undefined)?.inspection?.manufacturing_report
+      ?? (inspection?.result as {manufacturing_report?: MfgReportShape} | undefined)?.manufacturing_report;
+    if (inspectedMfg?.verdict === 'refused') {
+      throw new PrinterMcpError('slicer-error', undefined, inspectedMfg.summary || 'This sliced file has an unprintable floating extrusion.');
+    }
+    if (inspectedMfg?.verdict === 'review_required') {
+      const reviewItems = (inspectedMfg.findings ?? []).filter(f => f.severity === 'review_required' && f.detail);
+      const missingLines = reviewItems.length
+        ? reviewItems
+            .filter(f => !slicerWarning || !slicerWarning.includes(f.detail!))
+            .map(f => f.action ? `${f.detail} ${f.action}` : f.detail!)
+        : (inspectedMfg.summary && (!slicerWarning || !slicerWarning.includes(inspectedMfg.summary)) ? [inspectedMfg.summary] : []);
+      if (missingLines.length) {
+        slicerWarning = slicerWarning ? `${slicerWarning}\n${missingLines.join('\n')}` : missingLines.join('\n');
+      }
+    }
     // The MCP's reading of the exact file (inspect_print_file `sliced`): its plates, estimate and settings.
     const facts = slicedFacts(inspection?.result);
     // Either reading of a second plate counts: the file's plates or the ones the slicer says it sliced.
