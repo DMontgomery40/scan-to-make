@@ -172,7 +172,7 @@ struct FixtureMessages { mutating func removeAll() {} }
     var isObjectFlipped = false; var currentFeedback: [String] = []
     var messageList = FixtureMessages()
     enum CaptureMode { case object }; var captureMode = CaptureMode.object
-    var isSaveDraftEnabled = false; var tutorialPlayedOnce = false
+    var isSaveDraftEnabled = false
     var error: Swift.Error?; var evaluationWriteError: String?
     var state = ModelState.notSet { didSet { performStateTransition(from: oldValue, to: state) } }
     var events: [String] = []; var starts = 0; var completions = 0

@@ -923,7 +923,10 @@ class HomeLayoutTests {
         home()
         // Projects appear first when projects exist; starters live below them at the end of Home.
         compose.onNodeWithText("Stove gap filler").assertIsDisplayed()
-        compose.onNodeWithTag("home-list").performScrollToNode(hasText("Start with something useful"))
+        // They are read from the app's files once their place in the list is reached, so the first scroll can arrive early.
+        compose.waitUntil(5_000) {
+            runCatching { compose.onNodeWithTag("home-list").performScrollToNode(hasText("Start with something useful")) }.isSuccess
+        }
         compose.onNodeWithText("Start with something useful").assertExists()
         compose.onNodeWithTag("home-list").performScrollToNode(hasText("3D scan platform"))
         compose.onNodeWithText("3D scan platform").assertExists()

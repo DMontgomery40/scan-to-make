@@ -34,7 +34,6 @@
 		213D304F481D7D1350CD7CA1 /* LibraryFiller.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2453B70CE40FE4D5C3B071E7 /* LibraryFiller.swift */; };
 		24521B8B34C269E6B5A0F28A /* FilamentLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01FEB8949CCB485412FDFEA5 /* FilamentLibraryView.swift */; };
 		269E3E488DA512B46B982D3C /* PrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DB3E61A3AFC43FEDA78B362 /* PrimaryView.swift */; };
-		28BB7B45004C189F6684F0A4 /* ScanPasses-iPad-FixedHeight-2.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 90BDC8608CF3C935FD0A810C /* ScanPasses-iPad-FixedHeight-2.mp4 */; };
 		294DC83CF0B3ED9E064A1B0F /* FeedbackMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD8ABB3B1C441AA2F83873BF /* FeedbackMessages.swift */; };
 		29E907FDFE561C574DDE9FF9 /* FreeformCaptureFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7409C33F65503785E1072D6 /* FreeformCaptureFlow.swift */; };
 		2A4CCC26A0FE6891BFF77BF0 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 1CF24A1A23C137ADF38A2C45 /* LaunchScreen.storyboard */; };
@@ -42,7 +41,6 @@
 		2A929BEAFFD3030C188C14A3 /* MacSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AD28B8C6794C839BCDA98B9 /* MacSettings.swift */; };
 		2D2151DBEFFD33B117F83785 /* UntilProcessingCompleteFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FA017C87133CEB2F8143398 /* UntilProcessingCompleteFilter.swift */; };
 		34761B15F00CD724B92E34C1 /* CounterpartKit in Frameworks */ = {isa = PBXBuildFile; productRef = B64970C4EE97CD2E447F00E5 /* CounterpartKit */; };
-		34FC76684A72642813CF6EA3 /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = E6D13F2A86633F4FB30BD9CB /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */; };
 		38A279B8CC7BAFF042F50011 /* CounterpartApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09C0C6AF585976E2695DC983 /* CounterpartApp.swift */; };
 		397660EB412CA4FDCED48062 /* GuidedObjectCapture.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9D2907A997F1327C99EDBFE1 /* GuidedObjectCapture.framework */; };
 		3B8C86D96E40CFA0E3A89A66 /* CapturePrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEC1CB1BEA42C7C0DEC8500C /* CapturePrimaryView.swift */; };
@@ -50,7 +48,6 @@
 		3ED148F8FD2D8C058FF37C49 /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5882DB1849BF79794D593E7B /* Design.swift */; };
 		409469D34AC4D190993E6F60 /* ModelStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DE67E84E9BAB798590CFEE6 /* ModelStage.swift */; };
 		41C654A152BE5DF98BA5DA03 /* WhatsNewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 830E3A3834817D74D8BE96A1 /* WhatsNewView.swift */; };
-		424EF33DB939FB08D89CAE79 /* ScanPasses-iPhone-FixedHeight-2.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = E8387F4BCF55830449FB51CA /* ScanPasses-iPhone-FixedHeight-2.mp4 */; };
 		4365BA8A690868D5B00F9159 /* AppDataModel+Orbit.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BEA440CD42BB2FD917F9FEE /* AppDataModel+Orbit.swift */; };
 		43ED0BBAE889BCB9B1098C03 /* PrintSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14F78441601D6F6ECA5D0E42 /* PrintSheet.swift */; };
 		451618A3C2377383F4895633 /* AddPrinterView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E46B72D9936A00D3BCEB76B /* AddPrinterView.swift */; };
@@ -63,15 +60,12 @@
 		5353ABD77357EE49947D8D97 /* Fixtures.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD84D2AFBCE4D6A6AA2583E2 /* Fixtures.swift */; };
 		54B41807E6403360CEFF31EF /* FindYourMacView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5279E748BC72D18A9AB6030A /* FindYourMacView.swift */; };
 		5573661353F309EB71AB5A57 /* CounterpartWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C9B98A581AD8940E82DA9D6F /* CounterpartWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		569A773710F907BED1093E76 /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 8019B8C2DFCB98298CC19BAA /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */; };
 		59E8B59B2A2963442C6EE762 /* MobileActivities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACADAE858EFBB6362005544 /* MobileActivities.swift */; };
 		5CA799DC6C7B84CC87D76374 /* NativeCaptureCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94B999A5665CBF001C5AC9CC /* NativeCaptureCoordinator.swift */; };
 		5FBCC45C9150320FCEC6C698 /* PrintConfirm.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1F2F11831E109C8EF539549 /* PrintConfirm.swift */; };
 		6453F4EEE08D4E674E108CFB /* ProjectsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E61C749D5F1EADE65AE4DFB /* ProjectsStore.swift */; };
 		6D9C5EEB90E3D5CB3D7E75ED /* LaunchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30C8F1DB07E2FA648BB08A7F /* LaunchUITests.swift */; };
-		6EF67B69E2802B4EC8C9BE4A /* ScanTutorial-iPhone-Area.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = B3503A30A379B1423E074090 /* ScanTutorial-iPhone-Area.mp4 */; };
 		70CB3352849D93D2CD3488EA /* ProjectsRoot.swift in Sources */ = {isa = PBXBuildFile; fileRef = F70942A5A041BBA3161770EF /* ProjectsRoot.swift */; };
-		710A6B0114688842CF893B49 /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = C4A459858D6631CA227A164E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */; };
 		7A05ABF0127E4BBB53F77A5C /* CaptureFolderManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB0CBEF9ED82408AA61CE61A /* CaptureFolderManager.swift */; };
 		7BA5852D98AFEF1C8930C1FC /* Onboarding.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9835F23960CC5E6BC8DCA961 /* Onboarding.swift */; };
 		7DD07FDF0F842DDAD20D14AC /* PhotoSources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3984B4B77D3A7FACF67B75BC /* PhotoSources.swift */; };
@@ -83,18 +77,13 @@
 		8EACD047144D4EFC19731165 /* MacConnection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0B246D96705968A1DF938A /* MacConnection.swift */; };
 		8F26AFE65ED0BD6954AA6AFD /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668B7EE5735002D15D701BD0 /* AppModel.swift */; };
 		9149A5E4695FC1150681ABA3 /* FilamentSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6066EE29FBDC106A8B0F7219 /* FilamentSettings.swift */; };
-		93685534F09197BA1BCF8051 /* ScanPasses-iPad-FixedHeight-1.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 5C9ED6057C31B2020C3A594C /* ScanPasses-iPad-FixedHeight-1.mp4 */; };
 		96F891FA91F63A5140C34A44 /* ProjectGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5F943C12C1C232ED4DD0C4 /* ProjectGalleryView.swift */; };
 		97F29FD653425B6D574628EA /* ProgressBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E841C2B38AE2D69622809C0A /* ProgressBarView.swift */; };
-		9E228DCC3A050844AE21787B /* ScanPasses-iPhone-FixedHeight-3.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = F5B6C8A8F2EC960651BD9CA1 /* ScanPasses-iPhone-FixedHeight-3.mp4 */; };
-		9F0C179B8891D8B4CCA32931 /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = FF186480D5365063EF26C687 /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */; };
 		A76FADA1F330E00A3087BF5E /* HandheldDepthRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = F14EA6DBE40E129A8FD34A66 /* HandheldDepthRecorder.swift */; };
 		A84099C9B08CAD482E32B2CC /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9352BF4575650D407AC8EEF4 /* NotificationService.swift */; };
 		AC0A2C5E26F46ADB470C83F8 /* PrintStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 510069BB85EC1645E845D872 /* PrintStatus.swift */; };
 		AD50A761FCB76CF9CC0C29AE /* GuidedObjectCapture.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9D2907A997F1327C99EDBFE1 /* GuidedObjectCapture.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		B15E942B8EB2B262DE6FADC9 /* ScanTutorial-iPad-Area.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 72D780A8AF2666F5A12F293C /* ScanTutorial-iPad-Area.mp4 */; };
 		B1E297636604AF846BD0CF87 /* ConversationBubble.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70A7D0DBA9EE3A73FD25D09F /* ConversationBubble.swift */; };
-		B595B83E2CFD8903E41B6A11 /* ScanPasses-iPhone-FixedHeight-1.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = F011665A66F3AC69F266FC94 /* ScanPasses-iPhone-FixedHeight-1.mp4 */; };
 		B8BF4A410E764E9DE5970D5D /* AppDataModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = F75EABD59D72AFE6318BE2E8 /* AppDataModel.swift */; };
 		BA0F02ADB0934148886ED85D /* CounterpartKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9C3781E485F9980822ADA4B0 /* CounterpartKit */; };
 		BDB193C6E13C04A0DB41A061 /* PrintersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 835B280F8D54D99191129EA2 /* PrintersView.swift */; };
@@ -106,7 +95,6 @@
 		CEA335799263D564121C819A /* PrintingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E83FA80CCD9E3C6EC327839 /* PrintingView.swift */; };
 		D1C66B3221D527AB6B54458C /* DuoWorkspaceUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97162A0B3CDED03AA840FD07 /* DuoWorkspaceUITests.swift */; };
 		D5158848C8163F8E67E6FB0C /* example-fit.stl in Resources */ = {isa = PBXBuildFile; fileRef = BEBD9320D217A2B678AF82E3 /* example-fit.stl */; };
-		D5AF02B6011FFF964AB4F778 /* ScanPasses-iPad-FixedHeight-3.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 25F7609A135C8EE6DB3F8655 /* ScanPasses-iPad-FixedHeight-3.mp4 */; };
 		D9F42C48F12F167BBB36C746 /* FoldLight.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78F6456B1E49AF3F364AC880 /* FoldLight.swift */; };
 		E1C0DC46EDF7E1A1A126B96B /* ReconstructionPrimaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D886630D48544F53D4F3EBB /* ReconstructionPrimaryView.swift */; };
 		E205031EBCD129F3566C6B31 /* FilamentAndPlateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABC29A31A24A6920E7C85F33 /* FilamentAndPlateTests.swift */; };
@@ -201,7 +189,6 @@
 		1CF24A1A23C137ADF38A2C45 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		1E61C749D5F1EADE65AE4DFB /* ProjectsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsStore.swift; sourceTree = "<group>"; };
 		2453B70CE40FE4D5C3B071E7 /* LibraryFiller.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryFiller.swift; sourceTree = "<group>"; };
-		25F7609A135C8EE6DB3F8655 /* ScanPasses-iPad-FixedHeight-3.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPad-FixedHeight-3.mp4"; sourceTree = "<group>"; };
 		2D4CA906C988EDF604286EEE /* ProjectImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectImages.swift; sourceTree = "<group>"; };
 		30C8F1DB07E2FA648BB08A7F /* LaunchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchUITests.swift; sourceTree = "<group>"; };
 		3984B4B77D3A7FACF67B75BC /* PhotoSources.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSources.swift; sourceTree = "<group>"; };
@@ -223,17 +210,14 @@
 		586EDFD70C34B0EBC02B0A04 /* PrintActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintActivityWidget.swift; sourceTree = "<group>"; };
 		5882DB1849BF79794D593E7B /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
 		5ACADAE858EFBB6362005544 /* MobileActivities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileActivities.swift; sourceTree = "<group>"; };
-		5C9ED6057C31B2020C3A594C /* ScanPasses-iPad-FixedHeight-1.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPad-FixedHeight-1.mp4"; sourceTree = "<group>"; };
 		5CB3C16A5015E911EF835644 /* ScanToMake.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = ScanToMake.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		6066EE29FBDC106A8B0F7219 /* FilamentSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilamentSettings.swift; sourceTree = "<group>"; };
 		668B7EE5735002D15D701BD0 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		6A063F0AF1467023BC266CD3 /* QRScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QRScanner.swift; sourceTree = "<group>"; };
 		6E83FA80CCD9E3C6EC327839 /* PrintingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintingView.swift; sourceTree = "<group>"; };
 		70A7D0DBA9EE3A73FD25D09F /* ConversationBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationBubble.swift; sourceTree = "<group>"; };
-		72D780A8AF2666F5A12F293C /* ScanTutorial-iPad-Area.mp4 */ = {isa = PBXFileReference; path = "ScanTutorial-iPad-Area.mp4"; sourceTree = "<group>"; };
 		78F6456B1E49AF3F364AC880 /* FoldLight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FoldLight.swift; sourceTree = "<group>"; };
 		7C0B246D96705968A1DF938A /* MacConnection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConnection.swift; sourceTree = "<group>"; };
-		8019B8C2DFCB98298CC19BAA /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPhone-FixedHeight-unflippable-low.mp4"; sourceTree = "<group>"; };
 		830E3A3834817D74D8BE96A1 /* WhatsNewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhatsNewView.swift; sourceTree = "<group>"; };
 		835B280F8D54D99191129EA2 /* PrintersView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintersView.swift; sourceTree = "<group>"; };
 		8552441AB54E2F389FDC741F /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
@@ -242,7 +226,6 @@
 		8D886630D48544F53D4F3EBB /* ReconstructionPrimaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReconstructionPrimaryView.swift; sourceTree = "<group>"; };
 		8DE67E84E9BAB798590CFEE6 /* ModelStage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelStage.swift; sourceTree = "<group>"; };
 		8E8C629A04150986650F52AB /* FreeformCaptureOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeformCaptureOverlay.swift; sourceTree = "<group>"; };
-		90BDC8608CF3C935FD0A810C /* ScanPasses-iPad-FixedHeight-2.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPad-FixedHeight-2.mp4"; sourceTree = "<group>"; };
 		9352BF4575650D407AC8EEF4 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		94B999A5665CBF001C5AC9CC /* NativeCaptureCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCaptureCoordinator.swift; sourceTree = "<group>"; };
 		97162A0B3CDED03AA840FD07 /* DuoWorkspaceUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DuoWorkspaceUITests.swift; sourceTree = "<group>"; };
@@ -253,14 +236,12 @@
 		9F3E533A0189E34B9FA18B0C /* Images.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Images.xcassets; sourceTree = "<group>"; };
 		A85058EDC491CA2A28BDA599 /* FeedbackView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackView.swift; sourceTree = "<group>"; };
 		ABC29A31A24A6920E7C85F33 /* FilamentAndPlateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilamentAndPlateTests.swift; sourceTree = "<group>"; };
-		B3503A30A379B1423E074090 /* ScanTutorial-iPhone-Area.mp4 */ = {isa = PBXFileReference; path = "ScanTutorial-iPhone-Area.mp4"; sourceTree = "<group>"; };
 		B853771AAFFE9BF14BB4AC13 /* TimedMessageList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimedMessageList.swift; sourceTree = "<group>"; };
 		BB6F1E4471FB2873747B61B6 /* NativeCaptureDraftStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCaptureDraftStore.swift; sourceTree = "<group>"; };
 		BD84D2AFBCE4D6A6AA2583E2 /* Fixtures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fixtures.swift; sourceTree = "<group>"; };
 		BD8ABB3B1C441AA2F83873BF /* FeedbackMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedbackMessages.swift; sourceTree = "<group>"; };
 		BEBD9320D217A2B678AF82E3 /* example-fit.stl */ = {isa = PBXFileReference; path = "example-fit.stl"; sourceTree = "<group>"; };
 		BF67534B4F8E592BEB399549 /* LibrarySettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySettings.swift; sourceTree = "<group>"; };
-		C4A459858D6631CA227A164E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPad-FixedHeight-unflippable-low.mp4"; sourceTree = "<group>"; };
 		C9B98A581AD8940E82DA9D6F /* CounterpartWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = CounterpartWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		CB0CBEF9ED82408AA61CE61A /* CaptureFolderManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFolderManager.swift; sourceTree = "<group>"; };
 		CFEE621E7C7B88738E9C985B /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
@@ -271,21 +252,16 @@
 		E0E1BC6DF676254261850DAB /* CounterpartNotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CounterpartNotificationService.entitlements; sourceTree = "<group>"; };
 		E18DE1728EDA573CA4AEDB22 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = THIRD_PARTY_NOTICES.md; sourceTree = "<group>"; };
 		E6C0A3E312E6994E4DA04B9B /* ActivityPictures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityPictures.swift; sourceTree = "<group>"; };
-		E6D13F2A86633F4FB30BD9CB /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPad-FixedHeight-unflippable-high.mp4"; sourceTree = "<group>"; };
-		E8387F4BCF55830449FB51CA /* ScanPasses-iPhone-FixedHeight-2.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPhone-FixedHeight-2.mp4"; sourceTree = "<group>"; };
 		E841C2B38AE2D69622809C0A /* ProgressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressBarView.swift; sourceTree = "<group>"; };
 		EBCFAFBD33747C304862AC24 /* CounterpartKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = CounterpartKit; path = ../../../packages/CounterpartKit; sourceTree = SOURCE_ROOT; };
 		ED64475EDD04E226538AB4A1 /* AppTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppTests.swift; sourceTree = "<group>"; };
-		F011665A66F3AC69F266FC94 /* ScanPasses-iPhone-FixedHeight-1.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPhone-FixedHeight-1.mp4"; sourceTree = "<group>"; };
 		F14EA6DBE40E129A8FD34A66 /* HandheldDepthRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandheldDepthRecorder.swift; sourceTree = "<group>"; };
 		F1F2F11831E109C8EF539549 /* PrintConfirm.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrintConfirm.swift; sourceTree = "<group>"; };
 		F3CA28C4E4604B8027F493BD /* ModelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelView.swift; sourceTree = "<group>"; };
-		F5B6C8A8F2EC960651BD9CA1 /* ScanPasses-iPhone-FixedHeight-3.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPhone-FixedHeight-3.mp4"; sourceTree = "<group>"; };
 		F70942A5A041BBA3161770EF /* ProjectsRoot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsRoot.swift; sourceTree = "<group>"; };
 		F7409C33F65503785E1072D6 /* FreeformCaptureFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FreeformCaptureFlow.swift; sourceTree = "<group>"; };
 		F75EABD59D72AFE6318BE2E8 /* AppDataModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDataModel.swift; sourceTree = "<group>"; };
 		FCE242966FF14140A8FD3AA7 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		FF186480D5365063EF26C687 /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */ = {isa = PBXFileReference; path = "ScanPasses-iPhone-FixedHeight-unflippable-high.mp4"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -355,7 +331,6 @@
 				F7409C33F65503785E1072D6 /* FreeformCaptureFlow.swift */,
 				B853771AAFFE9BF14BB4AC13 /* TimedMessageList.swift */,
 				4FA017C87133CEB2F8143398 /* UntilProcessingCompleteFilter.swift */,
-				9E955C3FD67423CDADC1414A /* Resources */,
 				DC728A95CCD90186B582583E /* Views */,
 			);
 			path = GuidedCaptureSample;
@@ -484,25 +459,6 @@
 				830E3A3834817D74D8BE96A1 /* WhatsNewView.swift */,
 			);
 			path = Screens;
-			sourceTree = "<group>";
-		};
-		9E955C3FD67423CDADC1414A /* Resources */ = {
-			isa = PBXGroup;
-			children = (
-				5C9ED6057C31B2020C3A594C /* ScanPasses-iPad-FixedHeight-1.mp4 */,
-				90BDC8608CF3C935FD0A810C /* ScanPasses-iPad-FixedHeight-2.mp4 */,
-				25F7609A135C8EE6DB3F8655 /* ScanPasses-iPad-FixedHeight-3.mp4 */,
-				E6D13F2A86633F4FB30BD9CB /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 */,
-				C4A459858D6631CA227A164E /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 */,
-				F011665A66F3AC69F266FC94 /* ScanPasses-iPhone-FixedHeight-1.mp4 */,
-				E8387F4BCF55830449FB51CA /* ScanPasses-iPhone-FixedHeight-2.mp4 */,
-				F5B6C8A8F2EC960651BD9CA1 /* ScanPasses-iPhone-FixedHeight-3.mp4 */,
-				FF186480D5365063EF26C687 /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 */,
-				8019B8C2DFCB98298CC19BAA /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 */,
-				72D780A8AF2666F5A12F293C /* ScanTutorial-iPad-Area.mp4 */,
-				B3503A30A379B1423E074090 /* ScanTutorial-iPhone-Area.mp4 */,
-			);
-			path = Resources;
 			sourceTree = "<group>";
 		};
 		AE1B5476D2820809F3C57C20 /* ScanToMakeUITests */ = {
@@ -789,18 +745,6 @@
 				53440DCB3AC6D40D1B9C74BC /* Images.xcassets in Resources */,
 				2A4CCC26A0FE6891BFF77BF0 /* LaunchScreen.storyboard in Resources */,
 				176F46A2163B9E73E9346BF7 /* PrivacyInfo.xcprivacy in Resources */,
-				93685534F09197BA1BCF8051 /* ScanPasses-iPad-FixedHeight-1.mp4 in Resources */,
-				28BB7B45004C189F6684F0A4 /* ScanPasses-iPad-FixedHeight-2.mp4 in Resources */,
-				D5AF02B6011FFF964AB4F778 /* ScanPasses-iPad-FixedHeight-3.mp4 in Resources */,
-				34FC76684A72642813CF6EA3 /* ScanPasses-iPad-FixedHeight-unflippable-high.mp4 in Resources */,
-				710A6B0114688842CF893B49 /* ScanPasses-iPad-FixedHeight-unflippable-low.mp4 in Resources */,
-				B595B83E2CFD8903E41B6A11 /* ScanPasses-iPhone-FixedHeight-1.mp4 in Resources */,
-				424EF33DB939FB08D89CAE79 /* ScanPasses-iPhone-FixedHeight-2.mp4 in Resources */,
-				9E228DCC3A050844AE21787B /* ScanPasses-iPhone-FixedHeight-3.mp4 in Resources */,
-				9F0C179B8891D8B4CCA32931 /* ScanPasses-iPhone-FixedHeight-unflippable-high.mp4 in Resources */,
-				569A773710F907BED1093E76 /* ScanPasses-iPhone-FixedHeight-unflippable-low.mp4 in Resources */,
-				B15E942B8EB2B262DE6FADC9 /* ScanTutorial-iPad-Area.mp4 in Resources */,
-				6EF67B69E2802B4EC8C9BE4A /* ScanTutorial-iPhone-Area.mp4 in Resources */,
 				FEFECBCA1C89BAE9757BEF3D /* THIRD_PARTY_NOTICES.md in Resources */,
 				8963AD76E6AF168A7BCCEFDF /* en.lproj in Resources */,
 				D5158848C8163F8E67E6FB0C /* example-fit.stl in Resources */,
