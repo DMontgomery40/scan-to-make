@@ -78,7 +78,7 @@ final class ProjectWordsTests: XCTestCase {
         p.passes.append(.init(startedAtMs: 3))
         for update in 4...20 {
             p.updatedAtMs = Double(update)
-            p.progress = "Working on the model in Blender."
+            p.progress = "Working on the model."
             p.passes[1].activityCount = update
             XCTAssertEqual(p.mediaVersion, original, "progress must not invalidate unchanged model/render files")
         }
@@ -148,7 +148,7 @@ final class ProjectWordsTests: XCTestCase {
         XCTAssertEqual(ProjectWords(ready(["state": "printing"])).status, "Preparing print…")
         XCTAssertEqual(ProjectWords(ready(["state": "printing"])).actions, [])
         XCTAssertEqual(ProjectWords(ready(["state": "failed", "failure": "x", "print": ["bundleId": "b", "uncertain": true]])).actions, [.printChecked, .correct])
-        XCTAssertEqual(ProjectWords(project(["state": "failed", "failure": "Blender is not open on your Mac."])).actions, [.retry, .correct])
+        XCTAssertEqual(ProjectWords(project(["state": "failed", "failure": "The design engine stopped. Try again."])).actions, [.retry, .correct])
         XCTAssertEqual(ProjectWords(project(["scan": "scan.usdz"])).actions, [.finishSending])
         XCTAssertTrue(ProjectWords(ready(["state": "printing"])).busy)
         XCTAssertFalse(ProjectWords(ready()).busy)
@@ -368,7 +368,7 @@ final class ProjectWordsTests: XCTestCase {
     func testWorkProgressFromStagesAndEstimate() throws {
         let now = Date(timeIntervalSince1970: 1_761_990_300)
         let p = project(["state": "touching-up", "passes": [["startedAtMs": 1_761_990_150_000,
-            "stages": [["id": "preparing", "words": "Getting Blender ready", "startedAtMs": 1_761_990_150_000, "endedAtMs": 1_761_990_160_000, "typicalSec": 12],
+            "stages": [["id": "preparing", "words": "Getting the design engine ready", "startedAtMs": 1_761_990_150_000, "endedAtMs": 1_761_990_160_000, "typicalSec": 12],
                        ["id": "working", "words": "Matching your photos", "startedAtMs": 1_761_990_160_000, "typicalSec": 240]],
             "estimate": ["remainingSec": 220, "endsAtMs": 1_761_990_420_000]]]])
         let work = WorkProgress(p, now: now)

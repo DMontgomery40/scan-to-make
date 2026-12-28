@@ -239,18 +239,6 @@ final class CompanionClientTests: XCTestCase {
         XCTAssertEqual(fake.calls.count, 3, "invalid tokens never leave the phone")
     }
 
-    func testBlenderActionsUseMatchingMethodsAndDecodeTheCompanionStatus() async throws {
-        let fake = FakeTransport { _, _ in json(200, ["blender": ["state": "restart-needed", "message": "Restart Blender when your work is saved.", "canUpdate": false]]) }
-        let mac = try client(fake)
-        for action in [BlenderAddonStatus.Action.status, .check, .update] {
-            let status = try await mac.blenderAddon(action)
-            XCTAssertEqual(status.state, "restart-needed")
-            XCTAssertFalse(status.canUpdate)
-        }
-        XCTAssertEqual(fake.calls.map { $0.request.httpMethod }, ["GET", "POST", "POST"])
-        XCTAssertEqual(fake.calls.map { $0.request.url?.path }, ["/v1/blender", "/v1/blender/check", "/v1/blender/update"])
-    }
-
     /// The code design engine's row: read with the settings, and Set Up, which the computer starts.
     func testTheCodeDesignEngineRowReadsTheSettingsAndSetsUpOnTheComputer() async throws {
         let ready = ["state": "not-set-up", "message": "Not set up yet.", "server": "bambu-printer-mcp", "canSetUp": true,
@@ -482,7 +470,7 @@ final class CompanionClientTests: XCTestCase {
     func testProjectPreferencesAndDuplicateUseTheSharedCompanionContract() async throws {
         let id = "0b6f0f43-7c35-4b8a-9a3c-8f0b4c4b2a11"
         let object: [String: Any] = ["id": id, "createdAtMs": 1, "updatedAtMs": 2, "state": "ready", "photos": [], "passes": [],
-            "settings": ["status": "not-printed", "archived": false, "printDefaults": ["quality": "fine", "copies": 3], "designEngine": "blender", "notifications": "problems"]]
+            "settings": ["status": "not-printed", "archived": false, "printDefaults": ["quality": "fine", "copies": 3], "designEngine": "fusion", "notifications": "problems"]]
         let fake = FakeTransport { _, _ in json(200, ["object": object]) }
         let c = try client(fake)
         let saved = try await c.setProjectSettings(id, ["printDefaults": .object(["quality": .string("fine"), "copies": .number(3)])])

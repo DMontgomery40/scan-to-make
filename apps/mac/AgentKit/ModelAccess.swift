@@ -115,7 +115,7 @@ public enum ModelWorkerEnvironment {
             selected = saved.choice; secret = saved.secret
             env = try trustedEnvironment()
         } else {
-            let allowed = Set(["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_SCAN_BLENDER", "SCAN_TO_MAKE_CAPTURE_PYTHON"])
+            let allowed = Set(["HOME", "PATH", "TMPDIR", "LANG", "SCAN_TO_MAKE_CLAUDE_PATH", "SCAN_TO_MAKE_CODEX_PATH", "SCAN_TO_MAKE_ANTIGRAVITY_PATH", "SCAN_TO_MAKE_CAPTURE_PYTHON"])
             env = base.filter { allowed.contains($0.key) }
             if choice == .claudeCode || choice == .codexCLI {
                 for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR"] { env[key] = base[key] }

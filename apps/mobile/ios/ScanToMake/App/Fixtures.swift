@@ -763,8 +763,8 @@ enum Fixtures {
                                                                        "endedAt": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2900 * 60))]]],
             ["id": ids.failed, "createdAtMs": ago(20), "updatedAtMs": ago(4), "state": "failed", "title": "Crochet potato", "instructions": potatoRequest,
              "scan": "scan.usdz", "photos": [], "capture": ["potato.jpg"],
-             "failure": "Blender closed on your Mac during the touch-up, before the stitches were restored. Open Blender on your Mac, then try again. Your scan and photos are kept.",
-             "passes": [["startedAtMs": ago(10), "endedAtMs": ago(4), "status": "failed", "summary": "blender_mcp_call · connection closed", "activityCount": 3,
+             "failure": "The design engine stopped during the touch-up, before the stitches were restored. Try again. Your scan and photos are kept.",
+             "passes": [["startedAtMs": ago(10), "endedAtMs": ago(4), "status": "failed", "summary": "cad_run · stopped", "activityCount": 3,
                          "stages": [["id": "preparing", "words": "Got your scan", "startedAtMs": ago(10), "endedAtMs": ago(9), "typicalSec": 30],
                                     ["id": "preparing", "words": "Filled the gaps", "startedAtMs": ago(9), "endedAtMs": ago(6), "typicalSec": 150],
                                     ["id": "working", "words": "Matching your photos", "startedAtMs": ago(6), "typicalSec": 300]]]]],
@@ -1616,8 +1616,8 @@ struct FixtureTransport: HTTPTransport {
                 return json(["activity": [
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 60_000, "kind": "message", "text": "Photo 3 shows stitches on the left side the scan smoothed over. Restoring them there only."],
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 50_000, "kind": "tool", "text": "look  photo-3.jpg  left side, stitch rows"],
-                    ["atMs": Date().timeIntervalSince1970 * 1000 - 40_000, "kind": "tool", "text": "blender  select_region  left_side  (1,412 faces)"],
-                    ["atMs": Date().timeIntervalSince1970 * 1000 - 30_000, "kind": "tool", "text": "blender  sculpt  draw_sharp  strength 0.25"],
+                    ["atMs": Date().timeIntervalSince1970 * 1000 - 40_000, "kind": "tool", "text": "cad_run  select left side  (1,412 faces)"],
+                    ["atMs": Date().timeIntervalSince1970 * 1000 - 30_000, "kind": "tool", "text": "cad_run  restore stitches  0.8 mm deep"],
                     ["atMs": Date().timeIntervalSince1970 * 1000 - 20_000, "kind": "tool", "text": "render  front, left  → compare with photo 3"],
                 ]])
             }

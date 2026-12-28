@@ -246,7 +246,7 @@
           "status": "failed"
         }
       ],
-      "failure": "Blender stopped."
+      "failure": "The app stopped."
     },
     "retry": false,
     "checkedPrint": false,
@@ -272,11 +272,11 @@
           "words": "Stopped before it finished"
         }
       ],
-      "failure": "Blender stopped.",
+      "failure": "The app stopped.",
       "canRetryCleanup": false,
       "status": {
         "phase": "failed",
-        "text": "Blender stopped.",
+        "text": "The app stopped.",
         "symbol": "exclamationmark.triangle",
         "tint": "red"
       },

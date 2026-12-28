@@ -234,7 +234,7 @@ final class ObjectWordsTests: XCTestCase {
     }
 
     func testAFailureOffersTheWayBack() {
-        XCTAssertEqual(object(["scan": "scan.usdz", "state": "failed", "failure": "Blender is not open on your Mac."]).words.actions, [.retry, .correct])
+        XCTAssertEqual(object(["scan": "scan.usdz", "state": "failed", "failure": "The design engine stopped. Try again."]).words.actions, [.retry, .correct])
         XCTAssertEqual(ready(["state": "failed", "failure": "The printer is busy."]).words.actions, [.print, .correct])
         XCTAssertEqual(ready(["state": "failed", "failure": "The printer is busy."]).words.group, .needsYou)
     }

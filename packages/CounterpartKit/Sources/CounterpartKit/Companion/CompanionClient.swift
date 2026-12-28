@@ -125,7 +125,6 @@ public final class CompanionClient: @unchecked Sendable {
         switch method {
         case "GET":
             if path == "/v1/printers/mcps" { return "projects:read" }
-            if path == "/v1/blender" { return "projects:read" }
             if is_("/v1/objects(?:/printers)?") || is_(one) || is_(one + "/passes/(0|[1-9][0-9]{0,15})/activity") { return "projects:read" }
             if is_("/healthz") { return "generation:health" }
             if is_("/v1/events") || is_("/v1/settings") || is_("/v1/settings/cad") || is_("/v1/devices") || path == "/v1/filaments" || path == "/v1/filaments/presets" { return "projects:read" }
@@ -147,7 +146,6 @@ public final class CompanionClient: @unchecked Sendable {
             // The Mac also checks printing (`printer-handoff:use`); every phone pairing has both.
             if is_("/v1/objects/printers/[A-Za-z0-9_-]+/(route|mcp)") || path == "/v1/filaments" { return "projects:write" }
         case "POST":
-            if is_("/v1/blender/(check|update)") { return "projects:write" }
             if is_("/v1/objects") || path == "/v1/objects/plate" || is_(one + "/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-manifest|capture-depth)") { return "captures:import" }
             if is_(one + "/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)") { return "printer-handoff:use" }
             if is_("/v1/devices/live-activity-tokens") { return "projects:write" }
@@ -340,8 +338,8 @@ public final class CompanionClient: @unchecked Sendable {
 
     public func list() async throws -> [Project] { try await request("GET", "/v1/objects", as: Many.self, timeout: 10).objects }
     public func get(_ id: String) async throws -> Project { try await request("GET", "/v1/objects/\(id)", as: One.self, timeout: 10).object }
-    /// Creates a project. `kind` is `fit` (make something that fits) or `copy` (copy what you scanned); the
-    /// Mac uses Blender for a copy and may use Fusion for a fit. Without it the Mac infers it (a scan means copy).
+    /// Creates a project. `kind` is `fit` (make something that fits) or `copy` (copy what you scanned). Without it the
+    /// Mac infers it (a scan means copy).
     public func addStarter(_ starter: StarterProject) async throws -> Project {
         try await request("POST", "/v1/objects", json: ["starterId": starter.id], as: One.self).object
     }
@@ -794,13 +792,6 @@ public final class CompanionClient: @unchecked Sendable {
 
     private struct UpdateReply: Decodable { var update: MCPUpdate }
     /// Updates a printer MCP on the Mac. `fresh` installs a fresh copy when the install couldn't be told.
-    public func blenderAddon(_ action: BlenderAddonStatus.Action = .status) async throws -> BlenderAddonStatus {
-        struct Reply: Decodable { let blender: BlenderAddonStatus }
-        let path = action == .status ? "/v1/blender" : "/v1/blender/" + action.rawValue
-        let response = try await send(action == .status ? "GET" : "POST", path, body: action == .status ? nil : Data("{}".utf8)).checked(path: path)
-        return try JSONDecoder().decode(Reply.self, from: response.body).blender
-    }
-
     public func updateMCP(_ mcpId: String, fresh: Bool = false) async throws -> MCPUpdate {
         let id = mcpId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-_."))) ?? mcpId
         return try await request("POST", "/v1/printers/mcp/\(id)/update", json: fresh ? ["fresh": true] : [:], as: UpdateReply.self).update

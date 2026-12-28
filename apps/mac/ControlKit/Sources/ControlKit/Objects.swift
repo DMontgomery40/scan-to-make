@@ -368,10 +368,9 @@ public extension Project {
     var folderURL: URL? { directory.flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil } }
     /// The current model: exactly what will print (an STL, or a multi-part model's 3MF).
     var modelURL: URL? { current.flatMap { file($0.model) } }
-    /// What Open in Blender sends. Blender imports STL, so a design whose model is a
-    /// multi-colour 3MF opens its merged mesh, saved beside the 3MF — never the 3MF itself.
-    /// Nil when there is no STL to open (a published 3MF), so the action can say so honestly.
-    var blenderModelURL: URL? {
+    /// The current model as one STL: the model itself, or the merged mesh saved beside a multi-colour 3MF.
+    /// Nil when there is neither (a published 3MF).
+    var mergedMeshURL: URL? {
         guard let url = modelURL else { return nil }
         if url.pathExtension.lowercased() == "stl" { return url }
         return file("current/model.stl").flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
@@ -927,11 +926,6 @@ public extension PrintSettings {
 }
 
 public extension ControlClient {
-    func blenderAddon(_ action: BlenderAddonStatus.Action = .status) async throws -> BlenderAddonStatus {
-        struct Reply: Decodable { let blender: BlenderAddonStatus }
-        let reply: Reply = try await call("blender." + action.rawValue)
-        return reply.blender
-    }
     /// The code design engine's row: `cad.status` reads the printer MCP's cad_status; `cad.setup` starts its
     /// cad_setup and returns at once, and the row follows its progress with `cad.status`.
     func codeEngine(_ action: CodeEngineStatus.Action = .status) async throws -> CodeEngineStatus? {

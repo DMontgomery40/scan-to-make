@@ -70,7 +70,7 @@ try {
   await writeFile(join(output,'device.json'),JSON.stringify(credential),{mode:0o600,flag:'wx'});
   await wire('/healthz',200);
   const projectId=`smoke-${randomUUID()}`;
-  const project={formatVersion:'0.2.0',id:projectId,revision:1,brief:{object:'Captured object',context:'Companion acceptance',addition:'Inspect cleanup'},fit:null,preview:null,acceptedArtifact:null};
+  const project={formatVersion:'0.2.0',id:projectId,revision:1,brief:{object:'Captured object',context:'Companion acceptance',addition:'Import check'},fit:null,preview:null,acceptedArtifact:null};
   const projectPath=`/v1/saved-projects/${projectId}`;
   const saved=await wire(projectPath,201,{method:'PUT',headers:{'content-type':'application/json','if-none-match':'*'},body:JSON.stringify(project)});
   const etag=saved.headers.get('etag');assert.ok(etag);await saved.arrayBuffer();
@@ -81,33 +81,7 @@ try {
   const originalBytes=Buffer.from(await original.arrayBuffer());
   assert.equal(sha(originalBytes),sha(capture));
   assert.equal(original.headers.get('x-content-sha256'),sha(capture));
-  const created=await (await wire(`${capturePath}/scan-processing?projectRevision=1`,202,{method:'POST',headers:{...headers,'content-type':'application/json'},body:'{}'})).json();
-  let job=created.job;
-  const jobPath=`${capturePath}/scan-processing/${job.jobId}`;
-  const deadline=Date.now()+660_000;
-  while(job.status==='queued'||job.status==='running') {
-    assert.ok(Date.now()<deadline,'Processing exceeded acceptance deadline');
-    await delay(1500);
-    job=(await (await wire(`${jobPath}?projectRevision=1`,200,{headers})).json()).job;
-  }
-  await writeFile(join(output,'job.json'),JSON.stringify(job,null,2),{mode:0o600,flag:'wx'});
-  assert.equal(job.status,'succeeded');
-  for(const kind of ['repair','measure','render']) assert.equal(job.stages.find(s=>s.kind===kind)?.status,'succeeded',kind);
-  assert.equal(job.measuredPrincipalExtentsMm.length,3);
-  assert.ok(job.measuredPrincipalExtentsMm.every(n=>Number.isFinite(n)&&n>0));
-  const names=['repaired.stl','repaired.obj','report.json','pos_x.png','pos_y.png','pos_z.png','neg_x.png','neg_y.png','neg_z.png','iso_pp.png','iso_np.png','iso_nn.png','iso_pn.png'];
-  for(const name of names) {
-    const response=await wire(`${jobPath}/artifacts/${name}?projectRevision=1`,200,{headers});
-    const bytes=Buffer.from(await response.arrayBuffer());
-    const identity=job.artifacts[name];assert.ok(identity);
-    assert.equal(bytes.length,identity.byteLength);
-    assert.equal(sha(bytes),identity.sha256);
-    assert.equal(response.headers.get('x-content-sha256'),identity.sha256);
-    assert.equal(Number(response.headers.get('content-length')),bytes.length);
-    if(name.endsWith('.png')) assert.equal(bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
-    await writeFile(join(output,name),bytes,{mode:0o600,flag:'wx'});
-  }
-  const summary={deviceId:credential.deviceId,projectId,captureId:imported.captureId,jobId:job.jobId,sourceSha256:sha(capture),measuredPrincipalExtentsMm:job.measuredPrincipalExtentsMm,verifiedArtifacts:names.length};
+  const summary={deviceId:credential.deviceId,projectId,captureId:imported.captureId,sourceSha256:sha(capture)};
   await writeFile(join(output,'summary.json'),JSON.stringify(summary,null,2),{mode:0o600,flag:'wx'});
   console.log(JSON.stringify(summary,null,2));
 } catch(error) {

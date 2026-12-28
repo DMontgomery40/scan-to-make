@@ -1,6 +1,6 @@
 # Companion
 
-The companion runs on the user's own computer. It receives LiDAR captures and close-up stills from the phone, converts captures to meshes and runs scan cleanup (`tools/scan-repair`) as retained jobs. With the optional printer-handoff configuration it can also hand a clean mesh to the operator-installed [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp) or [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server) for slicing and printing, relaying that server's confirmations to the phone (see Printer handoff below).
+The companion runs on the user's own computer. It receives LiDAR captures and close-up stills from the phone, converts captures to meshes, and has the printer MCP's own design engine design parts and touch up scans. With the optional printer-handoff configuration it can also hand a clean mesh to the operator-installed [bambu-printer-mcp](https://github.com/DMontgomery40/bambu-printer-mcp) or [mcp-3D-printer-server](https://github.com/DMontgomery40/mcp-3D-printer-server) for slicing and printing, relaying that server's confirmations to the phone (see Printer handoff below).
 
 ```sh
 npm ci --prefix packages/contracts --ignore-scripts
@@ -10,7 +10,7 @@ npm ci --prefix services/companion --ignore-scripts
 npm test --prefix services/companion
 ```
 
-On a Mac with Python 3.12, run `scripts/test-companion-mac.sh` after the npm installs. It installs the pinned USD and image packages in a temporary virtual environment and removes it on exit. Set `CI_LOCAL_PYTHON_3_12` to use a specific Python executable. By default local tests leave desktop applications alone. To run the legacy Blender integration tests on macOS, explicitly set `CAPTURE_TEST_BLENDER` to the absolute path of a Blender 5.0.1 executable. Linux CI continues to use its pinned copy.
+On a Mac with Python 3.12, run `scripts/test-companion-mac.sh` after the npm installs. It installs the pinned USD and image packages in a temporary virtual environment and removes it on exit. Set `CI_LOCAL_PYTHON_3_12` to use a specific Python executable.
 
 ## Run the listener
 
@@ -24,9 +24,8 @@ npm run serve --prefix services/companion
 | --- | --- |
 | `SCAN_TO_MAKE_REMOTE_AUTH_DIR` | Paired LAN TLS or private Serve authentication (below) |
 | `SCAN_TO_MAKE_CAPTURE_DIR` | Saved-project sync, capture import and detail stills; requires authentication |
-| `SCAN_TO_MAKE_CAPTURE_PYTHON` | The Python 3.12 environment with `lightusd==1.0.0` used for conversion and cleanup |
-| `SCAN_TO_MAKE_CONVERT_PYTHON` | Overrides it for conversion alone. The Mac and Linux apps set it to the Python they ship, so an environment kept from an older release still runs that release's repair tools without having to read scans |
-| `SCAN_TO_MAKE_SCAN_REPAIR_TOOL`, `SCAN_TO_MAKE_SCAN_BLENDER` | Scan processing (see [SCAN-PROCESSING.md](SCAN-PROCESSING.md)) |
+| `SCAN_TO_MAKE_CAPTURE_PYTHON` | The Python 3.12 environment with `lightusd==1.0.0` used for conversion |
+| `SCAN_TO_MAKE_CONVERT_PYTHON` | Overrides it for conversion alone. The Mac and Linux apps set it to the Python they ship, so an environment kept from an older release never has to read scans |
 | `SCAN_TO_MAKE_PRINTER_HANDOFF_CONFIG`, `SCAN_TO_MAKE_PRINTER_HANDOFF_DIR` | Printer handoff bundles and elicitation relay (below); both required together, and authentication |
 
 ## Existing LAN or VPN transport
@@ -233,13 +232,6 @@ the storage layout, the four routes (`POST`/`GET` collection, `GET`/`DELETE`
 one still), the 25 MiB and 24-per-capture limits, and error codes.
 
 
-## Retained scan processing
-
-Host-configured capture import, Blender repair, close-up advice, correction,
-measurement and ten canonical views run as one preview-only capture job. See
-[SCAN-PROCESSING.md](SCAN-PROCESSING.md) for configuration, routes, retention,
-resource bounds and tests.
-
 ## Printer software copies and updates
 
 | Route | Device scope | Result |
@@ -296,172 +288,3 @@ Check the printer before preparing another handoff. Pre-call failures and declin
 confirmations remain `failed` and retryable. A successful retry clears its old
 failure code. `printed` with a failure code means dispatch succeeded but saving
 outputs failed; it is also not retryable.
-
-
-### Textured scan result downloads
-
-Successful jobs expose a model bundle without changing the existing job artifact
-record (older phone clients accept only its fixed artifact names):
-
-- `GET /v1/saved-projects/:project/captures/:capture/scan-processing/:job/model-assets?projectRevision=N`
-  returns `{model: ScanModelAssets}` from `@scan-to-make/contracts/scan-processing`.
-- `GET .../:job/model-assets/:name?projectRevision=N` returns a declared file with
-  `Content-Type` and `X-Content-SHA256`.
-
-Both require `captures:read` and the saved project's current `If-Match` ETag.
-`model.entrypoint` is `repaired.obj`; `model.files` lists each basename, SHA-256,
-byte length and MIME type. Download and verify **all** files into the same local
-folder before presenting the OBJ: `mesh.mtl`, `mesh_basecolor_N.png` and optional
-`mesh_normal_N.png` are its
-relative dependencies. The manifest is retained inside hash-bound `report.json`;
-every request verifies the complete dependency graph. Missing or changed assets
-return 422, never an apparently successful partial textured model. Old untextured
-jobs expose an OBJ-only bundle. A failed job exposes no model bundle.
-
-### Make printable
-
-After correction (or the visual pick), the production cleanup runner calls
-`runMakePrintable` through a supervised local CLI. It snapshots the chosen
-millimetre bundle, runs an exact self-union without moving the model, fills open
-boundaries without moving captured vertices, and exports one closed manifold.
-Disconnected parts, remaining intersections or exterior/bounds changes above
-0.05 mm produce a diagnostic-only blocked result. No voxel remesh, smoothing,
-rescaling, orientation or invented connecting solid is used.
-
-This calls **bambu-printer-mcp**: `blender_mcp_status` discovers the private
-headless adapter, `blender_mcp_call` runs the UV-aware Blender operation, and
-`get_stl_info` independently checks the resulting STL. Every call uses a fresh
-factory-startup Blender; it cannot affect the user's open scene. The existing
-job supervisor owns cancellation, deadlines and descendant cleanup.
-`bambu-printer-mcp` must be installed on the trusted host PATH (the companion
-installers already install it). No printer connection or credentials are needed.
-
-The upstream `merge_vertices` operation welds STL vertices, which does not union
-overlapping solids. Its `blender_mcp_edit_model` helper performs exact unions but
-imports/exports STL only, so this textured operation uses the documented general
-Blender route. `extend_stl_base` translates geometry and adds a rectangular base;
-it cannot satisfy the unchanged-frame/surface requirement. `lay_flat` and
-`slice_stl` remain in printer handoff.
-
-`printable.json` is the commit marker and is embedded in the correction report
-as `makePrintable`. It records exact input/output hashes, topology, exterior
-samples, unchanged-frame checks, inferred fill area, per-shell signed boundary
-volume contributions and sampled thin regions. Boundary contributions are an
-additive volume accounting method, not independent closed regional volumes.
-Thickness samples are diagnostic, not a guaranteed minimum or nozzle-specific
-printability test. Prior AI trimming is not silently reconstructed: its evidence
-must be compared with the capture/photos before accepting the chosen result.
-
-The picked result's own base colour, normal maps and numeric PBR material values
-are retained. All texture references use hash-verified canonical basenames;
-capture import retains its narrower converter grammar. A pre-existing watertight,
-non-intersecting single shell keeps its exact OBJ bytes.
-
-Integration entry point: `runMakePrintable({input, output, hashes, bambu,
-blender, python, signal})`, where directories/executables are absolute trusted
-host paths and `output` must be fresh. `input/corrected.obj` and its material
-closure are in millimetres. A `ready` result provides `outputs`; `blocked` provides
-diagnostics only. The CLI accepts a private config-file path with those fields
-except `signal`. Chosen-attempt normalization belongs before this step and final
-measurement/rendering after it.
-
-A correction with no geometry edits exports the repaired millimetre OBJ unchanged,
-including UVs and material bindings. Edits export retained per-corner UVs and the
-original material files; loss of the captured UV layer makes export fail. Both the
-repair-only runner and full cleanup pipeline stage and publish texture files.
-Render PNGs remain geometry inspection views; the model bundle carries the texture.
-
-The make-printable Blender worker (`scan_printable.py`) and repair core are resolved beside the configured `SCAN_TO_MAKE_SCAN_REPAIR_TOOL`, in the independent cleanup installation. They are not part of the Mac app payload. The direct `runMakePrintable` interface takes that absolute `repairTool` path too.
-
-### Size after cleanup
-
-With AI enabled, cleanup also makes a separate, optional maker-size lookup using
-the configured model access and the pristine scan/photos (stills have already
-been normalized for EXIF orientation). The lookup asks the model to identify the
-exact product variant and open the manufacturer's published specifications. It
-must return no suggestion for ambiguous products or unavailable sources. The
-model's identification and source remain a suggestion for the user to check;
-the companion validates the output shape, not the truth of a web page.
-
-`GET /v1/saved-projects/:project/captures/:capture/scan-processing/:job/maker-size?projectRevision=N`
-uses `captures:read` and the same project `If-Match` precondition as model
-downloads. It returns `{jobId, baseModelSha256, proposal}`. `proposal` is null
-for AI-off, older jobs, or a failed/ambiguous lookup; otherwise it follows
-`@scan-to-make/contracts/maker-size`:
-
-```json
-{
-  "productName": "AirPods Pro 2 charging case (USB-C)",
-  "makerName": "Apple",
-  "dimensionsMm": {"length": 60.6, "width": 45.2, "height": 21.7},
-  "sourceUrl": "https://support.apple.com/en-us/111834",
-  "confidence": 0.92
-}
-```
-
-Confidence is the model's estimate, not a calibrated probability. The proposal
-is retained in the hash-verified correction report, bound to the completed job
-and its final STL, and survives make-printable. Legacy job JSON stays unchanged.
-The lookup reserves two minutes within the existing AI job deadline and never
-calls a mesh-editing or sizing tool. Lookup failures leave cleanup successful;
-cancellation still cancels the job.
-
-Only after the user's acceptance should the phone POST `/size`, using the
-proposal's `makerName` as `source.name`, `sourceUrl`, `dimensionsMm`, the returned
-`baseModelSha256` as `expectedModelSha256`, and the current size revision from
-GET `/size`. Dismissal needs no size request. The existing per-side ±5% limit
-still applies. The lookup never calls `scale_stl`; acceptance uses the existing
-bambu-printer-mcp size path described below.
-
-`@scan-to-make/contracts/model-size` defines the size contract. Length, width and
-height identify the original completed model's longest, middle and shortest
-oriented-box edges. They are never re-sorted after an edit. Every choice scales
-that original model, so successive changes do not compound.
-
-`GET` and `POST /v1/saved-projects/:project/captures/:capture/scan-processing/:job/size?projectRevision=N`
-require the current project `If-Match` ETag. Reads use `captures:read`, writes use
-`captures:import`. POST takes a strict JSON body:
-
-```json
-{
-  "expectedModelSha256": "<completed repaired.stl SHA-256>",
-  "expectedSizeRevision": 0,
-  "source": {"kind": "maker", "name": "Apple", "sourceUrl": "https://support.apple.com/en-us/111834"},
-  "dimensionsMm": {"length": 60.6, "width": 45.2, "height": 21.7}
-}
-```
-
-The alternative sources are `{"kind":"measured","edge":"width","mm":45.2}`
-and `{"kind":"scanned"}`; neither accepts `dimensionsMm`. Maker choices apply
-independent factors, each within inclusive 0.95–1.05. A refusal returns 422,
-`maker-size-out-of-range`, and the attributed message: “Your scan is too far from
-Apple's size to fix safely. Scan again, or keep the scanned size.” A measurement
-applies one uniform factor. Scanned restores the original dimensions and carries
-`uncertaintyMm: 2` (estimated “± about 2 mm”); other sources return null, meaning
-unknown uncertainty. The source URL is provenance only and is never fetched.
-
-Both methods return `{size}` with `schema`, `jobId`, `revision`, `source`,
-`baseModelSha256`, `scannedDimensionsMm`, actual `dimensionsMm`, `scaleFactors`,
-`uncertaintyMm`, `artifact` and `transform`. Revision zero defaults to scanned,
-with null artifact/transform. A successful POST publishes a new immutable STL
-`artifact: {id, sha256, byteLength, mediaType}`. Download it at
-`.../:job/size/artifacts/:id?projectRevision=N` with the same read preconditions.
-Choices survive restart; artifacts and metadata are verified on reopen. A stale
-source hash, revision or competing save returns 409; read the current choice
-before explicitly submitting again. A lost response can have committed, so do
-not automatically replay a mutation.
-
-The companion calls Bambu MCP `get_stl_info`, `rotate_stl` when the recorded box
-frame needs applying, then `scale_stl` and `get_stl_info` again. It verifies the
-exported dimensions within 0.01 mm (or one part per million for larger models),
-face count and unchanged source hash. The existing Bambu handoff process config
-is reused; otherwise the installed `bambu-printer-mcp` executable is resolved
-from the trusted host PATH. MCP intermediates are private and discarded. No
-cleanup job is repeated and legacy job JSON stays unchanged.
-
-For textured display, keep the job's `/model-assets` bundle and apply the returned
-transform to its millimetre coordinates:
-`p_result = scaleFactors * (rotation * (p_source - centreMm) + centreMm)`.
-The STL is the downloadable resized model; the transform preserves the original
-texture coordinates for viewers. The phone must save only a successfully
-accepted size, restore it with GET, and pass its artifact to the print handoff.

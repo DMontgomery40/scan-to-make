@@ -10,7 +10,7 @@ import Darwin
 /// every file), the login item that gives Fusion `FUSION_MCP_PORT`, and its own `FUSION_MCP_*` settings. This app
 /// asks it, renders the answer and then asks Fusion itself (`fusion_mcp_status`).
 enum FusionSetup {
-    /// The add-in's port, off Blender's 9876, for the ping that tells "reopen Fusion" from "update the MCP".
+    /// The add-in's port, for the ping that tells "reopen Fusion" from "update the MCP".
     static let port = "9877"
     /// Autodesk's page for Fusion's free personal-use download.
     static let download = URL(string: "https://www.autodesk.com/products/fusion-360/personal")!

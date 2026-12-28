@@ -27,34 +27,19 @@ app references to GPL tool folders are unchanged. GPL/LGPL/AGPL, unknown and
 non-commercial runtime licences remain denied. There is no broad exception for
 code that happens to run as a subprocess.
 
-## External cleanup workers (L06)
+## What is left out
 
-The GPL-3.0-or-later `tools/scan-repair` and `tools/scan-correct` sources stay in
-the independent companion installation. The Mac app does not copy or download
-them. The `pillow-heif` 1.8.1 wheel is also excluded: its wheel notice declares
-GPLv2 binaries and LGPLv3 libheif/libde265, despite the wrapper's BSD-3-Clause
-metadata. A new app-owned installation therefore needs separately installed
-cleanup workers to provide repair/correction. Capture conversion still works
-with the two approved wheels.
+The `pillow-heif` 1.8.1 wheel is excluded: its wheel notice declares GPLv2
+binaries and LGPLv3 libheif/libde265, despite the wrapper's BSD-3-Clause
+metadata. Capture conversion works with the two approved wheels. Bambu's
+proprietary networking plug-in is never included here.
 
-The user-run [independent worker installer](../../deploy/companion/README.md#independent-workers-for-the-signed-counterpart-mac-app)
-can provision those workers from an exact local source commit into a separate
-private directory, using an existing Python 3.12 and Blender 5.0.1. It retains
-worker source/licenses and wheel download receipts, qualifies the existing
-HEIC/network-isolation/cleanup tests, and optionally attaches only their paths to
-the app's `companion.env`. It does not modify the app payload or install another
-companion service. The legacy full companion installer remains a different path.
+Designs and scan touch-up run in the printer MCP's own design engine, which the
+MCP installs in its own folder.
 
-Blender is not bundled or fetched by this app. An existing worker installation
-can invoke the unmodified Blender CLI in a separate process, matching PRD L06.
-The independently installed worker's licence/source obligations remain with that
-distribution. Bambu's proprietary networking plug-in is never included here.
-
-Migration records only explicit worker executable paths from the legacy
-launcher's quoted exports, without evaluating it or copying credentials. It
-retains the external Python environment and old release, so existing cleanup
-capability is not silently replaced with the smaller app payload. These paths
-can also be set explicitly in `companion.env`.
+Migration records only the Python path from the legacy launcher's quoted
+exports, without evaluating it or copying credentials. It can also be set
+explicitly in `companion.env`.
 
 ## Reproduce the checks
 

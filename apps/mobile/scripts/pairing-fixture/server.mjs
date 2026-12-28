@@ -170,7 +170,7 @@ if (captureEnabled || stillsProcessingEnabled) {
 }
 // Objects (KAN-204): a real object service whose touch-up is a fixture that
 // writes a known model and render, so the phone's objects bridge can be
-// proven end to end without Claude, Blender or a printer.
+// proven end to end without Claude, a design engine or a printer.
 let objects;
 if (process.env.SCAN_OBJECTS_FIXTURE === '1') {
   const { ObjectStore } = await import(

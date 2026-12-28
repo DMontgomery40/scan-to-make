@@ -69,12 +69,6 @@ Fixtures are generated programmatically with `lightusd` (`make_fixtures.py`) as 
 
 Additional synthetic textured USDC packages test indexed seams, all five UV interpolation modes, inherited material/UV data, connected UV-name interfaces, reflected winding, concave triangulation, omitted-hole corner offsets, multiple meshes/material resets, PNG byte identity, JPEG pixel identity, all output/dependency hashes and repeatability. Invalid UV/image/asset inputs and failures on later meshes write no new assets. No private captures are used.
 
-An optional Blender 5.0.1 integration check imports the serialized OBJ/MTL/PNG and verifies the UV loop count and linked 2×2 texture:
-
-```sh
-BLENDER=$HOME/opt/blender-5.0.1/blender .venv/bin/python -m unittest discover -s tools/capture-mesh-convert/tests -v
-```
-
 The supported graph and UV conventions follow the [OpenUSD Preview Surface specification](https://openusd.org/dev/spec_usdpreviewsurface.html) and [primvar interpolation rules](https://openusd.org/dev/user_guides/primvars.html).
 
-CI: the capture-tools workflow installs pinned `lightusd` and Pillow and runs the converter and downstream suites, including texture regressions. Texture tests skip explicitly if Pillow is absent locally; the Blender import test skips explicitly if `BLENDER` is unset. Run the full command above with pinned Blender to include the serialized import check.
+CI: the capture-tools workflow installs pinned `lightusd` and Pillow and runs the converter and downstream suites, including texture regressions. Texture tests skip explicitly if Pillow is absent locally.

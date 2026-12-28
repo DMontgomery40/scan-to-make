@@ -51,7 +51,7 @@ public struct CodeEngineSettingsSection: View {
     }
     private var footer: String {
         let server = status?.server ?? "your printer MCP"
-        return "Designs new parts and cleans up scans as a script, without opening Blender or Fusion, and a later change starts from that script. It runs inside \(server) on your computer; Set Up downloads it there. Printing an existing model or reprinting never needs it."
+        return "Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside \(server) on your computer; Set Up downloads it there. Printing an existing model or reprinting never needs it."
     }
     private func setUp() { action = .setup; revision += 1 }
     @MainActor private func run() async {

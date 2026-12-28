@@ -286,11 +286,7 @@
       "GPL-3.0-only",
       "GPL-3.0-or-later"
     ],
-    "folders": [
-      "tools/ai-tweak-judge",
-      "tools/scan-correct",
-      "tools/scan-repair"
-    ]
+    "folders": []
   },
   "schemaVersion": 1,
   "verifiedCocoaPodsSpecs": [

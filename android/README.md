@@ -175,7 +175,7 @@ Not verified (needs a real phone and the Mac):
 - No general 3D model viewer: the project shows the Mac's renders (PNG). The one turnable model is the
   reconstruction review preview, which exists so the person can check the actual rebuilt mesh before answering.
 - No live camera stream: Printing shows a camera snapshot every 3 s (the snapshot route every companion has).
-- Blender/Fusion setup, AI model settings and the device list still need Android settings UI.
+- Fusion setup, AI model settings and the device list still need Android settings UI.
 - No widgets or Live-Activity equivalent beyond the ongoing "Following your Mac" notification.
 - No iCloud pairing (Android can't read the owner's iCloud); QR, link and nearby pairing only.
 - Queued changes while the Mac is working (iOS `CorrectionQueue`) aren't kept; send the change after the pass ends.

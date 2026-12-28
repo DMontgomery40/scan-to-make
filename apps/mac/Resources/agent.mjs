@@ -32,11 +32,6 @@ if (existsSync(join(state, 'tls/cert.pem'))) {
   env.SCAN_TO_MAKE_LAN_TLS_CERT = join(state, 'tls/cert.pem');
   env.SCAN_TO_MAKE_LAN_TLS_KEY = join(state, 'tls/key.pem');
 }
-// Optional cleanup workers are installed independently, never bundled/downloaded
-// by this app. Preserve explicit paths from the existing launcher's environment.
-for (const key of ['BLENDER','SCAN_TO_MAKE_SCAN_BLENDER','SCAN_TO_MAKE_SCAN_REPAIR_TOOL','SCAN_TO_MAKE_SCAN_CORRECT_TOOL']) {
-  if (!env[key] && legacy.workerEnvironment?.[key]) env[key] = legacy.workerEnvironment[key];
-}
 const cli = join(source,'services/companion/dist/remote-auth-cli.js');
 
 /** An executable file. Symlinks are kept as is: Claude's updater repoints ~/.local/bin/claude at each version. */

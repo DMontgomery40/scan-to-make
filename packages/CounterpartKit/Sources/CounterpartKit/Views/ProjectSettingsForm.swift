@@ -78,12 +78,11 @@ public struct ProjectSettingsForm: View {
                 } header: { Text("Project") } footer: { Text("Changes are saved on your Mac and shared with your other devices.") }
                 printDefaults
                 Section("Design") {
-                    // The printer MCP's code design engine when it's set up, otherwise Blender.
+                    // Automatic is the printer MCP's own design engine.
                     if copy { LabeledContent("Design engine", value: "Automatic") }
                     else {
-                        Picker("Design engine", selection: Binding(get: { project.settings?.designEngine ?? "auto" }, set: { patch(["designEngine": .string($0)]) })) {
+                        Picker("Design engine", selection: Binding(get: { project.settings?.designEngine == "fusion" ? "fusion" : "auto" }, set: { patch(["designEngine": .string($0)]) })) {
                             Text("Automatic").tag("auto")
-                            Text("Blender").tag("blender")
                             if context?.fusionAvailable == true || project.settings?.designEngine == "fusion" { Text("Fusion").tag("fusion") }
                         }
                         if context?.fusionAvailable != true { Text("Set up Fusion in app Settings to use it for this project's next changes.").font(.caption).foregroundStyle(.secondary) }

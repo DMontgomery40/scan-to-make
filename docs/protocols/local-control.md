@@ -47,11 +47,10 @@ Rows sort by `(kind, job ID)` with a cursor bound to the project filter. Each pa
 
 ### Doors
 
-`door` is `finder`, `blender`, `bambu-studio` or `orca`. Requests accept IDs, never executable names, commands or arbitrary file paths. The companion prepares a verified local target; `ControlClient.openDoor` performs the native reveal/open on the Mac.
+`door` is `finder`, `bambu-studio` or `orca`. Requests accept IDs, never executable names, commands or arbitrary file paths. The companion prepares a verified local target; `ControlClient.openDoor` performs the native reveal/open on the Mac.
 
 - A project Finder door reveals its most recently imported retained capture at the current revision. A project without a capture returns `unavailable`.
 - A handoff Finder door reveals its validated bundle. Bambu Studio/Orca require exactly one retained, hash-verified `.3mf` artifact. The companion never invokes a slicer to fabricate one.
-- Blender requires exactly one retained, verified `.blend` artifact in a handoff. Existing cleanup OBJ files are **not** presented as editable `.blend` files. Project editing/import/watch behavior belongs to MAC-7; until its prepared artifact exists, the door returns `unavailable`.
 - Desktop open doors return a fresh editable copy under `<parent of auth directory>/door-copies/open-*/`, with a private directory and mode `0600` file. The bytes are verified before copying. Saving in the editor cannot invalidate the retained bundle or jobs index. Copies remain for the user to save or remove; no automatic re-import or deletion is performed.
 - A missing desktop application returns `ControlClientError.unavailable`; no alternate application or shell command is tried. Handoff `projectRevision` is `null` because the manifest has no project association.
 

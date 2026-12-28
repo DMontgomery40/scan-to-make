@@ -151,7 +151,7 @@ def _create_allowed_repo_fixture(root: Path, site_packages: Path) -> Path:
         },
         "isolatedGplTools": {
             "allowedLicences": ["GPL-3.0-only", "GPL-3.0-or-later"],
-            "folders": ["tools/scan-repair"],
+            "folders": ["tools/isolated-gpl"],
         },
         "verifiedCocoaPodsSpecs": [],
         "exemptions": [],
@@ -340,11 +340,11 @@ COCOAPODS: 1.15.2
         top_level="geom_kernel",
     )
 
-    # Isolated GPL-3.0-or-later headless Blender server tool
-    _write_text(root / "tools" / "scan-repair" / "LICENSE", GPL3_TEXT)
+    # Isolated GPL-3.0-or-later server tool
+    _write_text(root / "tools" / "isolated-gpl" / "LICENSE", GPL3_TEXT)
     _write_text(
-        root / "tools" / "scan-repair" / "repair.py",
-        "# SPDX-License-Identifier: GPL-3.0-or-later\nimport bpy\nimport numpy\n",
+        root / "tools" / "isolated-gpl" / "helper.py",
+        "# SPDX-License-Identifier: GPL-3.0-or-later\nimport json\n",
     )
 
     return policy_path
@@ -638,7 +638,7 @@ COCOAPODS: 1.15.2
             # Import isolated GPL server tool from apps/mobile
             _write_text(
                 repo / "apps" / "mobile" / "src" / "illegalImport.ts",
-                'import { runRepair } from "../../../tools/scan-repair/repair";\nexport { runRepair };\n',
+                'import { runHelper } from "../../../tools/isolated-gpl/helper";\nexport { runHelper };\n',
             )
             # Also add an unlisted GPL tool folder not in isolatedGplTools.folders
             _write_text(repo / "tools" / "unlisted-gpl" / "LICENSE", GPL3_TEXT)
@@ -647,7 +647,7 @@ COCOAPODS: 1.15.2
             report = audit.run_audit(repo, policy_path, python_paths=[site])
             self.assertFalse(report["ok"])
             violation_codes = {(v["code"], v["name"], v["scope"]) for v in report["violations"]}
-            self.assertIn(("gpl-tool-imported-by-app", "tools/scan-repair", "app"), violation_codes)
+            self.assertIn(("gpl-tool-imported-by-app", "tools/isolated-gpl", "app"), violation_codes)
             self.assertIn(("unisolated-gpl-tool", "tools/unlisted-gpl", "server"), violation_codes)
 
     def test_third_party_notices_generation_and_staleness_check(self) -> None:

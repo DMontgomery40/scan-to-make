@@ -33,7 +33,7 @@ private func forEachTriangle(count: Int, vertexCount: Int, index: (Int) -> Int, 
 }
 
 /// Writes every triangle of a model (USDZ, USD, OBJ) as a binary STL the way a project's models are kept: millimetres,
-/// Z up, centred on the origin and resting on z = 0, as the touch-up's Blender export leaves them.
+/// Z up, centred on the origin and resting on z = 0, as a finished model is saved.
 ///
 /// PhotogrammetrySession writes its models in metres (`metersPerUnit = 1`) with Y up, and an STL has no units:
 /// slicers and the printer MCPs read millimetres with Z up. Y-up becomes Z-up by turning (x, y, z) into (x, −z, y), a

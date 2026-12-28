@@ -92,7 +92,6 @@ class CompanionClient(
         private val PATCH_SETTINGS = Pattern("$ONE/settings")
         private val DELETE_DEVICE = Pattern("/v1/devices/[^/]+")
         private val PUT_SCAN = Pattern("$ONE/scan")
-        private val POST_BLENDER = Pattern("/v1/blender/(check|update)")
         private val POST_IMPORT = Pattern("$ONE/(start|cancel-pass|duplicate|make-from-scan|locate|corrections|closeup|model|ask|plate-selection|photos|capture|capture-depth|capture-camera|reconstruction)")
         private val POST_PRINT = Pattern("$ONE/(print|printer|print-confirmation|estimate|print/pause|print/resume|print/cancel)")
         private val POST_SETTINGS_ACTION = Pattern("/v1/settings/(ai/test|fusion/setup|cad/setup)")
@@ -108,7 +107,7 @@ class CompanionClient(
         fun scope(method: String, path: String): String? {
             when (method) {
                 "GET" -> {
-                    if (path == "/v1/printers/mcps" || path == "/v1/blender") return "projects:read"
+                    if (path == "/v1/printers/mcps") return "projects:read"
                     if (path == "/v1/objects" || path == "/v1/objects/printers" || ONE_PATTERN.matches(path) || GET_PASS_ACTIVITY.matches(path)) return "projects:read"
                     if (path == "/healthz") return "generation:health"
                     if (path == "/v1/events" || path == "/v1/settings" || path == "/v1/settings/cad" || path == "/v1/devices") return "projects:read"
@@ -134,7 +133,6 @@ class CompanionClient(
                 }
                 "POST" -> {
                     if (path == "/v1/filaments/identify" || path == "/v1/filaments/import" || PRINTER_SLOT.matches(path)) return "projects:write"
-                    if (POST_BLENDER.matches(path)) return "projects:write"
                     if (path == "/v1/objects" || POST_IMPORT.matches(path)) return "captures:import"
                     // Print Together needs printing too (`printer-handoff:use`): [makePlate] checks it before sending.
                     if (path == "/v1/objects/plate") return "captures:import"

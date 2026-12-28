@@ -309,7 +309,7 @@ fun SettingsScreen(back: () -> Unit, pairAgain: () -> Unit, openPrinters: () -> 
                             finally { settingUpCodeEngine = false }
                         }
                     }
-                    Text("Designs new parts and cleans up scans as a script, without opening Blender or Fusion, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer; Set Up downloads it there. Printing an existing model never needs it.",
+                    Text("Designs new parts and cleans up scans as a script, and a later change starts from that script. It runs inside ${cad["server"].str ?: "your printer MCP"} on your computer; Set Up downloads it there. Printing an existing model never needs it.",
                         color = Palette.secondary, fontSize = 12.sp)
                 } }
             }

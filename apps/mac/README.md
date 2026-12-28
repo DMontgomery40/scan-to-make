@@ -8,7 +8,7 @@ SwiftUI scenes only:
   RealityKit, full height on the dark stage (orbit and zoom with the system camera controls), with the state in a
   glass capsule, the size, one glass card for what the Mac needs or is doing, and a glass bar with **Ask for
   changes…** (it takes dropped photos when the companion has `objectsCreate`) and **Print…**. The toolbar has
-  Open in Blender, Open in Slicer, Show in Finder, New Project and the Inspector (Request, Activity, Print).
+  Open in Slicer, Show in Finder, New Project and the Inspector (Request, Activity, Print).
 - `Window` "Add a Phone" (`pairing`): the pairing QR; on first run, once a phone connects, it becomes setup (the
   AI choice).
 - `Settings`, and `MenuBarExtra(.window)` for the popover.
@@ -139,13 +139,10 @@ the pinned Sparkle revision and every production npm dependency. Packaging also
 checks the actual wheel set, tool directories and pruned npm packages before
 signing. See [distribution details](DISTRIBUTION.md).
 
-Fresh app-owned installations provide pairing and capture conversion. The GPL
-cleanup workers and the `pillow-heif` binary wheel are not bundled or downloaded.
-Cleanup requires an independently installed worker setup. Migration retains the
-existing worker Python, repair/correction and Blender paths; it does not remove
-the old release containing those workers. Explicit paths in `companion.env`
-override migrated paths. Blender remains an unmodified external CLI process,
-consistent with PRD L06; the app never downloads or links Blender.
+Fresh app-owned installations provide pairing and capture conversion. The
+`pillow-heif` binary wheel is not bundled or downloaded. Designs and scan
+touch-up run in the printer MCP's own design engine. Migration keeps only the
+old installation's Python; a path in `companion.env` overrides it.
 
 ## Existing installations and isolation
 

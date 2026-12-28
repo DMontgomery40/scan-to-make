@@ -24,8 +24,6 @@ struct MainWindow: View {
     @State private var editorError: String?
     /// An opened file New Project can't use, named (`ObjectsModel.refusal`).
     @State private var openRefusal: String?
-    /// "Opened in Blender", for a moment.
-    @State private var editorNote: String?
     @State private var showingWhatsNew = false
 
     var body: some View {
@@ -101,13 +99,6 @@ struct MainWindow: View {
                  : "Its scan, photos and model are removed from this Mac. This can’t be undone.")
         }
         .modifier(StopPrintDialog(stopping: $stopping, model: model))
-        .overlay(alignment: .top) {
-            if let editorNote {
-                Label(editorNote, systemImage: "checkmark.circle.fill").font(.callout.weight(.medium))
-                    .padding(.horizontal, 14).padding(.vertical, 8).glassEffect(.regular, in: .capsule).padding(.top, 12)
-                    .transition(.opacity)
-            }
-        }
         .alert("Couldn’t Open the Model", isPresented: Binding(get: { editorError != nil }, set: { if !$0 { editorError = nil } })) {
             Button("OK", role: .cancel) { editorError = nil }
         } message: { Text(editorError ?? "") }
@@ -178,8 +169,6 @@ struct MainWindow: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         let model3D = model.selected?.modelURL
         ToolbarItemGroup {
-            Button { open(.blender) } label: { Label("Open in Blender", systemImage: "cube") }
-                .help("Open in Blender").disabled(model3D == nil)
             Menu {
                 Button("Bambu Studio") { open(.bambu) }
                 Button("OrcaSlicer") { open(.orca) }
@@ -207,24 +196,6 @@ struct MainWindow: View {
 
     private func open(_ editor: ModelEditor) {
         guard let object = model.selected else { return }
-        if editor == .blender {
-            // Blender imports STL: a multi-colour design opens its merged mesh, and a
-            // published 3MF (which has none) says so instead of sending Blender a 3MF.
-            guard let source = object.blenderModelURL else {
-                if object.modelURL != nil { editorError = "Blender can’t open this 3MF. Open it in a slicer instead, or use Show in Finder." }
-                return
-            }
-            Task {
-                switch await ModelEditor.openInBlender(source) {
-                case .success(let note):
-                    withAnimation { editorNote = note }
-                    try? await Task.sleep(for: .seconds(2.5))
-                    withAnimation { editorNote = nil }
-                case .failure(let problem): editorError = problem.text
-                }
-            }
-            return
-        }
         guard let source = object.modelURL else { return }
         if let problem = ModelEditor.open(source, in: editor) { editorError = problem }
     }
@@ -432,61 +403,7 @@ struct ProjectThumbnail: View {
 // MARK: - Opening the model in another app
 
 enum ModelEditor {
-    case bambu, orca, blender, other
-
-    struct Problem: Error { let text: String }
-    static let blenderId = "org.blenderfoundation.blender"
-
-    /// Open in Blender: never a new Blender per click, and at most one that Counterpart started. The Blender
-    /// Counterpart started for editing, while it is open, imports from its inbox; otherwise one starts, watching the
-    /// inbox, and later clicks reuse it. Any other Blender (the person's own, or the companion's touch-up Blender
-    /// during a pass) is never sent anything: this one is then its own instance. The copy keeps the project's own
-    /// file untouched.
-    @MainActor static func openInBlender(_ source: URL) async -> Result<String, Problem> {
-        let workspace = NSWorkspace.shared
-        guard let application = workspace.urlForApplication(withBundleIdentifier: blenderId) else {
-            return .failure(Problem(text: "Blender isn’t on this Mac. Install it, or choose a slicer."))
-        }
-        guard let copy = try? editorCopy(source) else { return .failure(Problem(text: "The model couldn’t be copied for Blender.")) }
-        let running = NSRunningApplication.runningApplications(withBundleIdentifier: blenderId).filter { !$0.isTerminated }
-        // No await from here until `launching` is set, so a second click can't start a second Blender.
-        do {
-            if let ours = ownBlender() {
-                try BlenderBridge.drop(copy)
-                ours.activate()
-                return .success("Opened in Blender")
-            }
-            if launching {
-                try BlenderBridge.drop(copy) // the Blender starting now imports it once it is up
-                return .success("Opening in Blender…")
-            }
-            BlenderBridge.clear()
-            try BlenderBridge.drop(copy)
-        } catch {
-            return .failure(Problem(text: "The model couldn’t be copied for Blender."))
-        }
-        launching = true
-        defer { launching = false }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = !running.isEmpty
-        configuration.arguments = ["--python-expr", BlenderBridge.watcher, "--", BlenderBridge.inbox.path]
-        do {
-            started = try await workspace.openApplication(at: application, configuration: configuration)
-            return .success("Opened in Blender")
-        } catch {
-            return .failure(Problem(text: "Blender didn’t open. Try again, or open the model from Show in Finder."))
-        }
-    }
-
-    /// The Blender this Mac started, while it runs: its inbox heartbeat, or the launch itself until that begins.
-    @MainActor private static func ownBlender() -> NSRunningApplication? {
-        if let pid = BlenderBridge.listeningPid(), let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
-           app.bundleIdentifier == blenderId { return app }
-        return started.flatMap { $0.isTerminated ? nil : $0 }
-    }
-    @MainActor private static var started: NSRunningApplication?
-    /// A launch in flight.
-    @MainActor private static var launching = false
+    case bambu, orca, other
 
     /// A copy of the model, so another app's edits never change the project.
     static func editorCopy(_ source: URL) throws -> URL {
@@ -499,7 +416,7 @@ enum ModelEditor {
         return copy
     }
 
-    /// Opens a copy of the STL in a slicer (Blender has `openInBlender`). Returns a sentence on failure.
+    /// Opens a copy of the model in a slicer. Returns a sentence on failure.
     @MainActor static func open(_ source: URL, in editor: ModelEditor) -> String? {
         let workspace = NSWorkspace.shared
         let application: URL?
@@ -507,7 +424,6 @@ enum ModelEditor {
         case .bambu: application = workspace.urlForApplication(withBundleIdentifier: "com.bambulab.bambu-studio")
         case .orca: application = workspace.urlForApplication(withBundleIdentifier: "com.orcaslicer.OrcaSlicer")
             ?? workspace.urlForApplication(withBundleIdentifier: "com.softfever3d.orca-slicer")
-        case .blender: application = workspace.urlForApplication(withBundleIdentifier: blenderId)
         case .other:
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.applicationBundle]

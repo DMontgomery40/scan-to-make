@@ -41,15 +41,15 @@ MCP, then engineers the part around real mechanics and manufacturing constraints
 |---|---|---|
 | **iPhone and iPad app** | Projects, the request (words, photos, LiDAR scans, links), questions from the Mac, checking the model in 3D and AR, printing, Live Activity and widgets. Own layouts for iPad and iPhone Duo. iOS 27. | [`apps/mobile/`](apps/mobile/) |
 | **Mac app** | Menu bar extra and main window: projects, the Print sheet, Settings (printers, AI, phones, notifications). Runs the companion. macOS 27. | [`apps/mac/`](apps/mac/) |
-| **Companion** | The Mac's service: pairing, the phone's HTTPS API, projects and passes (Claude Code with Blender, or Fusion), events, printing through the printer MCPs. | [`services/companion/`](services/companion/), [`services/project/`](services/project/) |
+| **Companion** | The Mac's service: pairing, the phone's HTTPS API, projects and passes (your AI with the printer MCP's own design engine, or Fusion), events, printing through the printer MCPs. | [`services/companion/`](services/companion/), [`services/project/`](services/project/) |
 | **Printer handoff** | Lays flat, slices, inspects and prints through the printer's MCP server, relaying the server's own questions. | [`services/printer-handoff/`](services/printer-handoff/) |
 | **Printer MCP servers: the printing backend** | Counterpart has no slicer or printer code of its own; every printer action is a tool call to [bambu-printer-mcp](https://dmontgomery40.github.io/bambu-printer-mcp/) (Bambu Lab) or [mcp-3D-printer-server](https://dmontgomery40.github.io/mcp-3D-printer-server/) (OctoPrint, Klipper, Duet, Repetier, PrusaLink, Creality, Bambu Lab). Fix printer behaviour in the MCP, in both when it applies to both. | [docs](https://dmontgomery40.github.io/bambu-printer-mcp/), [repo](https://github.com/DMontgomery40/bambu-printer-mcp); [docs](https://dmontgomery40.github.io/mcp-3D-printer-server/), [repo](https://github.com/DMontgomery40/mcp-3D-printer-server) |
 | **Shared code** | Wire contracts (zod) and the Swift client, models and words both apps use. | [`packages/contracts/`](packages/contracts/), [`packages/CounterpartKit/`](packages/CounterpartKit/) |
-| **Scan tools** | USDZ conversion, Blender repair and measurement, close-up-guided correction, Mac reconstruction. | [`tools/`](tools/) |
+| **Scan tools** | USDZ conversion, capture checks, Mac and Linux reconstruction. | [`tools/`](tools/) |
 | **Live Activity relay** | A Cloudflare Worker that signs the print Live Activity's pushes with the app's APNs key. | [`services/relay/`](services/relay/) |
 | **Docs site** | counterpart.dtmont.com: the landing page and the Help guide the app links to. | [`site/`](site/) |
 
-**Blender and Autodesk Fusion are optional.** Print an existing model that needs no changes, or reprint a project, without either app. Blender supports scan cleanup and model editing; Fusion supports parametric design and changes. Only workflows that use one of those tools need it installed and set up.
+**Counterpart designs with its own engine.** It is part of the printer MCP servers and does the designing, scan touch-up, repair and strength checks, fitted to your printer. Autodesk Fusion is optional, for people who want their designs in Fusion.
 
 ## Docs
 

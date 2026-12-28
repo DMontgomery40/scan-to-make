@@ -123,7 +123,7 @@ func launchModelWorker(_ installation: Installation) -> Never {
     umask(0o077)
     do {
         let args = Array(CommandLine.arguments.dropFirst(2))
-        guard let mode = args.first, ["check", "run", "project"].contains(mode), mode != "check" || args.count == 1 else { exit(2) }
+        guard let mode = args.first, ["check", "project"].contains(mode), mode != "check" || args.count == 1 else { exit(2) }
         var input = Data()
         while let chunk = try FileHandle.standardInput.read(upToCount: 4096), !chunk.isEmpty {
             input.append(chunk)
@@ -132,14 +132,9 @@ func launchModelWorker(_ installation: Installation) -> Never {
         let choice = try JSONDecoder().decode(ModelAccessChoice.self, from: input)
         var environment = try ModelWorkerEnvironment.make(choice: choice, base: ProcessInfo.processInfo.environment, credentials: ModelKeychain())
         if choice.keychainReference != nil {
-            // App-owned paths, never values supplied by the helper caller.
+            // An app-owned path, never a value supplied by the helper caller.
             environment["SCAN_TO_MAKE_CAPTURE_PYTHON"] = installation.resources.appendingPathComponent("Payload/python/bin/python3").path
-            let blender = "/Applications/Blender.app/Contents/MacOS/Blender"
-            if FileManager.default.isExecutableFile(atPath: blender) { environment["SCAN_TO_MAKE_SCAN_BLENDER"] = blender }
         }
-        // Cleanup uses the independently installed workers recorded in our own configuration.
-        // The caller cannot supply this path, including when this helper resolves a model key.
-        environment["SCAN_TO_MAKE_MODEL_STATE"] = installation.state.path
         let arguments = [installation.node.path, installation.resources.appendingPathComponent("Payload/source/services/companion/dist/ai-tweak-cli.js").path] + args
         let null = open("/dev/null", O_RDWR)
         guard null >= 0, dup2(null, STDIN_FILENO) >= 0, dup2(null, STDERR_FILENO) >= 0 else { exit(2) }

@@ -91,7 +91,7 @@ public struct ControlClient: Sendable {
             guard prepared.action == "reveal", prepared.applicationBundleId == nil else { throw ControlClientError.invalidResponse }
             NSWorkspace.shared.activateFileViewerSelecting([prepared.fileURL]); return
         }
-        let identifiers: [ControlDoor: String] = [.blender: "org.blenderfoundation.blender", .bambuStudio: "com.bambulab.bambu-studio", .orca: "com.softfever3d.orca-slicer"]
+        let identifiers: [ControlDoor: String] = [.bambuStudio: "com.bambulab.bambu-studio", .orca: "com.softfever3d.orca-slicer"]
         guard prepared.action == "open", let expected = identifiers[door], prepared.applicationBundleId == expected,
               let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: expected) else { throw ControlClientError.unavailable }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

@@ -176,9 +176,6 @@ struct MacSettingsSections: View {
         }
         // The printer MCP's code design engine; hidden when the computer's companion predates it.
         CodeEngineSettingsSection { action in try await model.store.mac.client.codeEngine(action) }
-        if model.store.macCapabilities.contains("blenderAddon") {
-            BlenderAddonSettingsSection { action in try await model.store.mac.client.blenderAddon(action) }
-        }
         if let settings = model.settings, settings.isFull {
             if let ai = settings.ai { aiSection(ai) }
             if let fusion = settings.fusion { fusionSection(fusion) }

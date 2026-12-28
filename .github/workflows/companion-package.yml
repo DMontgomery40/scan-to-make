@@ -12,8 +12,6 @@ on:
       - 'tools/capture-mesh-convert/**'
       - 'tools/capture-pipeline/**'
       - 'tools/capture-fit-eval/**'
-      - 'tools/scan-repair/**'
-      - 'tools/scan-correct/**'
       - '.github/workflows/companion-package.yml'
   push:
     branches: [main]
@@ -27,8 +25,6 @@ on:
       - 'tools/capture-mesh-convert/**'
       - 'tools/capture-pipeline/**'
       - 'tools/capture-fit-eval/**'
-      - 'tools/scan-repair/**'
-      - 'tools/scan-correct/**'
       - '.github/workflows/companion-package.yml'
 permissions:
   contents: read
@@ -46,12 +42,11 @@ jobs:
       - name: Check installer and launchd configuration on Linux
         run: |
           bash -n deploy/companion/install-macos.sh
-          bash -n deploy/companion/download-blender.sh
           bash -n deploy/companion/smoke.sh
           python3 deploy/companion/test_macos.py -v
       - name: Build with secret, dependency and capture sentinels
         run: bash deploy/companion/context-smoke.sh
-      - name: Container, auth, Blender and both MCP servers
+      - name: Container, auth and both MCP servers
         run: bash deploy/companion/smoke.sh
       - name: Validate Compose configuration
         run: |

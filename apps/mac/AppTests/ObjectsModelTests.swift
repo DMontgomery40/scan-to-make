@@ -1901,7 +1901,7 @@ private func project(_ item: [String: Any]) throws -> Project {
 
     func testAFailedTouchUpStartsAgain() async {
         let companion = FakeObjects()
-        await companion.set([item("b", "failed", ["failure": "Blender is not open on your Mac.", "current": NSNull()])])
+        await companion.set([item("b", "failed", ["failure": "The design engine stopped. Try again.", "current": NSNull()])])
         let model = ObjectsModel(companion:companion)
         await model.refresh()
         let started = await model.perform(.retry, on:"b")

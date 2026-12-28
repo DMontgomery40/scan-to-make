@@ -124,7 +124,7 @@ import AgentKit
                     if let args = plist?["ProgramArguments"] as? [String], let launcher = args.first {
                         // Read only worker executable paths, never source the launcher or
                         // copy credentials. External workers keep their original Python.
-                        let code = "import json,shlex,sys; keys={'BLENDER','SCAN_TO_MAKE_CAPTURE_PYTHON','SCAN_TO_MAKE_SCAN_BLENDER','SCAN_TO_MAKE_SCAN_REPAIR_TOOL','SCAN_TO_MAKE_SCAN_CORRECT_TOOL'}; pairs=[x[7:].strip().split('=',1) for x in open(sys.argv[1]) if x.startswith('export ') and '=' in x]; print(json.dumps({k:shlex.split(v)[0] for k,v in pairs if k in keys}))"
+                        let code = "import json,shlex,sys; keys={'SCAN_TO_MAKE_CAPTURE_PYTHON'}; pairs=[x[7:].strip().split('=',1) for x in open(sys.argv[1]) if x.startswith('export ') and '=' in x]; print(json.dumps({k:shlex.split(v)[0] for k,v in pairs if k in keys}))"
                         let value = try command(installation.resources.appendingPathComponent("Payload/python/bin/python3"), ["-B","-c",code,launcher])
                         metadata["workerEnvironment"] = try JSONSerialization.jsonObject(with:value)
                     }

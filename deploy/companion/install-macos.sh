@@ -4,7 +4,7 @@ if [ "${1:-}" = --help ]; then
   echo 'Usage: bash deploy/companion/install-macos.sh <host.tailnet.ts.net> <tailscale-login>'
   echo 'Existing LAN/VPN: bash deploy/companion/install-macos.sh --lan <LAN-IP>'
   echo 'Tailscale option: sign in on the Mac and phone; obtain the Mac FQDN and login.'
-  echo 'Optional: BLENDER=/absolute/path/to/Blender; STM_INSTALL_ROOT=/absolute/private/directory'
+  echo 'Optional: STM_INSTALL_ROOT=/absolute/private/directory'
   exit 0
 fi
 [ "$(uname -s)" = Darwin ] || { echo 'This installer requires macOS.' >&2; exit 1; }
@@ -46,28 +46,15 @@ app=$(mktemp -d "$state/releases/install-XXXXXXXX")
 git -C "$source_root" archive HEAD packages/contracts services/project services/printer-handoff services/companion \
   packages/CounterpartKit/Sources/CounterpartKit/Resources/Starters \
   tools/capture-mesh-convert tools/capture-pipeline tools/capture-fit-eval \
-  tools/scan-repair tools/scan-correct tools/ai-tweak-judge deploy/companion | tar -xf - -C "$app"
+  deploy/companion | tar -xf - -C "$app"
 git -C "$source_root" rev-parse HEAD > "$app/REVISION"
 for package in packages/contracts services/project services/printer-handoff services/companion; do npm ci --prefix "$app/$package"; done
 npm run build --prefix "$app/services/companion"
 for package in packages/contracts services/project services/printer-handoff services/companion; do npm prune --omit=dev --prefix "$app/$package"; done
 "$python" -m venv "$app/.venv"
-"$app/.venv/bin/pip" install -r "$app/tools/capture-mesh-convert/requirements.txt" -r "$app/tools/scan-correct/requirements.txt" -r "$app/tools/ai-tweak-judge/requirements.txt"
+"$app/.venv/bin/pip" install -r "$app/tools/capture-mesh-convert/requirements.txt" -r "$app/services/companion/python/requirements.txt"
 npm install --global --prefix "$app/printers/bambu" bambu-printer-mcp@1.1.45
 npm install --global --prefix "$app/printers/generic" mcp-3d-printer-server@1.2.20
-blender=${BLENDER:-/Applications/Blender.app/Contents/MacOS/Blender}
-if [ ! -x "$blender" ] && [ -z "${BLENDER:-}" ]; then
-  bash "$app/deploy/companion/download-blender.sh" "$app/blender"
-  blender="$app/blender/Blender.app/Contents/MacOS/Blender"
-fi
-[ -x "$blender" ] || { echo 'BLENDER must name an executable Blender 5.0.1 binary.' >&2; exit 1; }
-version=$("$blender" --version)
-[ "${version%%$'\n'*}" = 'Blender 5.0.1' ] || { echo 'Select Blender 5.0.1 with BLENDER (existing installation is preserved).' >&2; exit 1; }
-# Qualify the native security boundary and full host/model/worker path before
-# replacing a running service. Fixtures are synthetic; no provider API is called.
-export BLENDER="$blender"
-"$app/.venv/bin/python" -m unittest discover -s "$app/tools/scan-correct/tests" -p test_sandbox.py -v
-"$app/.venv/bin/python" -m unittest discover -s "$app/tools/scan-correct/tests" -p test_native_cleanup.py -v
 if [ "$mode" = lan ]; then
   "$python" "$app/deploy/companion/generate-lan-tls.py" "$state/tls" "$2"
 fi
@@ -98,7 +85,7 @@ label=org.scantomake.companion
 plist="$HOME/Library/LaunchAgents/$label.plist"
 # All builds/downloads verified before replacing the running service.
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-configure_args=(--state "$state" --app "$app" --node "$node" --blender "$blender" --launch-agents "$HOME/Library/LaunchAgents")
+configure_args=(--state "$state" --app "$app" --node "$node" --launch-agents "$HOME/Library/LaunchAgents")
 if [ "$mode" = lan ]; then configure_args+=(--lan); fi
 "$python" "$app/deploy/companion/configure-macos.py" "${configure_args[@]}"
 launchctl bootstrap "gui/$(id -u)" "$plist"
@@ -116,5 +103,4 @@ else
   printf 'Existing LAN/VPN mode: scan the QR from the same LAN or through your existing VPN.\n'
 fi
 printf 'The QR and local pairing page expire in five minutes; rerun pair-capture-and-printer-handoff if pairing takes longer.\n'
-printf 'Native capture, repair and AI correction are installed; correction workers have no network access.\n'
 "$state/companion" "$app/services/companion/dist/remote-auth-cli.js" pair-capture-and-printer-handoff "$state/auth" "$pairing_login"

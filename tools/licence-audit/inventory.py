@@ -32,23 +32,6 @@ _LICENCE_FILENAMES_RE = re.compile(
     re.IGNORECASE,
 )
 
-_BLENDER_EMBEDDED_MODULES = frozenset(
-    {
-        "aud",
-        "bl_math",
-        "blf",
-        "bmesh",
-        "bpy",
-        "bpy_extras",
-        "freestyle",
-        "gpu",
-        "gpu_extras",
-        "idprop",
-        "imbuf",
-        "mathutils",
-    }
-)
-
 _IGNORED_TOOL_SUBDIRS = frozenset(
     {
         "__pycache__",
@@ -1801,21 +1784,12 @@ def inventory_tools(
                 elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                     file_mods.add(node.module.split(".", 1)[0])
 
-            file_uses_blender = bool(file_mods & _BLENDER_EMBEDDED_MODULES) or (
-                py_file.name == "blender_tool.py" and is_gpl_family(folder_lic)
-            )
             for top_mod in sorted(file_mods):
-                # Headless Blender scripts receive numpy bundled inside the isolated Blender runtime
-                if top_mod == "numpy" and file_uses_blender:
-                    continue
                 imported_modules.setdefault(top_mod, py_rel)
 
         for mod_name, py_rel in sorted(imported_modules.items()):
             if mod_name in stdlib_names or mod_name in local_module_names:
                 continue
-            if mod_name in _BLENDER_EMBEDDED_MODULES:
-                continue
-
             mapped_dist = module_to_dist.get(mod_name) or _pep503_normalize(mod_name)
             if mapped_dist in evaluated_extras:
                 continue
