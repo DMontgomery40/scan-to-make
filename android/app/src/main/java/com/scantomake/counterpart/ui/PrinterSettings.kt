@@ -375,7 +375,8 @@ private fun PrinterSpools(printer: PrinterDestination, canAssign: Boolean, canSc
                 SpoolPhotoPicker("Scan New Spool Photo…", printer.id, library.size < 256 && !busy && valid && printer.state == "ready",
                     { busy = it }) { scan = it }
                 scan?.let { result ->
-                    ScannedSlotEditor(result, library.size, { scan = null }, destinationId = printer.id) { saved ->
+                    val offersPresets = "filamentPresets" in Counterpart.instance.state.capabilities.collectAsState().value
+                    ScannedSlotEditor(result, library.size, { scan = null }, offersPresets = offersPresets, destinationId = printer.id) { saved ->
                         scan = null
                         library = saved
                         profile = saved.last().id

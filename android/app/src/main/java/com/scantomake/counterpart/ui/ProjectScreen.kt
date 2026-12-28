@@ -69,6 +69,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -92,7 +94,9 @@ import com.scantomake.counterpart.api.showingDesign
 import com.scantomake.counterpart.app.AppState
 import com.scantomake.counterpart.app.Counterpart
 import com.scantomake.counterpart.app.Media
+import com.scantomake.counterpart.core.isPlainText
 import com.scantomake.counterpart.core.str
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -117,6 +121,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     val scope = rememberCoroutineScope()
     val projects by state.projects.collectAsState()
     val catalog by state.catalog.collectAsState()
+    val capabilities by state.capabilities.collectAsState()
     val failures by state.sendFailures.collectAsState()
     val sending by state.sending.collectAsState()
     val sendCounts by state.sendCounts.collectAsState()
@@ -132,10 +137,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
     val idle = working == null && !away
     var problem by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf("") }
+    val noteFocus = remember { FocusRequester() }
     var askText by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var pendingCamera by remember { mutableStateOf<File?>(null) }
+    var confirmCancelPass by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var renameText by remember { mutableStateOf("") }
     var forAsk by remember { mutableStateOf(true) }
     // The size fields as they stand, with the question they belong to: read by every answer the card sends.
     var askSizes by remember { mutableStateOf<Pair<String, AskSizesForm>?>(null) }
@@ -173,10 +181,10 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             state.show(app.companion.answerAsk(id, photoNames = names, sizes = photoSizes))
         } else messagePhotos.value = (messagePhotos.value + files).take(24)
     }
-    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val f = pendingCamera; pendingCamera = null
-        if (ok && f != null && f.length() > 0) gotPhotos(listOf(f)) else f?.delete()
-    }
+    val capturePhoto = rememberCameraCapture(
+        onError = { if (forAsk) askProblem = it else problem = it },
+        onCaptured = { gotPhotos(listOf(it)) },
+    )
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(24)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         pickingPhotos = true
@@ -220,6 +228,11 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                                 menu = false; run("status") { app.companion.setStatus(id, s)?.let(state::show) ?: state.reload(id) }
                             })
                         }
+                        if ("projectRename" in capabilities) DropdownMenuItem({ Text("Rename Project…") }, enabled = !away && viewingDesign == null, onClick = {
+                            menu = false
+                            renameText = ProjectWords.title(project)
+                            renaming = true
+                        })
                         if (project.canMakeFromScan) DropdownMenuItem({ Text(ScanLineage.ACTION) }, enabled = !away && viewingDesign == null, onClick = { menu = false; makeFromScan() })
                         if (project.current != null) DropdownMenuItem({ Text("Duplicate") }, enabled = !away && viewingDesign == null, onClick = { menu = false; run("dup") { state.show(app.companion.duplicate(id)) } })
                         DropdownMenuItem({ Text("Delete Project", color = Palette.failed) }, enabled = !away && viewingDesign == null && project.state != Project.State.Printing && project.print?.uncertain != true, onClick = { menu = false; confirmDelete = true })
@@ -372,7 +385,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     .ifEmpty { ProjectWords.PUT_DOWN }, color = Palette.secondary, fontSize = 13.sp)
                 if (stages.isNotEmpty()) Text("Step ${stages.indexOfLast { it.endedAtMs == null }.let { if (it < 0) stages.size else it + 1 }} of ${maxOf(stages.size, if (project.capture.isNullOrEmpty()) 3 else 4)}", color = Palette.secondary, fontSize = 12.sp)
                 SecondaryButton(if (working == "cancel-pass") "Cancelling…" else "Cancel Pass", Modifier.fillMaxWidth().testTag("cancel-pass"), enabled = acts, color = Palette.failed) {
-                    run("cancel-pass") { state.show(app.companion.cancelPass(id)) }
+                    confirmCancelPass = true
                 }
             } else if (version == null) {
                 project.passes.lastOrNull()?.takeIf { it.endedAtMs != null && it.status == "cancelled" }?.let { cancelled ->
@@ -443,7 +456,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 SecondaryButton(if (sizes != null) "Caliper Photo" else "Take a Photo", Modifier.weight(1f), enabled = acts, icon = CIcons.Camera) {
                                     photoSizes = carried() ?: return@SecondaryButton
-                                    forAsk = true; val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
+                                    forAsk = true; capturePhoto()
                                 }
                                 if (sizes == null) SecondaryButton("Choose", Modifier.weight(1f), enabled = acts, icon = CIcons.Photo) {
                                     photoSizes = emptyList(); forAsk = true; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -468,7 +481,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             // Did it fit?
             if (ProjectAction.ItWorks in words.actions) DidItFitCard(project, enabled = acts,
                 itWorks = { run("fit") { app.companion.setStatus(id, ProjectStatus.Works)?.let(state::show) ?: state.reload(id) } },
-                needsChanges = { run("fit") { app.companion.setStatus(id, ProjectStatus.NeedsChanges)?.let(state::show) ?: state.reload(id) } })
+                needsChanges = {
+                    run("fit") {
+                        app.companion.setStatus(id, ProjectStatus.NeedsChanges)?.let(state::show) ?: state.reload(id)
+                        if (note.isBlank()) note = "After printing: "
+                        runCatching { noteFocus.requestFocus() }
+                    }
+                })
 
             // One filled control on the page, the one `words.page` leads with; everything else is plain.
             val page = words.page
@@ -541,13 +560,13 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
             // Ask for changes: a new pass with your words (and photos from library or camera).
             if (ProjectAction.Correct in words.actions) GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Ask for changes", fontWeight = FontWeight.SemiBold)
-                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), minLines = 2, placeholder = { Text("Make the hole 2 mm wider…") })
+                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth().focusRequester(noteFocus).testTag("change-note"), minLines = 2, placeholder = { Text("Make the hole 2 mm wider…") })
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     SecondaryButton("Choose Photos", Modifier.weight(1f).testTag("choose-change-photos"), enabled = acts && !pickingPhotos && messagePhotos.value.size < 24, icon = CIcons.Photo) {
                         forAsk = false; pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     SecondaryButton("Take Photo", Modifier.weight(1f).testTag("take-change-photo"), enabled = acts && !pickingPhotos && messagePhotos.value.size < 24, icon = CIcons.Camera) {
-                        forAsk = false; val (f, uri) = Media.newPhotoTarget(context); pendingCamera = f; takePhoto.launch(uri)
+                        forAsk = false; capturePhoto()
                     }
                 }
                 if (messagePhotos.value.isNotEmpty()) {
@@ -557,7 +576,7 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
                     }
                 }
                 // Sends the typed note; not a page action, so it stays plain beside the page's one filled control.
-                SecondaryButton("Send Changes", Modifier.fillMaxWidth().testTag("send-changes"), enabled = note.isNotBlank() && working == null && !pickingPhotos && version == null, icon = CIcons.Send) {
+                SecondaryButton("Send Changes", Modifier.fillMaxWidth().testTag("send-changes"), enabled = note.isNotBlank() && acts && !pickingPhotos, icon = CIcons.Send) {
                     run("correct") {
                         val attempt = NoteAttempt.of(noteAttempt, note.trim(), messagePhotos.value.map { it.path }).also { noteAttempt = it }
                         val names = Media.sendPhotos(app.uploader, id, messagePhotos.value, forMessage = true)
@@ -601,6 +620,39 @@ fun ProjectScreen(id: String, back: () -> Unit, print: () -> Unit, printing: () 
         text = { Text(if (project?.state == Project.State.TouchingUp) "This stops the active pass and deletes the project's model and files from your computer." else "Its model and files are deleted from your computer too.") },
         confirmButton = { TextButton({ confirmDelete = false; run("delete") { app.companion.delete(id); state.remove(id); back() } }) { Text("Delete", color = Palette.failed) } },
         dismissButton = { TextButton({ confirmDelete = false }) { Text("Cancel") } })
+    if (confirmCancelPass) AlertDialog(onDismissRequest = { confirmCancelPass = false },
+        title = { Text("Cancel this pass?") },
+        text = { Text("Your computer stops the current pass. Your scan, photos and earlier designs are kept.") },
+        confirmButton = {
+            TextButton(
+                onClick = { confirmCancelPass = false; run("cancel-pass") { state.show(app.companion.cancelPass(id)) } },
+                modifier = Modifier.testTag("confirm-cancel-pass"),
+            ) { Text("Cancel Pass", color = Palette.failed) }
+        },
+        dismissButton = { TextButton({ confirmCancelPass = false }) { Text("Keep Working") } })
+    if (renaming) AlertDialog(onDismissRequest = { renaming = false },
+        title = { Text("Rename Project") },
+        text = {
+            OutlinedTextField(
+                value = renameText,
+                onValueChange = { renameText = it.take(120) },
+                modifier = Modifier.fillMaxWidth().testTag("rename-project-field"),
+                label = { Text("Project name") },
+                singleLine = true,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val title = renameText.trim()
+                    renaming = false
+                    run("rename") { app.companion.rename(id, title)?.let(state::show) ?: state.reload(id) }
+                },
+                enabled = renameText.isNotBlank() && isPlainText(renameText, 120),
+                modifier = Modifier.testTag("confirm-rename-project"),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton({ renaming = false }) { Text("Cancel") } })
 }
 
 private fun Modifier.fillMaxHeight() = this.then(Modifier.fillMaxSize())
@@ -609,35 +661,63 @@ private fun Modifier.fillMaxHeight() = this.then(Modifier.fillMaxSize())
 @Composable
 fun PrintConfirmationCard(project: Project, confirmation: PrintConfirmation, enabled: Boolean = true, answer: (kotlinx.serialization.json.JsonObject) -> Unit) {
     val content = remember(confirmation.id) { mutableStateMapOf<String, JsonElement?>() }
-    val now = System.currentTimeMillis()
-    GlassCard(Modifier.fillMaxWidth()) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) { Icon(CIcons.Printer, null, tint = Palette.needsYou); Spacer(Modifier.width(8.dp)); Text("Your printer asks", fontWeight = FontWeight.SemiBold) }
+    var now by remember(confirmation.id) { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(confirmation.id, confirmation.expiresAtMs) {
+        while (now < confirmation.expiresAtMs) {
+            delay(1_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val expired = confirmation.expiresAtMs <= now
+    val remainingSec = ((confirmation.expiresAtMs - now).coerceAtLeast(0.0) / 1000.0).toInt()
+    val paused = project.print?.live?.state == "paused"
+    val acceptLabel = if (paused) "Resume" else "Print"
+    val cancelLabel = if (paused) "Cancel Resume" else "Don't Print"
+    GlassCard(Modifier.fillMaxWidth(), tint = Palette.needsYou) { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(CIcons.Printer, null, tint = Palette.needsYou)
+            Spacer(Modifier.width(8.dp))
+            Text("Your printer asks", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (!expired) {
+                Text(
+                    if (remainingSec >= 60) "${remainingSec / 60}m ${remainingSec % 60}s" else "${remainingSec}s",
+                    Modifier.testTag("print-confirmation-timer"),
+                    color = Palette.secondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
         Text(confirmation.message)
         if (!confirmation.isRenderable) Text("Answer this on your computer, or don't print.", color = Palette.secondary)
         else confirmation.fields.forEach { f ->
             when (f.kind) {
                 "boolean" -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { Text(f.label); f.description?.let { Text(it, color = Palette.secondary, fontSize = 12.sp) } }
-                    Switch(checked = (content[f.name] as? JsonPrimitive)?.content == "true", onCheckedChange = { content[f.name] = JsonPrimitive(it) })
+                    Switch(
+                        checked = ((content[f.name] ?: f.initialValue) as? JsonPrimitive)?.content == "true",
+                        enabled = enabled && !expired,
+                        onCheckedChange = { content[f.name] = JsonPrimitive(it) },
+                    )
                 }
                 "string" -> if (f.enumValues != null) Column {
                     Text(f.label)
                     f.enumValues.forEach { v ->
                         val chosen = ((content[f.name] ?: f.initialValue) as? JsonPrimitive)?.content == v
-                        TextButton({ content[f.name] = JsonPrimitive(v) }) { Text((if (chosen) "● " else "○ ") + f.displayName(v)) }
+                        TextButton({ content[f.name] = JsonPrimitive(v) }, enabled = enabled && !expired) { Text((if (chosen) "● " else "○ ") + f.displayName(v)) }
                     }
                 } else OutlinedTextField(((content[f.name] ?: f.initialValue) as? JsonPrimitive)?.content ?: "", { content[f.name] = if (it.isEmpty()) JsonNull else JsonPrimitive(it) },
-                    Modifier.fillMaxWidth(), label = { Text(f.label) })
+                    Modifier.fillMaxWidth(), enabled = enabled && !expired, label = { Text(f.label) })
                 else -> OutlinedTextField(((content[f.name] ?: f.initialValue) as? JsonPrimitive)?.content ?: "", { text ->
                     content[f.name] = if (text.isEmpty()) JsonNull else text.toDoubleOrNull()?.let { if (f.kind == "integer" && it == Math.rint(it)) JsonPrimitive(it.toLong()) else JsonPrimitive(it) } ?: JsonPrimitive(text)
-                }, Modifier.fillMaxWidth(), label = { Text(f.label) })
+                }, Modifier.fillMaxWidth(), enabled = enabled && !expired, label = { Text(f.label) })
             }
         }
+        if (expired) Text("This question has expired.", Modifier.testTag("print-confirmation-expired"), color = Palette.secondary, fontSize = 13.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (confirmation.isRenderable) PrimaryButton("Print", Modifier.weight(1f).testTag("print-confirmation-accept"), enabled = enabled && confirmation.canAccept(content, now)) {
+            if (confirmation.isRenderable) PrimaryButton(acceptLabel, Modifier.weight(1f).testTag("print-confirmation-accept"), enabled = enabled && !expired && confirmation.canAccept(content, now)) {
                 confirmation.response("accept", content, System.currentTimeMillis())?.let(answer)
             }
-            SecondaryButton("Don't Print", Modifier.weight(1f).testTag("print-confirmation-cancel"), enabled = enabled) { confirmation.response("cancel", emptyMap(), System.currentTimeMillis())?.let(answer) }
+            SecondaryButton(cancelLabel, Modifier.weight(1f).testTag("print-confirmation-cancel"), enabled = enabled && !expired) { confirmation.response("cancel", emptyMap(), System.currentTimeMillis())?.let(answer) }
         }
     } }
 }

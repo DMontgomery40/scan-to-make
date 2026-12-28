@@ -232,10 +232,15 @@ export function Library({
               <div key={s.id} className="library-row">
                 <Swatch colour={s.colour} opacity={s.opacity} />
                 <div>
-                  <strong>{s.name ?? s.material}</strong>{" "}
-                  <span className="opacity-badge">
-                    {opacityFor(s.colour, s.opacity)}
-                  </span>
+                  <strong>{s.name ?? s.material}</strong>
+                  {opacityFor(s.colour, s.opacity) !== "opaque" && (
+                    <>
+                      {" "}
+                      <span className="opacity-badge">
+                        {opacityFor(s.colour, s.opacity)}
+                      </span>
+                    </>
+                  )}
                   <br />
                   <small>
                     {s.name && s.material + " · "}
@@ -574,10 +579,12 @@ function Editor({
             />
           </label>
         </div>
-        <div className="profile-grid">
-          {label("basePreset")}
-          {label("filamentId")}
-        </div>
+        {(draft.basePreset || draft.filamentId) && (
+          <div className="preset-metadata" data-testid="preset-metadata">
+            {draft.basePreset && <small>Base preset: {draft.basePreset}</small>}
+            {draft.filamentId && <small>Filament ID: {draft.filamentId}</small>}
+          </div>
+        )}
         {label("notes")}
         <small>Leave settings blank to inherit slicer values.</small>
         {Object.entries(sections).map(([title, keys]) => (

@@ -88,6 +88,7 @@ export interface DefaultPrinterControl {
   reload: () => Promise<PrinterCatalog>;
 }
 export function Settings({
+  initialTab = "Printers",
   onWhatsNew,
   printers,
   defaultPrinter,
@@ -98,6 +99,7 @@ export function Settings({
   settingsVersion = 0,
   recordMcpNotice,
 }: {
+  initialTab?: string;
   onWhatsNew?: () => void;
   printers: Printer[];
   defaultPrinter?: DefaultPrinterControl;
@@ -108,7 +110,7 @@ export function Settings({
   settingsVersion?: number;
   recordMcpNotice: (id: string, words: string, begins?: boolean, phase?: McpPhase) => void;
 }) {
-  const [tab, setTab] = useState("Printers");
+  const [tab, setTab] = useState(initialTab);
   return (
     <Modal title="Settings" onClose={onClose} wide>
       <div className="settings-layout">

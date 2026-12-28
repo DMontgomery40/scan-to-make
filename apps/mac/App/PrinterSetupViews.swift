@@ -729,11 +729,20 @@ struct MacPrinterSpoolsSection: View {
     let socketPath: String
     /// The spool currently feeding an active print, if any (never declarable while in use).
     var inUse: String? = nil
+    var initiallyExpanded: Bool = false
     @State private var loaded: LoadedSpools?
     @State private var loading = false
     @State private var problem: String?
     @State private var choosing: SpoolPlaces.Place?
-    @State private var expanded = false
+    @State private var expanded: Bool
+
+    init(printer: PrinterDestination, socketPath: String, inUse: String? = nil, initiallyExpanded: Bool = false) {
+        self.printer = printer
+        self.socketPath = socketPath
+        self.inUse = inUse
+        self.initiallyExpanded = initiallyExpanded
+        _expanded = State(initialValue: initiallyExpanded)
+    }
 
     private var canRead: Bool { printer.capabilities?.filaments != "none" && !printer.isOffline }
 
@@ -754,8 +763,8 @@ struct MacPrinterSpoolsSection: View {
                     if loading { ProgressView().controlSize(.mini) }
                 }
             }
-            .onChange(of: expanded) { _, open in
-                if open && loaded == nil && canRead { Task { await refresh() } }
+            .task(id: "\(printer.id)#\(expanded)") {
+                if expanded && loaded == nil && canRead { await refresh() }
             }
             .sheet(item: $choosing) { place in
                 if let loaded, let address = MacSpoolSlotAddress(slot: place.slot, in: SpoolPlaces(loaded.counterpartReport)) {

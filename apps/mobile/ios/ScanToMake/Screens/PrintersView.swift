@@ -53,7 +53,7 @@ struct PrintersView: View {
             .navigationTitle("Printers")
             .navigationDestination(for: PrinterLink.self) { link in
                 switch link {
-                case .printer(let id): PrinterDetailView(store: store, id: id)
+                case .printer(let id): PrinterDetailView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
                 case .printing(let id): PrintingView(store: store, id: id, openProject: { project in dismiss(); app.route = .project(project) })
                 case .filamentLibrary: FilamentLibraryView(store: store)
                 }
@@ -167,9 +167,14 @@ struct PrinterDetailView: View {
     let store: ProjectsStore
     /// The printer's id when the page opened; a Printer MCP change can give it another (`moved`).
     let openedAs: String
+    var openProject: ((String) -> Void)?
     @State private var moved: String?
     private var id: String { moved ?? openedAs }
-    init(store: ProjectsStore, id: String) { self.store = store; self.openedAs = id }
+    init(store: ProjectsStore, id: String, openProject: ((String) -> Void)? = nil) {
+        self.store = store
+        self.openedAs = id
+        self.openProject = openProject
+    }
     @State private var feed = CameraFeed()
     @State private var copied = false
     @State private var fullScreen = false
@@ -210,17 +215,31 @@ struct PrinterDetailView: View {
                         PrinterConnectionCard(store: store, printer: printer, printing: job != nil) { moved = $0 }.id("connection")
                     }
 
-                    let history = store.projects.filter { ($0.print?.destinationId ?? $0.print?.destination?.id) == id && $0.print?.monitor?.endState != nil }
+                    let history = store.projects.filter { project in
+                        guard project.print?.monitor?.endState != nil,
+                              let raw = project.print?.destinationId ?? project.print?.destination?.id else { return false }
+                        return (store.catalog?.resolved(raw)?.id ?? raw) == id
+                    }.sorted { a, b in
+                        let da = a.print?.monitor?.endedAt.flatMap(ISO.date) ?? a.updatedAt
+                        let db = b.print?.monitor?.endedAt.flatMap(ISO.date) ?? b.updatedAt
+                        return da > db
+                    }
                     if !history.isEmpty {
                         PanelTitle("Printed from Counterpart")
                         VStack(spacing: 0) {
                             ForEach(Array(history.enumerated()), id: \.element.id) { index, project in
-                                HistoryRow(project: project)
+                                Button {
+                                    if let openProject { openProject(project.id) } else { app.route = .project(project.id) }
+                                } label: {
+                                    HistoryRow(project: project)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
                                 if index < history.count - 1 { Divider().padding(.leading, 70) }
                             }
                         }
                         .padding(.vertical, 6)
-                        .background(Color(white: 0.09), in: .rect(cornerRadius: 22))
+                        .glassEffect(.regular, in: .rect(cornerRadius: 24))
                         .padding(.horizontal, 16)
                     }
 
@@ -260,34 +279,43 @@ struct PrinterDetailView: View {
     }
 
     @ViewBuilder private func hero(_ printer: PrinterDestination) -> some View {
-        Group {
-            if let image = feed.image {
-                FillImage(image: image, height: 330)
-                    .overlay(alignment: .bottomTrailing) {
-                        Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
-                            .buttonStyle(.glass).padding(14).accessibilityLabel("Show the camera full screen")
+        Color.clear
+            .frame(height: feed.image != nil ? 250 : 220)
+            .background {
+                Group {
+                    if let image = feed.image {
+                        Color.well
+                            .overlay { Image(uiImage: image).resizable().scaledToFill() }
+                            .clipped()
+                    } else {
+                        StageBackground()
                     }
-                    .overlay(alignment: .topLeading) {
-                        if let captured = feed.capturedAt {
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                HStack(spacing: 6) { Image(systemName: "camera.fill"); Text(Format.updated(captured, now: context.date)).font(.caption.weight(.bold)) }
-                                    .padding(.horizontal, 10).padding(.vertical, 6).glassEffect(.regular, in: .capsule)
-                            }
-                            .padding(.top, 110).padding(.leading, 16)
-                        }
-                    }
-            } else {
-                StageBackground().frame(height: 300)
-                    .overlay {
-                        VStack(spacing: 10) {
-                            Image(systemName: "video.slash.fill").font(.system(size: 34)).foregroundStyle(.secondary)
-                            Text(printer.hasCamera && !feed.unsupported ? (feed.problem ?? "Getting a photo…") : "No camera yet").font(.headline).foregroundStyle(.secondary)
-                        }
-                        .padding(.top, 60)
-                    }
+                }
+                .ignoresSafeArea(edges: .top)
             }
-        }
-        .ignoresSafeArea(edges: .top)
+            .overlay {
+                if feed.image == nil {
+                    VStack(spacing: 10) {
+                        Image(systemName: "video.slash.fill").font(.system(size: 34)).foregroundStyle(.secondary)
+                        Text(printer.hasCamera && !feed.unsupported ? (feed.problem ?? "Getting a photo…") : "No camera yet").font(.headline).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if feed.image != nil, let captured = feed.capturedAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        HStack(spacing: 6) { Image(systemName: "camera.fill"); Text(Format.updated(captured, now: context.date)).font(.caption.weight(.bold)) }
+                            .padding(.horizontal, 10).padding(.vertical, 6).glassEffect(.regular, in: .capsule)
+                    }
+                    .padding(.top, 12).padding(.leading, 16)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if feed.image != nil {
+                    Button { fullScreen = true } label: { Image(systemName: "arrow.up.left.and.arrow.down.right") }
+                        .buttonStyle(.glass).padding(14).accessibilityLabel("Show the camera full screen")
+                }
+            }
     }
 
     /// A missing tool says exactly which update unlocks it. The update itself runs on the Mac.
@@ -381,6 +409,7 @@ struct HistoryRow: View {
             Spacer()
             Image(systemName: ok ? "checkmark.circle.fill" : monitor?.endState == "sent" ? "paperplane.fill" : "xmark.circle.fill")
                 .foregroundStyle(ok ? Color.okGreen : monitor?.endState == "sent" ? .secondary : .red)
+            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .accessibilityElement(children: .combine)

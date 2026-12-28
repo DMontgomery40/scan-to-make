@@ -83,33 +83,62 @@ import java.util.concurrent.atomic.AtomicInteger
 @Composable
 fun ScanScreen(projectId: String, done: () -> Unit) {
     val context = LocalContext.current
-    val folder = remember { Media.captureFolder(context, projectId) }
+    val owner = LocalLifecycleOwner.current
+    val folder = remember(projectId) { Media.captureFolder(context, projectId) }
+    val staging = remember(projectId) { File(folder.parentFile, "${folder.name}.staging") }
     var camera by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera = it }
     var availability by remember { mutableStateOf<ArCoreApk.Availability?>(null) }
     var useAr by remember { mutableStateOf<Boolean?>(null) }
+    var fallbackToPhotos by remember { mutableStateOf(false) }
+    var recheckTick by remember { mutableStateOf(0) }
 
     LaunchedEffect(Unit) {
         if (!camera) permission.launch(Manifest.permission.CAMERA)
-        // A new scan replaces whatever this project had recorded on the phone.
-        folder.deleteRecursively(); folder.mkdirs()
-        runCatching { AppState.of(context).setLocalScan(projectId, false) }
+        // Stage into a scratch folder so cancelling or backing out never wipes an existing completed scan.
+        withContext(Dispatchers.IO) {
+            staging.deleteRecursively()
+            staging.mkdirs()
+        }
+    }
+    LaunchedEffect(recheckTick) {
         var a = ArCoreApk.getInstance().checkAvailability(context)
         while (a.isTransient) { delay(200); a = ArCoreApk.getInstance().checkAvailability(context) }
         availability = a
         useAr = a == ArCoreApk.Availability.SUPPORTED_INSTALLED
     }
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                camera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                recheckTick += 1
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            staging.deleteRecursively()
+        }
     }
 
     // Only called after every frame (and, for AR, its camera metadata) is actually saved on disk.
     fun finish(frames: Int, kind: String) {
         if (frames >= MIN_FRAMES) {
-            File(folder, "capture-kind").writeText(kind)
-            File(folder, "finished").writeText(frames.toString())
+            File(staging, "capture-kind").writeText(kind)
+            File(staging, "finished").writeText(frames.toString())
+            folder.deleteRecursively()
+            if (!staging.renameTo(folder)) {
+                folder.mkdirs()
+                staging.listFiles()?.forEach { file ->
+                    if (file.isFile) file.copyTo(File(folder, file.name), overwrite = true)
+                }
+                staging.deleteRecursively()
+            }
             runCatching { AppState.of(context).setLocalScan(projectId, true) }
         }
         done()
@@ -119,13 +148,18 @@ fun ScanScreen(projectId: String, done: () -> Unit) {
         when {
             !camera -> Message("Counterpart needs the camera to scan.", "Allow Camera") { permission.launch(Manifest.permission.CAMERA) }
             useAr == null -> Message("Getting the camera ready…")
-            useAr == true -> ArScan(folder, ::finish)
-            availability == ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED || availability == ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD ->
-                Message("Scanning works best with Google Play Services for AR. Install it, or scan with plain photos.", "Install") {
-                    (context as? Activity)?.let { try { ArCoreApk.getInstance().requestInstall(it, true) } catch (_: Exception) {} }
-                    useAr = false
-                }
-            else -> PhotoScan(folder, ::finish)
+            useAr == true -> ArScan(staging, ::finish)
+            !fallbackToPhotos && (availability == ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED || availability == ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD) ->
+                Message(
+                    text = "Scanning works best with Google Play Services for AR. Install it, or scan with plain photos.",
+                    button = "Install AR Services",
+                    action = {
+                        (context as? Activity)?.let { try { ArCoreApk.getInstance().requestInstall(it, true) } catch (_: Exception) {} }
+                    },
+                    secondaryButton = "Scan with Plain Photos",
+                    secondaryAction = { fallbackToPhotos = true },
+                )
+            else -> PhotoScan(staging, ::finish)
         }
         IconButton(onClick = done, modifier = Modifier.statusBarsPadding().padding(8.dp)) { Icon(CIcons.Close, "Cancel", tint = Color.White) }
     }
@@ -134,10 +168,17 @@ fun ScanScreen(projectId: String, done: () -> Unit) {
 const val MIN_FRAMES = 20
 
 @Composable
-private fun Message(text: String, button: String? = null, action: () -> Unit = {}) {
+private fun Message(
+    text: String,
+    button: String? = null,
+    action: () -> Unit = {},
+    secondaryButton: String? = null,
+    secondaryAction: () -> Unit = {},
+) {
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(text, textAlign = TextAlign.Center)
-        if (button != null) SecondaryButton(button, Modifier.padding(top = 16.dp), onClick = action)
+        if (button != null) PrimaryButton(button, Modifier.fillMaxWidth().padding(top = 16.dp), onClick = action)
+        if (secondaryButton != null) SecondaryButton(secondaryButton, Modifier.fillMaxWidth().padding(top = 10.dp), onClick = secondaryAction)
     }
 }
 

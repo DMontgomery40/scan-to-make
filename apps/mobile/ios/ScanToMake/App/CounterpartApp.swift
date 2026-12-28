@@ -164,7 +164,7 @@ struct RootView: View {
                 WelcomeView { debugWelcome = false }
             } else {
                 switch step {
-                case .loading: Color(uiColor: .systemBackground).ignoresSafeArea()
+                case .loading: Color.black.ignoresSafeArea()
                 case .welcome: WelcomeView { withAnimation { welcomed = true } }
                 case .pair: CloudPairingView()
                 case .notify: NotifyPermissionView { withAnimation { askedNotifications = true } }

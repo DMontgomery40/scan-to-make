@@ -55,7 +55,7 @@ export function App() {
   const [plan,setPlan] = useState<PlatePlan>();
   const [plate,setPlate] = useState<Project>();
   const [library,setLibrary] = useState(false);
-  const [settings, setSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<"General" | "Printers">();
   const [creating, setCreating] = useState(false);
   /** New, holding a project's scan (design §3.3). */
   const [seed, setSeed] = useState<Project>();
@@ -102,7 +102,7 @@ export function App() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === ",") {
         e.preventDefault();
-        setSettings(true);
+        setSettingsTab("General");
       }
     };
     window.addEventListener("keydown", keyboard);
@@ -123,7 +123,7 @@ export function App() {
     workspace.printers.some(p => p.state === "printing") ||
     workspace.projects.some(p => p.state === "printing" || p.printConfirmation);
   const news = useReleaseNotes(status, !!status?.running && workspace.connected && workspace.activityReady &&
-    !printing && !workspace.questions.length && !selected && !preview && !settings && !creating &&
+    !printing && !workspace.questions.length && !selected && !preview && !settingsTab && !creating &&
     !invitation && !plan && !plate && !library);
   const visible = eligible.filter((p) => searchProject(p, search));
   return (
@@ -211,14 +211,14 @@ export function App() {
           <button
             className="nav"
             aria-label={printerStatus.label}
-            onClick={() => setSettings(true)}
+            onClick={() => setSettingsTab("Printers")}
           >
             Printers{" "}
             {printerStatus.problems > 0 && (
               <span className="attention-badge">{printerStatus.problems}</span>
             )}
           </button>
-          <button className="nav" onClick={() => setSettings(true)}>
+          <button className="nav" onClick={() => setSettingsTab("General")}>
             ⚙ Settings
           </button>
           <small>Your work stays on your computer.</small>
@@ -478,7 +478,7 @@ export function App() {
       </main>
       {news.open && <WhatsNew onClose={()=>news.setOpen(false)}
         library={()=>{news.setOpen(false); setLibrary(true);}}
-        printers={()=>{news.setOpen(false); setSettings(true);}}
+        printers={()=>{news.setOpen(false); setSettingsTab("Printers");}}
         plan={together ? ()=>{news.setOpen(false); setPlan(together);} : undefined} />}
       {library && <Library settingsVersion={workspace.settingsVersion} onClose={()=>setLibrary(false)} />}
       {plan && <PlatePlanner plan={plan} printers={workspace.printers} finish={made=>{
@@ -488,15 +488,16 @@ export function App() {
       {plate && <PrintSheet createdPlate project={workspace.projects.find(p=>p.id===plate.id) ?? plate}
         printers={workspace.printers} reloadPrinters={workspace.reloadPrinters} projects={workspace.projects} defaultDestinationId={workspace.defaultDestinationId}
         capabilities={workspace.capabilities} apply={workspace.apply} onClose={()=>setPlate(undefined)} />}
-      {settings && (
+      {settingsTab && (
         <Settings
-          onWhatsNew={()=>{setSettings(false); news.setOpen(true);}}
+          initialTab={settingsTab}
+          onWhatsNew={()=>{setSettingsTab(undefined); news.setOpen(true);}}
           printers={workspace.printers}
           mcpNotices={workspace.mcpNotices}
           settingsVersion={workspace.settingsVersion}
           recordMcpNotice={workspace.recordMcpNotice}
           onClose={() => {
-            setSettings(false);
+            setSettingsTab(undefined);
             void readHost();
           }}
           onRefresh={workspace.refresh}

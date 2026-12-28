@@ -41,7 +41,7 @@ import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, 
 import { Question } from "./Question";
 import { PrintSheet } from "./PrintSheet";
 import { ReconstructionReviewCard } from "./ReconstructionReview";
-import { Action, Modal } from "./ui";
+import { Action, Modal, Swatch } from "./ui";
 import { noteAttempt, type NoteAttempt } from "./queue";
 import type { useChangeQueue } from "./useChangeQueue";
 import type { Project, Printer, Ask, DesignChecks } from "./types";
@@ -578,6 +578,7 @@ export function ProjectPage({
   const [settings, setSettings] = useState(false);
   const [camera, setCamera] = useState(false);
   const [stop, setStop] = useState(false);
+  const [confirmCancelPass, setConfirmCancelPass] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [switchingPrinter, setSwitchingPrinter] = useState(false);
   // This note's id across every try at sending it (queue.ts noteAttempt).
@@ -840,13 +841,13 @@ export function ProjectPage({
               </Action>
             )}
             {p.state === "touching-up" && (
-              <Action
+              <button
                 className="danger"
                 disabled={!!earlier}
-                run={() => mutate("objects.cancelPass", { id: p.id })}
+                onClick={() => setConfirmCancelPass(true)}
               >
-                Cancel pass
-              </Action>
+                Cancel pass…
+              </button>
             )}
             {/* One filled control, the page's main action (`pageActions`): Try again when a pass stopped; Print
                 only when it leads. Printing is named for what it would print, and offered once. */}
@@ -1123,13 +1124,13 @@ export function ProjectPage({
                   ))}
                   <p>{pass.summary}</p>
                   {!pass.endedAtMs && p.state === "touching-up" && (
-                    <Action
+                    <button
                       className="danger"
                       disabled={!!earlier}
-                      run={() => mutate("objects.cancelPass", { id: p.id })}
+                      onClick={() => setConfirmCancelPass(true)}
                     >
-                      Cancel pass
-                    </Action>
+                      Cancel pass…
+                    </button>
                   )}
                   <Action
                     run={async () => {
@@ -1178,7 +1179,7 @@ export function ProjectPage({
               </p>
               {spoolText && (
                 <p className="live-spool">
-                  {spool?.color && <span className="swatch" aria-hidden="true" style={{backgroundColor: spool.color}} />}
+                  {spool?.color && <Swatch colour={spool.color} />}
                   {spoolText}
                 </p>
               )}
@@ -1262,11 +1263,28 @@ export function ProjectPage({
             <Action
               className="danger"
               run={async () => {
-                setStop(false);
                 await mutate("objects.cancelPrint", { id: p.id });
+                setStop(false);
               }}
             >
               Stop printing
+            </Action>
+          </div>
+        </Modal>
+      )}
+      {confirmCancelPass && (
+        <Modal title="Cancel this pass?" onClose={() => setConfirmCancelPass(false)}>
+          <p>Counterpart stops the current pass. Your scan, photos and earlier designs are kept.</p>
+          <div className="dialog-actions">
+            <button onClick={() => setConfirmCancelPass(false)}>Keep working</button>
+            <Action
+              className="danger"
+              run={async () => {
+                await mutate("objects.cancelPass", { id: p.id });
+                setConfirmCancelPass(false);
+              }}
+            >
+              Cancel pass
             </Action>
           </div>
         </Modal>
@@ -1301,6 +1319,7 @@ function ProjectSettings({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [defaults, setDefaults] = useState(p.settings?.printDefaults ?? {});
+  const [copiesInput, setCopiesInput] = useState(() => String(Math.max(1, p.settings?.printDefaults?.copies ?? 1)));
   return (
     <Modal title="Project settings" onClose={onClose}>
       <label className="field">
@@ -1325,11 +1344,15 @@ function ProjectSettings({
             }).catch((e) => setError(String(e)))
           }
         >
-          {["not-printed", "printed", "works", "needs-changes", "archived"].map(
-            (s) => (
-              <option key={s}>{s}</option>
-            ),
-          )}
+          {([
+            ["not-printed", "Not printed"],
+            ["printed", "Printed"],
+            ["works", "Done"],
+            ["needs-changes", "Needs changes"],
+            ["archived", "Archived"],
+          ] as const).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
         </select>
       </label>
       <label className="field">
@@ -1361,8 +1384,12 @@ function ProjectSettings({
               setDefaults((d) => ({ ...d, quality: e.target.value }))
             }
           >
-            {["draft", "standard", "fine"].map((v) => (
-              <option key={v}>{v}</option>
+            {([
+              ["draft", "Draft"],
+              ["standard", "Standard"],
+              ["fine", "Fine"],
+            ] as const).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
             ))}
           </select>
         </label>
@@ -1374,8 +1401,12 @@ function ProjectSettings({
               setDefaults((d) => ({ ...d, strength: e.target.value }))
             }
           >
-            {["standard", "strong", "max"].map((v) => (
-              <option key={v}>{v}</option>
+            {([
+              ["standard", "Standard"],
+              ["strong", "Strong"],
+              ["max", "Maximum"],
+            ] as const).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
             ))}
           </select>
         </label>
@@ -1386,10 +1417,20 @@ function ProjectSettings({
           type="number"
           min={1}
           max={64}
-          value={defaults.copies ?? 1}
-          onChange={(e) =>
-            setDefaults((d) => ({ ...d, copies: Number(e.target.value) }))
-          }
+          value={copiesInput}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setCopiesInput(raw);
+            const parsed = Number.parseInt(raw, 10);
+            if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 64) {
+              setDefaults((d) => ({ ...d, copies: parsed }));
+            }
+          }}
+          onBlur={() => {
+            const clamped = Math.min(64, Math.max(1, Number.parseInt(copiesInput, 10) || defaults.copies || 1));
+            setCopiesInput(String(clamped));
+            setDefaults((d) => ({ ...d, copies: clamped }));
+          }}
         />
       </label>
       <Action

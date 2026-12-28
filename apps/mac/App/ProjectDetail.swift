@@ -207,7 +207,7 @@ struct ProjectDetail: View {
                     }, printPlate: { plate in
                         Task { if await model.selectPlate(object.id, plate: plate) { print() } }
                     })
-                    .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 20))
+                    .padding(12).glassEffect(.regular, in: .rect(cornerRadius: 20))
                 }
                 if object.kind == "published" {
                     HStack {
@@ -225,7 +225,7 @@ struct ProjectDetail: View {
                 if let line = model.notAnsweringLine {
                     Label(line, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(12).background(.regularMaterial, in: .rect(cornerRadius: 16))
+                        .padding(12).glassEffect(.regular, in: .rect(cornerRadius: 16))
                         .accessibilityIdentifier("project-not-answering")
                 }
                 card

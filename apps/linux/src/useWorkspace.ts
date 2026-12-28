@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { call } from "./bridge";
-import { ReadOrder, newerProject, noteDesignChanges, withDesignRevision, mcpUpdateNotices, mcpWaitClock, mcpPhase, MCP_UNHEARD, type McpPhase } from "./domain";
+import {
+  ReadOrder,
+  applyObjectList,
+  newerProject,
+  noteDesignChanges,
+  withDesignRevision,
+  mcpUpdateNotices,
+  mcpWaitClock,
+  mcpPhase,
+  MCP_UNHEARD,
+  type McpPhase,
+  type ObjectListReply,
+  type ObjectListSnapshot,
+} from "./domain";
 import type { Project, PrinterCatalog, RawQuestion } from "./types";
 export function useWorkspace(enabled: boolean) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -43,17 +56,43 @@ export function useWorkspace(enabled: boolean) {
   const reading = useRef(false);
   const readAgain = useRef(false);
   const cursor = useRef(0);
+  // Last accepted `objects.list` snapshot so incremental polls pass `since` (matching Mac Published.swift).
+  const listSnapshot = useRef<ObjectListSnapshot | undefined>(undefined);
   // #691: per project, the events that said its design files changed in place; each read carries it to the stage.
   const designRevisions = useRef<Record<string, number>>({});
+  const readObjects = useCallback(async () => {
+    const prior = listSnapshot.current;
+    let reply: ObjectListReply;
+    if (prior?.snapshot) {
+      try {
+        reply = await call<ObjectListReply>("objects.list", { since: prior.snapshot });
+      } catch (e) {
+        if (String(e).includes("invalid-request")) {
+          listSnapshot.current = undefined;
+          reply = await call<ObjectListReply>("objects.list");
+        } else {
+          throw e;
+        }
+      }
+    } else {
+      reply = await call<ObjectListReply>("objects.list");
+    }
+    const merged = applyObjectList(reply, prior);
+    if (merged) return merged;
+    listSnapshot.current = undefined;
+    const full = await call<ObjectListReply>("objects.list");
+    return applyObjectList(full) ?? { snapshot: undefined, objects: full.objects };
+  }, []);
   const read = useCallback(async () => {
     const ticket = order.current.begin();
     const printerTicket = printerOrder.current.begin();
     try {
       const [a, b] = await Promise.all([
-        call<{ objects: Project[] }>("objects.list"),
+        readObjects(),
         call<PrinterCatalog>("objects.printers"),
       ]);
       if (order.current.accept(ticket)) {
+        listSnapshot.current = a;
         setProjects((old) =>
           a.objects.map((p) =>
             withDesignRevision(
@@ -82,7 +121,7 @@ export function useWorkspace(enabled: boolean) {
       setConnected(false);
       setError(String(e));
     }
-  }, []);
+  }, [readObjects]);
   const refresh = useCallback(async () => {
     // The read under way may have begun before the change this one is for (another device's default printer): read again.
     if (reading.current) {

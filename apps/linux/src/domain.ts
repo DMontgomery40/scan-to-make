@@ -1508,11 +1508,75 @@ export function polymerFamily(material: string) {
   const composite = /^(PLA|PET[- ]?G|ABS|ASA|PA(?:6|12|HT)?)[- ]?(CF|GF)\b/.exec(name);
   if (composite) {
     const base = composite[1].startsWith("PA") ? "PA" : composite[1].startsWith("PET") ? "PETG" : composite[1];
-    return base + "-CF";
+    return base === "ABS" ? "ABS-GF" : base + "-CF";
   }
   if (/^(PA|PA6|PA12|PAHT|NYLON)\b/.test(name)) return "PA";
   if (/^PET[- ]?G\b/.test(name)) return "PETG";
   return /^(PLA|TPU|ABS|ASA|PC|PVA|BVOH|HIPS|PP)\b/.exec(name)?.[1] ?? name;
+}
+
+export interface ObjectListSnapshot {
+  snapshot?: string;
+  objects: Project[];
+}
+
+export interface ObjectListReply {
+  objects: Project[];
+  snapshot?: string;
+  base?: string;
+  order?: string[];
+  objectsAvailable?: boolean;
+}
+
+/**
+ * Merges a full or incremental (`since` / `base` / `order`) `objects.list` reply against `prior`,
+ * matching Mac `Published.swift` `ProjectList.init(_:against:)`. Returns `undefined` if a delta
+ * reply is inconsistent so the caller falls back to a full `objects.list` fetch.
+ */
+export function applyObjectList(
+  reply: ObjectListReply,
+  prior?: ObjectListSnapshot,
+): ObjectListSnapshot | undefined {
+  if (!Array.isArray(reply?.objects)) return undefined;
+  if (reply.base) {
+    if (!prior || !prior.snapshot || reply.base !== prior.snapshot || !Array.isArray(reply.order) || !reply.snapshot) {
+      return undefined;
+    }
+    if (
+      reply.base === reply.snapshot &&
+      reply.objects.length === 0 &&
+      prior.objects.length === reply.order.length &&
+      prior.objects.every((item, i) => item.id === reply.order![i])
+    ) {
+      return prior;
+    }
+    const kept = new Set(reply.order);
+    if (kept.size !== reply.order.length) return undefined;
+    const byId = new Map<string, Project>();
+    for (const item of prior.objects) {
+      if (kept.has(item.id)) byId.set(item.id, item);
+    }
+    const changed = new Set<string>();
+    for (const item of reply.objects) {
+      if (!item?.id || !kept.has(item.id) || changed.has(item.id)) return undefined;
+      changed.add(item.id);
+      byId.set(item.id, item);
+    }
+    const merged: Project[] = [];
+    for (const id of reply.order) {
+      const entry = byId.get(id);
+      if (!entry) return undefined;
+      merged.push(entry);
+    }
+    return { snapshot: reply.snapshot, objects: merged };
+  }
+  if (reply.order !== undefined) return undefined;
+  const seen = new Set<string>();
+  for (const item of reply.objects) {
+    if (!item?.id || seen.has(item.id)) return undefined;
+    seen.add(item.id);
+  }
+  return { snapshot: reply.snapshot, objects: reply.objects };
 }
 
 export function plateEligible(project: Project) {

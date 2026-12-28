@@ -68,6 +68,8 @@ import {
   AUTO_UPDATE_WORDS,
   autoUpdatePatch,
   autoUpdateSwitch,
+  applyObjectList,
+  polymerFamily,
 } from "../src/domain.ts";
 import type { Project, ReconstructionReview, SetupOptions } from "../src/types.ts";
 import type { CodeEngineView } from "../src/domain.ts";
@@ -1510,7 +1512,7 @@ test("#778: with a saved project, retry an unanswered version lookup in Settings
     assert.match(page.textContent!, /Mount/);
     const button = (label: string) => Array.from(page.querySelectorAll("button"))
       .find(el => el.textContent?.trim().includes(label));
-    await act(async () => { button("Settings")!.click(); });
+    await act(async () => { button("Printers")!.click(); });
     assert.match(page.textContent!, /Printer software/);
     await act(async () => { button("Check for updates")!.click(); });
     assert.equal(button("Check for updates"), undefined);
@@ -2155,7 +2157,7 @@ test("Settings with projects present opens Filament Library, searches, adds, edi
   }, async (page, show) => {
     await show(createElement(App));
     assert.match(page.textContent!, /Mount/);
-    await act(async () => { [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Settings"))!.click(); });
+    await act(async () => { [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Printers"))!.click(); });
     await press(page, "Filament Library…");
     const search = 'dialog dialog input[type="search"]';
     for (const value of ["petg", "oCean", "#abc", "PLA"]) {
@@ -2359,12 +2361,15 @@ test("ProjectView cancels active passes, displays cancelled pass status, and all
       onBack: () => { deleted = true; },
       changes,
     }));
+    await press(page, "Cancel pass…");
+    assert.match(page.textContent!, /Cancel this pass\?/);
+    assert.equal(calls.length, 0, "cancel pass waits for confirmation");
     await press(page, "Cancel pass");
     assert.deepEqual(calls[0], ["objects.cancelPass", { id: running.id }]);
 
-    // Activity tab shows Cancel pass for running pass and Cancelled after it ends.
+    // Activity tab shows Cancel pass… for running pass and Cancelled after it ends.
     await press(page, "Activity");
-    assert.ok(desktopButton(page, "Cancel pass"), "Activity tab shows Cancel pass on the running pass");
+    assert.ok(desktopButton(page, "Cancel pass…"), "Activity tab shows Cancel pass… on the running pass");
 
     // Project settings allows deleting an active/queued project (not blocked like active print).
     await press(page, "Project settings");
@@ -2627,7 +2632,7 @@ async function withPrinterSettings(
   }, companion);
 }
 const openSettings = (page: HTMLElement) => act(async () => {
-  [...page.querySelectorAll("button")].find(b => b.textContent?.includes("⚙ Settings"))!.click();
+  [...page.querySelectorAll("button")].find(b => b.textContent?.includes("Printers"))!.click();
 });
 
 test("#913: Settings → Printers saves a default printer with projects present, offline ones too, and shows it saved", async () => {
@@ -3492,4 +3497,162 @@ test("choosing a spool photo leaves the shared request permits free until a file
   const picker = command.search(/\.pick_file\(\)\s*\.await/);
   const permit = command.indexOf(".try_acquire()");
   assert.ok(picker >= 0 && picker < permit && permit < command.indexOf('request(&app, "filaments.identify"'));
+});
+
+test("applyObjectList merges incremental since snapshots, handles removals/reorders, and rejects mismatched bases", () => {
+  const p1: Project = { ...project, id: "p1", title: "One", updatedAtMs: 10 };
+  const p2: Project = { ...project, id: "p2", title: "Two", updatedAtMs: 20 };
+  const full = applyObjectList({ objects: [p1, p2], snapshot: "snap-1" });
+  assert.deepEqual(full, { snapshot: "snap-1", objects: [p1, p2] });
+
+  // Unchanged delta (base matches snapshot, no changed objects, same order).
+  const unchanged = applyObjectList({ objects: [], snapshot: "snap-1", base: "snap-1", order: ["p1", "p2"] }, full);
+  assert.deepEqual(unchanged, { snapshot: "snap-1", objects: [p1, p2] });
+
+  // Updated p2 + removed p1 + added p3 in new order.
+  const p2Updated: Project = { ...p2, title: "Two v2", updatedAtMs: 30 };
+  const p3: Project = { ...project, id: "p3", title: "Three", updatedAtMs: 35 };
+  const delta = applyObjectList(
+    { objects: [p2Updated, p3], snapshot: "snap-2", base: "snap-1", order: ["p3", "p2"] },
+    full,
+  );
+  assert.deepEqual(delta, { snapshot: "snap-2", objects: [p3, p2Updated] });
+
+  // Mismatched base or missing referenced ID forces a full reload (returns undefined).
+  assert.equal(applyObjectList({ objects: [], snapshot: "snap-3", base: "stale", order: ["p3", "p2"] }, delta), undefined);
+  assert.equal(applyObjectList({ objects: [], snapshot: "snap-3", base: "snap-2", order: ["p3", "missing"] }, delta), undefined);
+});
+
+test("useWorkspace sends since snapshot on incremental refresh and falls back on invalid-request", async () => {
+  const { App } = await import("../src/App.tsx");
+  const listCalls: unknown[] = [];
+  let step = 0;
+  await withDesktop((method, params) => {
+    if (method === "objects.list") {
+      listCalls.push(params);
+      step++;
+      if (step === 1) return { objects: [project], snapshot: "snap-1" };
+      if (step === 2) return { objects: [{ ...project, title: "Mount v2", updatedAtMs: 99 }], snapshot: "snap-2", base: "snap-1", order: [project.id] };
+      if (step === 3) throw new Error("invalid-request: expired snapshot");
+      return { objects: [{ ...project, title: "Mount v3", updatedAtMs: 100 }], snapshot: "snap-3" };
+    }
+    if (method === "objects.printers") return { destinations: [] };
+    if (method === "jobs.active") return { items: [] };
+    return {};
+  }, async (page, show) => {
+    await show(createElement(App));
+    assert.match(page.textContent!, /Mount/);
+    await press(page, "Refresh");
+    assert.match(page.textContent!, /Mount v2/);
+    await press(page, "Refresh");
+    assert.match(page.textContent!, /Mount v3/);
+    assert.deepEqual(listCalls, [
+      {},
+      { since: "snap-1" },
+      { since: "snap-2" },
+      {},
+    ]);
+  });
+});
+
+test("polymerFamily aligns ABS-GF and ABS-CF to ABS-GF", () => {
+  assert.equal(polymerFamily("ABS-GF"), "ABS-GF");
+  assert.equal(polymerFamily("ABS-CF"), "ABS-GF");
+  assert.equal(polymerFamily("ABS GF"), "ABS-GF");
+  assert.equal(polymerFamily("PLA-GF"), "PLA-CF");
+});
+
+test("Stop printing modal stays open on failure, closes on success, and active printing filament uses Swatch", async () => {
+  const cancellablePrinter = { ...livePrinter, capabilities: { ...livePrinter.capabilities, cancel: true } };
+  const printing: Project = {
+    ...project,
+    state: "printing",
+    printerDestinationId: cancellablePrinter.id,
+    print: {
+      destinationId: cancellablePrinter.id,
+      live: {
+        observedAt: "2026-01-01T00:00:00.000Z",
+        state: "printing",
+        problems: [],
+        job: { progress: 40 },
+        activeFilament: { name: "Blue PLA", material: "PLA", color: "#1188CC", slot: "AMS 1" },
+      },
+    },
+  };
+  let shouldFail = true;
+  const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
+  await withDesktop(() => ({}), async (page, show) => {
+    await show(createElement(ProjectView, {
+      project: printing,
+      printers: [cancellablePrinter],
+      apply: () => {},
+      mutate: async (method: string) => {
+        if (method === "objects.cancelPrint") {
+          if (shouldFail) throw new Error("Printer busy");
+          return { object: { ...printing, state: "ready" } };
+        }
+        return {};
+      },
+      onBack: () => {},
+      changes,
+    }));
+    // Print tab renders the active printing filament via <Swatch> (role="img").
+    await press(page, "Print");
+    assert.ok(page.querySelector('.live-spool .swatch[role="img"]'), "active filament uses Swatch");
+    await press(page, "Stop…");
+    assert.match(page.textContent!, /Stop printing\?/);
+    await press(page, "Stop printing");
+    assert.match(page.textContent!, /Stop printing\?/, "modal stays open when cancelPrint rejects");
+    assert.match(page.textContent!, /Printer busy/);
+
+    shouldFail = false;
+    await press(page, "Stop printing");
+    assert.doesNotMatch(page.textContent!, /Stop printing\?/, "modal closes once cancelPrint succeeds");
+  });
+});
+
+test("ProjectSettings maps wire enum values to human labels", async () => {
+  const changes = { queue: [], error: "", loaded: true, enqueue: async () => {}, discard: async () => {}, retry: async () => {} };
+  await withDesktop(() => ({}), async (page, show) => {
+    await show(createElement(ProjectView, {
+      project,
+      printers: [livePrinter],
+      apply: () => {},
+      mutate: async () => ({}),
+      onBack: () => {},
+      changes,
+    }));
+    await press(page, "Project settings");
+    const options = [...page.querySelectorAll("dialog option")].map((o) => o.textContent);
+    for (const expected of ["Not printed", "Printed", "Done", "Needs changes", "Archived", "Draft", "Standard", "Fine", "Strong", "Maximum"]) {
+      assert.ok(options.includes(expected), `expected human option "${expected}" in ${JSON.stringify(options)}`);
+    }
+    assert.ok(!options.includes("not-printed"));
+    assert.ok(!options.includes("needs-changes"));
+    assert.ok(!options.includes("max"));
+  });
+});
+
+test("Settings sidebar buttons open General vs Printers tab respectively", async () => {
+  const { App } = await import("../src/App.tsx");
+  await withDesktop((method) => {
+    if (method === "objects.list") return { objects: [project] };
+    if (method === "objects.printers") return { destinations: [livePrinter] };
+    if (method === "jobs.active") return { items: [] };
+    if (method === "printers.mcps") return { packages: [] };
+    if (method === "printers.route") return { route: null };
+    return {};
+  }, async (page, show) => {
+    await show(createElement(App));
+    await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("⚙ Settings"))!.click(); });
+    const generalDialog = page.querySelector("dialog")!.textContent!;
+    assert.match(generalDialog, /This computer/);
+    assert.doesNotMatch(generalDialog, /Your printers/);
+    await act(async () => { page.querySelector<HTMLButtonElement>('[aria-label="Close Settings"]')!.click(); });
+
+    await act(async () => { [...page.querySelectorAll("button")].find((b) => b.textContent?.includes("Printers"))!.click(); });
+    const printersDialog = page.querySelector("dialog")!.textContent!;
+    assert.match(printersDialog, /Your printers/);
+    assert.doesNotMatch(printersDialog, /This computer/);
+  });
 });

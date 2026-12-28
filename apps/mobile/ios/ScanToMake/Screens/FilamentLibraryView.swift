@@ -451,8 +451,9 @@ private extension View {
     func troubleBar() -> some View {
         font(.footnote).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 20).padding(.vertical, 12)
-            .background(.bar)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .padding(.horizontal, 16).padding(.vertical, 8)
     }
 }
 

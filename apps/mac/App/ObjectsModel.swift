@@ -528,6 +528,18 @@ struct SocketObjects: ObjectsCompanion {
         }
     }
 
+    /// The slot feeding an active print on this printer, if any (never declarable while printing).
+    func activeFilamentSlot(forPrinter id: String) -> String? {
+        let printer = printerCatalog?.destination(for: id)
+        let canonical = printer?.id ?? id
+        let recordedIDs = Set([canonical] + (printer?.aliases ?? []) + (printer?.mcps?.map(\.destinationId) ?? []))
+        return ordered.first { project in
+            guard project.state == .printing || project.words.printRunning else { return false }
+            guard let recorded = project.print?.destinationId ?? project.print?.destination?.id else { return false }
+            return recordedIDs.contains(recorded) || printerCatalog?.resolved(recorded)?.id == canonical
+        }?.print?.live?.activeFilament?.slot
+    }
+
     func printer(for object: Project) -> PrinterDestination? {
         guard let catalog = printerCatalog else { return nil }
         // A missing saved printer needs a new choice. A different route to the same printer is still that printer.

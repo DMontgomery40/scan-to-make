@@ -1609,4 +1609,49 @@ class H3cParityClientTests {
         assertTrue(unconfirmedOutcome.isError)
         assertEquals("Timed out waiting for printer slot confirmation.", unconfirmedOutcome.text)
     }
+
+    @Test fun polymerFamilyAlignsAbsGfAndAbsCfWithCompanion() {
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS-GF"))
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS-CF"))
+        assertEquals("ABS-GF", SpareFilament.polymerFamily("ABS GF"))
+        assertEquals("PLA-CF", SpareFilament.polymerFamily("PLA-GF"))
+        val absGf = SpareFilament("id1", "ABS-GF", "#222222", "Black ABS-GF")
+        assertTrue(absGf.compatibleWith("ABS-CF"))
+        assertTrue(absGf.compatibleWith("ABS-GF"))
+        assertFalse(absGf.compatibleWith("ABS"))
+    }
+
+    @Test fun projectPrintSheetStartReadsSavedDefaultsLastPrintSettingsAndOwnSettings() {
+        val withDefaults = requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"11111111-1111-4111-8111-111111111121","title":"Clip","state":"ready","createdAtMs":1,"updatedAtMs":2,
+                "settings":{"printDefaults":{"quality":"fine","strength":"strong","copies":3}},
+                "print":{"settings":{"quality":"draft","strength":"max","copies":2,"pauseBeforeLayers":[20,10,20]}}}"""
+        ).jsonObject))
+        val start = withDefaults.printSheetStart()
+        assertEquals("fine", start.quality)
+        assertEquals("strong", start.strength)
+        assertEquals(3, start.copies)
+        assertEquals(listOf(20, 10, 20), withDefaults.print?.settings?.pauseBeforeLayers)
+
+        // Falls back to last print settings when printDefaults are absent.
+        val fromLastPrint = requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"11111111-1111-4111-8111-111111111122","title":"Clip","state":"printed","createdAtMs":1,"updatedAtMs":2,
+                "print":{"settings":{"quality":"draft","strength":"max","copies":4,"pauseBeforeLayers":[12]}}}"""
+        ).jsonObject))
+        val lastStart = fromLastPrint.printSheetStart()
+        assertEquals("draft", lastStart.quality)
+        assertEquals("max", lastStart.strength)
+        assertEquals(4, lastStart.copies)
+
+        // Designer 3MF with ownSettings resets quality & strength to standard while keeping copies.
+        val ownSettings = requireNotNull(Project.decode(WireJson.parseToJsonElement(
+            """{"id":"11111111-1111-4111-8111-111111111123","title":"Rig","state":"ready","createdAtMs":1,"updatedAtMs":2,
+                "current":{"model":"current/rig.3mf","renders":[],"ownSettings":true},
+                "settings":{"printDefaults":{"quality":"fine","strength":"strong","copies":2}}}"""
+        ).jsonObject))
+        val ownStart = ownSettings.printSheetStart()
+        assertNull(ownStart.quality)
+        assertNull(ownStart.strength)
+        assertEquals(2, ownStart.copies)
+    }
 }

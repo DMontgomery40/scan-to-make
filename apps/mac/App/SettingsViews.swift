@@ -431,7 +431,11 @@ struct PrintersSettings: View {
                         // Any MCP with counterpart_print_route; the picker shows nothing for one without it.
                         PrintRoutePicker(destinationId:printer.id).padding(.leading, 38)
                         PrinterMcpPicker(printer:printer) { Task { await objects.refresh() } }.padding(.leading, 38)
-                        MacPrinterSpoolsSection(printer: printer, socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)))
+                        MacPrinterSpoolsSection(
+                            printer: printer,
+                            socketPath: ModelAccessModel.socketPath(for: Installation(bundle: .main)),
+                            inUse: objects.activeFilamentSlot(forPrinter: printer.id)
+                        )
                             .padding(.leading, 38)
                         if printer.origin == "counterpart" {
                             AddedPrinterActions(printer:printer, models:setup.models(printer.backend)) { Task { await objects.refresh() } }.padding(.leading, 38)
@@ -498,7 +502,7 @@ struct PrintersSettings: View {
         .formStyle(.grouped)
         .focusEffectDisabled()
         .frame(height:590)
-        .task { await objects.refresh(); await setup.refresh() }
+        .task { await objects.refresh(); await setup.refresh(); await companion.refresh() }
         .sheet(isPresented:$adding) {
             AddPrinterSheet(setup:setup) { Task { await objects.refresh(); await setup.refresh() } }
         }
@@ -541,9 +545,11 @@ private struct PrintRoutePicker: View {
     let destinationId: String
     @State private var route: PrintRoute?
     @State private var problem: String?
+    @State private var loadError: String?
     @State private var saving = false
     /// Until the first answer: a view with no content never runs `.task`, so something must be shown.
     @State private var loaded = false
+    @State private var retry = 0
 
     private static func label(_ choice: String, in route: PrintRoute) -> String {
         if let option = route.options?.first(where: { $0.id == choice }) { return option.label }
@@ -557,30 +563,91 @@ private struct PrintRoutePicker: View {
         Group {
             if let route {
                 VStack(alignment:.leading, spacing:6) {
-                    Picker("Connection", selection:Binding(get: { route.route }, set: { choose($0) })) {
-                        ForEach(route.choices, id:\.self) { Text(Self.label($0, in:route)).tag($0) }
+                    if let options = route.options, !options.isEmpty {
+                        Text("Connection").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        VStack(alignment:.leading, spacing:6) {
+                            ForEach(options, id:\.id) { option in
+                                let selected = option.id == route.route
+                                Button { choose(option.id) } label: {
+                                    HStack(alignment:.firstTextBaseline, spacing:8) {
+                                        Image(systemName:selected ? "largecircle.fill.circle" : "circle")
+                                            .foregroundStyle(selected ? Color.filament : .secondary)
+                                        VStack(alignment:.leading, spacing:2) {
+                                            Text(option.label)
+                                                .foregroundStyle(option.available ? .primary : .secondary)
+                                            if !option.available, let reason = option.reason, !reason.isEmpty {
+                                                Text(reason)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .fixedSize(horizontal:false, vertical:true)
+                                            }
+                                        }
+                                        Spacer(minLength:0)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(saving || !option.available)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                            }
+                        }
+                    } else {
+                        Picker("Connection", selection:Binding(get: { route.route }, set: { choose($0) })) {
+                            ForEach(route.choices, id:\.self) { Text(Self.label($0, in:route)).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(saving)
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(saving)
                     // What Stop, Pause and Resume do on this connection, in the MCP's own words.
                     Text(problem ?? route.options?.first(where: { $0.id == route.route })?.controls ?? "Prints, Stop, Pause and Resume go this way.")
                         .font(.caption).foregroundStyle(problem == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
                         .fixedSize(horizontal:false, vertical:true)
                 }
+            } else if let loadError {
+                HStack(spacing:8) {
+                    Label(loadError, systemImage:"exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal:false, vertical:true)
+                    Spacer(minLength:4)
+                    Button("Retry") {
+                        loaded = false
+                        self.loadError = nil
+                        retry += 1
+                    }
+                    .controlSize(.small)
+                }
             } else if !loaded {
                 ProgressView().controlSize(.small)
             }
         }
-        .task { await load() }
+        .task(id:"\(destinationId)#\(retry)") { await load() }
     }
 
     private func load() async {
-        do { route = try await client().printRoute(destinationId); problem = nil }
-        catch { route = nil }
+        loaded = false
+        route = nil
+        problem = nil
+        loadError = nil
+        do {
+            route = try await client().printRoute(destinationId)
+            loadError = nil
+        } catch is CancellationError {
+            return
+        } catch let error as ControlRemoteError where error.code == "not-supported" {
+            route = nil
+            loadError = nil
+        } catch let error as ControlRemoteError where !error.message.isEmpty {
+            route = nil
+            loadError = error.message
+        } catch {
+            route = nil
+            loadError = "Counterpart couldn’t read the printer’s connection."
+        }
         loaded = true
     }
 
     private func choose(_ choice: String) {
+        if let option = route?.options?.first(where: { $0.id == choice }), !option.available { return }
         guard choice != route?.route, !saving else { return }
         saving = true
         Task {

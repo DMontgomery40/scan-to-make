@@ -212,6 +212,7 @@ function ProjectPrint({
     if (ownSettings && !strengthPicked) setStrength("standard");
   }, [ownSettings, qualityPicked, strengthPicked]);
   const [copies, setCopies] = useState(() => Math.max(1, initial.copies ?? 1));
+  const [copiesInput, setCopiesInput] = useState(() => String(Math.max(1, initial.copies ?? 1)));
   const [pauses, setPauses] = useState(
     initial.pauseBeforeLayers?.join(", ") ?? "",
   );
@@ -860,11 +861,16 @@ function ProjectPrint({
             </p>
           )}
           {!monitoring && !offline && <>
+          {plate?.sliced === true && (
+            <p className="hint" data-testid="sliced-file-settings-note">
+              Uses the settings saved in this sliced file.
+            </p>
+          )}
           <div className="two-columns">
             <label className="field">
               Quality
               <select
-                disabled={caps?.quality !== true}
+                disabled={caps?.quality !== true || plate?.sliced === true}
                 value={quality}
                 onChange={(e) => {
                   setQuality(e.target.value);
@@ -879,7 +885,7 @@ function ProjectPrint({
             <label className="field">
               Strength
               <select
-                disabled={caps?.strength !== true}
+                disabled={caps?.strength !== true || plate?.sliced === true}
                 value={strength}
                 onChange={(e) => {
                   setStrength(e.target.value);
@@ -902,9 +908,29 @@ function ProjectPrint({
               type="number"
               min={1}
               max={64}
-              value={copies}
-              disabled={caps?.copies !== true}
-              onChange={(e) => setCopies(Number(e.target.value))}
+              value={copiesInput}
+              disabled={caps?.copies !== true || plate?.sliced === true}
+              onInput={(e) => {
+                const raw = e.currentTarget.value;
+                setCopiesInput(raw);
+                const parsed = Number.parseInt(raw, 10);
+                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 64) {
+                  setCopies(parsed);
+                }
+              }}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCopiesInput(raw);
+                const parsed = Number.parseInt(raw, 10);
+                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 64) {
+                  setCopies(parsed);
+                }
+              }}
+              onBlur={() => {
+                const clamped = Math.min(64, Math.max(1, Number.parseInt(copiesInput, 10) || copies || 1));
+                setCopies(clamped);
+                setCopiesInput(String(clamped));
+              }}
             />
           </label>
           {libraryError && <small className="error">{libraryError}</small>}

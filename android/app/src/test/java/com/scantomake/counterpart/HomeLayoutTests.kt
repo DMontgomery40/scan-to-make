@@ -734,6 +734,7 @@ class HomeLayoutTests {
             }
         }
         compose.onNodeWithText("From Photos").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Added").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Added").performScrollTo().assertExists()
         compose.onNodeWithTag("existing-scan-$keptScan").performScrollTo().performClick()
         compose.onNodeWithTag("scan-use-source").assertExists()
@@ -920,8 +921,13 @@ class HomeLayoutTests {
             project("c", "Guitar pick", "confirmed"))
         state.loaded.value = true
         home()
-        compose.waitUntil(5_000) { compose.onAllNodes(hasText("3D scan platform")).fetchSemanticsNodes().isNotEmpty() }
+        // Projects appear first when projects exist; starters live below them at the end of Home.
+        compose.onNodeWithText("Stove gap filler").assertIsDisplayed()
+        compose.onNodeWithTag("home-list").performScrollToNode(hasText("Start with something useful"))
         compose.onNodeWithText("Start with something useful").assertExists()
+        compose.onNodeWithTag("home-list").performScrollToNode(hasText("3D scan platform"))
+        compose.onNodeWithText("3D scan platform").assertExists()
+        compose.onNodeWithTag("home-list").performScrollToNode(hasText("Vernier caliper"))
         compose.onNodeWithText("Vernier caliper").assertExists()
         // This is Home with projects, not the empty Home's job cards.
         compose.onNodeWithText("Make something that fits").assertDoesNotExist()
@@ -3447,6 +3453,8 @@ class HomeLayoutTests {
         compose.setContent { WithApp { com.scantomake.counterpart.ui.ProjectScreen(pid, back = { wentBack = true }, print = {}, printing = {}, scan = {}) } }
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("cancel-pass").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("cancel-pass").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText("Cancel this pass?").assertIsDisplayed()
+        compose.onNodeWithTag("confirm-cancel-pass").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("pass-cancelled").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("pass-cancelled").assertTextContains("Cancelled", substring = true)
         assertTrue("POST /v1/objects/$pid/cancel-pass" in seen)
@@ -3623,5 +3631,144 @@ class HomeLayoutTests {
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("slot-status").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("slot-status").assertTextEquals("Slot updated.")
         compose.onAllNodesWithTag("slot-error").assertCountEquals(0)
+    }
+
+    @Test fun printConfirmationCardShowsResumeWhenPausedCountdownTimerAndExpiredLock() {
+        val pid = "e1000000-0000-4000-8000-000000000001"
+        val futureMs = System.currentTimeMillis() + 60_000
+        val pausedJson = """{"id":"$pid","title":"Bracket","state":"printing","createdAtMs":1,"updatedAtMs":2,
+            "print":{"live":{"state":"paused","problems":[]}},
+            "printConfirmation":{"id":"c-pause","message":"Are magnets in place?","expiresAtMs":$futureMs,"supported":true,
+              "fields":[
+                {"name":"checked","title":"Magnets seated","type":"boolean","default":true},
+                {"name":"speed","title":"Speed","type":"string","enum":["a","b"],"enumNames":["Slow","Fast"],"default":"b"}
+              ]}}"""
+        val paused = requireNotNull(Project.decode(WireJson.parseToJsonElement(pausedJson).jsonObject))
+        var sentBody: String? = null
+        useCompanion(FakeTransport { req, _ ->
+            if (req.method == "POST") sentBody = req.body?.decodeToString()
+            HttpReply(200, """{"object":$pausedJson}""".toByteArray())
+        })
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.projects.value = listOf(paused)
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.ProjectScreen(pid, back = {}, print = {}, printing = {}, scan = {}) } }
+        compose.onNodeWithTag("print-confirmation-timer").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Resume").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Cancel Resume").performScrollTo().assertIsEnabled()
+        // Boolean switches intentionally start unchecked (initialValue=false); enum default ("b") is respected.
+        compose.onNodeWithText("Resume").performClick()
+        compose.waitUntil(5_000) { sentBody != null }
+        assertTrue("expected checked=false in $sentBody", sentBody!!.contains("\"checked\":false"))
+        assertTrue("expected speed=b in $sentBody", sentBody!!.contains("\"speed\":\"b\""))
+
+        // Expired confirmation locks action buttons and shows expired message.
+        val expiredJson = """{"id":"$pid","title":"Bracket","state":"printing","createdAtMs":1,"updatedAtMs":3,
+            "print":{"live":{"state":"paused","problems":[]}},
+            "printConfirmation":{"id":"c-exp","message":"Expired prompt","expiresAtMs":1,"supported":true,"fields":[]}}"""
+        state.projects.value = listOf(requireNotNull(Project.decode(WireJson.parseToJsonElement(expiredJson).jsonObject)))
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("print-confirmation-expired").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Resume").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel Resume").assertIsNotEnabled()
+    }
+
+    @Test fun projectScreenGuardsSendChangesWhenAwaySupportsRenameAndPrefillsNeedsChanges() {
+        val pid = "e2000000-0000-4000-8000-000000000002"
+        val printedJson = """{"id":"$pid","title":"Mount","state":"printed","createdAtMs":1,"updatedAtMs":2,
+            "current":{"model":"current/mount.stl","renders":[]},
+            "print":{"monitor":{"phase":"done","endState":"done","endedAt":"2026-01-01T00:00:00Z"}},
+            "settings":{"status":"printed"}}"""
+        val seen = mutableListOf<Pair<String, String?>>()
+        useCompanion(FakeTransport { req, _ ->
+            val path = req.url.substringAfter(":9077")
+            seen += "${req.method} $path" to req.body?.decodeToString()
+            HttpReply(200, """{"object":$printedJson}""".toByteArray())
+        })
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        state.capabilities.value = setOf("projectSettings", "projectRename")
+        state.projects.value = listOf(requireNotNull(Project.decode(WireJson.parseToJsonElement(printedJson).jsonObject)))
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.ProjectScreen(pid, back = {}, print = {}, printing = {}, scan = {}) } }
+
+        // Needs Changes prefills "After printing: " into the change composer.
+        compose.onNodeWithText("Needs Changes").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("After printing: ", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Send Changes").performScrollTo().assertIsEnabled()
+
+        // When Mac is away, Send Changes is disabled.
+        state.link.value = com.scantomake.counterpart.api.MacLink.NotAnswering
+        compose.waitForIdle()
+        compose.onNodeWithText("Send Changes").assertIsNotEnabled()
+
+        // Rename dialog sends PATCH /v1/objects/$pid/settings with new title.
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Rename Project…").performClick()
+        compose.onNodeWithTag("rename-project-field").performTextClearance()
+        compose.onNodeWithTag("rename-project-field").performTextInput("Wall Hook")
+        compose.onNodeWithTag("confirm-rename-project").performClick()
+        compose.waitUntil(5_000) { seen.any { it.first == "PATCH /v1/objects/$pid/settings" && it.second?.contains("Wall Hook") == true } }
+    }
+
+    @Test fun filamentLibraryGatesPresetsTracksSolidColourAcrossClearAndHidesOpaqueBadge() {
+        val opaqueSpool = mapOf("id" to "s1", "material" to "PLA", "colour" to "#112233", "name" to "Navy PLA", "opacity" to "opaque")
+        val translucentSpool = mapOf("id" to "s2", "material" to "PETG", "colour" to "#1188CC80", "name" to "Sea Glass", "opacity" to "translucent")
+        useCompanion(FakeTransport { req, _ ->
+            val path = req.url.substringAfter(":9077")
+            when {
+                path == "/v1/filaments" -> json(200, mapOf("spools" to listOf(opaqueSpool, translucentSpool)))
+                path.startsWith("/v1/filaments/presets") -> json(200, mapOf("presets" to emptyList<Any>()))
+                else -> json(404, mapOf("error" to "not-found"))
+            }
+        })
+        state.capabilities.value = setOf("filamentLibrary")
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.FilamentLibraryScreen(back = {}) } }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Navy PLA").fetchSemanticsNodes().isNotEmpty() }
+
+        // Opaque badge is hidden on opaque spools while Translucent badge still renders.
+        compose.onAllNodesWithText("Opaque").assertCountEquals(0)
+        compose.onNodeWithText("Translucent").assertExists()
+
+        // Without filamentPresets capability, Import from Slicer is hidden.
+        compose.onAllNodesWithText("Import from Slicer").assertCountEquals(0)
+
+        // Switching Opaque -> Clear -> Opaque remembers solid colour instead of snapping to #000000.
+        compose.onNodeWithContentDescription("Edit Navy PLA").performClick()
+        compose.onNodeWithText("Clear").performScrollTo().performClick()
+        compose.onNodeWithText("#00000000").assertExists()
+        compose.onNodeWithText("Opaque").performScrollTo().performClick()
+        compose.onNodeWithText("#112233").assertExists()
+    }
+
+    @Test fun addPrinterScreenLookAgainRefreshesDiscoveryAndSettingsShowsVersionName() {
+        var discoverCalls = 0
+        useCompanion(FakeTransport { req, _ ->
+            val path = req.url.substringAfter(":9077")
+            when {
+                path == "/v1/printers/setup/options" -> json(200, mapOf("types" to emptyList<Any>()))
+                path == "/v1/printers/setup/discover" -> {
+                    discoverCalls++
+                    json(200, mapOf("found" to emptyList<Any>()))
+                }
+                else -> json(200, emptyMap<String, Any>())
+            }
+        })
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.AddPrinterScreen(back = {}, added = {}) } }
+        compose.waitUntil(5_000) { discoverCalls >= 1 }
+        compose.onNodeWithTag("add-printer-look-again").performScrollTo().assertIsEnabled().performClick()
+        compose.waitUntil(5_000) { discoverCalls >= 2 }
+    }
+
+    @Test fun settingsShowsBuildConfigVersionAndMilestoneSaveErrors() {
+        useCompanion(FakeTransport { req, _ ->
+            val path = req.url.substringAfter(":9077")
+            when {
+                req.method == "PATCH" && path == "/v1/settings" -> json(409, mapOf("error" to mapOf("code" to "conflict", "message" to "Could not save milestones.")))
+                else -> json(200, mapOf("settings" to mapOf("milestones" to "off", "ai" to mapOf("configured" to true))))
+            }
+        })
+        state.link.value = com.scantomake.counterpart.api.MacLink.Connected
+        compose.setContent { WithApp { com.scantomake.counterpart.ui.SettingsScreen(back = {}, pairAgain = {}, openPrinters = {}) } }
+        compose.onNodeWithText("Counterpart for Android ${BuildConfig.VERSION_NAME}", substring = true).performScrollTo().assertExists()
+        compose.onNodeWithText("Halfway").performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not save milestones.").fetchSemanticsNodes().isNotEmpty() }
     }
 }

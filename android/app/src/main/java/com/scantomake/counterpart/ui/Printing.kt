@@ -151,10 +151,25 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
         (project.raw["current"] as? kotlinx.serialization.json.JsonObject)?.get("material")
             ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { p -> p.isString }?.content }
     }
-    var quality by remember { mutableStateOf(PrintQuality.Standard) }
-    var strength by remember { mutableStateOf(PrintStrength.Standard) }
-    var copies by remember { mutableStateOf(1) }
-    var pauseText by remember { mutableStateOf("") }
+    val initialStart = remember(id) { project.printSheetStart() }
+    var qualityPicked by remember(id) { mutableStateOf(false) }
+    var strengthPicked by remember(id) { mutableStateOf(false) }
+    var quality by remember(id) {
+        mutableStateOf(PrintQuality.entries.firstOrNull { it.wire == initialStart.quality } ?: PrintQuality.Standard)
+    }
+    var strength by remember(id) {
+        mutableStateOf(PrintStrength.entries.firstOrNull { it.wire == initialStart.strength } ?: PrintStrength.Standard)
+    }
+    var copies by remember(id) { mutableStateOf((initialStart.copies ?: 1).coerceIn(1, 64)) }
+    var pauseText by remember(id) {
+        mutableStateOf(project.print?.settings?.pauseBeforeLayers.orEmpty().distinct().sorted().joinToString(", "))
+    }
+    LaunchedEffect(project.current?.ownSettings) {
+        if (project.current?.ownSettings == true) {
+            if (!qualityPicked) quality = PrintQuality.Standard
+            if (!strengthPicked) strength = PrintStrength.Standard
+        }
+    }
     var filaments by remember { mutableStateOf<List<PrinterFilament>?>(null) }
     val colour = chosenSpool?.let { chosen -> filaments?.firstOrNull(chosen::isSameSpool) }?.let { PrintColour.Tray(it) }
     // Loaded spools that can't print now, each with the computer's reason, its words when none suits (#912),
@@ -473,9 +488,15 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 }
             } ?: Text("Reading your printers…", color = Palette.secondary)
             destination?.printAdvisory?.let { advisory ->
-                Row(Modifier.fillMaxWidth().background(Palette.card, RoundedCornerShape(16.dp)).padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(CIcons.Info, null, tint = Palette.secondary)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Palette.needsYou.copy(alpha = 0.14f))
+                        .border(1.dp, Palette.needsYou.copy(alpha = 0.32f), RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(CIcons.Info, null, tint = Palette.needsYou)
                     Text(advisory.message, Modifier.testTag("print-advisory"), fontSize = 14.sp)
                 }
             }
@@ -490,40 +511,67 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 return@printOptions
             }
 
-            if (project.slicedOriginal) Text("Uses the quality, strength, copies and pauses saved in this sliced file. Import an editable 3MF to change them.", color = Palette.secondary)
-            if (offersQuality) {
-                SectionTitle("Quality")
-                Segmented(PrintQuality.entries.map { it.title }, PrintQuality.entries.indexOf(quality), enabled = !working) { quality = PrintQuality.entries[it] }
-            }
-            if (offersStrength) {
-                SectionTitle("Strength")
-                Segmented(PrintStrength.entries.map { it.title }, PrintStrength.entries.indexOf(strength), enabled = !working) { strength = PrintStrength.entries[it] }
-            }
-            // A designer's file (its printer's MCP says it carries its own settings): Standard sends nothing.
-            if (offersQuality || offersStrength) designerSettingsWords(project, quality, strength)?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
-            estimate?.ownSettingsUpdate?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
-            if (offersQuality || offersStrength) estimate?.let { e ->
-                // The slice's own settings, as the printer MCP reported them.
-                val parts = listOfNotNull(e.layerHeightMm?.let { String.format(java.util.Locale.US, "%.2f mm layers", it) },
-                    e.wallLoops?.let { "$it walls" }, e.infillPercent?.let { String.format(java.util.Locale.US, "%.0f%% infill", it) })
-                if (parts.isNotEmpty()) Text(parts.joinToString(" · "), color = Palette.secondary, fontSize = 12.sp)
-            }
-            if (offersCopies) {
-                SectionTitle("Copies")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { copies-- }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
-                    Text("$copies", modifier = Modifier.weight(1f).testTag("copies-value"))
-                    TextButton(onClick = { copies++ }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
+            val liveColours = remember(mapping, mappingSlots, tray, singleProfile, profiles, library) {
+                if (mapping != null) {
+                    mapping!!.filaments.mapNotNull { part ->
+                        val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                        val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
+                        when {
+                            override != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", override.colour, override.resolvedOpacity)
+                            chosen != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", chosen.colour, chosen.resolvedOpacity)
+                            else -> null
+                        }
+                    }
+                } else {
+                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
+                    when {
+                        override != null -> listOf(LivePreviewSwatch(override.title, override.colour, override.resolvedOpacity))
+                        tray != null -> listOf(LivePreviewSwatch(tray.title, tray.colour, tray.resolvedOpacity))
+                        else -> emptyList()
+                    }
                 }
             }
-            if (offersPauses) {
-                SectionTitle("Pause")
-                OutlinedTextField(value = pauseText, onValueChange = { if (it.length <= 160) pauseText = it },
-                    modifier = Modifier.fillMaxWidth(), label = { Text("Before layers") }, placeholder = { Text("2, 15, 30") },
-                    singleLine = true, enabled = !working, isError = pauseLayers == null)
-                Text("The printer pauses before each layer so you can insert magnets or nuts, then Resume. Leave empty for no added pauses.", color = Palette.secondary, fontSize = 12.sp)
-                if (pauseLayers == null) Text(estimate?.layers?.let { "Enter up to 16 layers, from 2 to $it, separated by commas." }
-                    ?: "Enter up to 16 whole layer numbers from 2 to 100000, separated by commas.", color = Palette.failed, fontSize = 12.sp)
+            val liveTints = remember(plateParts, mapping, mappingSlots, tray, singleProfile, profiles, library) {
+                if (plateParts.isNotEmpty()) {
+                    val chosenByIndex = buildMap<Int, Pair<String, FilamentOpacity>> {
+                        mapping?.filaments?.forEach { part ->
+                            val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
+                            val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
+                            when {
+                                override != null -> put(part.index, override.colour to override.resolvedOpacity)
+                                chosen != null -> put(part.index, chosen.colour to chosen.resolvedOpacity)
+                            }
+                        }
+                    }
+                    PrintPreview.resolvePartTints(plateParts, mapping?.filaments.orEmpty(), chosenByIndex)
+                } else {
+                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
+                    listOf(PrintPreview.singleTint(tray, override))
+                }
+            }
+            SectionTitle("What will print")
+            WhatWillPrint(
+                estimate = estimate,
+                retainedPreview = retainedPreview,
+                estimating = estimating,
+                liveColours = liveColours,
+                liveTints = liveTints,
+                localMeshes = localMeshes,
+                localMeshLoading = localMeshLoading,
+                previewMode = previewMode,
+                onPreviewModeChange = { previewMode = it },
+                mcp = destination?.backend,
+            )
+            GlassCard(Modifier.fillMaxWidth()) {
+                if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Slicing to show you…", color = Palette.secondary) }
+                else estimate?.let { e ->
+                    Column {
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Format.duration(e.seconds)?.let { Text("⏱ $it") }; Format.grams(e.grams)?.let { Text("⚖ $it") }; e.layers?.let { Text("$it layers") }
+                        }
+                        e.slicerWarning?.let { Text(it, color = Palette.needsYou, fontSize = 13.sp) }
+                    }
+                } ?: Text("Tap Slice to Print for time, weight and sliced preview.", color = Palette.secondary)
             }
 
             val parts = mapping
@@ -604,7 +652,7 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
 
             if (!published && parts == null) {
                 spoolNotice?.let { notice ->
-                    GlassCard(Modifier.fillMaxWidth().testTag("spool-notice"), padding = 12.dp) {
+                    GlassCard(Modifier.fillMaxWidth().testTag("spool-notice"), padding = 12.dp, tint = Palette.needsYou) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(CIcons.Warning, null, tint = Palette.needsYou, modifier = Modifier.size(18.dp))
@@ -654,67 +702,47 @@ private fun PrintSheet(id: String, createdPlate: Boolean, close: () -> Unit, pri
                 Text(it, color = Palette.needsYou)
                 TextButton({ libraryAttempt++ }) { Text("Reload Library") }
             }
-            val liveColours = remember(mapping, mappingSlots, tray, singleProfile, profiles, library) {
-                if (mapping != null) {
-                    mapping!!.filaments.mapNotNull { part ->
-                        val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
-                        val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
-                        when {
-                            override != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", override.colour, override.resolvedOpacity)
-                            chosen != null -> LivePreviewSwatch(part.name ?: "Part ${part.index}", chosen.colour, chosen.resolvedOpacity)
-                            else -> null
-                        }
-                    }
-                } else {
-                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
-                    when {
-                        override != null -> listOf(LivePreviewSwatch(override.title, override.colour, override.resolvedOpacity))
-                        tray != null -> listOf(LivePreviewSwatch(tray.title, tray.colour, tray.resolvedOpacity))
-                        else -> emptyList()
-                    }
+
+            if (project.slicedOriginal) Text("Uses the quality, strength, copies and pauses saved in this sliced file. Import an editable 3MF to change them.", color = Palette.secondary)
+            if (offersQuality) {
+                SectionTitle("Quality")
+                Segmented(PrintQuality.entries.map { it.title }, PrintQuality.entries.indexOf(quality), enabled = !working) {
+                    quality = PrintQuality.entries[it]
+                    qualityPicked = true
                 }
             }
-            val liveTints = remember(plateParts, mapping, mappingSlots, tray, singleProfile, profiles, library) {
-                if (plateParts.isNotEmpty()) {
-                    val chosenByIndex = buildMap<Int, Pair<String, FilamentOpacity>> {
-                        mapping?.filaments?.forEach { part ->
-                            val chosen = mapping!!.trays.firstOrNull { it.slot == mappingSlots[part.index] }
-                            val override = profiles[part.index]?.let { pid -> library.find { it.id == pid } }
-                            when {
-                                override != null -> put(part.index, override.colour to override.resolvedOpacity)
-                                chosen != null -> put(part.index, chosen.colour to chosen.resolvedOpacity)
-                            }
-                        }
-                    }
-                    PrintPreview.resolvePartTints(plateParts, mapping?.filaments.orEmpty(), chosenByIndex)
-                } else {
-                    val override = singleProfile?.let { pid -> library.find { it.id == pid } }
-                    listOf(PrintPreview.singleTint(tray, override))
+            if (offersStrength) {
+                SectionTitle("Strength")
+                Segmented(PrintStrength.entries.map { it.title }, PrintStrength.entries.indexOf(strength), enabled = !working) {
+                    strength = PrintStrength.entries[it]
+                    strengthPicked = true
                 }
             }
-            SectionTitle("What will print")
-            WhatWillPrint(
-                estimate = estimate,
-                retainedPreview = retainedPreview,
-                estimating = estimating,
-                liveColours = liveColours,
-                liveTints = liveTints,
-                localMeshes = localMeshes,
-                localMeshLoading = localMeshLoading,
-                previewMode = previewMode,
-                onPreviewModeChange = { previewMode = it },
-                mcp = destination?.backend,
-            )
-            GlassCard(Modifier.fillMaxWidth()) {
-                if (estimating) Row(verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(Modifier.size(18.dp), color = Palette.filament, strokeWidth = 2.dp); Text("  Slicing to show you…", color = Palette.secondary) }
-                else estimate?.let { e ->
-                    Column {
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Format.duration(e.seconds)?.let { Text("⏱ $it") }; Format.grams(e.grams)?.let { Text("⚖ $it") }; e.layers?.let { Text("$it layers") }
-                        }
-                        e.slicerWarning?.let { Text(it, color = Palette.needsYou, fontSize = 13.sp) }
-                    }
-                } ?: Text("No estimate from the printer yet.", color = Palette.secondary)
+            // A designer's file (its printer's MCP says it carries its own settings): Standard sends nothing.
+            if (offersQuality || offersStrength) designerSettingsWords(project, quality, strength)?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
+            estimate?.ownSettingsUpdate?.let { Text(it, color = Palette.secondary, fontSize = 13.sp) }
+            if (offersQuality || offersStrength) estimate?.let { e ->
+                // The slice's own settings, as the printer MCP reported them.
+                val parts = listOfNotNull(e.layerHeightMm?.let { String.format(java.util.Locale.US, "%.2f mm layers", it) },
+                    e.wallLoops?.let { "$it walls" }, e.infillPercent?.let { String.format(java.util.Locale.US, "%.0f%% infill", it) })
+                if (parts.isNotEmpty()) Text(parts.joinToString(" · "), color = Palette.secondary, fontSize = 12.sp)
+            }
+            if (offersCopies) {
+                SectionTitle("Copies")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { copies-- }, enabled = copies > 1 && !working) { Text("−", fontSize = 22.sp) }
+                    Text("$copies", modifier = Modifier.weight(1f).testTag("copies-value"))
+                    TextButton(onClick = { copies++ }, enabled = copies < 64 && !working) { Text("+", fontSize = 22.sp) }
+                }
+            }
+            if (offersPauses) {
+                SectionTitle("Pause")
+                OutlinedTextField(value = pauseText, onValueChange = { if (it.length <= 160) pauseText = it },
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Before layers") }, placeholder = { Text("2, 15, 30") },
+                    singleLine = true, enabled = !working, isError = pauseLayers == null)
+                Text("The printer pauses before each layer so you can insert magnets or nuts, then Resume. Leave empty for no added pauses.", color = Palette.secondary, fontSize = 12.sp)
+                if (pauseLayers == null) Text(estimate?.layers?.let { "Enter up to 16 layers, from 2 to $it, separated by commas." }
+                    ?: "Enter up to 16 whole layer numbers from 2 to 100000, separated by commas.", color = Palette.failed, fontSize = 12.sp)
             }
             // #788: a draft prints, but the sheet says what wasn't checked before anything is sent.
             if (project.current?.draft != null) Text("⚠ " + Project.Draft.PRINT_NOTE, Modifier.testTag("print-draft-note"), color = Palette.needsYou, fontSize = 14.sp)
@@ -870,20 +898,18 @@ private fun WhatWillPrint(
             ) { onPreviewModeChange(PrintPreviewMode.entries[it]) }
         }
         if (liveColours.isNotEmpty()) {
-            Row(
+            Column(
                 Modifier.fillMaxWidth().testTag("live-preview-colours").semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 liveColours.forEach { swatch ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilamentSwatch(swatch.colour, 16, swatch.opacity)
                         Text(
                             if (swatch.opacity == FilamentOpacity.OPAQUE) swatch.label else "${swatch.label} (${swatch.opacity.wire})",
+                            Modifier.weight(1f),
                             color = Palette.secondary,
                             fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1019,11 +1045,18 @@ private fun WhatWillPrint(
 }
 
 @Composable
-fun Segmented(options: List<String>, selected: Int, enabled: Boolean = true, choose: (Int) -> Unit) {
+fun Segmented(options: List<String>, selected: Int, enabled: Boolean = true, tags: List<String> = emptyList(), choose: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Palette.card).padding(3.dp)) {
         options.forEachIndexed { i, o ->
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(11.dp)).background(if (i == selected) Palette.filament else Color.Transparent).clickable(enabled = enabled) { choose(i) }.padding(vertical = 10.dp),
-                contentAlignment = Alignment.Center) { Text(o, color = if (i == selected) Color.Black else Color.White, fontWeight = FontWeight.Medium) }
+            Box(
+                Modifier.weight(1f)
+                    .then(tags.getOrNull(i)?.let { Modifier.testTag(it) } ?: Modifier)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (i == selected) Palette.filament else Color.Transparent)
+                    .clickable(enabled = enabled) { choose(i) }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(o, color = if (i == selected) Color.Black else Color.White, fontWeight = FontWeight.Medium) }
         }
     }
 }
@@ -1162,7 +1195,17 @@ fun PrintingScreen(id: String, back: () -> Unit, project: () -> Unit) {
                     itWorks = { answer(ProjectStatus.Works) }, needsChanges = { answer(ProjectStatus.NeedsChanges, project) })
                 PrimaryButton("Open Project", Modifier.fillMaxWidth().testTag("open-project"), icon = CIcons.Cube, onClick = project)
             }
-            if (!printEnded && !away) p.printConfirmation?.let { PrintConfirmationCard(p, it) { body -> scope.launch { try { state.show(app.companion.answerPrintConfirmation(id, body)) } catch (e: CompanionException) { problem = e.message } } } }
+            if (!printEnded && !away) p.printConfirmation?.let {
+                PrintConfirmationCard(p, it) { body ->
+                    scope.launch {
+                        problem = null
+                        try { state.show(app.companion.answerPrintConfirmation(id, body)) }
+                        catch (e: CancellationException) { throw e }
+                        catch (e: CompanionException) { problem = e.message }
+                        catch (_: Exception) { problem = CompanionException.unreachable.message }
+                    }
+                }
+            }
             problem?.let { Text(it, color = Palette.failed) }
         }
         if (!printEnded) Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
