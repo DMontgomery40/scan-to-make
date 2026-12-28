@@ -389,30 +389,48 @@ export class ObjectStore {
     this.#bytes -= this.#snapshots.get(id)?.bytes ?? 0;
     this.#snapshots.delete(id);
   }
+  static #stamp(s: import('node:fs').BigIntStats): string {
+    return [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':');
+  }
+  #remember(id: string, info: import('node:fs').BigIntStats, object: StmObject): void {
+    const bytes = Number(info.size);
+    this.#forget(id);
+    // Do not churn every slot on each pass through an oversized library.
+    if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 512) {
+      immutable(object);
+      this.#snapshots.set(id, {stamp: ObjectStore.#stamp(info), bytes, object});
+      this.#bytes += bytes;
+    }
+  }
 
   async snapshot(id: string): Promise<StmObject> {
     const path = join(this.dir(id), 'object.json');
-    const stamp = (s: import('node:fs').BigIntStats) => [s.dev, s.ino, s.size, s.ctimeNs, s.mtimeNs].join(':');
     try {
       const cached = this.#snapshots.get(id);
-      if (cached && cached.stamp === stamp(await stat(path, {bigint:true}))) return cached.object;
+      if (cached && cached.stamp === ObjectStore.#stamp(await stat(path, {bigint:true}))) return cached.object;
       // Pin the bytes and identity to the same open file across an atomic replace.
       const file = await open(path, 'r');
       try {
         const info = await file.stat({bigint:true});
         const object = parse(await file.readFile('utf8'));
         if (object.id !== id) throw new ObjectNotFoundError();
-        const bytes = Number(info.size);
-        this.#forget(id);
-        // Do not churn every slot on each pass through an oversized library.
-        if (bytes <= 1024 * 1024 && this.#bytes + bytes <= 8 * 1024 * 1024 && this.#snapshots.size < 512) {
-          immutable(object);
-          this.#snapshots.set(id, {stamp:stamp(info), bytes, object});
-          this.#bytes += bytes;
-        }
+        this.#remember(id, info, object);
         return object;
       } finally { await file.close(); }
     } catch { this.#forget(id); throw new ObjectNotFoundError(); }
+  }
+
+  async #readForUpdate(id: string): Promise<StmObject> {
+    const cached = this.#snapshots.get(id);
+    if (cached) {
+      const path = join(this.dir(id), 'object.json');
+      try {
+        if (cached.stamp === ObjectStore.#stamp(await stat(path, {bigint:true}))) return structuredClone(cached.object);
+      } catch {
+        this.#forget(id);
+      }
+    }
+    return this.get(id);
   }
 
   async list(options: {snapshots?: boolean} = {}): Promise<StmObject[]> {
@@ -440,7 +458,7 @@ export class ObjectStore {
   update(id: string, change: (object: StmObject) => StmObject, options: {keepUpdatedAt?: boolean} = {}): Promise<StmObject> {
     const previous = this.#queues.get(id) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(async () => {
-      const before = await this.get(id);
+      const before = await this.#readForUpdate(id);
       const updated = retainAttempts(before, {...change(before), id, updatedAtMs: options.keepUpdatedAt ? before.updatedAtMs : Date.now()});
       // A failure belongs to the pass that set it only until something else sets one: a change that carries
       // `failedPass` over while the project stops being failed, or fails for another reason, loses it.
@@ -533,13 +551,25 @@ export class ObjectStore {
 
   async #write(object: StmObject): Promise<void> {
     const path = join(this.dir(object.id), 'object.json'), temp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+    const serialized = JSON.stringify(object);
+    let before: import('node:fs').BigIntStats;
     try {
-      await writeFile(temp, JSON.stringify(object, null, 2));
+      const file = await open(temp, 'wx', 0o600);
+      try {
+        await file.writeFile(serialized, 'utf8');
+        before = await file.stat({bigint:true});
+      } finally { await file.close(); }
       await rename(temp, path);
     } catch (error) {
       await rm(temp, {force:true}).catch(() => undefined);
       throw error;
     }
     this.#forget(object.id);
+    // Pin the post-rename stat against the fstat taken before rename so rename's ctime update
+    // is captured without any TOCTOU window if another writer replaces object.json concurrently.
+    const after = await stat(path, {bigint:true}).catch(() => undefined);
+    if (after && after.dev === before.dev && after.ino === before.ino && after.size === before.size && after.mtimeNs === before.mtimeNs) {
+      this.#remember(object.id, after, parse(serialized));
+    }
   }
 }

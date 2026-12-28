@@ -18,7 +18,7 @@ function harness({reports = [], milestones = '50', state, taskId, frame = async 
   const target = {projectId: '3f1c2a9e-5b7d-4e21-9a6f-0c8d1e2f3a4b', printId: '8a2b4c6d-1e3f-4a5b-8c7d-9e0f1a2b3c4d', destinationId: 'current',
     printerName: 'Bambu Lab P1S', jobName: JOB, ...(taskId ? {taskId} : {}), dispatchedAtMs: T0, estimate: {seconds: 2575, grams: 16.7}};
   const monitor = new PrintMonitorRunner(target, {clock, read, frame, frameCapMs, milestones: () => milestonesFor(milestones),
-    save: async (m, live) => { saves.push({m, live}); },
+    save: async (m, live, options) => { saves.push({m, live, persist: options?.persist !== false}); },
     end: async (end, report, m) => { ends.push({end, state: report?.state, m}); },
     emit: async draft => { events.push(draft); }}, state);
   const signal = new AbortController().signal;
@@ -435,4 +435,28 @@ test('repeated stale reports cannot claim not-started or keep a watch alive fore
   h.clock.t = T0 + MONITOR.giveUpAfterMs;
   await h.steps(1);
   assert.deepEqual(h.ends.map(x => x.end), ['sent'], 'stale data establishes no print outcome');
+});
+
+test('routine watching telemetry coalesces disk persistence to at most once every 60 s, persisting immediately on milestones, colour change, unreachable, and end', async () => {
+  const h = harness({milestones: '50', reports: [
+    printing(1, 1, {activeFilament: {color: '#FFFFFF'}}),   // t=0s: starting -> watching (persist: true)
+    printing(2, 2, {activeFilament: {color: '#FFFFFF'}}),   // t=10s: routine (persist: false)
+    printing(3, 3, {activeFilament: {color: '#FFFFFF'}}),   // t=20s: routine (persist: false)
+    printing(4, 4, {activeFilament: {color: '#FF0000'}}),   // t=30s: colour change (persist: true)
+    printing(5, 5, {activeFilament: {color: '#FF0000'}}),   // t=40s: routine (persist: false)
+    printing(50, 50, {activeFilament: {color: '#FF0000'}}), // t=50s: milestone (persist: true) + routine check (persist: false)
+    printing(51, 51, {activeFilament: {color: '#FF0000'}}), // t=60s: routine <60s since t=50s (persist: false)
+    printing(52, 52, {activeFilament: {color: '#FF0000'}}), // t=120s: >=60s checkpoint (persist: true)
+    {state: 'finished', job: {name: JOB, progress: 100}},   // end (persist: true)
+  ]});
+  await h.steps(7, 10_000);
+  // Jump 60s to trigger periodic checkpoint
+  h.clock.t += 60_000;
+  await h.steps(1, 10_000);
+  await h.steps(1, 10_000);
+  const persisted = h.saves.filter(s => s.persist);
+  const inMemoryOnly = h.saves.filter(s => !s.persist);
+  assert.ok(inMemoryOnly.length >= 4, `expected routine ticks to stay in memory, got ${inMemoryOnly.length}`);
+  assert.equal(persisted.length, 5, 'phase start + colour change + milestone + 60s checkpoint + end');
+  assert.equal(h.saves.at(-1).m.endState, 'done');
 });

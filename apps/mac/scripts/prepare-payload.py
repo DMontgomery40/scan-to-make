@@ -75,9 +75,13 @@ with tempfile.TemporaryDirectory() as temporary:
         if 'pythonPackage' in component:
             wheel = download(component, work)
             run(python, '-m', 'pip', 'install', '--no-deps', '--no-index', wheel)
-    # Build tools are not runtime dependencies. Remove their vendored closures, except npm, which installs and
-    # updates printer software (#826): kept unmodified from the checksum-verified Node.js archive.
+    # Build tools, headers and docs are not runtime dependencies. Remove their vendored closures, except npm, which
+    # installs and updates printer software (#826): kept unmodified from the checksum-verified Node.js archive.
     shutil.rmtree(payload / 'node/lib/node_modules/corepack')
+    for extra in ['node/include', 'node/share']:
+        path = payload / extra
+        if path.exists():
+            shutil.rmtree(path)
     for name in ['npm', 'npx', 'corepack']:
         (payload / 'node/bin' / name).unlink(missing_ok=True)
     node_component = next(c for c in MANIFEST['components'] if c['name'] == 'Node.js')
@@ -92,14 +96,38 @@ with tempfile.TemporaryDirectory() as temporary:
                               env={'PATH': '', 'HOME': str(work)}).stdout.strip()
     if answered != npm_version:
         raise ValueError(f'The bundled npm answered {answered!r}, not {npm_version}')
+    # Strip build metadata and first-party test suites from the bundled source tree (never touch node_modules).
+    for tsbuild in source.rglob('*.tsbuildinfo'):
+        tsbuild.unlink()
+    for test_dir in sorted(source.rglob('tests'), reverse=True):
+        if test_dir.is_dir() and not test_dir.is_symlink() and 'node_modules' not in test_dir.parts:
+            shutil.rmtree(test_dir)
     site = payload / 'python/lib/python3.12/site-packages'
     for path in site.glob('pip*'):
         if path.is_dir(): shutil.rmtree(path)
         else: path.unlink()
-    shutil.rmtree(payload / 'python/lib/python3.12/ensurepip')
-    for path in (payload / 'python/bin').glob('pip*'): path.unlink()
+    # Prune unused Python stdlib, headers, docs, and Tcl/Tk (matching tools/linux-host/prepare-python.py,
+    # while retaining python/lib/python3.12/LICENSE.txt and libpython*.dylib which macOS python3 links).
+    python_root = payload / 'python'
+    for pattern in [
+        'bin/pip*', 'bin/idle3*', 'bin/pydoc3*', 'bin/2to3*', 'bin/python3*-config',
+        'include', 'share', 'lib/pkgconfig',
+        'lib/libtcl*', 'lib/libtk*', 'lib/tcl*', 'lib/tk*', 'lib/itcl*', 'lib/thread*', 'lib/tdbc*',
+        'lib/python3.12/ensurepip', 'lib/python3.12/test', 'lib/python3.12/idlelib',
+        'lib/python3.12/tkinter', 'lib/python3.12/turtledemo', 'lib/python3.12/turtle.py',
+        'lib/python3.12/lib2to3', 'lib/python3.12/pydoc_data', 'lib/python3.12/config-3.12-*',
+        'lib/python3.12/lib-dynload/_tkinter.*', 'lib/python3.12/lib-dynload/_test*',
+        'lib/python3.12/lib-dynload/_ctypes_test.*', 'lib/python3.12/lib-dynload/xxlimited*',
+        'lib/python3.12/lib-dynload/xxsubtype*',
+    ]:
+        for path in python_root.glob(pattern):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+    # Plain bytecode level only (-o 0): the companion never runs Python with -O or -OO.
     run(python, '-m', 'compileall', '-q', '--invalidation-mode', 'unchecked-hash',
-        '-o', '0', '-o', '1', '-o', '2', '-s', payload, payload / 'python/lib', source / 'tools')
+        '-o', '0', '-s', payload, payload / 'python/lib', source / 'tools')
     # Bind readiness to the actual supplied source archive and pinned runtime
     # manifest, including when SOURCE_ARCHIVE differs from this checkout's HEAD.
     identity = hashlib.sha256(Path(archive).read_bytes())

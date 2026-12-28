@@ -33,6 +33,8 @@ export const MCP_START_MS = 25_000;
 export const BUSY_CHECK_MS = 30_000;
 /** After a command's deadline, how long its process group gets to exit before the answer stops waiting for it. */
 export const KILL_GRACE_MS = 5000;
+/** Short TTL for cached install resolution and on-disk package version reads (invalidated on reload/update/override). */
+export const INSTALL_CACHE_TTL_MS = 10_000;
 
 export type McpUpdateStateName = 'started' | 'waiting' | 'current' | 'unresolved';
 export interface McpUpdate {mcpId: string; state: McpUpdateStateName; fromVersion?: string; toVersion?: string; found?: string}
@@ -446,6 +448,7 @@ export class McpUpdater {
   #recoveredAuto: {mcpId: string; toVersion: string}[] = [];
   /** The printers #claim marked as updating, released by #perform even if they were removed meanwhile. */
   readonly #held = new Map<string, string[]>();
+  readonly #installCache = new Map<string, {atMs: number; key: string; entry: {mcpId: string; install: ResolvedMcpInstall; config: PrinterHandoffConfig; effective: PrinterHandoffConfig; runs: string}; installedVersion?: string}>();
   #timer?: ReturnType<typeof setInterval>;
   constructor(deps: McpUpdaterDeps) {
     this.#deps = deps; this.#now = deps.now ?? Date.now; this.#fs = deps.fs ?? realFs;
@@ -532,6 +535,7 @@ export class McpUpdater {
         catch { keep = true; reason = RESTORE_FAILED; sentence = RESTARTED_KEPT(pkg, change.kept, change.live); }
       } else if (change.kind === 'checkout') sentence = RESTARTED_CHECKOUT(pkg, change.dir, change.head);
       for (const [id, saved] of Object.entries(journal.overrides)) await this.#deps.overrides.set(id, saved ?? undefined).catch(() => undefined);
+      this.invalidateCache();
     }
     if (!keep) await clear();
     // An automatic update cut short after it had changed something may be what stopped the companion: its version is
@@ -541,18 +545,38 @@ export class McpUpdater {
       ...(journal.toVersion ? {toVersion: journal.toVersion} : {})}, `${sentence}\n`, reason);
   }
 
+  /** Clears cached install resolutions and versions (call after catalog reload or override/install changes). */
+  invalidateCache(): void {
+    this.#installCache.clear();
+  }
+
+  #resolveCached(destinationId: string): {entry: {mcpId: string; install: ResolvedMcpInstall; config: PrinterHandoffConfig; effective: PrinterHandoffConfig; runs: string}; installedVersion?: string} | undefined {
+    const item = this.#destinations().find(candidate => candidate.id === destinationId);
+    if (!item) { this.#installCache.delete(destinationId); return undefined; }
+    const savedOverride = this.#deps.overrides.saved(destinationId);
+    const key = `${profileFingerprint(item.config)}\0${savedOverride ? JSON.stringify(savedOverride) : ''}`;
+    const now = this.#now();
+    const cached = this.#installCache.get(destinationId);
+    if (cached && cached.key === key && cached.atMs <= now && now - cached.atMs < INSTALL_CACHE_TTL_MS) {
+      return cached;
+    }
+    const mcpId = mcpIdFor(resolveMcpInstall(item.config, this.#deps.env), item.config);
+    const effective = this.#deps.overrides.apply(item.config, this.#override(destinationId, item.config));
+    const install = resolveMcpInstall(effective, this.#deps.env);
+    // What actually runs: two profiles moved to the same fresh copy share it, whatever their ids.
+    const entry = {mcpId, install, config: item.config, effective, runs: mcpIdFor(install, effective)};
+    const version = installedVersion(install, this.#deps.env);
+    const record = {atMs: now, key, entry, ...(version ? {installedVersion: version} : {})};
+    this.#installCache.set(destinationId, record);
+    return record;
+  }
+
   /**
    * The install behind a destination. `mcpId` comes from the profile as configured, so it never changes;
    * the install is the one actually run, after an npx or fresh-copy override.
    */
   install(destinationId: string): {mcpId: string; install: ResolvedMcpInstall; config: PrinterHandoffConfig; effective: PrinterHandoffConfig; runs: string} | undefined {
-    const entry = this.#destinations().find(item => item.id === destinationId);
-    if (!entry) return undefined;
-    const mcpId = mcpIdFor(resolveMcpInstall(entry.config, this.#deps.env), entry.config);
-    const effective = this.#deps.overrides.apply(entry.config, this.#override(destinationId, entry.config));
-    const install = resolveMcpInstall(effective, this.#deps.env);
-    // What actually runs: two profiles moved to the same fresh copy share it, whatever their ids.
-    return {mcpId, install, config: entry.config, effective, runs: mcpIdFor(install, effective)};
+    return this.#resolveCached(destinationId)?.entry;
   }
   #destinations() { return this.#deps.catalog?.()?.entries() ?? this.#deps.destinations(); }
   /**
@@ -583,8 +607,8 @@ export class McpUpdater {
   mcpId(destinationId: string): string | undefined { return this.install(destinationId)?.mcpId; }
   /** The version a destination's install runs: the copy on disk, else what its running MCP reports. */
   version(destinationId: string): string | undefined {
-    const entry = this.install(destinationId);
-    return entry ? installedVersion(entry.install, this.#deps.env) ?? this.#deps.runningVersion(destinationId) : undefined;
+    const cached = this.#resolveCached(destinationId);
+    return cached ? cached.installedVersion ?? this.#deps.runningVersion(destinationId) : undefined;
   }
   /** Every printer on this install: by its id, and by the files it actually runs (so shared files are locked and restarted together). */
   #members(mcpId: string, options: {fresh?: boolean} = {}) {
@@ -672,9 +696,11 @@ export class McpUpdater {
   }
   async applyOverrides(): Promise<void> {
     await this.#deps.overrides.load();
+    this.invalidateCache();
     // Before the sessions get their overrides: an update a restart cut short is undone first. Never a reason not to start.
     await this.recover().catch(error => console.error(`mcp update recovery failed: ${String((error as Error)?.message ?? error)}`));
     for (const entry of this.#destinations()) await this.applyOverride(entry.id);
+    this.invalidateCache();
   }
 
   /** A destination listed after start (Add, a Printer MCP choice): its saved override, applied as at start. */
@@ -684,6 +710,7 @@ export class McpUpdater {
     if (!entry || !override) return;
     // A Move made again for a changed profile is saved for it, so the file says what runs.
     if (!this.#deps.overrides.peek(entry.id, entry.config)) await this.#deps.overrides.set(entry.id, override, entry.config).catch(() => undefined);
+    this.invalidateCache();
     await this.#deps.session(entry.id)?.restart(this.#deps.overrides.apply(entry.config, override)).catch(() => undefined);
   }
 
@@ -1139,7 +1166,7 @@ export class McpUpdater {
       await this.#emit('mcp.update.failed', pkg, update, tail(sentence ? `${log}${sentence}\n` : log || String((error as Error).message)),
         restoreFailed ? RESTORE_FAILED : !options.auto ? undefined : options.fresh ? AUTO_MOVE_BACK(pkg, latest, why) : AUTO_BACK(update.fromVersion, latest, why));
       return {state: restoreFailed ? 'stuck' : options.auto ? 'reverted' : 'failed', ...from, toVersion: latest, why};
-    } finally { release(); }
+    } finally { this.invalidateCache(); release(); }
   }
 
   #freshInstall(config: PrinterHandoffConfig): McpInstall & {type: 'app'} {
@@ -1230,6 +1257,7 @@ export class McpUpdater {
         options.auto ? stuck ? RESTORE_FAILED : AUTO_BACK(update.fromVersion, latest, why) : undefined);
       return {state: stuck ? 'stuck' : options.auto ? 'reverted' : 'failed', ...from, toVersion: latest, why};
     } finally {
+      this.invalidateCache();
       this.#changing.delete(update.mcpId);
     }
   }

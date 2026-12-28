@@ -8,9 +8,9 @@ import {tempDir} from './support/temp.mjs';
 
 const until = async check => { for (let i = 0; i < 300; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); } throw new Error('timed out'); };
 
-async function dispatcher(events) {
+async function dispatcher(events, extra = {}) {
   const store = new ObjectStore(join(await tempDir('objects-ctl-'), 'objects'));
-  const objects = new ObjectService({store, runTouchup: async () => { throw new Error('unused'); }, stlInfo: async () => undefined, claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, ...(events ? {events} : {})});
+  const objects = new ObjectService({store, runTouchup: async () => { throw new Error('unused'); }, stlInfo: async () => undefined, claudePath: '/c', handoff: {backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true'}}, receiveDebounceMs: 0, ...(events ? {events} : {}), ...extra});
   return {dispatch: createControlDispatcher({auth: {}, companionVersion: 'test', objects}), objects};
 }
 
@@ -154,7 +154,7 @@ test('a model dropped on its own needs photos or a request before it can start',
 
 test('Mac list deltas follow the actual projection, including gallery, upload, deletion and restart', async () => {
   const store = new ObjectStore(await tempDir('mac-list-'));
-  const objects = new ObjectService({store});
+  const objects = new ObjectService({store, receiveDebounceMs: 0});
   const open = () => createControlDispatcher({auth:{}, companionVersion:'test', objects});
   const dispatch = open();
   const list = since => dispatch('objects.list', since ? {since} : {});
@@ -205,5 +205,67 @@ test('Mac deltas see live progress and changed printer names even without a disk
   report = undefined;
   const ended = await dispatch('objects.list', {since:next.snapshot});
   assert.equal(ended.objects[0].print.printerStatus, undefined);
+  await objects.close();
+});
+
+test('finished projects keep frozen snapshot identity for WeakMap deltas and never inherit live lastReport', async () => {
+  const store = new ObjectStore(await tempDir('mac-printed-weakmap-'));
+  let report = {state: 'printing', observedAt: new Date(Date.now() - 10_000).toISOString(), job: {name: 'Other job', progress: 40}};
+  const objects = new ObjectService({store, printers: {lastReport: () => report, nameOf: () => 'Bambu Lab P1S'}});
+  const dispatch = createControlDispatcher({auth: {}, companionVersion: 'test', objects});
+  const doneWithLive = await store.create('Printed part with live');
+  await store.update(doneWithLive.id, o => ({
+    ...o,
+    state: 'printed',
+    print: {
+      bundleId: '00000000-0000-4000-8000-000000000001',
+      destination: {id: 'p1s', name: 'Bambu Lab P1S'},
+      live: {source: 'counterpart', observedAt: '2026-11-01T19:00:00.000Z', state: 'finished', problems: []},
+    },
+  }));
+  const doneWithoutLive = await store.create('Legacy printed part');
+  await store.update(doneWithoutLive.id, o => ({
+    ...o,
+    state: 'printed',
+    print: {bundleId: '00000000-0000-4000-8000-000000000002', destination: {id: 'p1s', name: 'Bambu Lab P1S'}},
+  }));
+  const listed1 = await objects.list({incremental: true});
+  const listed2 = await objects.list({incremental: true});
+  assert.ok(listed1.every(o => Object.isFrozen(o)), 'printed snapshots remain frozen for WeakMap caching');
+  assert.strictEqual(listed1[0], listed2[0]);
+  assert.strictEqual(listed1[1], listed2[1]);
+  assert.equal(listed1.find(o => o.id === doneWithoutLive.id).print.printerStatus, undefined, 'finished project without live does not inherit live lastReport');
+  const first = await dispatch('objects.list', {});
+  // Printer lastReport ticks forward 30s: incremental delta must stay empty!
+  report = {state: 'printing', observedAt: new Date().toISOString(), job: {name: 'Other job', progress: 80}};
+  const next = await dispatch('objects.list', {since: first.snapshot});
+  assert.deepEqual(next.objects, [], 'live lastReport ticks do not churn finished projects');
+  assert.equal(next.snapshot, first.snapshot);
+  await objects.close();
+});
+
+test('receive() debounces 1 -> 0 clear across rapid sequential uploads and cancels cleanly on close()', async () => {
+  const events = [];
+  const {objects} = await dispatcher({emit: async draft => { events.push(draft); }}, {receiveDebounceMs: 40});
+  const object = await objects.create();
+  const receivingEvents = () => events.filter(event => event.type === 'project.updated' && event.data?.keys?.includes('receiving'));
+  await objects.receive(object.id, async () => {});
+  assert.equal(objects.receiving(object.id), true, 'stays receiving during debounce window');
+  assert.equal(objects.receivingAny(), false, 'no upload actively in flight');
+  assert.equal(receivingEvents().length, 1);
+  // Second upload starts within debounce window: no extra start/stop events.
+  await objects.receive(object.id, async () => {});
+  assert.equal(receivingEvents().length, 1, 'coalesced sequential uploads into a single start event');
+  // Wait for debounce to expire and the coalesced end event to be emitted.
+  await until(() => !objects.receiving(object.id) && receivingEvents().length === 2);
+  assert.equal(receivingEvents().length, 2, 'single end event after uploads stop');
+  // Default 2s debounce cancels cleanly on close() without leaking timers.
+  const store2 = new ObjectStore(join(await tempDir('objects-debounce-close-'), 'objects'));
+  const svc2 = new ObjectService({store: store2});
+  const obj2 = await svc2.create();
+  await svc2.receive(obj2.id, async () => {});
+  assert.equal(svc2.receiving(obj2.id), true);
+  await svc2.close();
+  assert.equal(svc2.receiving(obj2.id), false);
   await objects.close();
 });

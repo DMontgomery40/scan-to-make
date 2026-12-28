@@ -475,3 +475,43 @@ test('a row under its phase heading shows only what differs: the question, the s
   assert.equal(projectTitle({title: 'Bike oil bottle', scan: 'scan.usdz', current: {sizeMm: [1, 2, 3]}}), 'Bike oil bottle', 'a name the worker gave wins');
   assert.equal(projectTitle({instructions: 'A hook for my bag', scan: 'scan.usdz'}), 'A hook for my bag');
 });
+
+test('EventLog.append skips per-event events.meta.json writes, recovers seq on reopen, and flushes meta on close; pruneDoorCopies cleans old open-* dirs safely', async t => {
+  const {mkdir, utimes, symlink, readdir} = await import('node:fs/promises');
+  const {pruneDoorCopies} = await import('../dist/retention.js');
+  const {root, log, reopen} = await openLog(t);
+  const metaPath = join(root, 'events.meta.json');
+  const metaBefore = await stat(metaPath);
+  for (let i = 0; i < 5; i++) await log.append(draft('print.status', {data: {progress: i}}));
+  const metaAfterAppend = await stat(metaPath);
+  assert.equal(metaAfterAppend.ino, metaBefore.ino, 'append() did not rewrite events.meta.json');
+  assert.equal(JSON.parse(await readFile(metaPath, 'utf8')).lastSeq, 0);
+  // Crash recovery (reopen without close): seq still continues from 5 via events.ndjson.
+  const recovered = await reopen();
+  assert.equal(recovered.latest, 5);
+  await recovered.close();
+  // Clean close flushes events.meta.json.
+  await log.close();
+  assert.equal(JSON.parse(await readFile(metaPath, 'utf8')).lastSeq, 5);
+
+  // Door-copies retention: keeps newest N, prunes older open-* dirs, ignores symlinks and non-open entries.
+  const copies = join(root, 'door-copies');
+  await mkdir(copies, {mode: 0o700});
+  const now = Date.now();
+  const oldTime = new Date(now - 10 * 24 * 60 * 60 * 1000);
+  const freshTime = new Date(now - 60_000);
+  for (const name of ['open-old-1', 'open-old-2', 'open-new-1', 'keep-other']) {
+    await mkdir(join(copies, name), {mode: 0o700});
+    await writeFile(join(copies, name, 'file.3mf'), 'x');
+    const when = name.includes('old') ? oldTime : freshTime;
+    await utimes(join(copies, name), when, when);
+  }
+  const external = join(root, 'external-dir');
+  await mkdir(external, {mode: 0o700});
+  await symlink(external, join(copies, 'open-symlink'));
+  const result = await pruneDoorCopies(copies, {keepCount: 1, maxAgeMs: 7 * 24 * 60 * 60 * 1000, now: () => now});
+  assert.deepEqual(result.removed.sort(), ['open-old-1', 'open-old-2']);
+  const remaining = (await readdir(copies)).sort();
+  assert.deepEqual(remaining, ['keep-other', 'open-new-1', 'open-symlink']);
+  assert.ok((await stat(external)).isDirectory(), 'symlink target is untouched');
+});

@@ -1495,3 +1495,50 @@ test('a discovered web address recognises bare and bracketed IPv6 and keeps olde
   assert.equal(key('[::1]'), key('http://[::1]:5000'));
   assert.notEqual(webEndpointKey(undefined,'http://pi.local/Shop'), webEndpointKey(undefined,'http://pi.local/shop'));
 });
+
+test('discover() spawns one probe client per installed MCP package for both setup fields and network discovery, and findMcpFolders finds nested packages in parallel', async t => {
+  const {PrinterSetup, findMcpFolders} = await import('../dist/printing/setup.js');
+  const {hostEnvironment} = await import('../dist/printing/mcp-install.js');
+  const home = await tempDir('printer-single-probe-');
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const data = join(home, 'Library/Application Support/Scan to Make');
+  const put = async (file, text) => { await mkdir(join(home, file, '..'), {recursive: true}); await writeFile(join(home, file), text); };
+  for (const [dir, pkg] of [['bambu', 'bambu-printer-mcp'], ['generic', 'mcp-3d-printer-server']]) {
+    await put(`Library/Application Support/Scan to Make/printers/${dir}/lib/node_modules/${pkg}/package.json`, JSON.stringify({name: pkg, version: '1.0.0'}));
+    await put(`Library/Application Support/Scan to Make/printers/${dir}/lib/node_modules/${pkg}/dist/index.js`, '');
+  }
+  // Create nested checkouts + decoy directories to exercise bounded parallel findMcpFolders.
+  for (let i = 0; i < 20; i++) await mkdir(join(home, `dir-${String(i).padStart(2, '0')}`, 'sub'), {recursive: true});
+  await put('dir-05/bambu-printer-mcp/package.json', JSON.stringify({name: 'bambu-printer-mcp', version: '2.0.0'}));
+  await put('dir-05/bambu-printer-mcp/dist/index.js', '');
+  await put('dir-15/mcp-3D-printer-server/package.json', JSON.stringify({name: 'mcp-3d-printer-server', version: '3.0.0'}));
+  await put('dir-15/mcp-3D-printer-server/dist/index.js', '');
+  await put('dir-15/mcp-3D-printer-server/.env', 'PRINTER_HOST=192.0.2.5\n');
+  const foundFolders = await findMcpFolders(home);
+  assert.deepEqual(foundFolders.map(f => [f.package, f.version, f.hasEnv]), [
+    ['bambu-printer-mcp', '2.0.0', false],
+    ['mcp-3d-printer-server', '3.0.0', true],
+  ]);
+
+  const env = {...hostEnvironment(data), home};
+  const catalog = await loadPrinterCatalog({backend: 'bambu-printer-mcp', process: {command: '/usr/bin/true', args: []}}, {homeDirectory: home, sourcePaths: [], profilesPath: join(env.appPrinters, 'profiles.json')});
+  const spawns = [];
+  const fake = withSetupMcp(undefined, {announced: pkg => pkg === 'bambu-printer-mcp'
+    ? [{kind: 'bambu', source: 'ssdp', host: '192.0.2.1', serial: '01P00A123456789', model: 'p1s', name: 'P1S'}]
+    : [{kind: 'octoprint', source: 'bonjour', name: 'OctoPi', host: 'octopi.local', port: 80}]});
+  const setup = new PrinterSetup({env, configs: () => catalog.entries(), catalog: () => catalog, profilesPath: join(env.appPrinters, 'profiles.json'), node: '/usr/local/bin/node',
+    discoverBudgetMs: 6_000, folders: async () => [],
+    client: config => {
+      const record = {backend: config.backend, tools: []};
+      spawns.push(record);
+      const inner = fake(config);
+      return {...inner, callTool: (name, args, opts) => { record.tools.push(name); return inner.callTool(name, args, opts); }};
+    }});
+  const discovery = await setup.discover();
+  assert.equal(spawns.length, 2, 'one probe client spawned per MCP package, not two');
+  assert.deepEqual(spawns.map(s => [s.backend, s.tools]), [
+    ['bambu-printer-mcp', ['counterpart_setup_fields', 'counterpart_discover_printers']],
+    ['mcp-3d-printer-server', ['counterpart_setup_fields', 'counterpart_discover_printers']],
+  ]);
+  assert.deepEqual(discovery.found.map(f => f.backend).sort(), ['bambu-printer-mcp', 'mcp-3d-printer-server']);
+});

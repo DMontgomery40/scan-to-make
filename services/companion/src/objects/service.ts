@@ -347,6 +347,8 @@ export interface ObjectServiceDeps {
   reportsCompletion?: (note: string) => Promise<'works' | 'changes' | 'unknown'>;
   /** The clock a declared scan's lease is read by (tests set it). */
   now?: () => number;
+  /** How long a `1 -> 0` receiving drop waits before clearing `#receiving` and emitting an update (default 2000 ms). */
+  receiveDebounceMs?: number;
 }
 
 /** What the print sheet sends with Print. */
@@ -772,7 +774,16 @@ export class ObjectService {
   readonly #dispatchRechecks = new Map<string, () => Promise<void>>();
   /** Why a recheck declined a print, kept so the settled project still explains itself. */
   readonly #recheckFailures = new Map<string, string>();
-  readonly #monitors = new Map<string, {runner: PrintMonitorRunner; controller: AbortController; done: Promise<void>}>();
+  readonly #monitors = new Map<string, {
+    id: string;
+    runner: PrintMonitorRunner;
+    controller: AbortController;
+    done: Promise<void>;
+    latest?: {monitor: import('@scan-to-make/contracts/counterpart').PrintMonitor; live?: import('@scan-to-make/contracts/counterpart').PrintLive};
+    dirty: boolean;
+    persistedPhase?: string;
+    persistedColour?: string;
+  }>();
   readonly #expiredConfirmations = new Set<string>();
   /** One action at a time per object, so a double tap can't start the same work twice. */
   readonly #gates = new Map<string, Promise<unknown>>();
@@ -833,6 +844,9 @@ export class ObjectService {
   /** Stops running touch-ups and prints and waits for them to finish. */
   async close(): Promise<void> {
     this.#closed = true;
+    for (const timer of this.#receivingTimers.values()) clearTimeout(timer);
+    this.#receivingTimers.clear();
+    this.#receiving.clear();
     this.#galleryChanges?.close();
     this.#deps.camera?.close();
     const previews = Promise.allSettled([this.#pictures.close(), this.#versionPictures.close(), this.#background.close(), this.#backfills]);
@@ -840,9 +854,15 @@ export class ObjectService {
     // #874 re-check P2-2: part-mesh jobs stop and are waited for; the next start makes them again.
     for (const stop of this.#partsStops) stop.abort();
     await this.partsMeshed();
-    // Monitors stop watching; their saved state lets the next start carry on.
-    for (const monitor of this.#monitors.values()) monitor.controller.abort();
-    await Promise.allSettled([...this.#monitors.values()].map(monitor => monitor.done));
+    // Monitors stop watching; flush any unpersisted in-memory live state so the next start carries on cleanly.
+    const activeMonitors = [...this.#monitors.entries()];
+    for (const [, monitor] of activeMonitors) monitor.controller.abort();
+    await Promise.allSettled(activeMonitors.map(([, monitor]) => monitor.done));
+    await Promise.allSettled(activeMonitors.map(async ([printId, entry]) => {
+      if (!entry.dirty || !entry.latest || entry.latest.monitor.phase === 'ended') return;
+      const {monitor, live} = entry.latest;
+      await this.#deps.store.update(entry.id, o => o.print?.printId === printId ? {...o, print: {...o.print, monitor, ...(live ? {live} : {})}} : o).catch(() => undefined);
+    }));
     for (const confirmation of this.#confirmations.values()) confirmation.printing.services.relay.respond(confirmation.pending.id, {action: 'cancel'});
     await Promise.allSettled([previews, ...this.#gates.values(), ...this.#photoAllocGates.values(), ...this.#running.values()]);
   }
@@ -1504,7 +1524,7 @@ export class ObjectService {
     const next = this.#starterAdding.catch(() => undefined).then(async () => {
       const starter = this.#starter(starterId);
       if (!starter) throw new InvalidStateError('Choose one of the starter projects.');
-      const existing = (await this.#deps.store.list()).find(o => o.starterId === starterId);
+      const existing = (await this.#deps.store.list({snapshots: true})).find(o => o.starterId === starterId);
       // A starter waiting only for Downloads access goes on by itself once macOS allows it (Codex on #372). A starter
       // project made before its kit rule gets the designer's kit when the starter is added again: cache, then
       // Downloads, then one worker pass.
@@ -1689,6 +1709,11 @@ export class ObjectService {
     return this.named(await this.#read(await this.#deps.store.get(id)));
   }
 
+  /** Lightweight stat-pinned snapshot for media routes: avoids full `#read()` / design-check verification per asset. */
+  snapshotForMedia(id: string): Promise<StmObject> {
+    return this.#deps.store.snapshot(id);
+  }
+
   /**
    * A project as every reader sees it: its print's printer is named as the catalog names it now (U9: "An address is never
    * part of a printer's name"). An older build stored "Printer at <address>" in the print's snapshot; that snapshot stays
@@ -1725,23 +1750,37 @@ export class ObjectService {
   // displayed ID from the same revision lookup as Estimate, including a first
   // stopped pass with no saved versions. Store snapshots are immutable and
   // replaced on write, so a gallery poll need not re-read every stopped model.
-  readonly #legacyPages = new WeakMap<StmObject, string>();
+  readonly #legacyPages = new WeakMap<StmObject, StmObject>();
   async #withPage(stored: StmObject): Promise<StmObject> {
     const current = stored.current;
     if (!current || recordedDesign(stored) || stored.kind === 'published' ||
         (!stored.versions?.length && (!lastDesignPass(stored.passes)?.status || keptFile(stored)))) return stored;
-    let id = this.#legacyPages.get(stored);
-    if (!id) {
-      const bytes = await readModelFile(join(this.dir(stored.id), current.model)).catch(() => undefined);
-      id = bytes && (await this.#revision(stored, bytes))?.id;
-      if (!id) return stored;
-      if (Object.isFrozen(stored)) this.#legacyPages.set(stored, id);
+    const frozen = Object.isFrozen(stored);
+    if (frozen) {
+      const cached = this.#legacyPages.get(stored);
+      if (cached) return cached;
     }
-    return {...stored, pageDesign: {id, model: current.model}};
+    const bytes = await readModelFile(join(this.dir(stored.id), current.model)).catch(() => undefined);
+    const id = bytes && (await this.#revision(stored, bytes))?.id;
+    if (!id) return stored;
+    const projected: StmObject = {...stored, pageDesign: {id, model: current.model}};
+    if (frozen) {
+      Object.freeze(projected.pageDesign);
+      Object.freeze(projected);
+      this.#legacyPages.set(stored, projected);
+    }
+    return projected;
   }
 
   readonly #verifiedChecks = new Map<string, boolean>();
-  async #verifiedDesignChecks(object: StmObject): Promise<StmObject> {
+  readonly #verifiedSnapshots = new WeakMap<StmObject, StmObject>();
+  readonly #liveProjections = new WeakMap<StmObject, StmObject>();
+  async #verifiedDesignChecks(object: StmObject, inspect = true): Promise<StmObject> {
+    const frozen = Object.isFrozen(object);
+    if (!inspect && frozen) {
+      const cached = this.#verifiedSnapshots.get(object);
+      if (cached !== undefined) return cached;
+    }
     const dir = this.dir(object.id);
     let current = object.current;
     if (current?.designChecks) {
@@ -1761,7 +1800,14 @@ export class ObjectService {
       }));
       if (changed) versions = checked;
     }
-    return current === object.current && versions === object.versions ? object : {...object, ...(current ? {current} : {}), ...(versions ? {versions} : {})};
+    const result = current === object.current && versions === object.versions
+      ? object
+      : {...object, ...(current ? {current} : {}), ...(versions ? {versions} : {})};
+    if (frozen) {
+      if (result !== object) Object.freeze(result);
+      this.#verifiedSnapshots.set(object, result);
+    }
+    return result;
   }
 
   async #read(stored: StmObject, inspect = true): Promise<StmObject> {
@@ -1770,7 +1816,7 @@ export class ObjectService {
     let object = closedByPrint(await this.#mergedMeshes(scanned));
     if (object.state === 'touching-up') object = await this.#freshEstimate(object);
     object = await this.#withPage(object);
-    if (hasDesignChecks(object)) object = await this.#verifiedDesignChecks(object);
+    if (hasDesignChecks(object)) object = await this.#verifiedDesignChecks(object, inspect);
     if (!object.print) return object;
     // A watched print reads its monitor's last report instead of asking the printer again.
     const statusOf = (report: Pick<PrintReport, 'state' | 'job' | 'observedAt'>) => {
@@ -1780,7 +1826,29 @@ export class ObjectService {
         ...(active && report.job?.progress !== undefined ? {percent: report.job.progress} : {}),
         ...(active && report.job?.remainingSec !== undefined ? {remainingMinutes: Math.round(report.job.remainingSec / 60)} : {})};
     };
-    if (object.print.live) return {...object, print: {...object.print, printerStatus: statusOf(object.print.live)}};
+    // Overlay fresh in-memory monitor telemetry for active prints without requiring a disk write on every tick.
+    if (object.state === 'printing' && object.print.printId) {
+      const active = this.#monitors.get(object.print.printId)?.latest;
+      if (active) {
+        const live = active.live ?? object.print.live;
+        return {...object, print: {...object.print, monitor: active.monitor,
+          ...(live ? {live, printerStatus: statusOf(live)} : {})}};
+      }
+    }
+    if (object.print.live) {
+      // Preserve a frozen identity for immutable snapshots so local-control's WeakMap fingerprint cache hits on printed projects.
+      if (Object.isFrozen(object) && Number.isFinite(Date.parse(object.print.live.observedAt))) {
+        let projected = this.#liveProjections.get(object);
+        if (!projected) {
+          projected = Object.freeze({...object, print: Object.freeze({...object.print, printerStatus: Object.freeze(statusOf(object.print.live))})});
+          this.#liveProjections.set(object, projected);
+        }
+        return projected;
+      }
+      return {...object, print: {...object.print, printerStatus: statusOf(object.print.live)}};
+    }
+    // Live printer status belongs only to an actively printing project; finished projects never inherit a later job's report.
+    if (object.state !== 'printing') return object;
     // A print recorded against a destination that has since become a duplicate reads through its winner.
     const recorded = object.print.destination?.id;
     const destinationId = recorded === undefined ? undefined : this.#deps.printerCatalog?.canonical(recorded) ?? recorded;
@@ -2256,32 +2324,58 @@ export class ObjectService {
     return this.updateDraft(id, {instructions});
   }
 
-  /** Phone uploads arriving right now, per project. A `new` project with none and no files yet is a draft. */
-  readonly #receiving = new Map<string, number>();
-  /** Whether a phone upload for this project is arriving right now (its body is being read or stored). */
-  receivingAny(): boolean { return this.#receiving.size > 0; }
-  receiving(id: string): boolean { return (this.#receiving.get(id) ?? 0) > 0; }
+  /** Phone uploads currently executing (`inFlight`) and debounced UI/event receiving state (`#receiving`). */
+  readonly #receivingInFlight = new Map<string, number>();
+  readonly #receiving = new Set<string>();
+  readonly #receivingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Whether a phone upload for any project is actively in flight right now (for relaunch gating). */
+  receivingAny(): boolean { return this.#receivingInFlight.size > 0; }
+  receiving(id: string): boolean { return this.#receiving.has(id); }
+  #clearReceivingDebounce(id: string): void {
+    const timer = this.#receivingTimers.get(id);
+    if (timer) { clearTimeout(timer); this.#receivingTimers.delete(id); }
+  }
   /**
    * Counts one phone upload while its body arrives and is stored. The companion keeps no other trace of an upload in
    * progress (bodies are read whole before a file is written), so this is how the Mac tells a send from a draft.
+   * Debounces the `1 -> 0` drop so rapid sequential photo uploads stay steady without emitting two events per photo.
    */
   async receive<T>(id: string, work: () => Promise<T>): Promise<T> {
     if (this.#deps.printGate?.restarting()) throw new InvalidStateError('Counterpart is restarting. Send the scan again in a moment.');
-    const before = this.#receiving.get(id) ?? 0;
-    this.#receiving.set(id, before + 1);
+    const before = this.#receivingInFlight.get(id) ?? 0;
+    this.#receivingInFlight.set(id, before + 1);
+    this.#clearReceivingDebounce(id);
+    const wasReceiving = this.#receiving.has(id);
+    this.#receiving.add(id);
     try {
-      if (before === 0) await this.#draftChanged(id);
+      if (!wasReceiving) await this.#draftChanged(id);
       return await work();
     }
     finally {
-      const left = (this.#receiving.get(id) ?? 1) - 1;
-      if (left > 0) this.#receiving.set(id, left);
-      else { this.#receiving.delete(id); await this.#draftChanged(id); }
+      const left = (this.#receivingInFlight.get(id) ?? 1) - 1;
+      if (left > 0) this.#receivingInFlight.set(id, left);
+      else {
+        this.#receivingInFlight.delete(id);
+        const debounceMs = this.#deps.receiveDebounceMs ?? 2000;
+        if (this.#closed || debounceMs <= 0) {
+          this.#receiving.delete(id);
+          await this.#draftChanged(id);
+        } else {
+          const timer = setTimeout(() => {
+            this.#receivingTimers.delete(id);
+            if (this.#closed || (this.#receivingInFlight.get(id) ?? 0) > 0) return;
+            this.#receiving.delete(id);
+            void this.#draftChanged(id).catch(() => undefined);
+          }, debounceMs);
+          timer.unref?.();
+          this.#receivingTimers.set(id, timer);
+        }
+      }
     }
   }
   /** Refresh draft controls when a transfer begins or ends, including a resumed walk-around. */
   async #draftChanged(id: string): Promise<void> {
-    const object = await this.#deps.store.get(id).catch(() => undefined);
+    const object = await this.#deps.store.snapshot(id).catch(() => undefined);
     if (object?.state === 'new' && (!hasFiles(object) || (object.captureDeclared && (object.capture?.length ?? 0) < object.captureDeclared.images.length)))
       await this.#emit({id: randomUUID(), type: 'project.updated', projectId: id, data: {keys: ['receiving']}});
   }
@@ -2553,7 +2647,9 @@ export class ObjectService {
   }
 
   #requireUploadIdle(id: string): void {
-    if (this.receiving(id)) throw new InvalidStateError('Wait for the upload to pause or finish before skipping remaining photos.');
+    if ((this.#receivingInFlight.get(id) ?? 0) > 0) throw new InvalidStateError('Wait for the upload to pause or finish before skipping remaining photos.');
+    this.#clearReceivingDebounce(id);
+    this.#receiving.delete(id);
   }
 
   /** Normal starts still require every declared frame. Only an explicit confirmation can seal a subset. */
@@ -3432,8 +3528,28 @@ export class ObjectService {
       },
       milestones: () => milestonesFor(this.#deps.settings?.current().milestones ?? '50'),
       adopted: async jobName => { this.#changed(await this.#deps.store.update(id, o => ours(o) ? {...o, print: {...o.print!, jobName}} : o)); },
-      save: async (monitor, live) => { this.#changed(await this.#deps.store.update(id, o => ours(o) ? {...o, print: {...o.print!, monitor, ...(live ? {live} : {})}} : o)); },
-      end: async (end, report) => { this.#changed(await this.#deps.store.update(id, o => ours(o) ? this.#ended(o, end, report) : o)); },
+      save: async (monitor, live, options) => {
+        const entry = this.#monitors.get(printId);
+        if (entry) entry.latest = {monitor, ...(live ? {live} : {})};
+        if (options?.persist === false) {
+          if (entry) entry.dirty = true;
+          return;
+        }
+        if (entry) entry.dirty = false;
+        const colour = live?.activeFilament?.color;
+        const phaseChanged = entry ? entry.persistedPhase !== monitor.phase : true;
+        const colourChanged = entry ? entry.persistedColour !== colour : true;
+        if (entry) { entry.persistedPhase = monitor.phase; entry.persistedColour = colour; }
+        const updated = await this.#deps.store.update(id, o => ours(o) ? {...o, print: {...o.print!, monitor, ...(live ? {live} : {})}} : o);
+        // Routine watching-phase telemetry checkpoints do not change picture inputs: avoid queueing picture checks every tick.
+        if (phaseChanged || colourChanged || monitor.phase !== 'watching') this.#changed(updated);
+        else this.#deps.onChange?.(updated);
+      },
+      end: async (end, report) => {
+        const entry = this.#monitors.get(printId);
+        if (entry) { entry.dirty = false; entry.latest = undefined; }
+        this.#changed(await this.#deps.store.update(id, o => ours(o) ? this.#ended(o, end, report) : o));
+      },
       emit: async draft => {
         const fixed = draft.type === 'print.milestone' && draft.data?.progress !== 50 ? `${draft.data?.progress}% done.` : printLogLine(draft.type, draft.data, draft.detail?.reason);
         if (fixed) this.#changed(await this.#deps.store.update(id, o => {
@@ -3450,7 +3566,7 @@ export class ObjectService {
       release();
       if (this.#monitors.get(printId)?.runner === runner) this.#monitors.delete(printId);
     });
-    this.#monitors.set(printId, {runner, controller, done});
+    this.#monitors.set(printId, {id, runner, controller, done, dirty: false, persistedPhase: print.monitor.phase, persistedColour: print.live?.activeFilament?.color});
   }
 
   /** The object after its print's monitor ended. */
@@ -3506,7 +3622,7 @@ export class ObjectService {
     if (draft.printerName) draft = {...draft, printerName: this.#printerName(draft.destinationId, draft.printerName)};
     if (draft.projectId && draft.type.startsWith('print.') &&
         !['print.confirm', 'print.paused', 'print.failed', 'print.not-started', 'print.unreachable', 'print.sent', 'print.check'].includes(draft.type)) {
-      const object = await this.#deps.store.get(draft.projectId).catch(() => undefined);
+      const object = await this.#deps.store.snapshot(draft.projectId).catch(() => undefined);
       if (object?.preferences?.notifications === 'problems') draft = {...draft, notify: 'none'};
     }
     await this.#deps.events?.emit(draft).catch(() => undefined);
@@ -3521,7 +3637,7 @@ export class ObjectService {
   /** A print is being prepared or monitored on this printer, so its MCP isn't updated now. */
   async printerBusy(destinationId: string): Promise<boolean> {
     const canonical = this.#deps.printerCatalog?.canonical(destinationId) ?? destinationId;
-    for (const object of await this.#deps.store.list()) {
+    for (const object of await this.#deps.store.list({snapshots: true})) {
       if (object.state !== 'printing') continue;
       const target = object.print?.destinationId ?? object.print?.destination?.id ?? this.#destinationId(object);
       if (target && (this.#deps.printerCatalog?.canonical(target) ?? target) === canonical) return true;
@@ -5077,7 +5193,7 @@ export class ObjectService {
 
   /** The current review's preview STL, as a project-relative path for the bounded file export. */
   async reconstructionPreview(id: string, reviewId: string): Promise<string> {
-    const object = await this.get(id);
+    const object = await this.snapshotForMedia(id);
     if (!object.reconstructionReview || object.reconstructionReview.id !== reviewId) throw new ObjectNotFoundError();
     return reconstructionPaths(this.dir(id)).previewStlRelative(reviewId);
   }
