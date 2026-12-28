@@ -158,5 +158,5 @@ jobs:
           test -x "$APP/ScanToMake"
           if find "$APP" \( -iname '*react*' -o -iname '*hermes*' -o -name '*.jsbundle' \) | grep .; then echo "React Native found in the bundle"; exit 1; fi
           if nm "$APP/ScanToMake" | grep -E ' _?RCT|facebook::react'; then echo "React Native symbols found"; exit 1; fi
-          python3 scripts/package_size_limits.py ios-app "$APP"
+          python3 scripts/package_size_limits.py ios-app-unstripped "$APP"
           echo "No React Native: $(du -sh "$APP" | cut -f1) bundle"

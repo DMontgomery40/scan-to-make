@@ -60,6 +60,10 @@ LIMITS: dict[str, SizeLimit] = {
         max_bytes=24_000_000,
         note='iPhone/iPad ScanToMake.app (~16.9 MB after #945 removes 12.9 MB tutorial videos)',
     ),
+    'ios-app-unstripped': SizeLimit(
+        max_bytes=62_000_000,
+        note='the same app from a plain Release build, which keeps its symbols (~50.6 MB after #945)',
+    ),
     'android-apk': SizeLimit(
         max_bytes=7_000_000,
         note='Android release APK (~4.3 MB baseline)',
