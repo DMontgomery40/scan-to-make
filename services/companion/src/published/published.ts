@@ -2,7 +2,7 @@ import {loginModel} from '@scan-to-make/contracts/model-access';
 import {writeFileSync, existsSync} from 'node:fs';
 import {readdir, lstat} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {dirname, extname, join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {isolatedClaudeEnv, type TouchupInvocation} from '../touchup/invocation.js';
 import {prepareTouchupPass, type TouchupPass} from '../touchup/inputs.js';
 import {runClaudeWorker, type TouchupProgress} from '../touchup/runner.js';

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { artifact, call, importFiles, openLink, openProject } from "./bridge";
+import { call, importFiles, openLink, openProject } from "./bridge";
 import {
   resolvedPrinter,
   AFTER_PRINTING,
@@ -38,7 +38,6 @@ import {
 } from "./domain";
 import { Picture, Stage } from "./Stage";
 import { NEWEST_WAITS, earlierOnStage, designAnswer, designHistory, designDate, designThumbnail, inheritedConversation, hasNewerVersion, pageDesign, sealedLine, showingDesign, viewingLine } from "./designs";
-import { Question } from "./Question";
 import { PrintSheet } from "./PrintSheet";
 import { ReconstructionReviewCard } from "./ReconstructionReview";
 import { Action, Modal, Swatch } from "./ui";

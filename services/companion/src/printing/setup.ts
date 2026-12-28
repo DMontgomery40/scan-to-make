@@ -634,8 +634,6 @@ export class PrinterSetup {
   async #setupOf(pkg: PrinterBackend, options: SetupRead = {}): Promise<McpSetup | undefined> {
     return (await this.#setups(options, pkg))[0]?.setup;
   }
-  /** The fields already read (the chosen MCP's among them): naming a printer never starts another MCP. */
-  async #cachedOptions(): Promise<SetupOptions> { return setupOptions(await this.#setups({cachedOnly: true})); }
 
   /** `printers.installMcp`: Download installs only that package, only when no copy of it is on this Mac. */
   async installMcp(pkg: PrinterBackend): Promise<{installed: true; package: PrinterBackend} | {update: McpUpdate}> {
@@ -692,7 +690,7 @@ export class PrinterSetup {
    * choice's label), else "Your printer" (never its address); "via <MCP>" when another MCP is the usual one.
    * No brand is composed and no casing applied (review F1 follow-up).
    */
-  #nameFor(options: SetupOptions, printerType: string, model?: string, host?: string, backend?: PrinterBackend): string {
+  #nameFor(options: SetupOptions, printerType: string, model?: string, backend?: PrinterBackend): string {
     const type = options.types.find(item => item.printerType === printerType);
     const modelLabel = model ? (backend ? options.models[backend] : undefined)?.find(choice => choice.value === model)?.label : undefined;
     const base = modelLabel ?? UNNAMED_PRINTER;
@@ -794,7 +792,7 @@ export class PrinterSetup {
       const gap = settingsGap(folder.package, read.env, read.kind, {...(heard ? {model: heard} : {}), ...(route ? {route} : {})});
       const modelEnv = field(read.kind, 'model')?.env;
       const model = monitorChoice(read.kind, read.serial)?.value ?? read.model ?? (modelEnv ? gap.fill[modelEnv] : undefined);
-      found.push({id: `folder:${folder.dir}`, source: 'folder', name: this.#nameFor(options, read.printerType, model, read.host, folder.package),
+      found.push({id: `folder:${folder.dir}`, source: 'folder', name: this.#nameFor(options, read.printerType, model, folder.package),
         backend: folder.package, printerType: read.printerType, host: read.host, ...(read.serial ? {serial: read.serial} : {}),
         ...(model ? {model} : {}), folder: folder.dir, added: false,
         ...(gap.missing.length || Object.keys(gap.fill).length ? {missing: gap.missing, fill: gap.fill, ...(gap.route ? {route: true as const} : {})} : {})});
@@ -811,7 +809,7 @@ export class PrinterSetup {
       if (listed.has(key) || (preferred && preferred !== pkg)) continue;
       listed.add(key);
       const model = monitorChoice(kind, printer.serial, printer.statusOnlyModel)?.value ?? printer.model ?? modelForSerial(kind, printer.serial);
-      const fallback = this.#nameFor(options, printer.kind, model, printer.host, pkg);
+      const fallback = this.#nameFor(options, printer.kind, model, pkg);
       const name = printer.name.trim().slice(0, 120) || fallback;
       const label = options.models[pkg]?.find(choice => choice.value === model)?.label;
       // A display label is useful in the list, but pre-filling it would make it

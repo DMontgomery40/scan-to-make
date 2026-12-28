@@ -1,4 +1,4 @@
-import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow, waitForSlice } from "./desktop";
+import { withDesktop, desktopButton, press, fillInput, chooseOption, sliceNow } from "./desktop";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -2089,7 +2089,6 @@ test("#896: a project is open while a login is pinned and restored to the compan
 });
 
 test("#631: a 3MF without editable mappings previews without requesting or overriding its spool", async () => {
-  const { act } = await import("react");
   const { PrintSheet } = await import("../src/PrintSheet.tsx");
   const saved = {...project, current:{model:"current/part.3MF",renders:[]}, printerDestinationId:"studio"};
   const printers = [{id:"studio", name:"Studio", state:"ready", backend:"test", capabilities:{filaments:"ams",materialChoice:true}}];

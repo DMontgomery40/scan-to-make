@@ -63,7 +63,7 @@ import {convertScanMesh, createCaptureConverter} from '../capture-converter.js';
 import {GalleryChanges, ProjectPictures, leadPicture, type DrawPicture} from './pictures.js';
 import {NO_PRINTER, NO_SOFTWARE_FOR_DESIGN} from '../no-printer.js';
 import {isValidStl, publicTouchupText, limitWords, type TouchupActivity, type TouchupResult} from '../touchup/runner.js';
-import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type ObjectPrintConfirmation, type StmObject} from './store.js';
+import {ObjectNotFoundError, ObjectStore, restoreLocate, type LocateSnapshot, type StmObject} from './store.js';
 import {fitRequest, workerRequest} from './fit.js';
 import {inheritHistory} from './inherited.js';
 import {colourFileChanged, designId, hash as fileSha256, printedAt, sameFilaments, sealVersion, type DesignVersion} from './versions.js';
@@ -4804,7 +4804,7 @@ export class ObjectService {
   async #finishPublished(id: string, startedAtMs: number, result: PublishedResult): Promise<StmObject> {
     if (this.#deleting.has(id)) return await this.#deps.store.get(id).catch(() => ({id} as StmObject));
     if (!this.#closed && this.#cancelledPasses.has(id)) return this.#finishCancelled(id, startedAtMs);
-    const store = this.#deps.store, dir = store.dir(id), now = Date.now();
+    const store = this.#deps.store, now = Date.now();
     const endPass = (o: StmObject, status: 'done' | 'needs_file' | 'failed', summary?: string) =>
       withPassEnded(o.passes, startedAtMs, status === 'failed' ? {status, resumable: false} : {status}, now, summary ? {summary: this.#publicText(summary)} : {});
     const credit = result.model ? {url: result.model.url, site: result.model.site, title: result.model.title, ...(result.model.designer ? {designer: result.model.designer} : {}),
