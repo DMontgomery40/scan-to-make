@@ -171,6 +171,8 @@ struct CounterpartCommands: Commands {
             Button("What’s New…") { NotificationCenter.default.post(name: MacWhatsNew.openRequest, object: nil) }
             Divider()
             Link("Counterpart Help", destination: CounterpartIdentifiers.helpPage)
+            Link("Privacy", destination: URL(string: "#privacy", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL)
+            Link("Report a Problem", destination: URL(string: "#report", relativeTo: CounterpartIdentifiers.helpPage)!.absoluteURL)
             Link("Print the scan rig by Kass 3D", destination: CounterpartIdentifiers.scanRig)
         }
         CommandGroup(replacing:.appTermination) {

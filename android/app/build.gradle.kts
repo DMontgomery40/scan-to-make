@@ -48,7 +48,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = releaseSetting("COUNTERPART_ANDROID_VERSION_CODE")?.toInt() ?: 1
-        versionName = "0.1.0"
+        versionName = releaseSetting("COUNTERPART_ANDROID_VERSION_NAME") ?: "2.0"
     }
 
     buildTypes {

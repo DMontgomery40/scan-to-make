@@ -174,7 +174,7 @@ struct FilamentLibraryView: View {
         .disabled(scanning)
         .navigationTitle("Filament Library")
         .sheet(isPresented: $showLab) {
-            MaterialLabView(destination: store.savedDefaultPrinter) { command in
+            MaterialLabView(destination: selectedPrinter?.id ?? store.savedDefaultPrinter) { command in
                 try await store.mac.client.materialLab(command)
             }
         }

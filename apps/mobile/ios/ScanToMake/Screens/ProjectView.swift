@@ -1144,7 +1144,7 @@ struct ProjectView: View {
             do {
                 let ticket = store.startRequest()
                 if let ask = object.openAsk, ask.type == "choice" {
-                    store.replace(try await store.mac.client.answerPreference(object.id, askId: ask.id, text: text), ticket: ticket)
+                    store.replace(try await store.mac.client.answerPreference(object.id, askId: ask.id, text: String(text.prefix(2000))), ticket: ticket)
                 } else {
                     store.replace(try await store.mac.client.answerAsk(object.id, text: String(text.prefix(2000)), sizes: sizes), ticket: ticket)
                 }

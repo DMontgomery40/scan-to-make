@@ -69,7 +69,13 @@ export function matchingSpecimensFor(
   );
 }
 
-export function MaterialLab({back}: {back: () => void}) {
+export function MaterialLab({
+  destinationId,
+  back,
+}: {
+  destinationId?: string;
+  back: () => void;
+}) {
   const [lab, setLab] = useState<Reply>();
   const [question, setQuestion] = useState("");
   const [asked, setAsked] = useState<{question:string; destinationId:string; printerToken:string; token:string} | null>(null);
@@ -101,7 +107,7 @@ export function MaterialLab({back}: {back: () => void}) {
     pending.current = true;
     setBusy(true);
     fail(""); report("");
-    const destId = typeof extra.destinationId === "string" ? extra.destinationId : lab?.destinationId;
+    const destId = typeof extra.destinationId === "string" ? extra.destinationId : (lab?.destinationId ?? destinationId);
     const payload: Record<string, unknown> = {action, ...(destId ? {destinationId: destId} : {}), ...extra};
     try {
       const next = await call<Reply>("filaments.lab", payload);
@@ -181,7 +187,7 @@ export function MaterialLab({back}: {back: () => void}) {
       fail(action === "list" ? String(e) : writeMessage(e));
     } finally { pending.current = false; setBusy(false); }
   }
-  useEffect(()=>{void request("list");},[]);
+  useEffect(()=>{void request("list", destinationId ? {destinationId} : {});},[]);
   const test = lab?.tests.find(t=>t.id === testId);
   const spool = lab?.spools.find(s=>s.token===token);
   const valid = !!spool && !!test && !!lab?.destinationId && (!test.paired || (!!second && second!==token));

@@ -522,7 +522,7 @@ struct SpareFilamentLibrary: View {
         .onChange(of: draft.form.opacity) { fillTypical() }
         .onChange(of: catalog) { fillTypical() }
         .sheet(isPresented: $showLab) {
-            MaterialLabView(destination: presetPrinter) { command in
+            MaterialLabView(destination: activePrinterId) { command in
                 try await ControlClient(socketPath: socketPath).materialLab(command)
             }
         }

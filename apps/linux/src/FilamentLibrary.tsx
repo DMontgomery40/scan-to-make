@@ -301,7 +301,13 @@ export function Library({
       setBusy(false);
     }
   }
-  if (lab) return <MaterialLab back={() => showLab(false)} />;
+  if (lab)
+    return (
+      <MaterialLab
+        destinationId={scopedPrinterId ?? defaultDestinationId}
+        back={() => showLab(false)}
+      />
+    );
 
   const loadedByLibraryId = useMemo(() => {
     const map = new Map<string, string[]>();

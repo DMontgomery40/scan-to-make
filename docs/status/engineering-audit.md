@@ -41,7 +41,7 @@ The test names below refer to the `tests` directory of either printer MCP. The t
 
 | Challenge | Expected behaviour | Test file |
 | --- | --- | --- |
-| Apply `safety_factor = 2` to a magnetic joint where gravity pushes the lid into its seat while an imposed load pulls it open. | Keep stabilizing dead load unfactored (`1.0×`) while scaling imposed load (`2.0×`) so safety factors never inflate stabilizing gravity into a false pass. | `pass2-engineering-audit.test.mjs`, `magnetic-assemblies.test.mjs` |
+| Apply `factor = 2` to a magnetic joint where gravity pushes the lid into its seat while an imposed load pulls it open. | Keep stabilizing dead load unfactored (`1.0×`) while scaling imposed load (`2.0×`) so safety factors never inflate stabilizing gravity into a false pass. | `pass2-engineering-audit.test.mjs`, `magnetic-assemblies.test.mjs` |
 | Interpolate a pull curve of 10 N at 0 mm and 2 N at 2 mm to an intermediate 1 mm gap against a 4 N opening load. | Because dipole pull decays convexly, bracket the gap conservatively as `[2, 6] N` rather than linearly interpolating 6 N, and report a shortfall. | `pass2-engineering-audit.test.mjs`, `magnets.test.mjs` |
 | Hang a 300 g weight 500 mm out from a 60 × 38 mm vertical VHB pad, or run `spring_grip_mount` on its original 60 × 38 mm pad. | Integrate tensile cleavage/peel stress analytically over the bonded triangles and combine with shear in the 57 cm²/kg static area screen; widen `spring_grip_mount` to 108 × 38 mm (offset `pad_x = 18` to clear the `aim` sweep). | `pass2-engineering-audit.test.mjs`, `cad-purpose.test.mjs`, `cad-examples.test.mjs` |
 | Hang a brick 30 mm off a single 10 mm ledge (`len(rests) == 1`), or push a part 5 mm into `world:wall`. | Evaluate CoM support on single resting contacts instead of bypassing them, and reject bidirectional penetration into world surfaces. | `pass2-engineering-audit.test.mjs`, `cad-purpose.test.mjs` |
@@ -56,7 +56,7 @@ All of these are in `pass3-engineering-audit.test.mjs` in both printer servers. 
 
 | Challenge | Expected behaviour |
 | --- | --- |
-| Hold a disc magnet against a steel plate. | The ideal formula reads 23–34% above twelve ratings published by supermagnete.de. The estimate now includes a contact allowance and stays at or below all twelve. |
+| Hold a disc magnet against a steel plate. | The ideal formula reads 23–34% above twelve ratings published by supermagnete.de. With a contact allowance, the weak end of the estimate stays at or below all twelve ratings (within a 0.5% tolerance), while four upper endpoints exceed the listed ratings. |
 | Use a named magnet grade in a warm place. | Lower the weak end by Arnold's reversible coefficient. Treat 60 °C as the limit for plain N52 and N55. |
 | Ask whether an indoor nylon arm is stiff enough. | Use damp specimens as well as dried ones. When a grade has only dried data, a pass becomes `check_conditions`. |
 | Load a Z-printed PLA Silk arm to 28.8 MPa while it stays inside its travel limit. | Compare root stress with the published 21 ± 5 MPa and say that it can break first. |
@@ -86,6 +86,10 @@ Three fresh reviewers then attacked the third pass and the code around it. They 
 | Touch up a scan of a box, a ball, a pencil point or a ring on a turntable. | Keep its size, close the ring's underside as a ring and leave the turntable out. |
 | Measure a scanned object that stands on something flat. | Name the flat piece as a possible support when it cannot be told apart from the object. |
 | Hold a ball in a socket. | Count the socket as retention only if its mouth is smaller than the ball. |
+
+### Follow-up audit pass
+
+Independent code reviews of the third pass found and fixed another 22 issues across both MCPs (`pass4-cad-audit.test.mjs`, `pass4-slicer-audit.test.mjs`): layered beams preserve per-layer strength/humidity checks and actual skin-modulus stress; screw pull-out includes pressing and worst-direction shock loads and restricts anchor/wall exemptions to real fasteners; standalone magnetic coupling shares grade temperature ceilings and requires matched test temperatures for local readings; vehicle-qualified mounts (`car door`, `car seat`, `truck bed`) stay vehicle parts; soft material elsewhere no longer exempts rigid bearing seats; lower slopes cannot hide unrelated overhead cantilevers; `cad_run` body blockers set `ready: false`; scan repair checks coplanarity before bridging opposite rims; turntable removal shifts profile heights by `h - cut`; large 580–600 strand bridges always sample each clipped midpoint and flag budget overflow as `partial`; `effect_plate_temp` is extracted from `CONFIG_BLOCK`; H3C High Flow provenance reads the compiled variant and bounds scaled MVS; incomplete multi-plate or zero-G-code slices fail before caching; standalone processes preserve `curr_bed_type` overrides; explicit `arrange: false` fits plates to the target bed; saved cross-printer multi-plate projects (such as X1C 2-plate projects sliced for H2D or A1 mini) relocate plates and recompute unreachable per-plate prime towers; `sliceCacheKey` hashes only file-valued arguments; and remote slicing validates capabilities before recording recipes.
 
 ## Independent checks
 
@@ -125,7 +129,7 @@ The companion’s Material Lab tests use `PRINTER_HANDOFF_BAMBU_ENTRY` and `PRIN
 ## Where calculations stop
 
 - Two magnets touching each other are reported at the ideal value. That matches laboratory pulls of 3 mm pairs within 8%, but [supermagnete](https://www.supermagnete.de/eng/faq/What-is-the-difference-between-the-combination-magnet-magnet-and-magnet-iron) says such a pair holds the same as one magnet on iron, which the engine puts about a quarter lower. The report says so for gaps under 0.5 mm. Test a touching joint before relying on it.
-- OrcaSlicer's command line crashed on the engine's two-plate, two-colour test project, before and after these fixes. Slice such projects in Bambu Studio.
+- OrcaSlicer 2.4.0-dev's command line crashed (`SIGSEGV` in `PartPlate::invalidate_plate_name_texture`, guarded upstream in newer OrcaSlicer source) on the engine's two-plate, two-colour test project, before and after these fixes. Slice such projects in Bambu Studio.
 - For sustained tape loads the screen uses the area guidance in [3M’s 5930 data sheet, page 4](https://multimedia.3m.com/mws/media/2366476O/3m-vhb-tape-5930.pdf#page=4). The short-duration guidance cannot establish sustained capacity, peel performance or bond preparation.
 - For the spring mount, the [Lee Spring LCM060C 13 catalogue entry](https://www.leespring.co.uk/sites/default/files/2020-01/Compression_Springs_Lee_Spring_UK_Eng.pdf#page=51) gives a 35 mm free length and 9.91 mm solid height. With the revised 13.5 mm stop tube, the spring uses 85.7% of available deflection (`stroke_used_percent`) and leaves 3.59 mm before coil bind (`above_solid_mm`). The 7.92–12.62 N estimates assume a constant spring rate. Verify the actual working range, assembly tolerances and grip.
 - For the clicker, [Qiu, Lang and Slocum, equation 46](https://bdml.stanford.edu/twiki/pub/Main/PerchingPapers/bistable_beams.pdf#page=5) gives an ideal strain estimate of 1.80% including the axial term. The printed frame, stops and shuttle affect the real mechanism. Check the force through the stroke and both unloaded positions before claiming bistability.

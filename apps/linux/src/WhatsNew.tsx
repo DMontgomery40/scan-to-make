@@ -74,43 +74,30 @@ export function WhatsNew({
 }) {
   return (
     <Modal title="What’s New" onClose={onClose}>
-      <h3>Engineered for your printer</h3>
+      <h3>Built-in design &amp; scan-cleanup engine</h3>
       <p>
-        Designs target your printer’s exact bed, nozzles, and Filament Library —
-        factoring in flexural strain, clip and release forces in Newtons,
-        dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics.
-        Pick your target printer right when starting a project.
+        Designs, scan cleanup, and engineering checks run on Counterpart’s
+        built-in engine — no Blender setup needed.
       </p>
-      <h3>Filament Library</h3>
+      <h3>Material Lab &amp; Engineering Q&amp;A</h3>
       <p>
-        Import your slicer presets, tune temperatures and cooling, and save
-        clear or translucent finishes. Choose a saved profile before slicing.
+        Ask engineering questions about your printer, loaded spools, and
+        recorded nozzles or toolheads without starting a project, or enable
+        optional bench measurements for tighter fits and stiffness.
       </p>
       <button onClick={library}>Open Filament Library</button>
-      <h3>Print Together</h3>
+      <h3>Automatic assembly guides &amp; layer stops</h3>
       <p>
-        Arrange two or more finished STL or 3MF models on a single plate,
-        including multiple copies of the same project. Pick a compatible printer
-        and choose which parts share a spool.
+        New designs with magnets or inserts include verified mid-print pauses
+        and an automatic assembly guide when your printer pauses. Optional
+        manual stops live under Advanced in Print.
       </p>
-      {plan ? (
-        <button onClick={plan}>Print Together</button>
-      ) : (
-        <small>
-          Available with a finished STL or 3MF project and a printer that
-          supports plate layout.
-        </small>
-      )}
-      <h3>Nine spools and mixed nozzles</h3>
+      <h3>Faster previews &amp; cached slices</h3>
       <p>
-        See all nine AMS docks, the nozzle details your printer reports and any
-        external spool in its own group.
+        Returning to the same printer, material, and settings reuses your
+        verified preview and slice instead of slicing from scratch.
       </p>
-      <h3>Default printer</h3>
-      <p>
-        Click anywhere on the Default printer row to choose where new projects
-        print.
-      </p>
+      {plan && <button onClick={plan}>Print Together</button>}
       <button onClick={printers}>Open Printer Settings</button>
       <div className="dialog-actions">
         <button className="primary" onClick={onClose}>

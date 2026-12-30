@@ -5,6 +5,7 @@ import importlib.util
 import pathlib
 import os
 import plistlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -81,27 +82,48 @@ class AppleDistributionTests(unittest.TestCase):
 
 
 class TestFlightPreparationTests(unittest.TestCase):
-    SCRIPT = pathlib.Path(__file__).resolve().parents[2] / 'apps/mobile/scripts/prepare-testflight.sh'
+    REPO = pathlib.Path(__file__).resolve().parents[2]
+    TESTFLIGHT_SCRIPT = 'apps/mobile/scripts/prepare-testflight.sh'
+    RELEASE_SCRIPT = 'apps/mac/scripts/release.sh'
 
-    @staticmethod
-    def past_trunk_guard(root):
-        # These tests run on PR branches; the guard itself is covered by test_trunk_guard.py.
-        # Its own build lane under root, never the Mac's real one (lane_isolation.py), so a test can see its use.
-        return {'STM_TRUNK_OVERRIDE': 'test_apple_distribution', 'STM_TRUNK_OVERRIDE_LOG': str(root / 'trunk-overrides.log'),
-                'STM_TRUNK_NO_FETCH': '1', **lane_isolation.lane_env(root / 'lane-test')}
+    @classmethod
+    def clean_checkout(cls, root):
+        """A clean temporary checkout on origin/main, so real distribution scripts pass trunk_guard without overrides."""
+        origin = root / 'origin.git'
+        work = root / 'work'
+        env = {k: v for k, v in os.environ.items() if not k.startswith('STM_TRUNK')}
+        env.update(
+            GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t',
+            GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@t',
+            STM_TRUNK_NO_FETCH='1',
+            **lane_isolation.lane_env(root / 'lane-test'),
+        )
+        subprocess.run(['git', 'init', '-q', '--bare', '-b', 'main', str(origin)], check=True)
+        subprocess.run(['git', 'clone', '-q', str(origin), str(work)], check=True, stderr=subprocess.DEVNULL)
+        for rel in ('scripts/trunk_guard.sh', 'scripts/lane.py', cls.TESTFLIGHT_SCRIPT, cls.RELEASE_SCRIPT):
+            dest = work / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cls.REPO / rel, dest)
+        subprocess.run(['git', 'add', '-A'], cwd=work, env=env, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'base'], cwd=work, env=env, check=True)
+        subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:main'], cwd=work, env=env, check=True)
+        return work, env
 
     def test_export_options_allow_external_testing_and_pin_production(self):
         # Xcode is the external, signing/account-changing boundary. Stop there, then
         # inspect the actual generated export options rather than shell source text.
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
-            binary = root / 'xcodebuild'
+            work, env = self.clean_checkout(root)
+            fake_bin = root / 'bin'
+            fake_bin.mkdir()
+            binary = fake_bin / 'xcodebuild'
             binary.write_text('#!/bin/sh\nexit 77\n')
             binary.chmod(0o755)
             output = root / 'release'
-            result = subprocess.run(['bash', str(self.SCRIPT)], capture_output=True, text=True,
-                env={**os.environ, 'BUILD_NUMBER': '42', 'RELEASE_DIR': str(output),
-                     'PATH': str(root) + os.pathsep + os.environ['PATH'], **self.past_trunk_guard(root)})
+            result = subprocess.run(['bash', str(work / self.TESTFLIGHT_SCRIPT)], capture_output=True, text=True,
+                env={**env, 'BUILD_NUMBER': '42', 'RELEASE_DIR': str(output),
+                     'PATH': str(fake_bin) + os.pathsep + env['PATH']})
             self.assertEqual(result.returncode, 77, result.stderr)
             # The archive step ran inside a lane slot: this test's temporary lane, which it took and released.
             self.assertTrue((root / 'lane-test/lane/sequence').exists())
@@ -115,15 +137,35 @@ class TestFlightPreparationTests(unittest.TestCase):
 
     def test_existing_archive_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
-            archive = pathlib.Path(directory) / 'Counterpart.xcarchive'
+            root = pathlib.Path(directory)
+            work, env = self.clean_checkout(root)
+            output = root / 'release'
+            output.mkdir()
+            archive = output / 'Counterpart.xcarchive'
             archive.write_text('preserved')
-            result = subprocess.run(['bash', str(self.SCRIPT)], capture_output=True, text=True,
-                env={**os.environ, 'BUILD_NUMBER': '42', 'RELEASE_DIR': directory,
-                     **self.past_trunk_guard(pathlib.Path(directory))})
+            result = subprocess.run(['bash', str(work / self.TESTFLIGHT_SCRIPT)], capture_output=True, text=True,
+                env={**env, 'BUILD_NUMBER': '42', 'RELEASE_DIR': str(output)})
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn('fresh RELEASE_DIR', result.stderr)
+            self.assertIn('already exists', result.stderr)
+            self.assertNotIn('Local development overrides', result.stderr)
+            self.assertNotIn('trunk_guard: refusing', result.stderr)
             self.assertEqual(archive.read_text(), 'preserved')
-            self.assertFalse((pathlib.Path(directory) / 'ExportOptions.plist').exists())
-            self.assertFalse((pathlib.Path(directory) / 'lane-test').exists(), 'a refused run queued in the build lane')
+            self.assertFalse((output / 'ExportOptions.plist').exists())
+            self.assertFalse((root / 'lane-test').exists(), 'a refused run queued in the build lane')
+
+    def test_distribution_scripts_refuse_trunk_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            work, env = self.clean_checkout(root)
+            for rel in (self.TESTFLIGHT_SCRIPT, self.RELEASE_SCRIPT):
+                with self.subTest(script=rel):
+                    result = subprocess.run(['bash', str(work / rel)], capture_output=True, text=True,
+                        env={**env, 'STM_TRUNK_OVERRIDE': 'test_apple_distribution',
+                             'BUILD_NUMBER': '42', 'RELEASE_DIR': str(root / 'release')})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Local development overrides cannot be used for distribution', result.stderr)
+                    self.assertFalse((root / 'lane-test').exists(), f'{rel} queued in the build lane before refusing')
 
 
 if __name__ == '__main__':

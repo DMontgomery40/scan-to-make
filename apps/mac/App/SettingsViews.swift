@@ -1041,7 +1041,7 @@ struct AdvancedSettings: View {
 
 /// What's New entry point on macOS (Settings → General and Help menu).
 enum MacWhatsNew {
-    static let version = "2026.12"
+    static let version = "2026.12.2"
     static let seenKey = "lastSeenWhatsNewVersion"
     static let openRequest = Notification.Name("counterpart.whatsNew.open")
 }
@@ -1059,21 +1059,18 @@ struct MacWhatsNewSheet: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    item("cpu.fill", "Engineered for your printer",
-                         "Designs target your printer’s exact bed, nozzles, and Filament Library — factoring in compliant flexural strain, clip and release forces in Newtons, dimensional tolerances, thermal ceilings, and Shore-grade TPU mechanics. Pick your target printer right when starting a project.",
-                         place: "New Project, or any project’s header")
-                    item("swatchpalette.fill", "Filament Library",
-                         "Start from a Bambu Studio or OrcaSlicer preset, edit its temperatures, flow, cooling and retraction, and apply it when printing. Translucent and clear filaments show how they print, and any non-RFID slot can be set from your library.",
-                         place: "Settings → Printers → Filament Library")
-                    item("square.stack.3d.up.fill", "Print Together",
-                         "Arrange finished STL and 3MF models — including repeated copies of the same project — on one editable plate, each with its own spool or sharing one.",
-                         place: "Any finished project’s Print sheet → Print Together")
-                    item("circle.grid.3x3.fill", "Every spool, in its place",
-                         "See live loaded spools and AMS-3H docks right in Settings → Printers and the sidebar printer view, and assign non-RFID slots directly from your library.",
-                         place: "Settings → Printers, or Printers in the sidebar")
-                    item("xmark.circle.fill", "Cancel active passes",
-                         "Stop a running design or cleanup pass at any time, or delete a project cleanly while a pass is running.",
-                         place: "On any active project card or sidebar context menu")
+                    item("cpu.fill", "Built-in design & scan-cleanup engine",
+                         "Designs, scan cleanup, and engineering checks run on Counterpart’s built-in engine — no Blender setup needed. Autodesk Fusion remains optional.",
+                         place: "New Project, or Settings → AI → Design engine")
+                    item("ruler", "Material Lab & Engineering Q&A",
+                         "Ask engineering questions about your printer, loaded spools, and recorded nozzles or toolheads without starting a project, or enable optional bench measurements for tighter fits and stiffness.",
+                         place: "Settings → Printers → Filament Library → Material Lab")
+                    item("pause.circle.fill", "Automatic assembly guides & layer stops",
+                         "New designs with magnets or inserts include verified mid-print pauses and an automatic assembly guide when your printer pauses. Optional manual stops live under Advanced in Print.",
+                         place: "Any project’s Print sheet, and while printing")
+                    item("bolt.fill", "Faster previews & cached slices",
+                         "Returning to the same printer, material, and settings reuses your verified preview and slice instead of slicing from scratch.",
+                         place: "Any project’s Print sheet")
                 }
             }
             HStack {

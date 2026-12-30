@@ -148,7 +148,7 @@ The script archives and exports with Xcode, disables base debug-entitlement inje
 CloudKit, validates the signed app, notarizes/staples it, checks Gatekeeper and
 creates the ZIP/appcast. It does not upload them. The profile setting applies only
 to the app target, not AgentKit. Verify a downloaded copy on a clean Mac, including
-the Local Network permission prompt, companion startup, cleanup workers, printer
+the Local Network permission prompt, companion startup, built-in design and scan-cleanup engine, printer
 MCP discovery, update path and same-account phone pairing before sharing the link.
 
 On a clean Mac, open the quarantined download first. The move-to-Applications notice must
@@ -162,11 +162,11 @@ an offline printer alone never triggers the permission notice.
 ## Keep the shipped archives
 
 Every build that ships keeps its Xcode archive, so its crash reports can be symbolicated later. That means each Mac release on the appcast and each TestFlight build uploaded. Copy its `.xcarchive` (with its dSYMs) to
-`/Volumes/Spillover/counterpart-release-archives/<mac|ios>-<version>-<build>/`, next to the folder's README, as part of the release. It holds Mac betas 6–8 and TestFlight 2.0 (5)–(8) as of Nov 18. This folder is never cleaned up. Every other build folder is removed when the release is done (operations.md, "Clean up when you finish").
+`/Volumes/Spillover/counterpart-release-archives/<mac|ios>-<version>-<build>/`, next to the folder's README, as part of the release. It holds Mac betas 6–12 and TestFlight 2.0 (5)–(12). This folder is never cleaned up. Every other build folder is removed when the release is done (operations.md, "Clean up when you finish").
 
 ## Beta information and public link
 
-Beta App Description saved in App Store Connect November 7:
+Beta App Description (ready for Beta 13 / `2.0 (13)` in App Store Connect):
 
 > Scan a real object. Describe an idea. Make something that fits.
 >
@@ -183,34 +183,20 @@ Beta App Description saved in App Store Connect November 7:
 > Use your own 3D printer and your choice of AI connection. Your Mac does the work; your iPhone or iPad lets you describe, photograph, scan, review and print.
 >
 > Beta setup: https://counterpart.dtmont.com/beta.html
-> iPhone/iPad: iOS/iPadOS 27. Companion: Apple silicon Mac, macOS 27. LiDAR capture requires compatible hardware. Printing an existing file needs no AI account. Scan cleanup requires the tools linked in the setup guide.
+> iPhone/iPad: iOS/iPadOS 27. Companion: Apple silicon Mac, macOS 27. LiDAR capture requires compatible hardware. Printing an existing file needs no AI account. Scan cleanup runs on the built-in engine on your Mac (Autodesk Fusion stays optional).
 >
 > In-hand scanning is Labs work and unavailable in this build. AR preview is optional and still being fixed. Walk-around scans can have missing or inaccurate surfaces; check geometry and dimensions that need to fit.
 
-What to Test for build 4 (saved November 7):
+What to Test for Beta 13 / `2.0 (13)` (ready for App Store Connect):
 
-> Try making something useful: describe it in your own words (your phone’s voice-to-text works), name a known part/product so Counterpart can look up its dimensions, or make a LiDAR-assisted scan and let the Mac touch it up. Ask for a change and inspect the result.
+> Try making something useful: describe it in your own words (your phone’s voice-to-text works), name a known part/product so Counterpart can look up its dimensions, or make a LiDAR-assisted scan and let the Mac’s built-in engine touch it up. Ask for a change, try Material Lab’s Engineering question, and inspect the result.
 >
 > 1. Install the matching Mac companion from https://counterpart.dtmont.com/beta.html.
 >    In the Mac’s Settings → Printers, install/update the printer software and add your printer.
-> 2. Pair your iPhone or iPad. Import an STL/3MF or choose a starter project. Check
->    connection status, the estimate and the What will print pictures.
-> 3. Start a small print when you’re ready. Test progress, Pause, Resume, Stop and
+> 2. Pair your iPhone or iPad. Import an STL/3MF, start a design, or choose a starter project. Check
+>    connection status, the estimate and the What will print pictures (cached previews and slices reuse matching settings).
+> 3. Start a small print when you’re ready. Test progress, automatic assembly guides or Advanced layer stops, Pause, Resume, Stop and
 >    the finished result. Tell us which steps worked, too.
-> 4. For a failure, send a screenshot through TestFlight with the steps, expected
->    result, actual result, approximate time and project name. Include phone and
->    computer OS/app versions, printer model/firmware, slicer, connection method,
->    and the printer software version from Settings → Printers.
-> 5. On the Mac, Settings → Advanced → Export Diagnostics… saves a local ZIP.
->    Email it to the developer’s feedback address in TestFlight’s App Details, with the same time
->    and project name. Review it before sharing; never send access codes or API keys.
->
-> In-hand scanning is Labs work and unavailable in this build. AR is optional.
-> Neither is needed to test your printer. Reporting guide:
-> https://counterpart.dtmont.com/help.html#report
-
-What to Test for the next build (steps 4 and 5 changed and step 6 added by #799, #814 and #816; not yet saved in App Store Connect). The rest is as above:
-
 > 4. For a failure, send a screenshot through TestFlight with the steps, expected
 >    result, actual result, approximate time and project name. Include your phone and
 >    computer OS versions, printer firmware, slicer and connection method. You don’t need to
@@ -226,13 +212,18 @@ What to Test for the next build (steps 4 and 5 changed and step 6 added by #799,
 >    Share Diagnostics… (Android) makes a ZIP of what the phone knows: its connection to your
 >    computer, recent request errors and the scans it keeps, without the pictures. Email it
 >    with the computer’s ZIP; it works even when your computer is away.
+>
+> In-hand scanning is Labs work and unavailable in this build. AR is optional.
+> Neither is needed to test your printer. Reporting guide:
+> https://counterpart.dtmont.com/help.html#report
 
 Review notes addition:
 
 > This beta focuses on pairing, printer setup and printing with testers’ own hardware.
-> The companion download, prerequisites and cleanup-worker instructions are at
-> https://counterpart.dtmont.com/beta.html. Existing STL/3MF printing does not require
-> an AI account or scanning. In-hand capture is unavailable; AR preview is optional.
+> The companion download, prerequisites and setup instructions for the built-in design
+> and scan-cleanup engine are at https://counterpart.dtmont.com/beta.html. Existing
+> STL/3MF printing does not require an AI account or scanning. In-hand capture is
+> unavailable; AR preview is optional.
 
 For later submissions, keep the companion/setup URLs and review instructions current. Feedback/review email and phone are saved in App Store Connect; do not copy private review contact details into
 public setup documentation. Help is

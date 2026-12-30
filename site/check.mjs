@@ -21,8 +21,8 @@ const fail = message => failures.push(message);
 const pages = readdirSync(root).filter(name => name.endsWith('.html'));
 const ids = Object.fromEntries(pages.map(page => [page, new Set([...readFileSync(join(root, page), 'utf8').matchAll(/\sid="([^"]+)"/g)].map(m => m[1]))]));
 
-// Links the iPhone app opens (CounterpartKit Seams.swift, SettingsView.swift) and the reporting guide must keep working.
-for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy']]) {
+// Links the apps open (CounterpartKit Seams.swift, SettingsView.swift, Mac ObjectsModel.swift) and the reporting guide must keep working.
+for (const [page, id] of [['help.html', 'scan'], ['help.html', 'setup'], ['help.html', 'report'], ['help.html', 'privacy'], ['beta.html', 'cleanup']]) {
   if (!ids[page]?.has(id)) fail(`the app links to ${page}#${id}, which is missing`);
 }
 

@@ -537,6 +537,7 @@ import CounterpartKit
         XCTAssertEqual(WhatsNew.launch(lastSeen: nil, usedBefore: false), .record)
         XCTAssertEqual(WhatsNew.launch(lastSeen: nil, usedBefore: true), .present)
         XCTAssertEqual(WhatsNew.launch(lastSeen: "2026.10", usedBefore: true), .present)
+        XCTAssertEqual(WhatsNew.launch(lastSeen: "2026.12", usedBefore: true), .present)
         XCTAssertEqual(WhatsNew.launch(lastSeen: WhatsNew.version, usedBefore: true), .nothing)
 
         func defaults() throws -> UserDefaults { try XCTUnwrap(UserDefaults(suiteName: "whats-new-\(UUID().uuidString)")) }

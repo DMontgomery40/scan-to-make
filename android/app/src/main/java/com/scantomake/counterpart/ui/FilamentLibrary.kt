@@ -134,10 +134,6 @@ private fun chooseScopedPrinter(
 @Composable
 fun FilamentLibraryScreen(back: () -> Unit) {
     var lab by remember { mutableStateOf(false) }
-    if (lab) {
-        MaterialLabScreen { lab = false }
-        return
-    }
     val client = Counterpart.instance.companion
     val state = AppState.of(LocalContext.current)
     val scope = rememberCoroutineScope()
@@ -152,6 +148,10 @@ fun FilamentLibraryScreen(back: () -> Unit) {
         chooseScopedPrinter(destinations, selectedPrinterId, defaultPrinterId)
     }
     val scopedPrinterId = scopedPrinter?.id
+    if (lab) {
+        MaterialLabScreen(initialDestinationId = scopedPrinterId ?: defaultPrinterId) { lab = false }
+        return
+    }
     val scopedOffline = scopedPrinter?.state == "offline"
     val presetPrinter = remember(catalog, scopedPrinterId) {
         val able = catalog?.destinations.orEmpty().filter { it.capabilities?.filamentPresets == true }

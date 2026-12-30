@@ -40,8 +40,8 @@ struct FindYourMacView: View {
     @State private var camera: CameraAccess?
     @State private var cameraUnavailable = false
     @State private var scannerID = UUID()
-    /// The name the Mac lists this phone under (chosen in Settings, else the device's own name).
-    @State private var deviceName = "iPhone"
+    /// The name the Mac lists this device under (chosen in Settings, else the device's own name).
+    @State private var deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
     @State private var replacing = false
     @State private var reachable: Bool?
     @State private var refused: String?
@@ -52,6 +52,7 @@ struct FindYourMacView: View {
     @State private var pairingTask: Task<Void, Never>?
     @AppStorage("CounterpartLocalNetworkExplained") private var explained = false
 
+    private var deviceKind: String { UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone" }
     private var paired: Bool { app.status?.state == .paired && !replacing && phase != .connected }
     private var armed: Bool {
         working == nil && phase == .scanning && !paired && camera == .allowed && scenePhase == .active
@@ -82,7 +83,7 @@ struct FindYourMacView: View {
         .preferredColorScheme(.dark)
         .task {
             if mode == .firstRun { app.holdPairingScreen = true }
-            deviceName = (try? app.pairing.store.deviceName()) ?? "iPhone"
+            deviceName = (try? app.pairing.store.deviceName()) ?? deviceKind
             camera = await CameraAccess.current()
             if paired { await checkMac() } else if explained { look() } else { nearby = .explain }
         }
@@ -100,7 +101,7 @@ struct FindYourMacView: View {
         .alert("Connect to another Mac?", isPresented: Binding(get: { askReplace != nil }, set: { if !$0 { askReplace = nil } })) {
             Button("Connect", role: .destructive) { if let link = askReplace { replacing = true; askReplace = nil; use(link) } }
             Button("Cancel", role: .cancel) { askReplace = nil }
-        } message: { Text("This phone is connected to a Mac. Connecting to another one replaces it.") }
+        } message: { Text("This \(deviceKind) is connected to a Mac. Connecting to another one replaces it.") }
     }
 
     // MARK: Finding (screens/phone-pair.jpg)
@@ -230,7 +231,7 @@ struct FindYourMacView: View {
         case .explain(let value):
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your Mac is on your Wi-Fi").font(.headline)
-                Text("To reach it, Counterpart needs to look on your Wi-Fi. If your iPhone asks, tap Allow.").font(.subheadline).foregroundStyle(.secondary)
+                Text("To reach it, Counterpart needs to look on your Wi-Fi. If your \(deviceKind) asks, tap Allow.").font(.subheadline).foregroundStyle(.secondary)
                 Button { explained = true; use(value) } label: { Text("Continue").frame(maxWidth: .infinity).frame(height: 36) }
                     .buttonStyle(.glassProminent)
             }
@@ -259,7 +260,7 @@ struct FindYourMacView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 10) {
                         Circle().fill(reachable == true ? Color.okGreen : reachable == false ? .gray : .secondary.opacity(0.4)).frame(width: 10, height: 10)
-                        Text(reachable == nil ? "Looking for your Mac…" : reachable == true ? "Connected" : refused ?? "Your phone can't reach your Mac right now.")
+                        Text(reachable == nil ? "Looking for your Mac…" : reachable == true ? "Connected" : refused ?? "Your \(deviceKind) can't reach your Mac right now.")
                             .font(.headline)
                     }
                     if let host = app.status?.host { Text(host).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary) }
@@ -280,7 +281,7 @@ struct FindYourMacView: View {
                 .confirmationDialog("Forget this Mac?", isPresented: $confirmForget, titleVisibility: .visible) {
                     Button("Forget This Mac", role: .destructive) { forget() }
                 } message: {
-                    Text("This phone stops connecting to it. Your projects stay on your Mac; connect again to see them.")
+                    Text("This \(deviceKind) stops connecting to it. Your projects stay on your Mac; connect again to see them.")
                 }
             }
             .padding(20)

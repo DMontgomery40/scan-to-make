@@ -59,7 +59,7 @@ private data class AskedContext(
 )
 
 @Composable
-internal fun MaterialLabScreen(back: () -> Unit) {
+internal fun MaterialLabScreen(initialDestinationId: String? = null, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var lab by remember { mutableStateOf<MaterialLabReply?>(null) }
     var token by remember { mutableStateOf<String?>(null) }
@@ -104,7 +104,7 @@ internal fun MaterialLabScreen(back: () -> Unit) {
     }
     fun request(
         action: String,
-        destination: String? = lab?.destinationId,
+        destination: String? = lab?.destinationId ?: initialDestinationId,
         enabled: Boolean? = null,
         id: String? = null,
         reply: String? = null,
@@ -258,7 +258,7 @@ internal fun MaterialLabScreen(back: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { request("list") }
+    LaunchedEffect(Unit) { request("list", destination = initialDestinationId) }
     BackHandler { if (!busy) back() }
     Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding().imePadding().testTag("material-lab-screen")) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
